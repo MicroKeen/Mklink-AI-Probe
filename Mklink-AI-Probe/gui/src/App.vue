@@ -179,7 +179,7 @@ const {
 const initialBackendReady = ref(false)
 const updateDismissed = ref(false)
 const clientInstalling = computed(() => ['waiting', 'installing', 'restart-required'].includes(updateState.value))
-const clientPending = computed(() => !updateDismissed.value && ['checking', 'downloading', 'ready'].includes(updateState.value))
+const clientPending = computed(() => !updateDismissed.value && ['checking', 'available', 'downloading', 'ready'].includes(updateState.value))
 provide(updateCoordinationKey, { clientPending, clientInstalling, firmwareBusy })
 let statusPollingStarted = false
 let stopWindowLease: () => void = () => undefined

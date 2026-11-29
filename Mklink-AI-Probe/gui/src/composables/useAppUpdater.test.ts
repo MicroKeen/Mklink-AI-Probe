@@ -18,6 +18,7 @@ import { useAppUpdater } from './useAppUpdater'
 function update(version = '0.2.0') {
   return {
     version,
+    close: vi.fn(),
     download: vi.fn(async (onEvent?: (event: unknown) => void) => {
       onEvent?.({ event: 'Started', data: { contentLength: 100 } })
       onEvent?.({ event: 'Progress', data: { chunkLength: 40 } })
@@ -48,7 +49,7 @@ describe('useAppUpdater', () => {
     expect(updater.state.value).toBe('idle')
   })
 
-  it('checks on request and downloads an available update in the background', async () => {
+  it('checks only metadata until the user chooses to download and install', async () => {
     updaterMocks.isTauri.mockReturnValue(true)
     const available = update()
     updaterMocks.check.mockResolvedValue(available)
@@ -57,8 +58,13 @@ describe('useAppUpdater', () => {
     await updater.checkForUpdates()
 
     expect(updaterMocks.check).toHaveBeenCalledOnce()
+    expect(available.download).not.toHaveBeenCalled()
+    expect(available.install).not.toHaveBeenCalled()
+    expect(updater.state.value).toBe('available')
+    await Promise.all([updater.installAndRelaunch(), updater.installAndRelaunch()])
+    expect(available.install).toHaveBeenCalledOnce()
     expect(available.download).toHaveBeenCalledOnce()
-    expect(updater.state.value).toBe('ready')
+    expect(updater.state.value).toBe('installing')
     expect(updater.version.value).toBe('0.2.0')
     expect(updater.progress.value).toBe(1)
   })
@@ -75,7 +81,7 @@ describe('useAppUpdater', () => {
     expect(updater.error.value).toBe('network unavailable')
 
     await updater.retry()
-    expect(updater.state.value).toBe('ready')
+    expect(updater.state.value).toBe('available')
     expect(updater.error.value).toBe('')
   })
 
@@ -104,7 +110,7 @@ describe('useAppUpdater', () => {
     expect(updaterMocks.relaunch).not.toHaveBeenCalled()
     updaterMocks.check.mockResolvedValueOnce(update())
     await updater.retry()
-    expect(updater.state.value).toBe('ready')
+    expect(updater.state.value).toBe('available')
   })
 
   it('requires restart after install succeeded, without downloading or installing twice', async () => {
@@ -132,6 +138,7 @@ describe('useAppUpdater', () => {
     const updater = useAppUpdater()
     await updater.checkForUpdates()
     const pending = updater.installAndRelaunch()
+    await vi.advanceTimersByTimeAsync(0)
     expect(updater.state.value).toBe('waiting')
     expect(available.install).not.toHaveBeenCalled()
     expect(updaterMocks.relaunch).not.toHaveBeenCalled()
@@ -154,6 +161,7 @@ describe('useAppUpdater', () => {
     const updater = useAppUpdater(() => idle)
     await updater.checkForUpdates()
     const pending = updater.installAndRelaunch()
+    await vi.advanceTimersByTimeAsync(0)
     expect(updaterMocks.reserve).not.toHaveBeenCalled()
     updater.cancelQueuedInstall()
     idle = true
@@ -173,6 +181,7 @@ describe('useAppUpdater', () => {
     updaterMocks.check.mockResolvedValueOnce(available)
     const updater = useAppUpdater()
     await updater.checkForUpdates()
+    await updater.installAndRelaunch()
     expect(updater.state.value).toBe('error')
     expect(updater.error.value).toContain('signature')
     await updater.installAndRelaunch()

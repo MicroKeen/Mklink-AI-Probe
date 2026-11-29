@@ -5,7 +5,7 @@ import { ref } from 'vue'
 import { reserveHostUpdate } from '../lib/updateCoordination'
 import { tr } from './useLanguage'
 
-export type AppUpdateState = 'idle' | 'checking' | 'downloading' | 'ready' | 'waiting' | 'installing' | 'restart-required' | 'unavailable' | 'error'
+export type AppUpdateState = 'idle' | 'checking' | 'available' | 'downloading' | 'ready' | 'waiting' | 'installing' | 'restart-required' | 'unavailable' | 'error'
 
 function message(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
@@ -23,16 +23,18 @@ export function useAppUpdater(canInstall: () => boolean = () => true) {
 
   async function checkForUpdates() {
     if (!isTauri()) return
-    if (['checking', 'downloading', 'waiting', 'installing', 'restart-required'].includes(state.value)) return
+    if (['checking', 'available', 'ready', 'downloading', 'waiting', 'installing', 'restart-required'].includes(state.value)) return
 
     state.value = 'checking'
     version.value = ''
     progress.value = null
     error.value = ''
     blocked.value = ''
+    const previous = availableUpdate
     availableUpdate = null
 
     try {
+      await previous?.close()
       const update = await check({ timeout: 8000 })
       if (!update) {
         state.value = 'idle'
@@ -41,21 +43,7 @@ export function useAppUpdater(canInstall: () => boolean = () => true) {
 
       availableUpdate = update
       version.value = update.version
-      state.value = 'downloading'
-      let contentLength = 0
-      let downloaded = 0
-      await update.download(event => {
-        if (event.event === 'Started') {
-          contentLength = event.data.contentLength ?? 0
-          progress.value = contentLength > 0 ? 0 : null
-        } else if (event.event === 'Progress') {
-          downloaded += event.data.chunkLength
-          progress.value = contentLength > 0 ? Math.min(1, downloaded / contentLength) : null
-        } else {
-          progress.value = 1
-        }
-      })
-      state.value = 'ready'
+      state.value = 'available'
     } catch (value) {
       const detail = message(value)
       // Only the updater's missing-platform response is informational. Network,
@@ -74,7 +62,31 @@ export function useAppUpdater(canInstall: () => boolean = () => true) {
   }
 
   async function installAndRelaunch() {
-    if (!availableUpdate || !['ready', 'restart-required'].includes(state.value)) return
+    if (!availableUpdate) return
+    if (state.value === 'available') {
+      try {
+        state.value = 'downloading'
+        let contentLength = 0
+        let downloaded = 0
+        await availableUpdate.download(event => {
+          if (event.event === 'Started') {
+            contentLength = event.data.contentLength ?? 0
+            progress.value = contentLength > 0 ? 0 : null
+          } else if (event.event === 'Progress') {
+            downloaded += event.data.chunkLength
+            progress.value = contentLength > 0 ? Math.min(1, downloaded / contentLength) : null
+          } else {
+            progress.value = 1
+          }
+        })
+        state.value = 'ready'
+      } catch (value) {
+        error.value = message(value)
+        state.value = 'error'
+        return
+      }
+    }
+    if (!['ready', 'restart-required'].includes(state.value)) return
     const request = Symbol()
     pendingInstall = request
     state.value = 'waiting'

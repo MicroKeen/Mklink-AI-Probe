@@ -4,13 +4,13 @@
 
 ## 当前断点
 
-- 更新时间：`2026-11-28`
-- 分支：`codex/v0.5.2-fixes`
-- HEAD：`6f908307`
-- 远端 HEAD：`6f908307`
-- 工作树：Windows/Skill 候选 806dbdc8，正式版 0.5.1。
-- 当前任务：[0.5.2 候选、V3 实板](../verification/v052-windows-v3-release.md)；[V4 八项](../verification/v052-f103-field-regression.md)。
-- 状态：`0.5.2 开发见 [PR #98](https://github.com/MicroKeen/Mklink-AI-Probe/pull/98)。0.5.1 发布和三平台验证见 [PR #97](https://github.com/MicroKeen/Mklink-AI-Probe/pull/97)。`
+- 更新时间：`2026-11-29`
+- 分支：`main`
+- HEAD：`480743f0`
+- 远端 HEAD：`480743f0`
+- 工作树：0.5.2 正式发布基线。
+- 当前任务：[Windows 更新确认与桌面快捷方式修订](../verification/v052-windows-update-consent.md)。
+- 状态：`0.5.2 已正式发布。`
 
 ## 里程碑
 

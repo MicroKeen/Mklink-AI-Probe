@@ -1,20 +1,20 @@
 {
   "schema_version": 1,
-  "updated_at": "2026-11-28",
+  "updated_at": "2026-11-29",
   "repository": {
     "url": "https://github.com/MicroKeen/Mklink-AI-Probe",
     "project_root": "Mklink-AI-Probe",
-    "branch": "codex/v0.5.2-fixes",
-    "head": "6f908307",
-    "remote_head": "6f908307",
-    "working_tree": "Windows/Skill 候选 806dbdc8，正式版 0.5.1。"
+    "branch": "main",
+    "head": "480743f0",
+    "remote_head": "480743f0",
+    "working_tree": "0.5.2 正式发布基线。"
   },
   "mission": {
     "product": "维护 MKLink 烧录、调试、桌面/Web、Skill/CLI/MCP。"
   },
   "current_session": {
-    "status": "0.5.2 开发见 [PR #98](https://github.com/MicroKeen/Mklink-AI-Probe/pull/98)。0.5.1 发布和三平台验证见 [PR #97](https://github.com/MicroKeen/Mklink-AI-Probe/pull/97)。",
-    "current_task": "[0.5.2 候选、V3 实板](../verification/v052-windows-v3-release.md)；[V4 八项](../verification/v052-f103-field-regression.md)。"
+    "status": "0.5.2 已正式发布。",
+    "current_task": "[Windows 更新确认与桌面快捷方式修订](../verification/v052-windows-update-consent.md)。"
   },
   "milestones": [
     {
