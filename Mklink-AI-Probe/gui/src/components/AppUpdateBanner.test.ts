@@ -3,6 +3,16 @@ import { describe, expect, it } from 'vitest'
 import AppUpdateBanner from './AppUpdateBanner.vue'
 
 describe('AppUpdateBanner', () => {
+  it('offers the download and allows dismissal before fetching the installer', async () => {
+    const wrapper = mount(AppUpdateBanner, {
+      props: { state: 'available', version: '0.5.3', progress: null, error: '' },
+    })
+    expect(wrapper.get('[data-testid="install-update"]').text()).toContain('下载更新')
+    await wrapper.get('[data-testid="later-update"]').trigger('click')
+    expect(wrapper.emitted('dismiss')).toHaveLength(1)
+    expect(wrapper.emitted('install')).toBeUndefined()
+  })
+
   it('offers only restart after an installed update could not relaunch', async () => {
     const wrapper = mount(AppUpdateBanner, { props: {
       state: 'restart-required', version: '0.5.0', progress: 1, error: '请重启',
