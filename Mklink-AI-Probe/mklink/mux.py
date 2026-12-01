@@ -341,7 +341,7 @@ class MuxTransport:
         if self._error:
             raise self._error
 
-    def _send(self, op, payload, heartbeat=False, *, background=False):
+    def _send(self, op, payload, heartbeat=False, *, background=False, job_deadline=None):
         if op == SLEEP_ACCESS_COMMAND and not self.supports_atomic_sleep:
             raise ValueError(upgrade_message('Atomic Cortex-M sleep access', 'MUX HELLO 0x1000'))
         if self.sleep_access and self.supports_atomic_sleep and op in (0x20, 0x23, 0x32, 0x33, 0x34):
@@ -366,7 +366,7 @@ class MuxTransport:
         elif self.sleep_access:
             # A slow legacy WFI poll needs up to 4.8 s of the local 5 s lease.
             timeout = max(timeout, 4.8)
-        deadline = time.monotonic() + timeout
+        deadline = job_deadline if job_deadline is not None else time.monotonic() + timeout
         if background:
             self._heartbeats[req] = deadline
         else:
@@ -408,7 +408,10 @@ class MuxTransport:
                     self._wait(deadline)
                 if deadline is not None and time.monotonic() >= deadline:
                     raise TimeoutError('Memory capture deadline expired before command delivery')
-                self._send(op, payload)
+                if op == NATIVE_JOB_COMMAND and deadline is not None:
+                    self._send(op, payload, job_deadline=deadline)
+                else:
+                    self._send(op, payload)
             finally:
                 self._request_waiting = False
             while self._pending:

@@ -217,7 +217,9 @@ class MKLinkFlash:
         except ValueError as error:
             raise FlashError(str(error)) from error
 
-    def load_flm(self, flm_path: str, flash_base: str, ram_base: str, *, ram_size=None) -> bool:
+    def load_flm(self, flm_path: str, flash_base: str, ram_base: str, *,
+                 ram_size=None, flash_size=None, target_profile=None, target_part=None,
+                 connect_under_reset=False) -> bool:
         """加载 Flash 算法文件。
 
         Args:
@@ -229,7 +231,9 @@ class MKLinkFlash:
         """
         if supports_mkp(self._bridge):
             from mklink.mkp_sdk import prepare_flm
-            self._selected_flm = prepare_flm(self._bridge, flm_path, flash_base, ram_base, ram_size=ram_size)
+            self._selected_flm = prepare_flm(self._bridge, flm_path, flash_base, ram_base,
+                                             ram_size=ram_size, flash_size=flash_size, profile=target_profile,
+                                             target_part=target_part, connect_under_reset=connect_under_reset)
             return True
         resp = self._bridge.send_command(
             f"load.flm({quote_probe_string(flm_path)},{flash_base},{ram_base})",
@@ -254,7 +258,7 @@ class MKLinkFlash:
         """
         if supports_mkp(self._bridge):
             from mklink.mkp_sdk import execute
-            return execute(self._bridge, 'erase_chip', address=int(flash_base, 0), expected_flm=self._selected_flm)['success']
+            return execute(self._bridge, 'erase_chip', address=flash_base, expected_flm=self._selected_flm)['success']
         resp = self._bridge.send_command(f"cmd.erase_chip_flash({flash_base})", echo=True)
         # 逐行检查返回 0 表示成功
         for line in resp.strip().split("\n"):
@@ -273,7 +277,7 @@ class MKLinkFlash:
         """
         if supports_mkp(self._bridge):
             from mklink.mkp_sdk import execute
-            return execute(self._bridge, 'erase_sector', address=int(addr, 0), expected_flm=self._selected_flm)['success']
+            return execute(self._bridge, 'erase_sector', address=addr, expected_flm=self._selected_flm)['success']
         resp = self._bridge.send_command(f"cmd.erase_sector_flash({addr})", echo=True)
         return any(line.strip() == '0' for line in resp.splitlines())
 
@@ -744,7 +748,8 @@ def burn_hex_file(
 
             print(f"[*] 使用 FLM: {flm_path} (RAM={ram_base})")
 
-            if not flash.load_flm(flm_path, flash_base, ram_base):
+            geometry = {'target_profile': mcu, 'target_part': target_part} if supports_mkp(getattr(flash, '_bridge', None)) else {}
+            if not flash.load_flm(flm_path, flash_base, ram_base, **geometry):
                 raise FLMLoadError(f"FLM 加载失败: {flm_path}")
 
             print(f"[OK] FLM 加载成功")

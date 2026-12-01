@@ -150,11 +150,11 @@ def _valid_v3_clock(clock):
     return type(clock) is int and (0 <= clock <= 10_000_000 or clock in (20_000_000, 30_000_000))
 
 
-def _pack(records, clock_hz, verify, reset_run, connect_under_reset=False):
+def _pack(records, clock_hz, verify, reset_run, connect_under_reset=False, uses_cm7_flash=False):
     if not _valid_v3_clock(clock_hz):
         raise ValueError('Invalid SWD clock for the V3 job executor')
-    if any(type(item) is not bool for item in (verify, reset_run, connect_under_reset)):
-        raise ValueError('Verify, reset_run, and connect_under_reset must be booleans')
+    if any(type(item) is not bool for item in (verify, reset_run, connect_under_reset, uses_cm7_flash)):
+        raise ValueError('MKP verify, reset and CM7 flags must be booleans')
     if not 1 <= len(records) <= MAX_RECORDS:
         raise ValueError('Invalid number of MKP1 records')
     table = bytearray()
@@ -166,7 +166,7 @@ def _pack(records, clock_hz, verify, reset_run, connect_under_reset=False):
         data.extend(row.payload)
     total = base + len(data)
     _range(0, total)
-    flags = verify | reset_run << 1 | connect_under_reset << 2
+    flags = verify | reset_run << 1 | connect_under_reset << 2 | uses_cm7_flash << 3
     header = _HEADER.pack(b'MKP1', 1, _HEADER.size, total, len(records), flags, clock_hz, 0, 0)
     packed = bytearray(header) + table + data
     struct.pack_into('<I', packed, 24, _crc(packed))
@@ -195,7 +195,7 @@ def _policy_record(policy):
 
 def build_offline_groups(groups, *, erase_mode='sector', clock_hz=0, verify=True, reset_run=True,
                          attach_profile=None, checks=(), before_actions=(), after_actions=(), connect_under_reset=False,
-                         policy=None):
+                         policy=None, uses_cm7_flash=False):
     from .mux import encode_attach_profile
     rows = []
     if attach_profile is not None:
@@ -218,28 +218,30 @@ def build_offline_groups(groups, *, erase_mode='sector', clock_hz=0, verify=True
                 rows.append(active)
             rows.extend(plan[phase])
     rows.extend(_action_records(after_actions, {1, 2}))
-    result = _pack(rows, clock_hz, verify, reset_run, connect_under_reset)
+    result = _pack(rows, clock_hz, verify, reset_run, connect_under_reset, uses_cm7_flash)
     inspect_package(result)
     return result
 
 
 def build_offline_job(algorithm, segments, *, erase_mode='sector', clock_hz=0, verify=True,
                       reset_run=True, attach_profile=None, checks=(), option_algorithm=None, option_action=None,
-                      connect_under_reset=False, policy=None):
+                      connect_under_reset=False, policy=None, uses_cm7_flash=False):
     if (option_algorithm is None) != (option_action is None):
         raise ValueError('An option operation requires its own algorithm and action')
     actions = () if option_action is None else ((option_algorithm, option_action),)
     return build_offline_groups([(algorithm, segments)], erase_mode=erase_mode, clock_hz=clock_hz,
                                 verify=verify, reset_run=reset_run, attach_profile=attach_profile,
                                 checks=checks, after_actions=actions, connect_under_reset=connect_under_reset,
-                                policy=policy)
+                                policy=policy, uses_cm7_flash=uses_cm7_flash)
 
 
 def build_online_job(algorithm, segments=(), *, action, address=None, clock_hz=0,
-                     verify=True, reset_run=False, attach_profile=None, connect_under_reset=False):
+                     verify=True, reset_run=False, attach_profile=None, connect_under_reset=False,
+                     uses_cm7_flash=False, checks=()):
     if action == 'program':
         return build_offline_job(algorithm, segments, clock_hz=clock_hz, verify=verify,
-                                 reset_run=reset_run, attach_profile=attach_profile, connect_under_reset=connect_under_reset)
+                                 reset_run=reset_run, attach_profile=attach_profile, connect_under_reset=connect_under_reset,
+                                 checks=checks, uses_cm7_flash=uses_cm7_flash)
     if segments:
         raise ValueError('An explicit erase job cannot contain firmware data')
     if action == 'erase_chip' and address in (None, algorithm.flash_base) and algorithm.entries['EraseChip']:
@@ -256,8 +258,9 @@ def build_online_job(algorithm, segments=(), *, action, address=None, clock_hz=0
     if attach_profile is not None:
         from .mux import encode_attach_profile
         rows.append(_data_record(Kind.ATTACH_PROFILE, 0, encode_attach_profile(attach_profile)))
+    rows.extend(_check_record(*check) for check in checks)
     rows.extend((_data_record(Kind.ALGO, 0, algorithm.to_mkla()), erase))
-    result = _pack(rows, clock_hz, verify, reset_run, connect_under_reset)
+    result = _pack(rows, clock_hz, verify, reset_run, connect_under_reset, uses_cm7_flash)
     inspect_package(result)
     return result
 
@@ -267,7 +270,7 @@ def _read_header(payload):
         raise ValueError('Truncated MKP1 package')
     magic, version, header_size, total, count, flags, clock, crc, reserved = _HEADER.unpack_from(payload)
     if ((magic, version, header_size, reserved) != (b'MKP1', 1, _HEADER.size, 0)
-            or flags & ~7 or not _valid_v3_clock(clock) or total != len(payload) or not 1 <= count <= MAX_RECORDS
+            or flags & ~15 or not _valid_v3_clock(clock) or total != len(payload) or not 1 <= count <= MAX_RECORDS
             or _HEADER.size + count * _RECORD.size > total):
         raise ValueError('Invalid MKP1 header, flags, length or record count')
     if _crc(payload) != crc:
@@ -329,7 +332,8 @@ def inspect_package(payload):
     manifest = {'format': 'MKP1', 'version': 1, 'size': len(payload), 'crc32': crc,
                 'sha256': hashlib.sha256(payload).hexdigest(), 'record_count': count,
                 'swd_clock_hz': clock, 'verify': bool(flags & 1), 'reset_run': bool(flags & 2),
-                'connect_under_reset': bool(flags & 4), 'algorithms': [], 'records': []}
+                'connect_under_reset': bool(flags & 4), 'uses_cm7_flash': bool(flags & 8),
+                'algorithms': [], 'records': []}
     algorithm = None
     algorithms = {}
     erase_ranges = []

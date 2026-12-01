@@ -1292,7 +1292,8 @@ class Device:
                 if resolved_key not in (None, "custom") and not explicit_custom
                 else flash_base
             )
-            if not self._flash.load_flm(flm_path, legacy_flash_base, ram_base):
+            geometry = {'target_profile': mcu_profile, 'target_part': resolved_target} if supports_mkp(self._bridge) else {}
+            if not self._flash.load_flm(flm_path, legacy_flash_base, ram_base, **geometry):
                 raise DeviceError(f"FLM load failed: {flm_path}")
         elif catalog_algorithm is None and (
             mcu_profile

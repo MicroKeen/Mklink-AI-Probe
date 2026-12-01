@@ -1,13 +1,12 @@
 """Identity-bound V3 package slots and single-submit MUX execution."""
 from __future__ import annotations
 
-import hashlib
 import os
 from pathlib import Path
 import struct
 import tempfile
 
-from mklink._types import DeviceState
+from mklink._types import DeviceState, FLM_LOAD_TIMEOUT
 from mklink.file_content import sha256_file, sync_directory, sync_file
 from mklink.mux import MuxError, MuxTargetError, NATIVE_JOB_COMMAND
 from mklink.probe_volumes import resolve_volume
@@ -58,14 +57,27 @@ def _decode_receipt(reply):
     if len(reply) != _RECEIPT.size:
         raise MuxError('Invalid native job receipt; outcome unknown, do not replay')
     record, detail, address = _RECEIPT.unpack(reply)
+    if detail:
+        raise MuxError(f'Conflicting success receipt with job error {detail}; outcome unknown, do not replay')
     return {'record_index': None if record == 0xffffffff else record,
             'detail': detail, 'error_address': address}
 
 
-def _submit(bridge, expected_crc, slot):
-    request = struct.pack('<BBHI', 1, slot, 0, expected_crc)
+def completion_timeout(manifest):
+    """The first board waits for insertion, subsequent boards for removal and insertion."""
+    policy = manifest.get('policy')
+    if not policy:
+        return FLM_LOAD_TIMEOUT
+    count = policy['board_count']
+    wait = (2 * count - 1) * policy['wait_ms'] / 1000
+    return wait + count * (FLM_LOAD_TIMEOUT + policy['beep_ms'] / 1000 + 5)
+
+
+def _submit(bridge, manifest, slot):
+    request = struct.pack('<BBHI', 1, slot, 0, manifest['crc32'])
     try:
-        return bridge._claimed_probe_request(NATIVE_JOB_COMMAND, request, _connection(bridge), _decode_receipt)
+        return bridge._claimed_probe_request(NATIVE_JOB_COMMAND, request, _connection(bridge), _decode_receipt,
+                                             job_timeout=completion_timeout(manifest))
     except MuxTargetError as exc:
         if len(exc.response) == _RECEIPT.size:
             record, detail, address = _RECEIPT.unpack(exc.response)
@@ -81,13 +93,13 @@ def _active_file(root, slot):
 
 
 def deploy_job(bridge, payload: bytes, *, slot: int, execute=False, probe_id=None):
-    from mklink.mkp import inspect_package, package_crc
+    from mklink.mkp import inspect_package
     name = slot_name(slot)
     if not isinstance(payload, bytes):
         raise ValueError('Native job deployment requires immutable package bytes')
-    inspect_package(payload)
-    crc = package_crc(payload)
-    digest = hashlib.sha256(payload).hexdigest()
+    manifest = inspect_package(payload)
+    crc = manifest['crc32']
+    digest = manifest['sha256']
     # The serial handle is cross-process exclusive. This lock also spans MSC
     # replacement and submission by multiple clients of that same handle.
     with bridge._native_command_slot(NATIVE_JOB_COMMAND):
@@ -114,19 +126,20 @@ def deploy_job(bridge, payload: bytes, *, slot: int, execute=False, probe_id=Non
                     temporary.unlink(missing_ok=True)
         result = {'probe_id': key, 'filename': name, 'slot': slot, 'package_crc': crc, 'sha256': digest}
         if execute:
-            result['receipt'] = _submit(bridge, crc, slot)
+            result['receipt'] = _submit(bridge, manifest, slot)
         return result
 
 
 def run_deployed_job(bridge, expected_crc: int, *, slot: int, probe_id=None):
-    from mklink.mkp import package_crc
+    from mklink.mkp import inspect_package
     name = slot_name(slot)
     if type(expected_crc) is not int or not 0 <= expected_crc <= 0xffffffff:
         raise ValueError('Expected package CRC must be uint32')
     with bridge._native_command_slot(NATIVE_JOB_COMMAND):
         key, root = bound_disk(bridge, probe_id)
         path = _active_file(root, slot)
-        if package_crc(path.read_bytes()) != expected_crc or bound_disk(bridge, key)[1] != root:
+        manifest = inspect_package(path.read_bytes())
+        if manifest['crc32'] != expected_crc or bound_disk(bridge, key)[1] != root:
             raise MuxError('Native job slot or volume changed before execution')
         return {'probe_id': key, 'filename': name, 'slot': slot, 'package_crc': expected_crc,
-                'receipt': _submit(bridge, expected_crc, slot)}
+                'receipt': _submit(bridge, manifest, slot)}

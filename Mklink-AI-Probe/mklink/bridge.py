@@ -587,7 +587,7 @@ class MKLinkSerialBridge:
                 raise MuxError('Invalid native power SET acknowledgement; outcome unknown, do not replay')
         return self._claimed_probe_request(command, body, self._native_power_token, decode)
 
-    def _claimed_probe_request(self, command, body, token, decode):
+    def _claimed_probe_request(self, command, body, token, decode, *, job_timeout=None):
         from mklink.mux import MuxError, MuxTargetError, PROBE_INFO_CAPABILITY
 
         with self._native_command_slot(command):
@@ -615,7 +615,9 @@ class MKLinkSerialBridge:
                 transport.fail(error)
                 raise
             try:
-                return decode(transport.request(command, body))
+                reply = (transport.request(command, body) if job_timeout is None else
+                         transport.request(command, body, deadline=time.monotonic() + job_timeout))
+                return decode(reply)
             except MuxTargetError:
                 raise  # A firmware rejection never triggers a retry or a text-mode write.
             except Exception as error:
@@ -1166,7 +1168,8 @@ class MKLinkSerialBridge:
             from mklink.mkp_sdk import prepare_flm
             prepare_flm(self, mcu_profile['flm_path'], mcu_profile.get('flash_base', '0x08000000'),
                         mcu_profile.get('ram_base', '0x20000000'), profile=mcu_profile,
-                        ram_size=mcu_profile.get('ram_size'))
+                        ram_size=mcu_profile.get('ram_size'), target_part=mcu_profile.get('target_part'),
+                        connect_under_reset=mcu_profile.get('connect_under_reset', False))
             self._ctx.current_mcu = mcu_profile.get('name', '')
             return True
         if self._ctx.flm_loaded:
