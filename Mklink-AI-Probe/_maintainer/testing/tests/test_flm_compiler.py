@@ -1,5 +1,6 @@
 """Exercise the target image and MKLA wire ABI independently of pyOCD."""
 import os
+from dataclasses import replace
 from pathlib import Path
 import io
 import struct
@@ -13,7 +14,7 @@ from mklink.flm_compiler import compile_flm, decode_mkla
 RAM = {'ram_start': 0x20000000, 'ram_size': 0x10000}
 
 
-def flm_fixture(*, rw_address=16, zi_address=24, thumb=True, reloc=False,
+def flm_fixture(*, rw_address=16, zi_address=24, thumb=True, reloc=False, version=0x101,
                 terminator=True, flash=0x08000000, page=128, size=4096,
                 geometry=((0, 512), (2048, 1024))):
     """Assemble a small CMSIS-shaped ARM ELF with separate RW, ZI and geometry."""
@@ -24,7 +25,7 @@ def flm_fixture(*, rw_address=16, zi_address=24, thumb=True, reloc=False,
         string_table.extend(name.encode() + b'\0')
         return offset
 
-    device = struct.pack('<H128sH4IB3xII', 0x101, b'fixture', 1, flash, size, page, 0, 255, 100, 200)
+    device = struct.pack('<H128sH4IB3xII', version, b'fixture', 1, flash, size, page, 0, 255, 100, 200)
     device += b''.join(struct.pack('<II', step, start) for start, step in geometry)
     if terminator:
         device += b'\xff' * 8
@@ -94,6 +95,25 @@ def test_catalog_clips_only_complete_sectors_and_drops_full_chip_erase():
             algo.limit_flash(algo.flash_base + offset, size)
 
 
+@pytest.mark.parametrize(('encoded', 'unit'), [(0, None), (1, 1), (2, 2), (3, 4), (4, 8)])
+def test_mkla_program_unit_roundtrips_without_changing_legacy_flags(encoded, unit):
+    algo = compile_flm(flm_fixture(), **RAM)
+    assert algo.min_program_unit is None
+    tagged = replace(algo, flags=algo.flags | encoded << 8)
+    decoded = decode_mkla(tagged.to_mkla())
+    assert decoded.min_program_unit == unit and decoded.flags == 1 | encoded << 8
+
+
+@pytest.mark.parametrize('change', [
+    {'flash_base': 0x08000001}, {'page_size': 129}, {'program_buffer_size': 126},
+    {'program_buffer': RAM['ram_start'] + 68}, {'sectors': ((0, 2),)},
+])
+def test_claimed_program_unit_enforced_on_all_wire_geometry(change):
+    algo = compile_flm(flm_fixture(), **RAM)
+    with pytest.raises(ValueError, match='8-byte minimum program unit'):
+        replace(algo, flags=algo.flags | 4 << 8, **change).to_mkla()
+
+
 @pytest.mark.parametrize('options', [
     {'rw_address': 0}, {'zi_address': 18}, {'thumb': False}, {'reloc': True},
     {'terminator': False}, {'flash': 0xffffffff}, {'page': 0}, {'page': 0x20000},
@@ -103,6 +123,40 @@ def test_catalog_clips_only_complete_sectors_and_drops_full_chip_erase():
 def test_unsupported_elf_or_geometry_stops_compilation(options):
     with pytest.raises(ValueError):
         compile_flm(flm_fixture(**options), **RAM)
+
+
+@pytest.mark.parametrize(('size', 'step', 'outside'), [(22, 16, 10), (24, 18, 12), (16, 24, 8)])
+def test_inexact_option_sector_reports_exact_overrun(size, step, outside):
+    with pytest.raises(ValueError, match=f'{outside} bytes outside'):
+        compile_flm(flm_fixture(size=size, geometry=[(0, step)]), **RAM)
+
+
+def test_missing_register_mapping_or_target_ram_reports_cause():
+    with pytest.raises(ValueError, match='base=0xffffffff, size=36 bytes'):
+        compile_flm(flm_fixture(flash=0xffffffff, size=36), **RAM)
+    with pytest.raises(ValueError, match='128 bytes available, 1216 required'):
+        compile_flm(flm_fixture(), ram_start=RAM['ram_start'], ram_size=128)
+    with pytest.raises(ValueError, match='unverified descriptor'):
+        compile_flm(flm_fixture(version=0x102), **RAM)
+
+
+@pytest.mark.parametrize(('hash_value', 'window', 'page', 'sector'), [
+    ('84482622208bff1f1681c611b72a48bbf0f531e437ae2ec61e9a30eb8647a68d', 24, 2, 24),
+    ('bfd80adbec3b3d060316958bfc7ad0a42010fbc5ca0b71089aeec0f3aaf4963b', 16384, 128, 128),
+])
+def test_hk32_0102_vendor_descriptors_match_reference(hash_value, window, page, sector):
+    root = os.environ.get('MKLINK_BUILTIN_FLM_ROOT')
+    if not root:
+        pytest.skip('Set MKLINK_BUILTIN_FLM_ROOT to verify bundled supplier algorithms')
+    payload = (Path(root) / 'blobs' / hash_value[:2] / (hash_value + '.flm')).read_bytes()
+    algorithm = compile_flm(payload, ram_start=RAM['ram_start'], ram_size=2048)
+    assert (algorithm.flash_size, algorithm.page_size, algorithm.sectors) == (window, page, ((0, sector),))
+    assert decode_mkla(algorithm.to_mkla()) == algorithm
+    from mklink.cmsis_dap.pyocd_runtime import import_pyocd_attr
+    reference = import_pyocd_attr('pyocd.target.pack.flash_algo', 'PackFlashAlgo')(io.BytesIO(payload))
+    assert reference.flash_start == algorithm.flash_base
+    assert reference.flash_size == window and reference.page_size == page
+    assert reference.sector_sizes == [(0, sector)]
 
 
 @pytest.mark.parametrize(('offset', 'value'), [(16, 4), (24, 0), (28, 0), (32, 256),
@@ -146,6 +200,10 @@ def test_real_pack_geometry_and_optional_entries(family, name, flash_size, secto
     payload = matches[-1].read_bytes()
     algo = compile_flm(payload, **RAM)
     assert algo.flash_size == flash_size
+    if name == 'STM32F10x_512':
+        assert algo.min_program_unit == 2 and algo.flags & 0x1f00 == 0x0200
+    if name.endswith('OPT'):
+        assert algo.min_program_unit is None
     assert algo.sectors == ((0, sector),)
     assert bool(algo.entries['Verify']) is verify
     assert decode_mkla(algo.to_mkla()) == algo

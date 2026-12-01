@@ -82,6 +82,17 @@ def _sector(algorithm, address):
     return algorithm.flash_base + sector, end - sector
 
 
+def _check_program_alignment(algorithm, address, length):
+    unit = algorithm.min_program_unit
+    if unit is None and algorithm.program_buffer_size < algorithm.page_size:
+        raise ValueError('Unknown minimum program unit requires a target buffer large enough for one complete page')
+    alignment = unit or algorithm.page_size
+    if (address - algorithm.flash_base) % alignment or length % alignment:
+        if unit is None:
+            raise ValueError('Unknown minimum program unit: supply complete aligned physical pages; missing bytes cannot be inferred')
+        raise ValueError(f'PROGRAM must be aligned to the algorithm minimum program unit ({unit} bytes)')
+
+
 def _image_plan(algorithm, segments, erase_mode):
     if erase_mode not in ('sector', 'chip'):
         raise ValueError('Erase mode must be sector or chip')
@@ -109,21 +120,33 @@ def _image_plan(algorithm, segments, erase_mode):
                 if len(sectors) >= MAX_RECORDS:
                     raise ValueError('Image exceeds the MKP1 sector record limit')
                 cursor = start + size
-        # Two sparse fragments in one program page must be written together.
-        # Fill only their shared page gap. Never traverse a wholly empty page.
-        if last_end is not None and (address == last_end or
-                (last_end - 1 - algorithm.flash_base) // algorithm.page_size ==
-                (address - algorithm.flash_base) // algorithm.page_size):
-            runs[-1][1].extend(bytes([algorithm.erased_value]) * (address - last_end))
-            runs[-1][1].extend(data)
+        # Only the cells actually touched by input data may be programmed.
+        # For an unknown write granule we only concatenate adjacent original
+        # data; the full-page check below must then pass without any padding.
+        unit = algorithm.min_program_unit or 1
+        aligned = address - (address - algorithm.flash_base) % unit
+        stop = end + (-(end - algorithm.flash_base) % unit)
+        if runs and aligned <= runs[-1][0] + len(runs[-1][1]):
+            run_start, content = runs[-1]
         else:
-            runs.append((address, bytearray(data)))
+            run_start, content = aligned, bytearray()
+            runs.append((run_start, content))
+        # Avoid filling large contiguous firmware spans twice. At most the two
+        # edge cells contain erased bytes absent from the source.
+        offset = address - run_start
+        if offset > len(content):
+            content.extend(bytes([algorithm.erased_value]) * (offset - len(content)))
+        content[offset:offset + len(data)] = data
+        if stop > run_start + len(content):
+            content.extend(bytes([algorithm.erased_value]) * (stop - run_start - len(content)))
         last_end = end
     if erase_mode == 'chip':
         erases = [Record(Kind.ERASE_CHIP, algorithm.flash_base, algorithm.flash_size)]
     else:
         erases = [Record(Kind.ERASE_SECTOR, start, size) for start, size in sorted(sectors.items())]
     programs = [Record(Kind.PROGRAM, start, len(data), bytes(data)) for start, data in runs]
+    for row in programs:
+        _check_program_alignment(algorithm, row.address, row.length)
     return erases, programs
 
 
@@ -378,6 +401,7 @@ def inspect_package(payload):
                 algorithms[active_id] = algorithm
                 manifest['algorithms'].append({'sha256': active_id, 'flash_base': algorithm.flash_base,
                         'flash_size': algorithm.flash_size, 'page_size': algorithm.page_size,
+                        'min_program_unit': algorithm.min_program_unit,
                         'sectors': list(algorithm.sectors), 'has_verify': bool(algorithm.entries['Verify'])})
             else:
                 algorithm = algorithms[active_id]
@@ -405,6 +429,7 @@ def inspect_package(payload):
                         or end > algorithm.flash_base + algorithm.flash_size):
                     raise ValueError('Invalid flash operation range or order')
                 if kind == Kind.PROGRAM:
+                    _check_program_alignment(algorithm, address, length)
                     began_program = True
                     if address < last_program.get(active_id, 0):
                         raise ValueError('Programs are not in ascending address order')

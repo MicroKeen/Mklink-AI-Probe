@@ -15,7 +15,8 @@ BASE = 0x08000000
 
 @pytest.fixture
 def algorithm():
-    return compile_flm(flm_fixture(), **RAM)
+    raw = compile_flm(flm_fixture(), **RAM)
+    return replace(raw, flags=raw.flags | (2 << 8))
 
 
 def records(package):
@@ -48,7 +49,7 @@ def test_sparse_program_is_deterministic_and_does_not_erase_hole(algorithm):
     assert flash[2080:2082] == b'hi'
     assert flash[3072:] == b'\x55' * 1024
     info = inspect_package(package)
-    assert info['erase_bytes'] == 1536 and info['program_bytes'] == 15
+    assert info['erase_bytes'] == 1536 and info['program_bytes'] == 10
     assert [r['kind'] for r in info['records'][:3]] == ['CHECK32', 'CHECK16', 'ALGO']
 
 
@@ -141,3 +142,30 @@ def test_offline_policy_v1_is_before_algorithm_and_controls_reset(algorithm, pol
 def test_refuse_unsupported_policy_before_packaging(algorithm, policy):
     with pytest.raises(ValueError):
         build_offline_job(algorithm, [(BASE, b'x')], policy=policy, reset_run=False)
+
+
+def test_known_halfwords_fill_only_touched_cells_even_on_page_or_sector_boundary(algorithm):
+    image = [(BASE+1, b'a'), (BASE+3, b'b'), (BASE+8, b'c'),
+             (BASE+127, b'de'), (BASE+511, b'fg'), (BASE+4095, b'z')]
+    packed = build_offline_job(algorithm, image)
+    actual = [(address-BASE, packed[offset:offset+length]) for k, address, length, offset in records(packed) if k == 4]
+    assert actual == [(0, b'\xffa\xffb'), (8, b'c\xff'), (126, b'\xffde\xff'),
+                      (510, b'\xfffg\xff'), (4094, b'\xffz')]
+    assert [(a-BASE, n) for k, a, n, _ in records(packed) if k == 2] == [(0, 512), (512, 512), (3072, 1024)]
+    # Even a CRC-correct external record must not sneak an odd program start onto the wire.
+    changed = bytearray(packed)
+    index = next(i for i, (kind, *_rest) in enumerate(records(packed)) if kind == 4)
+    struct.pack_into('<I', changed, 32 + 16*index + 4, BASE+1)
+    with pytest.raises(ValueError, match='minimum program unit'):
+        inspect_package(rechecksum(changed))
+
+
+def test_unknown_write_granule_requires_original_fully_covered_pages():
+    unknown = compile_flm(flm_fixture(), **RAM)
+    assert unknown.min_program_unit is None
+    merged = build_offline_job(unknown, [(BASE, b'a'*67), (BASE+67, b'b'*61)])
+    assert inspect_package(merged)['program_bytes'] == 128
+    for segments in ([(BASE, b'x'*127)], [(BASE+1, b'x'*128)],
+                     [(BASE, b'x'*16), (BASE+17, b'y'*111)]):
+        with pytest.raises(ValueError, match='complete aligned physical pages'):
+            build_offline_job(unknown, segments)

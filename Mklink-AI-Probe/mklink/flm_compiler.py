@@ -16,9 +16,23 @@ from elftools.elf.sections import SymbolTableSection
 _HEADER = struct.Struct('<4sHH25I')
 _SECTOR = struct.Struct('<II')
 _DEVICE = struct.Struct('<H128sH4IB3xII')
+# The supplier's HK32AUTO39A 0x0102 descriptors declare the same C layout as
+# 0x0101 in their DWARF types. Match the complete descriptor so a code-only
+# rebuild can reuse it without assuming that every 0x0102 layout is identical.
+_HK32_0102_DESCRIPTORS = {
+    '65e1cc3336e41c4e70426f25dbe5e291fa9fa0e7ccf63c7ccf7ac55143ed6438',  # option
+    'c3131c293f123ca949e154ae110cfd8234723f3641a6a6da97cdd5344385da12',  # main
+}
 _ENTRY_NAMES = ('Init', 'UnInit', 'EraseChip', 'EraseSector', 'ProgramPage', 'Verify', 'Read')
 _REQUIRED = {'Init', 'UnInit', 'EraseSector', 'ProgramPage'}
 _END32 = 1 << 32
+_UNIT_MASK = 0x1f00
+# Keil STM32F1xx_DFP 2.4.1 Flash/STM32F10x/FlashPrg.c rounds the main
+# ProgramPage length to a halfword and uses M16. The linked algorithm's
+# ProgramPage also contains LDRH/STRH. An unreviewed algorithm has no unit.
+_PROGRAM_UNITS = {
+    '8e8038770f1f8452dea489e1a36acdacaba446b2f02cc2d7be058163bfb5ab49': 2,
+}
 _MAX_SECTOR_GROUPS = 16  # ML_ALGO_SECTOR_GROUPS, V3 ABI
 # The same Thumb BKPT/CRC stub that V3 uses for calls into a target algorithm.
 _STUB = struct.pack('<8I', 0xe00abe00, 0x062d780d, 0x24084068, 0xd3000040,
@@ -41,9 +55,12 @@ def _check_sectors(sectors, flash_size):
         raise ValueError('V3 requires 1–16 FlashDevice sector groups starting at zero')
     for index, (start, size) in enumerate(sectors):
         stop = sectors[index + 1][0] if index + 1 < len(sectors) else flash_size
-        if not (0 <= start < stop <= flash_size and 0 < size <= stop - start
-                and (stop - start) % size == 0):
-            raise ValueError('FlashDevice sector table is unordered, incomplete, or cuts a physical sector')
+        if not 0 <= start < stop <= flash_size or size <= 0:
+            raise ValueError(f'Invalid FlashDevice sector group [{start}, {stop}), sector size {size}')
+        remainder = (stop - start) % size
+        if remainder:
+            raise ValueError(f'FlashDevice sector group [{start}, {stop}) cuts a {size}-byte physical '
+                             f'sector: {remainder} bytes in range, {size - remainder} bytes outside')
 
 
 @dataclass(frozen=True)
@@ -70,6 +87,11 @@ class CompiledFlm:
     @property
     def flash_start(self):
         return self.flash_base
+
+    @property
+    def min_program_unit(self) -> int | None:
+        encoded = (self.flags & _UNIT_MASK) >> 8
+        return 1 << (encoded - 1) if encoded else None
 
     def sector_bounds(self, address: int) -> tuple[int, int]:
         """Return the complete physical sector as an absolute, half-open interval."""
@@ -107,10 +129,17 @@ class CompiledFlm:
             raise ValueError('FlashDevice overlaps target algorithm RAM')
         if not 0 < self.program_buffer_size <= self.page_size or not 0 <= self.erased_value <= 255:
             raise ValueError('Invalid flash page size, erase value, or program buffer')
-        if (self.flags & ~3 or set(self.entries) != set(_ENTRY_NAMES)
+        if (self.flags & ~(3 | _UNIT_MASK) or set(self.entries) != set(_ENTRY_NAMES)
                 or (self.flags & 1 and not self.entries['Verify'])):
             raise ValueError('Invalid algorithm flags or entry list')
         _check_sectors(self.sectors, self.flash_size)
+        unit = self.min_program_unit
+        if unit is not None:
+            sizes = (self.flash_base, self.page_size, self.program_buffer, self.program_buffer_size,
+                     *(size for _, size in self.sectors))
+            if any(value % unit for value in sizes):
+                raise ValueError(f'Flash base, page, sectors and program buffer must align to '
+                                 f'the {unit}-byte minimum program unit')
         image_end = _end(self.image_addr, len(self.blob), 'algorithm image')
         buffer_end = _end(self.program_buffer, self.program_buffer_size, 'program buffer')
         regions = sorted(((self.image_addr, image_end), (self.program_buffer, buffer_end),
@@ -182,10 +211,12 @@ def _flash_device(elf, symbols):
         raise ValueError('Truncated FlashDevice structure')
     data = section.data()[offset:offset + length]
     version, _, _, base, size, page, _, erased, _, _ = _DEVICE.unpack_from(data)
-    if version != 0x101:
-        raise ValueError(f'Unsupported FlashDevice version 0x{version:x}')
+    if version != 0x101 and not (version == 0x102 and
+                                 hashlib.sha256(data).hexdigest() in _HK32_0102_DESCRIPTORS):
+        raise ValueError(f'Unsupported FlashDevice version 0x{version:x} or unverified descriptor layout')
     if base == 0xffffffff:
-        raise ValueError('Register-managed option FLM has no mapped FlashDevice range')
+        raise ValueError(f'Register-managed option FLM has no mapped FlashDevice range '
+                         f'(base=0xffffffff, size={size} bytes); a register-specific workflow is required')
     _end(base, size, 'FlashDevice')
     sectors = []
     for position in range(_DEVICE.size, len(data) - 7, 8):
@@ -288,16 +319,23 @@ def _compile_sections(elf, payload, ram_start, ram_size, ram_end, verify_returns
     stack_floor = _align(program_buffer + page_size, 8)
     stack_pointer = stack_floor + 1024
     if stack_pointer > ram_end or stack_pointer >= _END32:
-        raise ValueError('FLM code, data, page buffer and 1024-byte stack do not fit in target RAM')
+        raise ValueError(f'FLM does not fit in target RAM [{ram_start:#010x}, {ram_end:#010x}): '
+                         f'{ram_size} bytes available, {stack_pointer - ram_start} required '
+                         f'(image {image_end - ram_start}, page buffer {page_size}, stack 1024, '
+                         f'alignment {stack_floor - image_end - page_size})')
     blob = bytearray(image_end - ram_start)
     blob[:len(_STUB)] = _STUB
     for start, stop, section in ranges:
         if section['sh_type'] == 'SHT_PROGBITS':
             blob[len(_STUB) + start:len(_STUB) + stop] = section.data()
+    digest = hashlib.sha256(payload).hexdigest()
+    unit = _PROGRAM_UNITS.get(digest)
     flags = int(bool(entries['Verify']) and verify_returns_address) | (int(single_init) << 1)
+    if unit is not None:
+        flags |= unit.bit_length() << 8
     result = CompiledFlm(flags, flash, flash_size, page_size, erased, ram_start, ram_size,
                          ram_start, stack_floor, stack_pointer, static_base or image_end, program_buffer,
                          page_size, ram_start | 1, entries, sectors, bytes(blob),
-                         hashlib.sha256(payload).hexdigest())
+                         digest)
     result._validate()
     return result
