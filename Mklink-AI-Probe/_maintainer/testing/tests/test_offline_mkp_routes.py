@@ -1,0 +1,132 @@
+"""Native package preview/export and admission through the actual HTTP routes."""
+import json
+from types import SimpleNamespace
+
+from fastapi.testclient import TestClient
+import pytest
+
+from mklink.mkp import inspect_package
+from mklink.remote.api import create_app
+from test_flm_compiler import flm_fixture
+from test_native_probe_handshake import cold_probe
+from test_mkp_sdk import native
+from test_offline_download import _configure_offline_target_metadata
+
+
+@pytest.fixture
+def project(tmp_path, monkeypatch):
+    app = create_app()
+    algorithm = SimpleNamespace(flash_start=0x08000000, flash_size=4096, ram_start=0x20000000,
+                                ram_size=8192, file_name='chip.FLM', source_token='example')
+    _configure_offline_target_metadata(app, monkeypatch, algorithms=[algorithm])
+    config = {
+        'model': 'V3', 'task_format': 'mkp_v1', 'target_part': 'STM32F103RE',
+        'algorithms': [{'id': 'a', 'file_name': 'chip.FLM', 'source_kind': 'upload',
+                        'flash_base': '0x08000000', 'ram_base': '0x20000000', 'upload_index': 0}],
+        'firmwares': [{'id': 'f', 'file_name': 'boot.bin', 'format': 'bin',
+                       'base_address': '0x08000000', 'algorithm_id': 'a', 'upload_index': 0},
+                      {'id': 'g', 'file_name': 'app.hex', 'format': 'hex',
+                       'algorithm_id': 'a', 'upload_index': 1}],
+    }
+    files = [('firmware_files', ('boot.bin', b'boot1234')),
+             ('firmware_files', ('app.hex', b':020000040800F2\n:02080000A1B2A3\n:00000001FF\n')),
+             ('flm_files', ('chip.FLM', flm_fixture()))]
+    return app, config, files
+
+
+def test_gui_form_exports_same_sparse_package_as_preview(project):
+    app, config, files = project
+    client = TestClient(app)
+    config.update(auto_download_count=3, beep_duration_ms=451, connect_under_reset=True)
+    form = {'config_json': json.dumps(config)}
+    preview = client.post('/api/offline-download/package', data=form, files=files)
+    assert preview.status_code == 200, preview.text
+    assert preview.json()['script_name'] == 'MKLINK.MKP'
+    result = client.post('/api/offline-download/package?download=true', data=form, files=files)
+    assert result.status_code == 200, result.text
+    manifest = inspect_package(result.content)
+    assert preview.json()['manifest']['sha256'] == manifest['sha256']
+    assert manifest['connect_under_reset'] and manifest['program_bytes'] == 10
+    assert manifest['erase_bytes'] == 512 + 1024
+
+
+@pytest.mark.parametrize('change', [{'model': 'V4'}, {'quota': 5}, {'encrypt': True},
+                                     {'reset_after_download': True, 'reset_mode': 'power_cycle',
+                                      'reset_voltage_mv': 5000, 'confirm_restore_voltage_mv': 3300}])
+def test_unsupported_policy_or_unconfirmed_voltage_produces_no_package(project, change):
+    app, config, files = project
+    config.update(change)
+    result = TestClient(app).post('/api/offline-download/package?download=true',
+                                  data={'config_json': json.dumps(config)}, files=files)
+    assert result.status_code == 422 and result.content[:4] != b'MKP1'
+
+
+def test_native_json_preview_accepts_mcp_local_files_and_never_enumerates_probe(project, tmp_path, monkeypatch):
+    app, config, files = project
+    monkeypatch.setattr('mklink.probes.select_probe', lambda *_: pytest.fail('preview selected a probe'))
+    for row, (_, (name, data)) in zip([*config['firmwares'], *config['algorithms']], files):
+        path = tmp_path / name
+        path.write_bytes(data)
+        row.pop('upload_index')
+        row['source_path'] = str(path)
+    result = TestClient(app).post('/api/offline-download/preview', json=config)
+    assert result.status_code == 200, result.text
+    assert result.json()['manifest']['program_bytes'] == 10
+
+
+def test_native_deployment_and_trigger_preserve_probe_id_and_CRC(project, native, monkeypatch):
+    app, config, files = project
+    bridge, link, disk, row = native
+    monkeypatch.setattr('mklink.probes.select_probe', lambda key: row.copy())
+    monkeypatch.setattr('mklink.probe_volumes.resolve_volume', lambda key: {'root': str(disk), 'probe_id': key})
+    app.state.mklink_state['device'] = SimpleNamespace(connected=True, port=row['port'], _bridge=bridge)
+    fingerprints = []
+    async def record(request_id, fingerprint, run):
+        fingerprints.append(fingerprint)
+        return {'job_id': 'job', 'request_id': request_id, 'state': 'succeeded', 'result': await run()}
+    app.state.shared_runtime = SimpleNamespace(info=row, app=app, require_identity=lambda: None,
+                                              jobs=SimpleNamespace(record_deployment=record))
+    client = TestClient(app)
+    path = '/api/offline-download'
+    capability = client.post(path + '/package-capability', json={'probe_id': 'wrong'})
+    assert capability.status_code == 409
+    capability = client.post(path + '/package-capability', json={'probe_id': row['probe_id']})
+    assert capability.json() == {'probe_id': row['probe_id'], 'mkp_v1': True}
+    config['expected_package_sha256'] = '0' * 64
+    result = client.post(path + '/deploy', data={'config_json': json.dumps(config), 'request_id': 'bad'}, files=files)
+    assert result.status_code == 422 and not (disk / 'MKLINK.MKP').exists()
+    del config['expected_package_sha256']
+    result = client.post(path + '/deploy', data={'config_json': json.dumps(config), 'request_id': 'ok'}, files=files)
+    assert result.status_code == 200, result.text
+    deployed = result.json()
+    assert deployed['sha256'] == fingerprints[0] and deployed['slot'] == 1 and 'receipt' not in deployed
+    assert inspect_package((disk / 'MKLINK.MKP').read_bytes())['crc32'] == deployed['package_crc']
+    assert not any(f[0] == 0x1c for f in link.frames)
+    result = client.post(path + '/trigger', json={'model': 'V3'})
+    assert result.status_code == 409 and 'task_format' in result.text
+    result = client.post(path + '/trigger', json={'model': 'V3', 'task_format':'mkp_v1', 'package_crc':deployed['package_crc']})
+    assert result.status_code == 200, result.text
+    assert result.json()['status'] == 'completed' and result.json()['receipt']['record_index'] is None
+    assert [f[0] for f in link.frames].count(0x1c) == 1 and not (disk / 'MKLJOB.MKP').exists()
+    assert not any(w.startswith(b'load.') for w in link.writes)
+
+
+def test_option_only_and_post_lock_select_separate_algorithms_and_reset_policy(project):
+    app, config, files = project
+    client = TestClient(app)
+    def preview(value, uploads=None):
+        return client.post('/api/offline-download/package', data={'config_json': json.dumps(value)}, files=uploads)
+    option = preview(dict(config, algorithms=[], firmwares=[], option_bytes={'DATA0': 254}))
+    assert option.status_code == 200, option.text
+    manifest = option.json()['manifest']
+    assert manifest['program_bytes'] == manifest['erase_bytes'] == 0
+    assert [r['action'] for r in manifest['records'] if r['kind'] == 'OPTION_ACTION'] == [1]
+    assert [row['flash_base'] for row in manifest['algorithms']] == [0x1FFFF800]
+    config.update(lock_after_download=True, security_voltage_mv=3300)
+    locked = preview(config, files)
+    assert locked.status_code == 200, locked.text
+    manifest = locked.json()['manifest']
+    assert manifest['records'][-1]['action'] == 2 and manifest['policy']['completion_reset'] == 0
+    config.update(reset_after_download=True, reset_mode='hardware')
+    rejected = preview(config, files)
+    assert rejected.status_code == 422 and 'additional completion reset' in rejected.text

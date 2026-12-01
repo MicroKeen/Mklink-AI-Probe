@@ -166,12 +166,21 @@ class RuntimeJobs:
         elif action == 'offline_trigger':
             from mklink.offline_download import offline_trigger_command, OfflineDownloadError
             try:
-                if arguments.keys() - {'model', 'script_name', 'programming_protocol'}:
+                from mklink.offline_mkp import is_package_project
+                native = is_package_project(arguments)
+                allowed = {'model', 'script_name', 'programming_protocol'}
+                if native:
+                    allowed.update(('task_format', 'package_crc'))
+                    checksum = arguments.get('package_crc')
+                    if type(checksum) is not int or not 0 <= checksum <= 0xffffffff:
+                        raise ValueError('V3 execution requires the CRC from the deployment receipt')
+                if arguments.keys() - allowed:
                     raise ValueError('Unsupported offline trigger arguments')
                 model = arguments.get('model')
                 if model not in ('V2', 'V3', 'V4'):
                     raise ValueError('Select V2, V3 or V4 explicitly')
-                offline_trigger_command(model, arguments.get('script_name', 'offline_download.py'))
+                if not native:
+                    offline_trigger_command(model, arguments.get('script_name', 'offline_download.py'))
                 protocol = arguments.get('programming_protocol', 'debug')
                 if protocol not in ('debug', 'hpm_rom_isp_uart') or protocol == 'hpm_rom_isp_uart' and model != 'V4':
                     raise ValueError('HPM USART ISP requires V4')
@@ -209,7 +218,8 @@ class RuntimeJobs:
                 raise HTTPException(409, capture_reset_hint(c.app.state.mklink_state, active))
             raise HTTPException(409, 'Stop acquisition explicitly before an exclusive job')
         device = c.app.state.mklink_state.get('device')
-        if action != 'security' and (not device or not device.connected):
+        cold_package = action == 'offline_trigger' and arguments.get('task_format') == 'mkp_v1'
+        if action != 'security' and not cold_package and (not device or not device.connected):
             raise HTTPException(409, 'Connect the bound probe before submitting a job')
         if action in ('security', 'offline_trigger') and self.path is None:
             raise HTTPException(503, 'Task journal unavailable; no operation was started')

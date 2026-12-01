@@ -155,7 +155,7 @@ _SCHEMAS = {
         ("address", "target_part", "algorithm_id", "request_id", "confirm"),
         high_risk=True,
     ),
-    "offline.preview": OperationSchema("flash.offline", ("config",)),
+    "offline.preview": OperationSchema("flash.offline", ("config", "firmware_files", "algorithm_files")),
     "offline.deploy": OperationSchema(
         "flash.offline",
         ("config", "firmware_files", "algorithm_files", "request_id", "confirm"),

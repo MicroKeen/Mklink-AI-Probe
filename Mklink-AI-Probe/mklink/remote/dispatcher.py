@@ -265,7 +265,19 @@ def dispatch_capability(
     if operation == "offline.preview":
         from mklink.offline_download import generate_offline_script, parse_offline_config
 
-        config = parse_offline_config(_remote_offline_config(params.get("config")))
+        from mklink.offline_mkp import is_package_project
+        raw = _remote_offline_config(params.get("config"))
+        if is_package_project(raw):
+            if upload_manager is None:
+                raise CapabilityUnavailableError(data={'reason': 'uploads-required'})
+            from mklink.remote.shared_offline import uploaded_project
+            from mklink.remote.offline_download_api import local_package
+            from mklink.mkp import inspect_package
+            project = uploaded_project(params, upload_manager)
+            package = local_package(project, for_use=False)
+            return {'model': 'V3', 'task_format': 'mkp_v1', 'script_name': 'MKLINK.MKP',
+                    'manifest': inspect_package(package)}
+        config = parse_offline_config(raw)
         return {
             "model": config.model,
             "script_name": config.script_name,

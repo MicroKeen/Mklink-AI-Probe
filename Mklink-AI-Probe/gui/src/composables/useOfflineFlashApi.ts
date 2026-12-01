@@ -80,6 +80,10 @@ export function useOfflineFlashApi() {
     return request('/status' + (query.size ? `?${query}` : ''))
   }
 
+  function packageCapability(probeId: string, identityHeaders: Record<string, string>): Promise<{ probe_id: string; mkp_v1: boolean }> {
+    return request('/package-capability', { method: 'POST', body: JSON.stringify({ probe_id: probeId }), headers: identityHeaders })
+  }
+
   function listAlgorithms(partNumber: string): Promise<OfflineAlgorithmCandidate[]> {
     return request(`/algorithms?part_number=${encodeURIComponent(partNumber)}`)
   }
@@ -88,8 +92,27 @@ export function useOfflineFlashApi() {
     return request(`/security?model=${encodeURIComponent(model)}&part_number=${encodeURIComponent(partNumber)}`)
   }
 
-  function preview(config: OfflineConfigPayload): Promise<OfflinePreview> {
+  function projectForm(config: OfflineConfigPayload, firmwareFiles: File[], flmFiles: File[]) {
+    const body = new FormData()
+    body.append('config_json', JSON.stringify(config))
+    firmwareFiles.forEach(file => body.append('firmware_files', file, file.name))
+    flmFiles.forEach(file => body.append('flm_files', file, file.name))
+    return body
+  }
+
+  function preview(config: OfflineConfigPayload, firmwareFiles: File[] = [], flmFiles: File[] = [], identityHeaders: Record<string, string> = {}): Promise<OfflinePreview> {
+    if (config.task_format === 'mkp_v1') {
+      return request('/package', { method: 'POST', headers: identityHeaders, body: projectForm(config, firmwareFiles, flmFiles) })
+    }
     return request('/preview', { method: 'POST', body: JSON.stringify(config) })
+  }
+
+  async function exportPackage(config: OfflineConfigPayload, firmwareFiles: File[], flmFiles: File[], identityHeaders: Record<string, string> = {}): Promise<Blob> {
+    const response = await fetch(`${base()}/package?download=true`, {
+      method: 'POST', headers: identityHeaders, body: projectForm(config, firmwareFiles, flmFiles),
+    })
+    if (!response.ok) throw await responseError(response)
+    return response.blob()
   }
 
   function deploy(
@@ -99,11 +122,8 @@ export function useOfflineFlashApi() {
     requestId: string = crypto.randomUUID(),
     identityHeaders: Record<string, string> = {},
   ): Promise<OfflineDeployResult> {
-    const body = new FormData()
-    body.append('config_json', JSON.stringify(config))
+    const body = projectForm(config, firmwareFiles, flmFiles)
     body.append('request_id', requestId)
-    firmwareFiles.forEach(file => body.append('firmware_files', file, file.name))
-    flmFiles.forEach(file => body.append('flm_files', file, file.name))
     return request<OfflineDeployResult>('/deploy', { method: 'POST', body,
       headers: { ...identityHeaders, 'X-MKLink-Request-Id': requestId } }).catch(error => {
       if (error instanceof Error) { error.message += `; request_id=${requestId}`; throw error }
@@ -129,6 +149,7 @@ export function useOfflineFlashApi() {
     port?: string,
     identityHeaders: Record<string, string> = {},
     programmingProtocol?: 'hpm_rom_isp_uart',
+    packageCrc?: number,
   ): Promise<OfflineTriggerResult> {
     const headers = new Headers({
       ...identityHeaders,
@@ -140,7 +161,7 @@ export function useOfflineFlashApi() {
       headers,
       body: JSON.stringify({
         model,
-        script_name: scriptName,
+        ...(packageCrc === undefined ? { script_name: scriptName } : { task_format: 'mkp_v1', package_crc: packageCrc }),
         ...(programmingProtocol ? { programming_protocol: programmingProtocol } : {}),
         ...(port ? { port } : {}),
       }),
@@ -193,5 +214,5 @@ export function useOfflineFlashApi() {
     return result
   }
 
-  return { getStatus, listAlgorithms, getSecurityStatus, preview, deploy, deploymentStatus, trigger }
+  return { getStatus, packageCapability, listAlgorithms, getSecurityStatus, preview, exportPackage, deploy, deploymentStatus, trigger }
 }

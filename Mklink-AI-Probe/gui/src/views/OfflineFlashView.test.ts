@@ -11,6 +11,7 @@ enableAutoUnmount(afterEach)
 
 const offlineMocks = vi.hoisted(() => ({
   getStatus: vi.fn(),
+  packageCapability: vi.fn(),
   listAlgorithms: vi.fn(),
   getSecurityStatus: vi.fn(),
   preview: vi.fn(),
@@ -397,13 +398,18 @@ describe('OfflineFlashView', () => {
     expect(route?.path).toBe('/offline-flash')
   })
 
-  it('allows manual selection when detection is unavailable and forces the V2/V3 script name', async () => {
+  it('offers native MKP and the fixed legacy V3 script when selecting a probe manually', async () => {
     const wrapper = mount(OfflineFlashView)
     await flushPromises()
 
     expect(wrapper.text()).not.toContain('识别版本')
     expect(wrapper.get('[data-testid="offline-model"]').element).toHaveProperty('value', '')
     await wrapper.get('[data-testid="offline-model"]').setValue('V3')
+    expect(wrapper.text()).toContain('offline_download.py')
+    await wrapper.get('[data-testid="offline-format"]').setValue('mkp_v1')
+    expect(wrapper.text()).toContain('MKLINK.MKP')
+    expect(wrapper.find('[data-testid="offline-export"]').exists()).toBe(true)
+    await wrapper.get('[data-testid="offline-format"]').setValue('script')
     expect(wrapper.text()).toContain('offline_download.py')
     expect(wrapper.get<HTMLInputElement>('[data-testid="offline-script-name"]').element.value).toBe('offline_download.py')
     expect(wrapper.get('[data-testid="offline-script-name"]').attributes('disabled')).toBeDefined()
@@ -422,6 +428,22 @@ describe('OfflineFlashView', () => {
     expect(offlineMocks.deploy).not.toHaveBeenCalled()
     expect(offlineMocks.trigger).not.toHaveBeenCalled()
     expect(vi.mocked(fetch).mock.calls.some(([url]) => /runtime\/select|device\/connect/.test(String(url)))).toBe(false)
+  })
+
+  it.each([false, true])('explicitly checks the selected V3 without a target, capability %s', async supported => {
+    offlineMocks.getStatus.mockResolvedValue({ available: true, probe_id: 'probe-a', model: 'V3', mkp_v1: null })
+    offlineMocks.packageCapability.mockResolvedValue({ probe_id: 'probe-a', mkp_v1: supported })
+    const wrapper = mount(OfflineFlashView)
+    await flushPromises()
+    expect(wrapper.get<HTMLSelectElement>('[data-testid="offline-format"]').element.value).toBe('script')
+    expect(offlineMocks.packageCapability).not.toHaveBeenCalled()
+    await wrapper.get('[data-testid="offline-format-detect"]').trigger('click')
+    await flushPromises()
+    expect(offlineMocks.packageCapability).toHaveBeenCalledWith('probe-a', {})
+    expect(wrapper.get<HTMLSelectElement>('[data-testid="offline-format"]').element.value).toBe(supported ? 'mkp_v1' : 'script')
+    expect(wrapper.get('[data-testid="offline-format"]').attributes('disabled')).toBeDefined()
+    expect(offlineMocks.trigger).not.toHaveBeenCalled()
+    expect(vi.mocked(fetch).mock.calls.some(([url]) => String(url).includes('/device/connect'))).toBe(false)
   })
 
   it('detects a newly inserted probe and clears its inferred model after unplugging', async () => {
