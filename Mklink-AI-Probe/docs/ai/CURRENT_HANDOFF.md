@@ -6,11 +6,11 @@
 
 - 更新时间：`2026-12-01`
 - 分支：`codex/v0.5.3-fixes`
-- HEAD：`9755915e`
-- 远端 HEAD：`9755915e`
-- 工作树：0.5.3 修复分支，记录本机安装包与完整 Skill 的构建源码。
-- 当前任务：[三平台升级、关闭选择及本机 0.5.3 覆盖验收](../verification/v053-desktop-update-close.md)。
-- 状态：`本机桌面与完整 Skill 已覆盖为 0.5.3；线上 0.5.2，PR #101 开放。`
+- HEAD：`7786f76b`
+- 远端 HEAD：`7786f76b`
+- 工作树：0.5.3 候选源码。已安装桌面与 Skill 取自 9755915e。
+- 当前任务：[原生握手、启动配置与验证](../verification/v053-native-probe-settings.md)；[三平台升级、关闭及本机安装](../verification/v053-desktop-update-close.md)。
+- 状态：`线上 0.5.2，PR #101 开放。V3 原生握手及下载器设置已进入 0.5.3 候选。`
 
 ## 里程碑
 
