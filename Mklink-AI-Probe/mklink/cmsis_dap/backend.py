@@ -3068,18 +3068,24 @@ class PyOcdBackend:
                         raise ValueError(
                             "power-cycle reset requires a validated restore voltage"
                         )
-                    self._power_cycle(
-                        self._probe_identifier,
-                        self._reset_voltage_mv,
-                    )
-                    if self._py32f030_unlock_transition_pending:
-                        reconnect = self._connection_arguments
-                        if reconnect is None:
-                            raise RuntimeError(
-                                "PY32F030 unlock verification has no reconnect configuration"
-                            )
-                        reconnect = dict(reconnect)
-                        self.connect(**reconnect)
+                    if self._connection_arguments is None:
+                        raise RuntimeError("Power-cycle reset has no reconnect configuration")
+                    verify_unlock = self._py32f030_unlock_transition_pending
+                    protected_transition = bool(self._security_family)
+                    reconnect = dict(self._connection_arguments)
+                    if not verify_unlock:
+                        reconnect["connect_mode"] = "attach"
+                    identifier, voltage = self._probe_identifier, self._reset_voltage_mv
+                    # The probe refuses live output changes while anyone owns DAP.
+                    session.options["resume_on_disconnect"] = False
+                    self.disconnect()
+                    self._power_cycle(identifier, voltage)
+                    # Protection may now block debug attachment. The completed
+                    # security reset itself requires no further target access.
+                    if protected_transition and not verify_unlock:
+                        return
+                    self.connect(**reconnect)
+                    if verify_unlock:
                         session = self._require_session()
                         option = self._read_target_bytes(
                             session.target,
@@ -3172,16 +3178,22 @@ class PyOcdBackend:
             # its transport ACK is lost. No later operation can use the old core.
             self._session = None
             self._profile_core = None
+            if mode == "power-cycle":
+                # Release only our DAP transport before requesting VCC over CDC.
+                # Rebinding and every target access use a fresh session below.
+                close_reset_transport(probe)
             evidence["reset_outcome"] = "unknown"
             try:
                 command()
-                probe.flush()
+                if mode != "power-cycle":
+                    probe.flush()
                 evidence["reset_outcome"] = "acknowledged"
             finally:
-                try:
-                    close_reset_transport(probe)
-                except Exception as exc:
-                    evidence["transport_close_error"] = str(exc)
+                if mode != "power-cycle":
+                    try:
+                        close_reset_transport(probe)
+                    except Exception as exc:
+                        evidence["transport_close_error"] = str(exc)
             if "transport_close_error" in evidence:
                 raise RuntimeError("Could not release the pre-reset probe transport")
             if evidence["command"] in ("SYSRESETREQ", "VECTRESET"):

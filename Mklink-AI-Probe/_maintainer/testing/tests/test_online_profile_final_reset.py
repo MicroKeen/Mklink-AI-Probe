@@ -107,6 +107,51 @@ def test_final_reset_rebinds_same_probe_before_status_and_leaves_old_core_alone(
         assert not old.target.dp.mock_calls
 
 
+@pytest.mark.parametrize("failure", [None, "release", "external DAP busy", "lost power receipt", "reattach"])
+def test_profile_power_cycle_releases_dap_before_cdc_and_only_then_rebinds(rig, failure):
+    events = []
+    rig.backend._reset_voltage_mv = 3300
+    rig.probe.disconnect.side_effect = lambda: events.append("disconnect DAP")
+    def close():
+        events.append("close DAP")
+        if failure == "release":
+            raise OSError("release failed")
+    rig.probe.close.side_effect = close
+    def power(identifier, voltage):
+        assert identifier == "fixture-probe" and voltage == 3300
+        assert events == ["disconnect DAP", "close DAP"]
+        events.append("power")
+        if failure in ("external DAP busy", "lost power receipt"):
+            raise OSError(failure)
+    rig.power.side_effect = power
+    original = rig.backend._session_factory
+    def reattach(probe, options):
+        assert options["connect_mode"] == "attach"
+        events.append("reattach")
+        if failure == "reattach":
+            raise OSError("reattach failed")
+        return original(probe, options)
+    rig.backend._session_factory = reattach
+    if failure:
+        with pytest.raises(FlashError, match=failure) as raised:
+            rig.backend.reset_run("power-cycle")
+        assert raised.value.details["reset_outcome"] == (
+            "not_issued" if failure == "release" else "acknowledged" if failure == "reattach" else "unknown")
+    else:
+        rig.backend.reset_run("power-cycle")
+    expected = ["disconnect DAP", "close DAP"]
+    if failure != "release":
+        expected.append("power")
+    if failure in (None, "reattach"):
+        expected.append("reattach")
+    if not failure:
+        expected.extend(["disconnect DAP", "close DAP"])
+        rig.sessions[-1].target.get_state.assert_called_once_with()
+    assert events == expected
+    rig.sessions[0].target.get_state.assert_not_called()
+    assert rig.backend._session is None
+
+
 @pytest.mark.parametrize(("mode", "expected"), [("system", "ResetSystem"), ("software", "VendorReset"),
                                               ("default", "VendorReset"), ("hardware", "ResetHardware"),
                                               ("core", "ResetProcessor")])
