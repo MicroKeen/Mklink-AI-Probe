@@ -5,9 +5,9 @@
     "url": "https://github.com/MicroKeen/Mklink-AI-Probe",
     "project_root": "Mklink-AI-Probe",
     "branch": "codex/v0.5.3-fixes",
-    "head": "7786f76b",
-    "remote_head": "7786f76b",
-    "working_tree": "0.5.3 候选源码。已安装桌面与 Skill 取自 9755915e。"
+    "head": "6fe4af13",
+    "remote_head": "6fe4af13",
+    "working_tree": "本机 Windows 桌面与完整 Skill 已从 9755915e 覆盖至 7786f76b（0.5.3）。已从安装目录验证下载器设置和两个 MCP 入口。"
   },
   "mission": {
     "product": "维护 MKLink 烧录、调试、桌面/Web、Skill/CLI/MCP。"
