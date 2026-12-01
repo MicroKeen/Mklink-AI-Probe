@@ -84,7 +84,7 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           ./scripts/build_workspace.ps1 -Action run -WorkingDirectory ./gui -Executable npm -ArgumentList @('ci')
       - name: Test legacy backend cleanup
-        run: ./scripts/build_workspace.ps1 -Action run -Executable python -ArgumentList @('-m', 'pytest', '-q', '_maintainer/testing/tests/test_unix_desktop_install.py')
+        run: ./scripts/build_workspace.ps1 -Action run -Executable python -ArgumentList @('-m', 'pytest', '-q', '_maintainer/testing/tests/test_unix_desktop_install.py', '_maintainer/testing/tests/test_firmware_upgrade.py::test_install_lock_blocks_confirmed_firmware_before_device_io')
       - name: Test desktop close and update choices
         if: inputs.source_checks_only
         run: ./scripts/build_workspace.ps1 -Action run -WorkingDirectory ./gui -Executable npm -ArgumentList @('test', '--', 'DesktopCloseDialog', 'AppUpdateBanner', 'useAppUpdater', 'updateCoordination')

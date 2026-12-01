@@ -723,7 +723,10 @@ class RuntimeClient:
 
 
 def serve_runtime(*, project_root=".", port=8765, probe_id="lobby", runtime_id=None):
+    from mklink.desktop_install import runtime_start_allowed
     from mklink.runtime_logging import runtime_diagnostics
+    if not runtime_start_allowed():
+        raise RuntimeErrorResponse("Desktop update in progress; restart the client after installation")
     runtime_id = runtime_id or 'local-' + secrets.token_hex(12)
     with runtime_lock("backend.lock", runtime_id), runtime_diagnostics(_private_dir(runtime_id)):
         _serve_runtime(project_root=project_root, port=port, probe_id=probe_id, runtime_id=runtime_id)
