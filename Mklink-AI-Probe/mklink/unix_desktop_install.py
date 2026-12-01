@@ -14,13 +14,24 @@ def _is_client(executable, argv):
         return True
     args = argv[1:]
     if re.fullmatch(r'python(w|3(\.\d+)?t?)?', name):
-        while args and re.fullmatch(r'-[BEIsSux]+', args[0]):
-            args = args[1:]
+        while args:
+            if re.fullmatch(r'-[BEIOsSux]+', args[0]):
+                args = args[1:]
+            elif args[0] in ('-X', '-W'):
+                args = args[2:]
+            else:
+                break
         if args[:2] in (['-m', 'mklink'], ['-m', 'mklink.cli']):
             args = args[2:]
         elif args[:2] == ['-m', 'mklink.mcp_server']:
             return True
-        elif args and Path(args[0]).name == 'mklink':
+        elif args:
+            entry = Path(args[0])
+            if entry.parent.name == 'mklink' and entry.name == 'mcp_server.py':
+                return True
+            package_script = entry.parent.name == 'mklink' and entry.name in ('cli.py', '__main__.py')
+            if entry.name != 'mklink' and not package_script:
+                return False
             args = args[1:]
         else:
             return False

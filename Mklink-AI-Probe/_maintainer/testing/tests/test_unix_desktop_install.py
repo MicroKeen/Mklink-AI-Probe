@@ -16,6 +16,8 @@ from mklink import unix_desktop_install as install
     ("/tmp/.mount_a/usr/bin/mklink-sidecar", ["runtime", "serve"], True),
     ("/opt/skill/bin/python3.12", ["-B", "-m", "mklink", "runtime", "serve"], True),
     ("/opt/python", ["/a path/bin/mklink", "mcp"], True),
+    ("/opt/python", ["-X", "utf8", "-m", "mklink.cli", "runtime", "serve"], True),
+    ("/opt/python", ["/a path/mklink/__main__.py", "runtime", "serve"], True),
     ("/opt/python", ["-c", "mklink runtime serve"], False),
     ("/opt/python", ["other.py", "-m", "mklink", "mcp"], False),
     ("/opt/ai-host", ["mklink", "mcp"], False),
