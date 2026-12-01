@@ -396,6 +396,65 @@ def test_existing_claim_keeps_profile_nonce_and_request_order(power_probe):
     assert bridge._mux is transport and transport.ready and transport.attach_profile is binding
 
 
+def test_lost_target_retains_probe_power_only_without_restoring_memory_access(power_probe):
+    bridge, link = power_probe
+    assert bridge.connect_for_target()
+    mux = bridge.enable_multiplex(identity_only=True)
+    bridge.attach_profile = bridge._mux_selected_profile = mux.attach_profile = object()
+    mux.invalidate_target_binding()
+    start = len(link.frames)
+    assert bridge.native_read_power()['voltage_mv'] == 3333
+    bridge.native_set_power(0)
+    assert bridge.transport_healthy and mux.ready and mux._profile_failed and mux.attach_profile is None
+    with pytest.raises(MuxError, match='binding is unavailable'):
+        mux.read_memory(0x20000000, 4)
+    with pytest.raises(RuntimeError, match='binding is unconfirmed'):
+        bridge.enable_multiplex()
+    assert [f[0] for f in link.frames[start:]] == [POWER_GET_COMMAND, POWER_SET_COMMAND]
+
+
+def test_close_waits_for_single_inflight_power_transaction(power_probe, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    bridge, link = power_probe
+    assert bridge.connect_for_target()
+    received, acknowledge, closing = (threading.Event() for _ in range(3))
+    send = bridge._mux._write
+    def hold_set_ack(data):
+        if data.startswith(b'MLX1') and data[5] == POWER_SET_COMMAND:
+            received.set()
+            assert acknowledge.wait(2)
+        return send(data)
+    monkeypatch.setattr(bridge._mux, '_write', hold_set_ack)
+    def close():
+        closing.set()
+        bridge.close()
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        write = workers.submit(bridge.native_set_power, 3333)
+        try:
+            assert received.wait(1)
+            disconnect = workers.submit(close)
+            assert closing.wait(1)
+            assert not disconnect.done() and link.is_open
+        finally:
+            acknowledge.set()
+        assert write.result(2) is None
+        disconnect.result(2)
+    assert [f[0] for f in link.frames] == [1, 5, 4, POWER_SET_COMMAND, 3]
+    assert not bridge._mux_marker.exists() and not bridge.supports_native_power() and not link.is_open
+
+
+def test_close_with_reentrant_command_lock_rejects_new_native_admission(power_probe):
+    bridge, link = power_probe
+    assert bridge.connect_for_target()
+    with bridge._cmd_lock:
+        bridge.native_set_power(3333)
+        bridge.close()
+        count = len(link.writes)
+        with pytest.raises(MuxError, match='reconnect'):
+            bridge.native_set_power(3333)
+    assert count == len(link.writes)
+
+
 @pytest.mark.parametrize('state', ['stream', 'raw', 'lock'])
 def test_power_busy_never_writes_or_steals_existing_work(power_probe, state):
     bridge, link = power_probe

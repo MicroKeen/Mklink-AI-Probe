@@ -393,7 +393,8 @@ class MuxTransport:
     def request(self, op, payload=b'', *, deadline=None):
         with self._commands, self._condition:
             self._check()
-            if self._profile_failed and op >= 0x10 and op not in (0x22, 0x31, 0x35):
+            if self._profile_failed and op >= 0x10 and op not in (
+                    POWER_GET_COMMAND, POWER_SET_COMMAND, 0x22, 0x31, 0x35):
                 raise MuxError('Profile AP binding is unavailable; reconnect explicitly')
             if self.attach_profile is not None and op in (1, 4, 0x13, PROFILE_ATTACH_COMMAND):
                 raise MuxError('Changing a profile AP binding requires an explicit reconnect')
@@ -618,7 +619,8 @@ class MuxTransport:
                         # the limit here before parsing the next frame, not in
                         # the requesting thread after request() returns.
                         self.transfer_quantum = self._pending_quantum
-                    if self.attach_profile is not None and payload[:1] == b'\x05':
+                    if (self.attach_profile is not None and payload[:1] == b'\x05'
+                            and self._pending[0] not in (POWER_GET_COMMAND, POWER_SET_COMMAND)):
                         self.invalidate_target_binding()
                     heartbeat = self._pending[3]
                     self._last_reply = time.monotonic()

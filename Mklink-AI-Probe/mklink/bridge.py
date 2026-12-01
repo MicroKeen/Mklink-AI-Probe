@@ -13,6 +13,7 @@ import re
 import threading
 import time
 from collections.abc import Callable
+from contextlib import contextmanager
 from pathlib import Path
 
 import serial
@@ -114,6 +115,8 @@ class MKLinkSerialBridge:
         self._firmware_version_response: str | None = None
         self._native_probe_info_verified = False
         self._native_power_token = None
+        self._power_lifetime_lock = threading.RLock()
+        self._power_closing = False
         self._native_unclaimed = False
         self._native_text_sync = False
         self._first_reply_prefix = None
@@ -536,6 +539,7 @@ class MKLinkSerialBridge:
                     self._native_probe_info_verified = True
                     if 'NATIVE_POWER_V1=1' in self._firmware_capabilities:
                         self._native_power_token = (self._diagnostic_id, id(self._serial), self._port.casefold())
+                        self._power_closing = False
             except BaseException as error:
                 transport.fail(error)
                 raise
@@ -554,13 +558,24 @@ class MKLinkSerialBridge:
             raise ValueError('Power output requires 0 or 1201–5499 mV')
         self._native_power_request(POWER_SET_COMMAND, vout_mv.to_bytes(2, 'little'))
 
+    @contextmanager
+    def _power_command_slot(self, command):
+        from mklink.mux import MuxError, MuxTargetError
+        if not self._cmd_lock.acquire(blocking=False):
+            raise MuxTargetError(6, command)
+        try:
+            with self._power_lifetime_lock:
+                if self._power_closing:
+                    raise MuxError('Native power connection is closing; reconnect explicitly')
+                yield
+        finally:
+            self._cmd_lock.release()
+
     def _native_power_request(self, command, body=b''):
         from mklink.mux import (MuxError, MuxTargetError, POWER_GET_COMMAND,
                                 PROBE_INFO_CAPABILITY, decode_native_power)
 
-        if not self._cmd_lock.acquire(blocking=False):
-            raise MuxTargetError(6, command)
-        try:
+        with self._power_command_slot(command):
             if not self.supports_native_power():
                 raise MuxError('Native power is unavailable on this firmware')
             if self.live_connection_token != self._native_power_token or not self.transport_healthy:
@@ -606,8 +621,6 @@ class MKLinkSerialBridge:
                     except Exception as error:
                         transport.fail(error)
                         raise
-        finally:
-            self._cmd_lock.release()
 
     def read_startup_record(self) -> dict:
         """Read the probe's current boot record on demand without claiming a target."""
@@ -663,6 +676,10 @@ class MKLinkSerialBridge:
 
     def close(self):
         """关闭串口连接并释放文件锁。"""
+        # Drain a previously admitted power transaction before closing its exact serial handle.
+        # Release this lock before MUX close, reader join or other command-lock acquisition.
+        with self._power_lifetime_lock:
+            self._power_closing = True
         was_open = self._running or (self._serial is not None and self._serial.is_open)
         if was_open:
             event('connection.closing', connection=self._diagnostic_id, port=self._port,
