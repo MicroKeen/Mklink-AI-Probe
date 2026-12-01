@@ -91,6 +91,9 @@ jobs:
       - name: Build desktop without an installer
         if: inputs.source_checks_only
         run: ./scripts/build_workspace.ps1 -Action run -WorkingDirectory ./gui -Executable npx -ArgumentList @('tauri', 'build', '--no-bundle')
+      - name: Verify native close preference storage
+        if: inputs.source_checks_only
+        run: ./scripts/build_workspace.ps1 -Action run -WorkingDirectory ./gui/src-tauri -Executable cargo -ArgumentList @('test', '--locked', '--release', '--lib', 'desktop_close::tests')
       - name: Build native desktop installer
         if: ${{ !inputs.source_checks_only }}
         run: ./scripts/build_workspace.ps1 -Action run -Executable python -ArgumentList @('skills/tauri-gui-builder/scripts/build_unix.py')

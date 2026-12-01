@@ -32,12 +32,15 @@ try {
             $process = Start-Process -FilePath $resolvedExecutable -PassThru
         }
         else {
+            $savedAppData = $env:APPDATA
             $savedProfile = $env:WEBVIEW2_USER_DATA_FOLDER
             $env:WEBVIEW2_USER_DATA_FOLDER = Join-Path $env:TEMP ('mklink-tray-' + [guid]::NewGuid().ToString('N'))
+            $env:APPDATA = Join-Path $env:WEBVIEW2_USER_DATA_FOLDER Roaming
             try {
                 $process = Start-Process `
                 -FilePath $resolvedExecutable -PassThru -WindowStyle Hidden
             } finally {
+                $env:APPDATA = $savedAppData
                 $env:WEBVIEW2_USER_DATA_FOLDER = $savedProfile
             }
         }

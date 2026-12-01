@@ -5,7 +5,6 @@ import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { tr } from '../composables/useLanguage'
 
 type Choice = 'exit' | 'hide'
-const preferenceKey = 'mklink.desktop.closeAction'
 const dialog = ref<HTMLDialogElement | null>(null)
 const remember = ref(false)
 const error = ref('')
@@ -17,8 +16,7 @@ async function choose(action: Choice | 'cancel') {
   if (busy.value) return
   busy.value = true
   try {
-    if (remember.value && action !== 'cancel') localStorage.setItem(preferenceKey, action)
-    await invoke('resolve_desktop_close', { action })
+    await invoke('resolve_desktop_close', { action, remember: action !== 'cancel' && remember.value })
     dialog.value?.close()
   } catch (err) {
     error.value = String(err)
@@ -28,17 +26,11 @@ async function choose(action: Choice | 'cancel') {
   }
 }
 
-async function requestClose() {
+function requestClose() {
   if (disposed || busy.value || dialog.value?.open) return
-  let saved: string | null = null
-  try { saved = localStorage.getItem(preferenceKey) } catch { /* Still offer a one-time choice. */ }
   remember.value = false
   error.value = ''
-  if (saved === 'exit' || saved === 'hide') {
-    await choose(saved)
-  } else {
-    dialog.value?.showModal()
-  }
+  dialog.value?.showModal()
 }
 
 onMounted(async () => {
