@@ -12,7 +12,7 @@ const reply = (value: unknown, ok = true) => ({ ok, json: async () => value })
 const id = (name: string) => `[data-testid="${name}"]`
 async function connected() {
   const wrapper = mount(ProbeSettingsPanel, { props: {
-    probeId: 'usb-1', generation: 8, present: true, connected: true, busy: false, remote: false,
+    probeId: 'usb-1', generation: 8, stable: true, present: true, connected: true, busy: false, remote: false,
     settings: { startup: true, product: 'V3', power_control: true, power_read: true },
   } })
   const selection = wrapper.get(id('settings-probe'))
@@ -50,7 +50,7 @@ it('reads only on demand, distinguishes the current boot record from the saved f
   ])
   const options = fetch.mock.calls[2][1]
   expect(options.headers).toMatchObject({ 'X-MKLink-Probe': 'usb-1', 'X-MKLink-Device-Generation': '8' })
-  expect(JSON.parse(options.body)).toEqual({ expected_probe_id: 'usb-1', vout_mv: 3333, auto_scan: false, confirm_user: true })
+  expect(JSON.parse(options.body)).toEqual({ expected_probe_id: 'usb-1', expected_config: absent, vout_mv: 3333, auto_scan: false, confirm_user: true })
   expect(wrapper.get('[role=status]').text()).toContain('next startup')
   expect(wrapper.get(id('boot-result')).text()).toContain('Ran the legacy startup script')
   expect(wrapper.get(id('startup-save')).attributes('disabled')).toBeDefined()
@@ -141,4 +141,35 @@ it.each([
   await wrapper.get(id('boot-read')).trigger('click'); await flushPromises()
   expect(wrapper.get(id('boot-result')).text()).toContain(label)
   expect(wrapper.get(id('boot-result')).text()).toContain('未报告')
+})
+
+it('requires a new read and confirmation after another client replaces the saved configuration', async () => {
+  const other = { source: 'new', vout_mv: 2800, auto_scan: true }
+  const next = { ...other, vout_mv: 3333 }
+  const fetch = vi.fn().mockResolvedValueOnce(reply({ ...saved, revision: 'ignored metadata' }))
+    .mockResolvedValueOnce({ ...reply({ detail: 'Configuration changed since read' }, false), status: 409 })
+    .mockResolvedValueOnce(reply(other)).mockResolvedValueOnce(reply(next))
+  vi.stubGlobal('fetch', fetch)
+  const wrapper = await connected()
+  async function confirmVoltage(value: string) {
+    await wrapper.get(id('startup-voltage')).setValue(value)
+    await wrapper.get(id('startup-save')).trigger('click')
+    await wrapper.get(id('confirmation-accept')).trigger('click')
+    await flushPromises()
+  }
+  await wrapper.get(id('startup-read')).trigger('click')
+  await flushPromises()
+  await confirmVoltage('3333')
+  expect(JSON.parse(fetch.mock.calls[1][1].body).expected_config).toEqual(saved)
+  expect(wrapper.get('[role=alert]').text()).toContain('Configuration changed since read')
+  expect(wrapper.get('[role=alert]').text()).toContain('review the current values')
+  expect(wrapper.find(id('startup-save')).exists()).toBe(false)
+  expect(fetch).toHaveBeenCalledTimes(2)
+  await wrapper.get(id('startup-read')).trigger('click')
+  await flushPromises()
+  expect((wrapper.get(id('startup-voltage')).element as HTMLInputElement).value).toBe('2800')
+  expect(fetch).toHaveBeenCalledTimes(3)
+  await confirmVoltage('3333')
+  expect(JSON.parse(fetch.mock.calls[3][1].body)).toMatchObject({ expected_config: other, vout_mv: 3333, auto_scan: true })
+  expect(wrapper.get('[role=status]').text()).toContain('next startup')
 })

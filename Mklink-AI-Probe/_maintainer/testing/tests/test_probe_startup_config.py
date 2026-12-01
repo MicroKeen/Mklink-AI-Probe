@@ -64,7 +64,8 @@ def settings(probe, tmp_path, monkeypatch):
     headers = {'X-MKLink-Probe': probe_id, 'X-MKLink-Device-Generation': str(state.get('device_generation', 0))}
     def post(action, body=None, **overrides):
         return client.post('/api/runtime/control/startup-config/' + action, json=body or {}, headers={**headers, **overrides})
-    save = dict(expected_probe_id=probe_id, vout_mv=3333, auto_scan=True, confirm_user=True)
+    save = dict(expected_probe_id=probe_id, vout_mv=3333, auto_scan=True, confirm_user=True,
+                expected_config=dict(source='absent', vout_mv=None, auto_scan=None))
     return post, state, bridge, calls, disk, save
 
 
@@ -105,3 +106,17 @@ def test_settings_require_native_feature_and_exact_confirmed_identity(settings):
     bridge._native_probe_info_verified = False
     assert cached_settings(bridge)['startup'] is False
     assert post('save', save).status_code == 409 and not list(disk.iterdir())
+
+
+def test_another_window_cannot_restore_stale_startup_voltage(settings):
+    post, _, _, _, disk, save = settings
+    first = post('save', save).json()
+    assert first['vout_mv'] == 3333
+    off = post('save', {**save, 'expected_config': first, 'vout_mv': 0}).json()
+    assert off['vout_mv'] == 0
+    # The other window only edited auto-scan while looking at a stale voltage.
+    stale = post('save', {**save, 'expected_config': first, 'auto_scan': False})
+    assert stale.status_code == 409 and 'changed' in stale.json()['detail']
+    assert decode_config((disk / 'MKLINK.CFG').read_bytes()) == off
+    assert post('save', {**save, 'expected_config': off, 'vout_mv': 0, 'auto_scan': False}).status_code == 200
+    assert post('save', {k: v for k, v in save.items() if k != 'expected_config'}).status_code == 422

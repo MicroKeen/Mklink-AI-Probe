@@ -587,11 +587,13 @@ def build_server():
     def probe_startup_config(action: Literal['read', 'save', 'boot-record'], expected_probe_id: str,
                              device_generation: StrictInt, vout_mv: StrictInt | None = None,
                              auto_scan: StrictBool | None = None, confirm_user: StrictBool = False,
-                             confirm_5v: StrictBool = False) -> dict:
+                             confirm_5v: StrictBool = False, expected_config: dict | None = None) -> dict:
         """Read or save probe startup parameters, or read the last boot record.
 
         Copy the physical probe_id and device_generation from runtime_status.
-        Save requires both values and explicit user consent for persistent storage.
+        For save, pass the complete result of the last read as expected_config
+        (source, vout_mv and auto_scan), plus the desired values and user consent.
+        If the saved file changes, read it again and reconfirm your changes.
         Supply 0 (off) or 1201..5499 mV. From 5000 mV, require a separate
         confirm_5v=true. A successful save changes the next startup configuration.
         boot-record reports what the firmware observed at startup.
@@ -601,15 +603,17 @@ def build_server():
             raise ValueError('Select a physical probe and generation from runtime_status')
         body = {}
         if action == 'save':
+            from mklink.startup_config import expected_config_bytes
+            expected_config_bytes(expected_config)
             if not confirm_user or vout_mv is None or auto_scan is None:
                 raise ValueError('Save requires confirmed startup voltage and auto_scan')
             if vout_mv >= 5000 and not confirm_5v:
                 raise ValueError('Voltages at or above 5000 mV require an additional confirm_5v')
             body = {'expected_probe_id': expected_probe_id, 'vout_mv': vout_mv,
-                    'auto_scan': auto_scan, 'confirm_user': True}
+                    'auto_scan': auto_scan, 'confirm_user': True, 'expected_config': expected_config}
             if confirm_5v:
                 body['confirm_5v'] = True
-        elif vout_mv is not None or auto_scan is not None or confirm_user or confirm_5v:
+        elif expected_config is not None or vout_mv is not None or auto_scan is not None or confirm_user or confirm_5v:
             raise ValueError('Startup read actions accept only probe ID and generation')
         with lock:
             current = holder.get('client')

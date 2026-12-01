@@ -202,7 +202,7 @@ onUnmounted(() => { disposed = true; if (timer) clearInterval(timer) })
   </section>
   <ProbeSettingsPanel v-else ref="settingsPanel" :probe-id="state?.probe_id || ''" :generation="state?.device_generation"
     :present="!!(statusFresh && !stopped && state?.status === 'present' && state.probe && state.probe.local_usb !== false)"
-    :connected="!!(state?.connected && !state.target_binding_lost)"
+    :connected="!!(state?.connected && !state.target_binding_lost)" :stable="state?.probe?.identity_stable"
     :busy="!!(acting || state?.busy || state?.streams?.some(stream => stream.running))"
     :alias="state?.probe?.alias" :port="state?.probe?.port" :remote="IS_REMOTE" :settings="state?.probe_settings" />
   <section class="card runtime-panel" data-testid="runtime-panel">

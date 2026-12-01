@@ -39,6 +39,16 @@ def decode_config(data):
     return {'source': 'new', 'vout_mv': voltage, 'auto_scan': bool(scan)}
 
 
+def expected_config_bytes(record):
+    if not isinstance(record, dict) or set(record) != {'source', 'vout_mv', 'auto_scan'}:
+        raise ValueError('Read the saved startup configuration before confirming a save')
+    if record == {'source': 'absent', 'vout_mv': None, 'auto_scan': None}:
+        return None
+    if record['source'] != 'new':
+        raise ValueError('Use the saved file snapshot, not this boot record')
+    return encode_config(record['vout_mv'], record['auto_scan'])
+
+
 def _read_file(path):
     try:
         info = path.lstat()
@@ -53,7 +63,7 @@ def _read_file(path):
     return data
 
 
-def access_config(probe_id, check_binding, data=None):
+def access_config(probe_id, check_binding, data=None, *, expected_config=None):
     """Validate existing bytes before replace; publish success only after verified readback."""
     def bound_root():
         check_binding()
@@ -79,6 +89,8 @@ def access_config(probe_id, check_binding, data=None):
         return (decode_config(original) if original is not None
                 else {'source': 'absent', 'vout_mv': None, 'auto_scan': None})
     decode_config(data)
+    if expected_config is not None and expected_config_bytes(expected_config) != original:
+        raise RuntimeError('MKLINK.CFG changed since it was read. Read it again and confirm the new settings.')
     verify_root()
     fd, staged = tempfile.mkstemp(dir=root, prefix='MKCF-', suffix='.TMP')
     try:

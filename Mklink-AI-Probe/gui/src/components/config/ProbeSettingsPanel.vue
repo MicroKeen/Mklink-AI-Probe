@@ -20,7 +20,7 @@ import ConfirmationDialog from '../ConfirmationDialog.vue'
 import StartupConfigPanel from './StartupConfigPanel.vue'
 
 const props = defineProps<{
-  probeId: string; generation?: number; present: boolean; connected: boolean; busy: boolean
+  probeId: string; generation?: number; stable?: boolean; present: boolean; connected: boolean; busy: boolean
   remote: boolean; alias?: string; port?: string; settings?: ProbeSettings
 }>()
 const identity = computed(() => props.present && props.probeId && Number.isInteger(props.generation)
@@ -55,13 +55,13 @@ function clearSelection() {
   error.value = ''
   measurement.value = null
 }
-watch([identity, () => props.remote], () => { selected.value = ''; clearSelection() }, { flush: 'sync' })
+watch([identity, () => props.remote, () => props.stable], () => { selected.value = ''; clearSelection() }, { flush: 'sync' })
 watch(selected, clearSelection, { flush: 'sync' })
 watch(voltage, () => { fiveVolts.value = false; prompt.value = null })
 onUnmounted(() => { revision++ })
 
 const ready = computed(() => !!identity.value && selected.value === identity.value && !props.remote && !props.busy && !pending.value && !startupPending.value)
-const canWrite = computed(() => ready.value && probeSettings.value?.power_control === true)
+const canWrite = computed(() => ready.value && props.stable === true && probeSettings.value?.power_control === true)
 const canRead = computed(() => ready.value && probeSettings.value?.power_read === true)
 const canEnable = computed(() => canWrite.value && ['1800', '3300', '5000'].includes(voltage.value)
   && (voltage.value !== '5000' || fiveVolts.value))
@@ -181,6 +181,9 @@ function measured(value: number | null, unit: string) {
         <button v-if="!connected && !queriedSettings" type="button" class="btn btn-sm" data-testid="settings-identity" :disabled="!ready" @click="readIdentity">{{ tr('读取下载器信息', 'Read probe information') }}</button>
         <p v-if="remote">{{ tr('远程窗口仅供查看。请在下载器本机操作。', 'This remote view is read-only. Use the probe host to change settings.') }}</p>
         <p v-else-if="busy">{{ tr('下载器正在采集或执行任务。请在空闲时操作。', 'The probe is busy. Wait until it is idle.') }}</p>
+        <p v-if="stable !== true">{{ stable === false
+          ? tr('下载器缺少唯一 USB 序列号，供电和启动配置仅可读取。', 'This probe lacks a unique USB serial number. Power and startup configuration are read-only.')
+          : tr('无法确认下载器的唯一 USB 身份，供电和启动配置仅可读取。', 'The probe’s unique USB identity is unverified. Power and startup configuration are read-only.') }}</p>
         <p v-if="error" role="alert">{{ error }}</p>
       </template>
       <template v-if="selected === identity && (connected || queriedSettings)">
@@ -212,7 +215,7 @@ function measured(value: number | null, unit: string) {
         </dl>
         <h3>{{ tr('上电启动配置', 'Power-on settings') }}</h3>
         <StartupConfigPanel v-if="probeSettings?.startup === true && generation !== undefined" :key="identity"
-          :probe-id="probeId" :generation="generation" :probe-name="probeName" :available="!remote && !busy && !pending"
+          :probe-id="probeId" :generation="generation" :probe-name="probeName" :writable="stable === true" :available="!remote && !busy && !pending"
           @busy="startupPending = $event" />
         <p v-else>{{ availability(probeSettings?.startup) }}</p>
         <template v-if="accessories.length">

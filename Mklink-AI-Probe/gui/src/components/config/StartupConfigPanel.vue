@@ -5,7 +5,7 @@ import { frontendFetch } from '../../lib/frontendControl'
 import { API_BASE } from '../../lib/runtimeEndpoint'
 import ConfirmationDialog from '../ConfirmationDialog.vue'
 
-const props = defineProps<{ probeId: string; generation: number; probeName: string; available: boolean }>()
+const props = defineProps<{ probeId: string; generation: number; probeName: string; available: boolean; writable: boolean }>()
 const emit = defineEmits<{ busy: [value: boolean] }>()
 interface RecordData { source: string; vout_mv: number | null; auto_scan: boolean | null }
 const saved = ref<RecordData | null>(null)
@@ -25,7 +25,7 @@ const millivolts = computed(() => {
   return value === 0 || (value >= 1201 && value <= 5499) ? value : null
 })
 const high = computed(() => millivolts.value !== null && millivolts.value >= 5000)
-const canSave = computed(() => ready.value && saved.value !== null && millivolts.value !== null
+const canSave = computed(() => ready.value && props.writable && saved.value !== null && millivolts.value !== null
   && (scan.value === 'on' || scan.value === 'off') && (!high.value || confirmHigh.value)
   && (saved.value.vout_mv !== millivolts.value || saved.value.auto_scan !== (scan.value === 'on')))
 watch([voltage, scan], () => { confirmHigh.value = false; confirming.value = false; receipt.value = '' }, { flush: 'sync' })
@@ -62,6 +62,9 @@ function parseRecord(record: RecordData, savedFile: boolean) {
 }
 async function run(action: 'read' | 'save' | 'boot-record') {
   if (!ready.value || (action === 'save' && !canSave.value)) return
+  const prior = saved.value
+  const expectedConfig = action === 'save' && prior
+    ? { source: prior.source, vout_mv: prior.vout_mv, auto_scan: prior.auto_scan } : undefined
   const requested = { vout_mv: millivolts.value, auto_scan: scan.value === 'on' }
   const confirmation = high.value && confirmHigh.value ? { confirm_5v: true } : {}
   error.value = ''
@@ -76,7 +79,7 @@ async function run(action: 'read' | 'save' | 'boot-record') {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-MKLink-Probe': props.probeId,
         'X-MKLink-Device-Generation': String(props.generation) },
-      body: JSON.stringify(action === 'save' ? { expected_probe_id: props.probeId, ...requested, confirm_user: true, ...confirmation } : {}),
+      body: JSON.stringify(action === 'save' ? { expected_probe_id: props.probeId, expected_config: expectedConfig, ...requested, confirm_user: true, ...confirmation } : {}),
     })
     const result = await response.json()
     if (!active) return
@@ -95,8 +98,10 @@ async function run(action: 'read' | 'save' | 'boot-record') {
       const reason = String(e instanceof Error ? e.message : e)
       if (action === 'boot-record') error.value = reason
       else {
-        const hint = tr('请核对所选下载器及其 USB 磁盘上的 MKLINK.CFG，然后重新读取已保存配置。',
-          'Check MKLINK.CFG on the selected probe’s USB volume, then read the saved configuration again.')
+        const hint = action === 'save'
+          ? tr('请重新读取已保存配置，核对当前参数后再确认保存。', 'Read the saved configuration again, review the current values, then confirm a new save.')
+          : tr('请核对所选下载器及其 USB 磁盘上的 MKLINK.CFG，然后重新读取已保存配置。',
+            'Check MKLINK.CFG on the selected probe’s USB volume, then read the saved configuration again.')
         error.value = `${hint} ${reason}`
       }
     }
@@ -127,14 +132,14 @@ const summary = computed(() => tr(
       <p v-else>{{ tr('已保存的启动供电', 'Saved startup power') }} · {{ voltageText(saved.vout_mv) }} · {{ tr('自动扫描', 'Auto scan') }} {{ scanText(saved.auto_scan) }}</p>
       <div class="actions">
         <label>{{ tr('启动电压（mV）', 'Startup voltage (mV)') }}
-          <input v-model="voltage" class="form-input" data-testid="startup-voltage" type="text" inputmode="numeric" :disabled="!ready" /></label>
+          <input v-model="voltage" class="form-input" data-testid="startup-voltage" type="text" inputmode="numeric" :disabled="!ready || !writable" /></label>
         <label>{{ tr('启动时自动扫描', 'Auto scan at startup') }}
-          <select v-model="scan" class="form-input" data-testid="startup-scan" :disabled="!ready">
+          <select v-model="scan" class="form-input" data-testid="startup-scan" :disabled="!ready || !writable">
             <option value="">{{ tr('请选择', 'Select') }}</option><option value="on">{{ tr('开启', 'On') }}</option><option value="off">{{ tr('关闭', 'Off') }}</option>
           </select></label>
       </div>
       <p>{{ tr('输入 0 关闭启动供电，或输入 1201 至 5499 之间的整数。', 'Enter 0 to turn power off at startup, or an integer from 1201 to 5499.') }}</p>
-      <label v-if="high"><input v-model="confirmHigh" type="checkbox" data-testid="startup-high" :disabled="!ready" />
+      <label v-if="high"><input v-model="confirmHigh" type="checkbox" data-testid="startup-high" :disabled="!ready || !writable" />
         {{ tr(`已确认目标可承受启动电压 ${millivolts} mV`, `I verified the target accepts ${millivolts} mV at startup`) }}</label>
       <button type="button" class="btn btn-sm" data-testid="startup-save" :disabled="!canSave" @click="confirming = true">{{ tr('保存 MKLINK.CFG', 'Save MKLINK.CFG') }}</button>
     </div>

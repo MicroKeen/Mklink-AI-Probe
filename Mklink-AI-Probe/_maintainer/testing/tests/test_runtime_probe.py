@@ -18,7 +18,7 @@ from test_power_telemetry import Bridge, wire
 def probe(monkeypatch, tmp_path):
     app = create_app(auth_token=None, project_root=str(tmp_path))
     state = app.state.mklink_state
-    selected = {'probe_id': 'test-probe', 'port': 'COM9'}
+    selected = {'probe_id': 'test-probe', 'port': 'COM9', 'identity_stable': True}
     monkeypatch.setattr('mklink.probes.inventory', lambda: [selected])
     monkeypatch.setattr('mklink.probes.select_probe', lambda selector: selected)
     managers = {'rtt': SimpleNamespace(running=False)}
@@ -523,3 +523,13 @@ def test_mcu_api_rejects_removed_write_options(probe, field):
     response = client.post('/api/mcu-detect', json={'device': 'HPM6E80', field: True})
     assert response.status_code == 422
     assert not calls and not bridge.commands
+
+
+def test_bound_power_change_rejects_ambiguous_usb_identity_before_open(probe):
+    client, _, state, _, calls, _, selected = probe
+    selected['identity_stable'] = False
+    key = selected['probe_id']
+    result = client.post('/api/probe/set-power-off', json={'confirm_user': True, 'expected_probe_id': key},
+                         headers={'X-MKLink-Probe': key, 'X-MKLink-Device-Generation': str(state.get('device_generation', 0))})
+    assert result.status_code == 409 and 'unique USB' in result.json()['detail']
+    assert not calls

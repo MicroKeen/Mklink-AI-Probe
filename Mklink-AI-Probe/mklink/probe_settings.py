@@ -7,7 +7,7 @@ from mklink.capture_clock import firmware_lines
 from mklink.firmware_check import Version
 from mklink.firmware_notice import cached_bridge_identity
 from mklink.remote.resource_manager import ResourceError, ResourceGroup
-from mklink.startup_config import access_config, encode_config
+from mklink.startup_config import access_config, encode_config, expected_config_bytes
 
 
 def cached_settings(bridge):
@@ -51,9 +51,10 @@ def register_probe_settings(api, control):
         if action == 'save':
             if body.get('expected_probe_id') != key:
                 raise HTTPException(409, 'Save requires the selected probe identity')
-            if body.keys() - {'expected_probe_id', 'vout_mv', 'auto_scan', 'confirm_user', 'confirm_5v'}:
+            if body.keys() - {'expected_probe_id', 'vout_mv', 'auto_scan', 'confirm_user', 'confirm_5v', 'expected_config'}:
                 raise HTTPException(422, 'Unexpected startup configuration field')
             try:
+                expected_config_bytes(body.get('expected_config'))
                 data = encode_config(body.get('vout_mv'), body.get('auto_scan'))
             except ValueError as error:
                 raise HTTPException(422, str(error)) from error
@@ -98,7 +99,7 @@ def register_probe_settings(api, control):
                     result = bridge.read_startup_record()
                     check()
                     return result
-                return access_config(key, check, data)
+                return access_config(key, check, data, expected_config=body.get('expected_config'))
             finally:
                 try:
                     if device is None and bridge is not None:

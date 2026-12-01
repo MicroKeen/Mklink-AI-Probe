@@ -11,7 +11,7 @@ const measured = { voltage_mv: 3301, current_ma: null, power_mw: null, current_s
 const reply = (value: unknown) => ({ ok: true, json: async () => value })
 const button = (name: string) => `[data-testid="${name}"]`
 const props = {
-  probeId: 'usb-1', generation: 4, present: true, connected: true, busy: false, remote: false, alias: 'Bench', port: '/dev/acm1',
+  probeId: 'usb-1', generation: 4, stable: true, present: true, connected: true, busy: false, remote: false, alias: 'Bench', port: '/dev/acm1',
   settings: { product: 'V3', firmware_version: 'V3.7.2', power_control: true, power_read: true },
 }
 
@@ -168,4 +168,23 @@ it('rejects late identity results after an unplug and blocks remote targetless p
   expect(wrapper.find(button('power-read')).exists()).toBe(false)
   expect(wrapper.get(button('settings-identity')).attributes('disabled')).toBeDefined()
   expect(fetch).toHaveBeenCalledTimes(1)
+})
+
+
+it('allows reads on a targetless serial-less device and blocks power writes and editing saved startup values', async () => {
+  const fetch = vi.fn().mockResolvedValueOnce(reply({ ...props.settings, startup: true }))
+    .mockResolvedValueOnce(reply({ source: 'new', vout_mv: 3333, auto_scan: true }))
+  vi.stubGlobal('fetch', fetch)
+  const wrapper = await openPanel({ stable: false, connected: false })
+  expect(wrapper.text()).toContain('lacks a unique USB serial number')
+  await wrapper.get(button('settings-identity')).trigger('click')
+  await flushPromises()
+  expect(wrapper.get(button('power-off')).attributes('disabled')).toBeDefined()
+  expect(wrapper.get(button('power-read')).attributes('disabled')).toBeUndefined()
+  await wrapper.get(button('startup-read')).trigger('click')
+  await flushPromises()
+  expect(wrapper.get(button('startup-voltage')).attributes('disabled')).toBeDefined()
+  expect(wrapper.get(button('startup-scan')).attributes('disabled')).toBeDefined()
+  expect(wrapper.get(button('startup-save')).attributes('disabled')).toBeDefined()
+  expect(fetch).toHaveBeenCalledTimes(2)
 })

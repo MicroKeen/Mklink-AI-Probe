@@ -51,6 +51,9 @@ def _query(state, capability, arguments=None):
     selected = select_probe(state['shared_probe_id'])
     if expected_probe is not None and selected['probe_id'] != expected_probe:
         raise HTTPException(409, 'Selected probe changed; reopen its settings before applying changes')
+    if (expected_probe is not None and capability in ('set_power_on', 'set_power_off')
+            and selected.get('identity_stable') is not True):
+        raise HTTPException(409, 'Power control requires a unique USB probe identity')
     device = state.get('device')
     if device is not None and (not device.connected or device.port.casefold() != selected['port'].casefold()):
         raise HTTPException(409, 'Release the stale connection explicitly before querying this probe')
