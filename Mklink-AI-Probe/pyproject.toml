@@ -33,6 +33,7 @@ remote = [
     "python-multipart>=0.0.9",
 ]
 gui = [
+    "psutil>=6,<8; sys_platform != 'win32'",
     "httpx>=0.27,<1",
     "fastapi>=0.100",
     "starlette>=0.40,<0.47",

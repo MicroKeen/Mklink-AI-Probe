@@ -6,12 +6,13 @@ const updaterMocks = vi.hoisted(() => ({
   relaunch: vi.fn(),
   reserve: vi.fn(),
   release: vi.fn(),
+  prepare: vi.fn(),
 }))
 
 vi.mock('@tauri-apps/api/core', () => ({ isTauri: updaterMocks.isTauri }))
 vi.mock('@tauri-apps/plugin-updater', () => ({ check: updaterMocks.check }))
 vi.mock('@tauri-apps/plugin-process', () => ({ relaunch: updaterMocks.relaunch }))
-vi.mock('../lib/updateCoordination', () => ({ reserveHostUpdate: updaterMocks.reserve }))
+vi.mock('../lib/updateCoordination', () => ({ reserveHostUpdate: updaterMocks.reserve, prepareDesktopOverwrite: updaterMocks.prepare }))
 
 import { useAppUpdater } from './useAppUpdater'
 
@@ -32,6 +33,7 @@ function update(version = '0.2.0') {
 describe('useAppUpdater', () => {
   afterEach(() => vi.useRealTimers())
   beforeEach(() => {
+    updaterMocks.prepare.mockReset().mockResolvedValue(undefined)
     updaterMocks.check.mockReset()
     updaterMocks.isTauri.mockReset()
     updaterMocks.relaunch.mockReset()
@@ -61,12 +63,17 @@ describe('useAppUpdater', () => {
     expect(available.download).not.toHaveBeenCalled()
     expect(available.install).not.toHaveBeenCalled()
     expect(updater.state.value).toBe('available')
+    expect(updaterMocks.prepare).not.toHaveBeenCalled()
     await Promise.all([updater.installAndRelaunch(), updater.installAndRelaunch()])
     expect(available.install).toHaveBeenCalledOnce()
     expect(available.download).toHaveBeenCalledOnce()
     expect(updater.state.value).toBe('installing')
     expect(updater.version.value).toBe('0.2.0')
     expect(updater.progress.value).toBe(1)
+    expect(available.download).toHaveBeenCalledBefore(updaterMocks.prepare)
+    expect(updaterMocks.reserve).toHaveBeenCalledBefore(updaterMocks.prepare)
+    expect(updaterMocks.prepare).toHaveBeenCalledBefore(available.install)
+    expect(updaterMocks.prepare).toHaveBeenCalledOnce()
   })
 
   it('can retry after a network failure', async () => {
@@ -174,6 +181,20 @@ describe('useAppUpdater', () => {
     expect(updaterMocks.relaunch).not.toHaveBeenCalled()
   })
 
+  it('releases the install lock and reports a cleanup failure before overwrite', async () => {
+    updaterMocks.isTauri.mockReturnValue(true)
+    const available = update()
+    updaterMocks.check.mockResolvedValue(available)
+    updaterMocks.prepare.mockRejectedValueOnce(new Error('Old backend still running'))
+    const updater = useAppUpdater()
+    await updater.checkForUpdates()
+    await updater.installAndRelaunch()
+    expect(available.install).not.toHaveBeenCalled()
+    expect(updaterMocks.relaunch).not.toHaveBeenCalled()
+    expect(updaterMocks.release).toHaveBeenCalledOnce()
+    expect(updater.error.value).toContain('Old backend')
+  })
+
   it('keeps signature and download failures as errors', async () => {
     updaterMocks.isTauri.mockReturnValue(true)
     const available = update()
@@ -184,6 +205,7 @@ describe('useAppUpdater', () => {
     await updater.installAndRelaunch()
     expect(updater.state.value).toBe('error')
     expect(updater.error.value).toContain('signature')
+    expect(updaterMocks.prepare).not.toHaveBeenCalled()
     await updater.installAndRelaunch()
     expect(available.install).not.toHaveBeenCalled()
   })

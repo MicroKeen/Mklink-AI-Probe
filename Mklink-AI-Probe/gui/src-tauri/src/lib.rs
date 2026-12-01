@@ -1,6 +1,6 @@
 mod desktop_clipboard;
 mod desktop_install;
-use desktop_install::{begin_desktop_install, end_desktop_install, DesktopInstall};
+use desktop_install::{begin_desktop_install, end_desktop_install, prepare_desktop_overwrite, DesktopInstall};
 mod sidecar_diagnostics;
 mod startup_timing;
 use startup_timing::record_startup_timing;
@@ -46,6 +46,7 @@ impl Drop for JobHandle {
 }
 
 struct Sidecar {
+    install: DesktopInstall,
     lifecycle: Mutex<()>,
     shutdown: std::sync::Arc<AtomicBool>,
     child: Mutex<Option<Child>>,
@@ -767,6 +768,10 @@ fn start_owned_sidecar_locked(
     project_root: Option<String>,
     preferred_port: Option<u16>,
 ) -> Result<BackendEndpoint, String> {
+    #[cfg(unix)]
+    if state.install.is_active() {
+        return Err("Desktop update in progress".into());
+    }
     *state.startup_error.lock().map_err(|error| error.to_string())? = None;
     *state.health_error.lock().map_err(|error| error.to_string())? = None;
     let result = start_owned_sidecar_attempt(state, project_root, preferred_port);
@@ -920,6 +925,10 @@ fn run_monitor(handle: tauri::AppHandle, shutdown: std::sync::Arc<AtomicBool>) {
         // A slow cold start/restart is not an unhealthy running backend.
         let Ok(_lifecycle) = state.lifecycle.try_lock() else { continue };
 
+        #[cfg(unix)]
+        if state.install.is_active() {
+            continue;
+        }
         let process_alive = {
             let mut guard = state.child.lock().unwrap();
             match guard.as_mut() {
@@ -1026,12 +1035,12 @@ pub fn run() {
     };
     builder
         .manage(startup_timing)
-        .manage(DesktopInstall::default())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
         .manage(Sidecar {
+            install: DesktopInstall::default(),
             startup_error: Mutex::new(None),
             health_error: Mutex::new(None),
             lifecycle: Mutex::new(()),
@@ -1047,6 +1056,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             begin_desktop_install,
+            prepare_desktop_overwrite,
             end_desktop_install,
             record_startup_timing,
             sidecar_status,
@@ -1289,6 +1299,7 @@ mod tests {
     #[test]
     fn remote_credentials_are_scoped_to_valid_probe_identities() {
         let state = Sidecar {
+            install: DesktopInstall::default(),
             startup_error: Mutex::new(None),
             health_error: Mutex::new(None),
             lifecycle: Mutex::new(()),
@@ -1325,6 +1336,7 @@ mod tests {
             .creation_flags(0x08000000)
             .spawn().unwrap();
         let state = Sidecar {
+            install: DesktopInstall::default(),
             startup_error: Mutex::new(None),
             health_error: Mutex::new(None),
             lifecycle: Mutex::new(()),
@@ -1393,6 +1405,7 @@ mod tests {
         assign_to_job(&job, &worker).expect("assign untracked worker");
 
         let state = Sidecar {
+            install: DesktopInstall::default(),
             startup_error: Mutex::new(None),
             health_error: Mutex::new(None),
             lifecycle: Mutex::new(()),
