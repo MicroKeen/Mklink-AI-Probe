@@ -5,16 +5,16 @@
     "url": "https://github.com/MicroKeen/Mklink-AI-Probe",
     "project_root": "Mklink-AI-Probe",
     "branch": "codex/v0.5.3-fixes",
-    "head": "6fe4af13",
-    "remote_head": "6fe4af13",
-    "working_tree": "本机 Windows 桌面与完整 Skill 已从 9755915e 覆盖至 7786f76b（0.5.3）。已从安装目录验证下载器设置和两个 MCP 入口。"
+    "head": "4b0f0406",
+    "remote_head": "4b0f0406",
+    "working_tree": "候选 4b0f0406（JSON）；本机桌面与 Skill 为 7786f76b（二进制）。"
   },
   "mission": {
     "product": "维护 MKLink 烧录、调试、桌面/Web、Skill/CLI/MCP。"
   },
   "current_session": {
-    "status": "线上 0.5.2，PR #101 开放。V3 原生握手及下载器设置已进入 0.5.3 候选。",
-    "current_task": "[原生握手、启动配置与验证](../verification/v053-native-probe-settings.md)；[三平台升级、关闭及本机安装](../verification/v053-desktop-update-close.md)。"
+    "status": "线上 0.5.2。0.5.3 后台设置已通过 V3.7.2 实板验证。",
+    "current_task": "[JSON 配置与后台设置](../verification/v053-json-backend-settings.md)；[升级与关闭](../verification/v053-desktop-update-close.md)。"
   },
   "milestones": [
     {

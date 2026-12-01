@@ -6,11 +6,11 @@
 
 - 更新时间：`2026-12-01`
 - 分支：`codex/v0.5.3-fixes`
-- HEAD：`6fe4af13`
-- 远端 HEAD：`6fe4af13`
-- 工作树：本机 Windows 桌面与完整 Skill 已从 9755915e 覆盖至 7786f76b（0.5.3）。已从安装目录验证下载器设置和两个 MCP 入口。
-- 当前任务：[原生握手、启动配置与验证](../verification/v053-native-probe-settings.md)；[三平台升级、关闭及本机安装](../verification/v053-desktop-update-close.md)。
-- 状态：`线上 0.5.2，PR #101 开放。V3 原生握手及下载器设置已进入 0.5.3 候选。`
+- HEAD：`4b0f0406`
+- 远端 HEAD：`4b0f0406`
+- 工作树：候选 4b0f0406（JSON）；本机桌面与 Skill 为 7786f76b（二进制）。
+- 当前任务：[JSON 配置与后台设置](../verification/v053-json-backend-settings.md)；[升级与关闭](../verification/v053-desktop-update-close.md)。
+- 状态：`线上 0.5.2。0.5.3 后台设置已通过 V3.7.2 实板验证。`
 
 ## 里程碑
 
