@@ -592,7 +592,7 @@ def build_server():
 
         Copy the physical probe_id and device_generation from runtime_status.
         For save, pass the complete result of the last read as expected_config
-        (source, vout_mv and auto_scan), plus the desired values and user consent.
+        (source, vout_mv, auto_scan and whole-file revision), plus the desired values and user consent.
         If the saved file changes, read it again and reconfirm your changes.
         Supply 0 (off) or 1201..5499 mV. From 5000 mV, require a separate
         confirm_5v=true. A successful save changes the next startup configuration.
@@ -603,8 +603,8 @@ def build_server():
             raise ValueError('Select a physical probe and generation from runtime_status')
         body = {}
         if action == 'save':
-            from mklink.startup_config import expected_config_bytes
-            expected_config_bytes(expected_config)
+            from mklink.startup_config import validate_expected_config
+            validate_expected_config(expected_config)
             if not confirm_user or vout_mv is None or auto_scan is None:
                 raise ValueError('Save requires confirmed startup voltage and auto_scan')
             if vout_mv >= 5000 and not confirm_5v:

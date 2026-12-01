@@ -12,7 +12,7 @@ from mklink.mux import MuxError, decode_startup_record, packet
 QUERY = b'#MKLINK-MUX?\n'
 ACK = b'#MKLINK-MUX!1\n'
 ENTRY = b'~MKLINK-MUX1\n'
-INFO = struct.pack('<8BI3B', 1, 1, 3, 7, 2, 2, 1, 0, 0x43ff, 0, 0, 0)
+INFO = struct.pack('<8BI3B', 1, 1, 3, 7, 2, 2, 1, 0, 0x83ff, 0, 0, 0)
 BOOT = struct.pack('<BBBBH', 1, 1, 0, 0, 5000)
 
 

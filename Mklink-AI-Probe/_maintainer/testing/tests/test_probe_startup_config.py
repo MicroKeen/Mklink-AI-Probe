@@ -1,21 +1,26 @@
-import struct
-import zlib
+import codecs
+import hashlib
+import json
+import os
 from types import SimpleNamespace
 
 import pytest
 
 from mklink.probe_settings import cached_settings
-from mklink.startup_config import access_config, decode_config, encode_config
+from mklink.startup_config import access_config, decode_config, encode_config, validate_expected_config
 from test_runtime_probe import probe
+
+
+ABSENT = dict(source='absent', vout_mv=None, auto_scan=None, revision=None)
 
 
 @pytest.mark.parametrize('voltage', [0, 1201, 3300, 3333, 5000, 5499])
 @pytest.mark.parametrize('scan', [True, False])
-def test_file_matches_firmware_wire_format(voltage, scan):
-    raw = struct.pack('<4sBBHBBH', b'MKCF', 1, 16, voltage, scan, 0, 0)
-    expected = raw + struct.pack('<I', zlib.crc32(raw))
-    assert encode_config(voltage, scan) == expected
-    assert decode_config(expected) == dict(source='new', vout_mv=voltage, auto_scan=scan)
+def test_file_matches_json_wire_format(voltage, scan):
+    raw = encode_config(voltage, scan)
+    assert json.loads(raw) == {'format_version': 1, 'startup': {'vout_mv': voltage, 'auto_scan': scan}}
+    assert decode_config(raw) == dict(source='new', vout_mv=voltage, auto_scan=scan,
+                                      revision=hashlib.sha256(raw).hexdigest())
 
 
 @pytest.mark.parametrize('voltage,scan', [(1, True), (1200, False), (5500, True), (True, False), (0, 1)])
@@ -24,16 +29,55 @@ def test_reject_invalid_values(voltage, scan):
         encode_config(voltage, scan)
 
 
-@pytest.mark.parametrize('corrupt_at', [0, 4, 5, 8, 9, 10, 12, 15])
-def test_corruption_disables_save(tmp_path, monkeypatch, corrupt_at):
+def test_preserve_extensions_exactly_and_accept_bom_crlf():
+    original = codecs.BOM_UTF8 + (
+        '{\r\n  "future": [1.0000000000000000000001,1e999,1e-999,null,{"note":"中"}],'
+        '\r\n  "format_version":1,"st\\u0061rtup":{"vout_\\u006dv":-0,"x":{"k":-7},'
+        '"au\\u0074o_scan":false},"s":"a \\"vout_mv\\":0 and >>>"}\r\n').encode('utf-8')
+    expected = original.replace(b':-0,', b':3300,').replace(b'":false}', b'":true}')
+    assert decode_config(original)['vout_mv'] == 0
+    assert encode_config(3300, True, original) == expected
+    assert decode_config(expected)['revision'] != decode_config(original)['revision']
+
+
+def test_length_and_depth_include_bom_and_root():
+    base = b'{"format_version":1,"startup":{"vout_mv":0,"auto_scan":false},"extra":'
+    depth = base + b'[' * 7 + b'0' + b']' * 7 + b'}'
+    assert decode_config(depth)['vout_mv'] == 0
+    with pytest.raises(ValueError, match='8'):
+        decode_config(base + b'[' * 8 + b'0' + b']' * 8 + b'}')
+    limit = (codecs.BOM_UTF8 + depth).ljust(2048)
+    assert decode_config(limit)['revision'] == hashlib.sha256(limit).hexdigest()
+    with pytest.raises(ValueError, match='2048'):
+        decode_config(limit + b' ')
+    with pytest.raises(ValueError, match='2048'):
+        encode_config(3300, False, limit)
+
+
+@pytest.mark.parametrize('bad_text', [
+    '', '{}', 'null', '[]', 'MKCF', '{"format_version":2,"startup":{"vout_mv":0,"auto_scan":true}}',
+    '{"format_version":1.0,"startup":{"vout_mv":0,"auto_scan":true}}',
+    '{"format_version":true,"startup":{"vout_mv":0,"auto_scan":true}}',
+    '{"format_version":1,"startup":{"vout_mv":1.8e3,"auto_scan":true}}',
+    '{"format_version":1,"startup":{"vout_mv":5499.0,"auto_scan":false}}',
+    '{"format_version":1,"startup":{"vout_mv":5500,"auto_scan":false}}',
+    '{"format_version":1,"startup":{"vout_mv":false,"auto_scan":true}}',
+    '{"format_version":1,"startup":{"vout_mv":0,"auto_scan":0}}',
+    '{"format_version":1,"startup":{"vout_mv":0,"auto_scan":true},"unknown":{"a":1,"\\u0061":2}}',
+    '{"format_version":1,"startup":{"vout_mv":0,"auto_scan":true},"startup":{}}',
+    '{"format_version":1,"startup":{"vout_mv":0,"auto_scan":true},"unknown": [NaN]}',
+    '{"format_version":1,"startup":{"vout_mv":0,"auto_scan":true},"x":"\\udc00"}',
+    '{"format_version":1,"startup":{"vout_mv":0,"auto_scan":true},"\\ud800":0}',
+    '{"format_version":1,"startup":{"vout_mv":0,/* off */"auto_scan":true}}',
+])
+def test_corruption_disables_save(tmp_path, monkeypatch, bad_text):
     monkeypatch.setattr('mklink.startup_config.resolve_volume', lambda k: dict(probe_id=k, verified=True, root=tmp_path))
-    raw = bytearray(encode_config(3333, True))
-    raw[corrupt_at] ^= 255
-    p = tmp_path / 'MKLINK.CFG'
-    p.write_bytes(raw)
+    path = tmp_path / 'MKLINK.CFG'
+    original = bad_text.encode()
+    path.write_bytes(original)
     with pytest.raises(RuntimeError, match='existing'):
-        access_config('probe', lambda: None, encode_config(0, False))
-    assert p.read_bytes() == raw and list(tmp_path.iterdir()) == [p]
+        access_config('probe', lambda: None, (0, False), expected_config=ABSENT)
+    assert path.read_bytes() == original and list(tmp_path.iterdir()) == [path]
 
 
 def test_volume_replacement_before_commit_leaves_both_originals(tmp_path, monkeypatch):
@@ -45,7 +89,7 @@ def test_volume_replacement_before_commit_leaves_both_originals(tmp_path, monkey
     monkeypatch.setattr('mklink.startup_config.resolve_volume',
                         lambda k: dict(probe_id=k, verified=True, root=next(resolutions)))
     with pytest.raises(RuntimeError, match='volume changed'):
-        access_config('probe', lambda: None, encode_config(3333, True))
+        access_config('probe', lambda: None, (3333, True), expected_config=decode_config(encode_config(0, False)))
     assert all((path / 'MKLINK.CFG').read_bytes() == encode_config(0, False) for path in roots)
 
 
@@ -55,7 +99,7 @@ def settings(probe, tmp_path, monkeypatch):
     probe_id = selected['probe_id']
     bridge.live_connection_token = (1, 2, selected['port'].casefold())
     bridge.transport_healthy = True
-    bridge._firmware_version_response = 'V3.7.2\nPROBE_PRODUCT=MKLINK\nSTARTUP_CONFIG_V1=1'
+    bridge._firmware_version_response = 'V3.7.2\nPROBE_PRODUCT=MKLINK\nSTARTUP_CONFIG_JSON_V1=1'
     bridge._firmware_capabilities = frozenset(bridge._firmware_version_response.splitlines())
     bridge._native_probe_info_verified = True
     disk = tmp_path / 'volume'
@@ -65,7 +109,7 @@ def settings(probe, tmp_path, monkeypatch):
     def post(action, body=None, **overrides):
         return client.post('/api/runtime/control/startup-config/' + action, json=body or {}, headers={**headers, **overrides})
     save = dict(expected_probe_id=probe_id, vout_mv=3333, auto_scan=True, confirm_user=True,
-                expected_config=dict(source='absent', vout_mv=None, auto_scan=None))
+                expected_config=ABSENT)
     return post, state, bridge, calls, disk, save
 
 
@@ -73,10 +117,10 @@ def test_unpowered_target_settings_only_operate_on_bound_application_file(settin
     post, state, bridge, calls, disk, save = settings
     legacy = disk / 'default_config.py'
     legacy.write_bytes(b'original')
-    assert post('identity').json() == dict(product='V3', firmware_version='V3.7.2', startup=True,
+    assert post('identity').json() == dict(product='V3', firmware_version='V3.7.2', startup=True, startup_record=True,
                                           power_control=True, power_read=True)
-    assert post('read').json() == dict(source='absent', vout_mv=None, auto_scan=None)
-    assert post('save', save).json() == post('read').json() == dict(source='new', vout_mv=3333, auto_scan=True)
+    assert post('read').json() == ABSENT
+    assert post('save', save).json() == post('read').json() == decode_config(encode_config(3333, True))
     bridge.read_startup_record = lambda: dict(source='legacy_py', vout_mv=None, auto_scan=None)
     assert post('boot-record').json() == dict(source='legacy_py', vout_mv=None, auto_scan=None)
     assert legacy.read_bytes() == b'original'
@@ -120,3 +164,56 @@ def test_another_window_cannot_restore_stale_startup_voltage(settings):
     assert decode_config((disk / 'MKLINK.CFG').read_bytes()) == off
     assert post('save', {**save, 'expected_config': off, 'vout_mv': 0, 'auto_scan': False}).status_code == 200
     assert post('save', {k: v for k, v in save.items() if k != 'expected_config'}).status_code == 422
+
+
+def test_old_native_binary_capability_allows_only_boot_record(settings):
+    post, _, bridge, _, disk, save = settings
+    bridge._firmware_version_response = bridge._firmware_version_response.replace('CONFIG_JSON_V1', 'CONFIG_V1')
+    bridge._firmware_capabilities = frozenset(bridge._firmware_version_response.splitlines())
+    bridge.read_startup_record = lambda: dict(source='legacy_py', vout_mv=None, auto_scan=None)
+    assert post('identity').json()['startup_record'] is True
+    assert post('identity').json()['startup'] is False
+    assert post('boot-record').status_code == 200
+    assert post('read').status_code == post('save', save).status_code == 409
+    assert not list(disk.iterdir())
+
+
+def test_full_document_revision_prevents_overwriting_external_extension_or_whitespace(settings):
+    post, _, _, _, disk, save = settings
+    path = disk / 'MKLINK.CFG'
+    first = encode_config(3300, True).replace(b'{', b'{"note":"A",', 1)
+    path.write_bytes(first)
+    observed = post('read').json()
+    with pytest.raises(ValueError):
+        validate_expected_config({k: v for k, v in observed.items() if k != 'revision'})
+    for altered in (first.replace(b'"A"', b'"B"'), first + b'\n'):
+        path.write_bytes(altered)
+        assert post('save', {**save, 'expected_config': observed}).status_code == 409
+        assert path.read_bytes() == altered
+    observed = post('read').json()
+    saved = post('save', {**save, 'expected_config': observed}).json()
+    assert saved == decode_config(path.read_bytes())
+    assert path.read_bytes() == encode_config(3333, True, altered)
+
+
+def test_change_during_staging_does_not_replace_full_external_document(settings, monkeypatch):
+    post, _, _, _, disk, save = settings
+    path = disk / 'MKLINK.CFG'
+    path.write_bytes(encode_config(0, False))
+    observed = post('read').json()
+    changed = encode_config(0, False).replace(b'{', b'{"added":[{"scene":1e999}],', 1)
+    sync = os.fsync
+    def external_edit(fd):
+        sync(fd)
+        path.write_bytes(changed)
+    monkeypatch.setattr('mklink.startup_config.os.fsync', external_edit)
+    assert post('save', {**save, 'expected_config': observed}).status_code == 409
+    assert path.read_bytes() == changed and [path] == list(disk.iterdir())
+
+
+def test_ambiguous_usb_probe_cannot_touch_a_volume(settings, probe):
+    post, _, _, calls, disk, save = settings
+    selected = probe[-1]
+    selected['identity_stable'] = False
+    assert post('read').status_code == post('save', save).status_code == 409
+    assert not calls and not list(disk.iterdir())

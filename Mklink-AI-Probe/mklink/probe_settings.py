@@ -7,7 +7,7 @@ from mklink.capture_clock import firmware_lines
 from mklink.firmware_check import Version
 from mklink.firmware_notice import cached_bridge_identity
 from mklink.remote.resource_manager import ResourceError, ResourceGroup
-from mklink.startup_config import access_config, encode_config, expected_config_bytes
+from mklink.startup_config import access_config, validate_expected_config, validate_settings
 
 
 def cached_settings(bridge):
@@ -18,10 +18,11 @@ def cached_settings(bridge):
     if identity is None:
         return {}
     family, model, version = identity
-    result = {'product': 'HPMLink' if family == 'hpmlink' else model,
-              'firmware_version': str(version),
-              'startup': (getattr(bridge, '_native_probe_info_verified', False) is True
-                          and 'STARTUP_CONFIG_V1=1' in firmware_lines(bridge))}
+    native = getattr(bridge, '_native_probe_info_verified', False) is True
+    features = firmware_lines(bridge) if native else frozenset()
+    json_config = 'STARTUP_CONFIG_JSON_V1=1' in features
+    result = {'product': 'HPMLink' if family == 'hpmlink' else model, 'firmware_version': str(version),
+              'startup': json_config, 'startup_record': json_config or 'STARTUP_CONFIG_V1=1' in features}
     if model == 'V2':
         result.update(power_control=False, power_read=False, buzzer=False)
     else:
@@ -47,15 +48,16 @@ def register_probe_settings(api, control):
                     or (state.get('connection_recovery') or {}).get('state') not in (None, 'idle')):
                 raise HTTPException(409, 'Selected probe connection changed; select it again')
         check()
-        data = None
+        settings = None
         if action == 'save':
             if body.get('expected_probe_id') != key:
                 raise HTTPException(409, 'Save requires the selected probe identity')
             if body.keys() - {'expected_probe_id', 'vout_mv', 'auto_scan', 'confirm_user', 'confirm_5v', 'expected_config'}:
                 raise HTTPException(422, 'Unexpected startup configuration field')
             try:
-                expected_config_bytes(body.get('expected_config'))
-                data = encode_config(body.get('vout_mv'), body.get('auto_scan'))
+                validate_expected_config(body.get('expected_config'))
+                settings = (body.get('vout_mv'), body.get('auto_scan'))
+                validate_settings(*settings)
             except ValueError as error:
                 raise HTTPException(422, str(error)) from error
             if (body.get('confirm_user') is not True
@@ -93,13 +95,15 @@ def register_probe_settings(api, control):
                 check()
                 if action == 'identity':
                     return capabilities
-                if capabilities.get('startup') is not True:
-                    raise HTTPException(409, 'Connected firmware has not advertised native startup configuration')
                 if action == 'boot-record':
+                    if capabilities.get('startup_record') is not True:
+                        raise HTTPException(409, 'Connected firmware has not advertised a startup record')
                     result = bridge.read_startup_record()
                     check()
                     return result
-                return access_config(key, check, data, expected_config=body.get('expected_config'))
+                if capabilities.get('startup') is not True:
+                    raise HTTPException(409, 'Connected firmware has not advertised JSON startup configuration')
+                return access_config(key, check, settings, expected_config=body.get('expected_config'))
             finally:
                 try:
                     if device is None and bridge is not None:
@@ -111,10 +115,13 @@ def register_probe_settings(api, control):
         async def admitted():
             presence = await control.require_identity_async()
             check()
-            if not presence or not presence.get('probe') or presence['probe'].get('local_usb', True) is not True:
+            selected = presence.get('probe') if presence else None
+            if not selected or selected.get('local_usb', True) is not True or selected.get('probe_id') != key:
                 raise HTTPException(409, 'Select a local USB probe before accessing its settings')
+            if action in ('read', 'save') and selected.get('identity_stable') is not True:
+                raise HTTPException(409, 'JSON configuration requires a unique USB probe identity')
             try:
-                return await asyncio.to_thread(apply, presence['probe'])
+                return await asyncio.to_thread(apply, selected)
             except (ResourceError, RuntimeError, OSError, ValueError) as error:
                 raise HTTPException(409, str(error)) from error
         return await control.run_operation('/api/runtime/control/startup-config/' + action, admitted,

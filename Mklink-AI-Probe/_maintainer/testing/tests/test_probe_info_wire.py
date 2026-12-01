@@ -42,3 +42,12 @@ def test_zero_length_arrays_and_reserved_bits_do_not_invent_options():
 def test_invalid_info_is_a_protocol_failure(bad):
     with pytest.raises(MuxError):
         decode_probe_info(bad)
+
+
+def test_json_and_legacy_binary_feature_bits_are_distinct():
+    json_probe = bytearray(V3)
+    struct.pack_into('<I', json_probe, 8, (1 << 15) | 0x3ff)
+    legacy = decode_probe_info(V3).splitlines()
+    native = decode_probe_info(bytes(json_probe)).splitlines()
+    assert 'STARTUP_CONFIG_V1=1' in legacy and 'STARTUP_CONFIG_JSON_V1=1' not in legacy
+    assert 'STARTUP_CONFIG_JSON_V1=1' in native and 'STARTUP_CONFIG_V1=1' not in native

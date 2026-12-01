@@ -545,7 +545,8 @@ class MKLinkSerialBridge:
         try:
             if self.live_connection_token is None or not self.transport_healthy:
                 raise ConnectionError('Startup record requires a live command connection')
-            if not self._native_probe_info_verified or 'STARTUP_CONFIG_V1=1' not in self._firmware_capabilities:
+            if (not self._native_probe_info_verified or not self._firmware_capabilities.intersection(
+                    ('STARTUP_CONFIG_V1=1', 'STARTUP_CONFIG_JSON_V1=1'))):
                 raise MuxError('Startup record is unavailable on this firmware')
             if self.state is not DeviceState.READY or (self._mux is not None and self._mux.sampling):
                 raise ConnectionError('Probe command interface is busy')

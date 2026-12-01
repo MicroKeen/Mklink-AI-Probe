@@ -111,8 +111,8 @@ def test_probe_query_uses_selected_or_attached_backend_without_implicit_target(m
 def test_startup_config_preserves_observed_binding_and_never_attaches_or_replays(monkeypatch):
     records = []
     info = {'probe_id': 'selected', 'port': 1234}
-    original = {'source': 'new', 'vout_mv': 1800, 'auto_scan': False}
-    absent = {'source': 'absent', 'vout_mv': None, 'auto_scan': None}
+    original = {'source': 'new', 'vout_mv': 1800, 'auto_scan': False, 'revision': 'a' * 64}
+    absent = {'source': 'absent', 'vout_mv': None, 'auto_scan': None, 'revision': None}
 
     def request(endpoint, method, path, payload, *, device_generation):
         records.append((endpoint, method, path, payload, device_generation))
@@ -138,7 +138,8 @@ def test_startup_config_preserves_observed_binding_and_never_attaches_or_replays
                 {'action': 'read', 'auto_scan': True}, {'action': 'boot-record', 'expected_config': observed},
                 *({**changes, 'expected_config': snapshot} for snapshot in (
                     {}, boot, {'source': 'absent'}, {**absent, 'vout_mv': 0},
-                    {**observed, 'auto_scan': 'false'}, {**observed, 'extra': True})),
+                    {**observed, 'auto_scan': 'false'}, {**observed, 'extra': True},
+                    {k: v for k, v in observed.items() if k != 'revision'}, {**observed, 'revision': 'bad'})),
             ]
             for arguments in invalid:
                 result = await mcp.call_tool('probe_startup_config', {**bound, **arguments}, raise_on_error=False)
