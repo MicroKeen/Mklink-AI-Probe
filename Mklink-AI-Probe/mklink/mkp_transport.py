@@ -1,0 +1,132 @@
+"""Identity-bound V3 package slots and single-submit MUX execution."""
+from __future__ import annotations
+
+import hashlib
+import os
+from pathlib import Path
+import struct
+import tempfile
+
+from mklink._types import DeviceState
+from mklink.file_content import sha256_file, sync_directory, sync_file
+from mklink.mux import MuxError, MuxTargetError, NATIVE_JOB_COMMAND
+from mklink.probe_volumes import resolve_volume
+from mklink.probes import bound_probe, select_probe
+
+
+_SLOTS = ('MKLJOB.MKP', 'MKLINK.MKP')
+_RECEIPT = struct.Struct('<III')
+
+
+def supports_mkp(bridge) -> bool:
+    """Only native discovery may set this token. Keep the route on lost replies."""
+    token = getattr(bridge, '_native_job_token', None)
+    return isinstance(token, tuple) and len(token) == 3
+
+
+def slot_name(slot):
+    if type(slot) is not int or slot not in (0, 1):
+        raise ValueError('Unknown native job slot')
+    return _SLOTS[slot]
+
+
+def _connection(bridge):
+    if not supports_mkp(bridge) or bridge.live_connection_token != bridge._native_job_token:
+        raise MuxError('A verified native-job V3 connection is required')
+    if not bridge.transport_healthy:
+        raise MuxError('Native jobs require a healthy command connection')
+    if bridge.state is not DeviceState.READY or (bridge._mux is not None and bridge._mux.sampling):
+        raise MuxTargetError(6, NATIVE_JOB_COMMAND)
+    return bridge._native_job_token
+
+
+def bound_disk(bridge, expected_id=None):
+    token = _connection(bridge)
+    selected = select_probe(token[2])
+    key = selected['probe_id']
+    if (not key or not selected.get('identity_stable') or not selected.get('local_usb', True)
+            or selected['port'].casefold() != token[2] or bound_probe() not in (None, key)
+            or expected_id not in (None, key)):
+        raise MuxError('Native job requires the selected command port and its unique USB identity')
+    volume = resolve_volume(key)
+    if volume['probe_id'] != key or not volume.get('verified') or _connection(bridge) != token:
+        raise MuxError('Probe or volume identity changed')
+    return key, Path(volume['root'])
+
+
+def _decode_receipt(reply):
+    if len(reply) != _RECEIPT.size:
+        raise MuxError('Invalid native job receipt; outcome unknown, do not replay')
+    record, detail, address = _RECEIPT.unpack(reply)
+    return {'record_index': None if record == 0xffffffff else record,
+            'detail': detail, 'error_address': address}
+
+
+def _submit(bridge, expected_crc, slot):
+    request = struct.pack('<BBHI', 1, slot, 0, expected_crc)
+    try:
+        return bridge._claimed_probe_request(NATIVE_JOB_COMMAND, request, _connection(bridge), _decode_receipt)
+    except MuxTargetError as exc:
+        if len(exc.response) == _RECEIPT.size:
+            record, detail, address = _RECEIPT.unpack(exc.response)
+            exc.args = (f'{exc}; record={record:#x}, detail={detail}, address={address:#010x}',)
+        raise
+
+
+def _active_file(root, slot):
+    path = root / slot_name(slot)
+    if path.is_symlink() or (path.exists() and not path.is_file()):
+        raise ValueError('Invalid native job slot file')
+    return path
+
+
+def deploy_job(bridge, payload: bytes, *, slot: int, execute=False, probe_id=None):
+    from mklink.mkp import inspect_package, package_crc
+    name = slot_name(slot)
+    if not isinstance(payload, bytes):
+        raise ValueError('Native job deployment requires immutable package bytes')
+    inspect_package(payload)
+    crc = package_crc(payload)
+    digest = hashlib.sha256(payload).hexdigest()
+    # The serial handle is cross-process exclusive. This lock also spans MSC
+    # replacement and submission by multiple clients of that same handle.
+    with bridge._native_command_slot(NATIVE_JOB_COMMAND):
+        key, root = bound_disk(bridge, probe_id)
+        path = _active_file(root, slot)
+        temporary = None
+        try:
+            with tempfile.NamedTemporaryFile(dir=root, prefix='MKJ', suffix='.TMP', delete=False) as out:
+                temporary = Path(out.name)
+                if out.write(payload) != len(payload):
+                    raise OSError('Incomplete native job package write')
+                sync_file(out)
+            if sha256_file(temporary) != digest or bound_disk(bridge, key)[1] != root:
+                raise OSError('Native job file or selected volume changed during staging')
+            os.replace(temporary, _active_file(root, slot))
+            temporary = None
+            sync_directory(root)
+            if bound_disk(bridge, key)[1] != root or sha256_file(path) != digest:
+                raise OSError('Native job activation readback failed')
+        finally:
+            if temporary is not None:
+                # Never unlink a similarly named file on a replacement volume.
+                if bound_disk(bridge, key)[1] == root:
+                    temporary.unlink(missing_ok=True)
+        result = {'probe_id': key, 'filename': name, 'slot': slot, 'package_crc': crc, 'sha256': digest}
+        if execute:
+            result['receipt'] = _submit(bridge, crc, slot)
+        return result
+
+
+def run_deployed_job(bridge, expected_crc: int, *, slot: int, probe_id=None):
+    from mklink.mkp import package_crc
+    name = slot_name(slot)
+    if type(expected_crc) is not int or not 0 <= expected_crc <= 0xffffffff:
+        raise ValueError('Expected package CRC must be uint32')
+    with bridge._native_command_slot(NATIVE_JOB_COMMAND):
+        key, root = bound_disk(bridge, probe_id)
+        path = _active_file(root, slot)
+        if package_crc(path.read_bytes()) != expected_crc or bound_disk(bridge, key)[1] != root:
+            raise MuxError('Native job slot or volume changed before execution')
+        return {'probe_id': key, 'filename': name, 'slot': slot, 'package_crc': expected_crc,
+                'receipt': _submit(bridge, expected_crc, slot)}

@@ -72,8 +72,12 @@ def prepare_erase(device, *, address=None, target_part=None, algorithm_id=None):
     bound = bound_probe()
     if not selected['identity_stable'] or (bound is not None and selected['probe_id'] != bound):
         raise DeviceError('Erase algorithm deployment requires the command probe stable USB identity')
-    disk = Path(resolve_volume(selected['probe_id'])['root'])
-    path = deploy_algorithm_to_probe(algorithm, disk_root=disk)
+    from mklink.mkp_transport import supports_mkp
+    if supports_mkp(getattr(device, '_bridge', None)):
+        path = algorithm
+    else:
+        disk = Path(resolve_volume(selected['probe_id'])['root'])
+        path = deploy_algorithm_to_probe(algorithm, disk_root=disk)
     if not device._flash.load_flm(path, f'0x{start:08X}', f'0x{algorithm.ram_start:08X}'):
         raise DeviceError('FLM initialization failed; no erase command was sent')
     return start

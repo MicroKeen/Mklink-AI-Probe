@@ -26,6 +26,7 @@ STARTUP_RECORD_COMMAND = 0x06
 PROBE_INFO_CAPABILITY = 1 << 15
 POWER_GET_COMMAND = 0x1A
 POWER_SET_COMMAND = 0x1B
+NATIVE_JOB_COMMAND = 0x1C
 _POWER_TELEMETRY = struct.Struct('<BBHIIII')
 SLEEP_ACCESS_COMMAND = 0x17
 SLEEP_COMMAND_TIMEOUT = 12.0
@@ -357,7 +358,10 @@ class MuxTransport:
         wire = packet(op, 0 if op == 1 else self.epoch, req,
                       (self.nonce if 0x10 <= op < 0x40 else b'') + payload)
         timeout = self.command_timeout
-        if op in (SLEEP_ACCESS_COMMAND, self.SOFTWARE_RESET_COMMAND) and self.supports_atomic_sleep:
+        if op == NATIVE_JOB_COMMAND:
+            from mklink._types import FLM_LOAD_TIMEOUT
+            timeout = max(timeout, FLM_LOAD_TIMEOUT)
+        elif op in (SLEEP_ACCESS_COMMAND, self.SOFTWARE_RESET_COMMAND) and self.supports_atomic_sleep:
             timeout = max(timeout, SLEEP_COMMAND_TIMEOUT)
         elif self.sleep_access:
             # A slow legacy WFI poll needs up to 4.8 s of the local 5 s lease.
@@ -416,7 +420,7 @@ class MuxTransport:
                 raise MuxError('Empty command response')
             if answer[0] in (3, 4):
                 self.fail('Claim expired or request duplicated; reconnect explicitly')
-                if op in (PROFILE_ATTACH_COMMAND, POWER_GET_COMMAND, POWER_SET_COMMAND):
+                if op in (PROFILE_ATTACH_COMMAND, POWER_GET_COMMAND, POWER_SET_COMMAND, NATIVE_JOB_COMMAND):
                     raise MuxTargetError(answer[0], op, payload, response=answer[1:])
                 self._check()
             if answer[0]:
@@ -513,6 +517,9 @@ class MuxTransport:
                 return
             if self._pending and time.monotonic() >= self._pending[2]:
                 self._expire_pending('response')
+            elif self._pending and self._pending[0] == NATIVE_JOB_COMMAND:
+                # The synchronous flash executor cannot acknowledge interleaved PINGs.
+                return
             elif self.ready and not self._closing and time.monotonic() - self._last_command >= 1:
                 if self.background_heartbeats:
                     if len(self._heartbeats) >= 64:

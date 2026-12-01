@@ -115,8 +115,10 @@ class MKLinkSerialBridge:
         self._firmware_version_response: str | None = None
         self._native_probe_info_verified = False
         self._native_power_token = None
-        self._power_lifetime_lock = threading.RLock()
-        self._power_closing = False
+        self._native_job_token = None
+        self._prepared_flm = None
+        self._native_lifetime_lock = threading.RLock()
+        self._native_closing = False
         self._native_unclaimed = False
         self._native_text_sync = False
         self._first_reply_prefix = None
@@ -231,6 +233,7 @@ class MKLinkSerialBridge:
         self._native_probe_info_verified = False
         self._native_power_token = None
         self._native_unclaimed = False
+        self._native_job_token = self._prepared_flm = None
         self._native_text_sync = False
         self._first_reply_prefix = None
         self._sleep_debug_previous_clock = None
@@ -537,9 +540,12 @@ class MKLinkSerialBridge:
                 if response is not None:
                     self._cache_firmware_version(response)
                     self._native_probe_info_verified = True
+                    if 'NATIVE_JOB_V1=1' in self._firmware_capabilities:
+                        self._native_job_token = (self._diagnostic_id, id(self._serial), self._port.casefold())
+                        self._native_closing = False
                     if 'NATIVE_POWER_V1=1' in self._firmware_capabilities:
                         self._native_power_token = (self._diagnostic_id, id(self._serial), self._port.casefold())
-                        self._power_closing = False
+                        self._native_closing = False
             except BaseException as error:
                 transport.fail(error)
                 raise
@@ -559,27 +565,36 @@ class MKLinkSerialBridge:
         self._native_power_request(POWER_SET_COMMAND, vout_mv.to_bytes(2, 'little'))
 
     @contextmanager
-    def _power_command_slot(self, command):
+    def _native_command_slot(self, command):
         from mklink.mux import MuxError, MuxTargetError
         if not self._cmd_lock.acquire(blocking=False):
             raise MuxTargetError(6, command)
         try:
-            with self._power_lifetime_lock:
-                if self._power_closing:
-                    raise MuxError('Native power connection is closing; reconnect explicitly')
+            with self._native_lifetime_lock:
+                if self._native_closing:
+                    raise MuxError('Native connection is closing; reconnect explicitly')
                 yield
         finally:
             self._cmd_lock.release()
 
     def _native_power_request(self, command, body=b''):
-        from mklink.mux import (MuxError, MuxTargetError, POWER_GET_COMMAND,
-                                PROBE_INFO_CAPABILITY, decode_native_power)
+        from mklink.mux import MuxError, POWER_GET_COMMAND, decode_native_power
 
-        with self._power_command_slot(command):
-            if not self.supports_native_power():
-                raise MuxError('Native power is unavailable on this firmware')
-            if self.live_connection_token != self._native_power_token or not self.transport_healthy:
-                raise MuxError('Native power requires the original live command connection; reconnect explicitly')
+        def decode(reply):
+            if command == POWER_GET_COMMAND:
+                return decode_native_power(reply)
+            if reply:
+                raise MuxError('Invalid native power SET acknowledgement; outcome unknown, do not replay')
+        return self._claimed_probe_request(command, body, self._native_power_token, decode)
+
+    def _claimed_probe_request(self, command, body, token, decode):
+        from mklink.mux import MuxError, MuxTargetError, PROBE_INFO_CAPABILITY
+
+        with self._native_command_slot(command):
+            if token is None:
+                raise MuxError('Native operation is unavailable on this firmware')
+            if self.live_connection_token != token or not self.transport_healthy:
+                raise MuxError('Native operation requires the original live command connection; reconnect explicitly')
             if self.state is not DeviceState.READY or (self._mux is not None and self._mux.sampling):
                 raise MuxTargetError(6, command)
             fresh = self._mux is None
@@ -589,22 +604,18 @@ class MKLinkSerialBridge:
                 if fresh:
                     caps = transport.hello()
                     if not transport.epoch or caps != self._mux_capabilities or not caps & PROBE_INFO_CAPABILITY:
-                        raise MuxError('Native power capabilities changed; reconnect explicitly')
+                        raise MuxError('Native capabilities changed; reconnect explicitly')
                 if temporary:
                     # Claim only the command link. No target attach, AP selection or transfer tuning.
                     transport.claim(negotiate_transfer=False)
                     self._native_unclaimed = False
                 elif not transport.ready:
-                    raise MuxError('Native power requires a confirmed claim; reconnect explicitly')
+                    raise MuxError('Native operation requires a confirmed claim; reconnect explicitly')
             except Exception as error:
                 transport.fail(error)
                 raise
             try:
-                reply = transport.request(command, body)
-                if command == POWER_GET_COMMAND:
-                    return decode_native_power(reply)
-                if reply:
-                    raise MuxError('Invalid native power SET acknowledgement; outcome unknown, do not replay')
+                return decode(transport.request(command, body))
             except MuxTargetError:
                 raise  # A firmware rejection never triggers a retry or a text-mode write.
             except Exception as error:
@@ -678,8 +689,8 @@ class MKLinkSerialBridge:
         """关闭串口连接并释放文件锁。"""
         # Drain a previously admitted power transaction before closing its exact serial handle.
         # Release this lock before MUX close, reader join or other command-lock acquisition.
-        with self._power_lifetime_lock:
-            self._power_closing = True
+        with self._native_lifetime_lock:
+            self._native_closing = True
         was_open = self._running or (self._serial is not None and self._serial.is_open)
         if was_open:
             event('connection.closing', connection=self._diagnostic_id, port=self._port,
@@ -712,6 +723,7 @@ class MKLinkSerialBridge:
         self._firmware_version_response = None
         self._native_probe_info_verified = False
         self._native_power_token = None
+        self._native_job_token = self._prepared_flm = None
         self._native_unclaimed = False
         self._native_text_sync = False
         self._first_reply_prefix = None
@@ -1145,6 +1157,18 @@ class MKLinkSerialBridge:
         self, mcu_profile: dict | None = None, timeout: float = FLM_LOAD_TIMEOUT
     ) -> bool:
         """检查 FLM 是否已加载，未加载则自动加载。"""
+        from mklink.mkp_transport import supports_mkp
+        if supports_mkp(self):
+            if mcu_profile is None and self._prepared_flm is not None and self.live_connection_token == self._native_job_token:
+                return True
+            if not mcu_profile:
+                raise ValueError('Select an MCU profile before loading the native FLM')
+            from mklink.mkp_sdk import prepare_flm
+            prepare_flm(self, mcu_profile['flm_path'], mcu_profile.get('flash_base', '0x08000000'),
+                        mcu_profile.get('ram_base', '0x20000000'), profile=mcu_profile,
+                        ram_size=mcu_profile.get('ram_size'))
+            self._ctx.current_mcu = mcu_profile.get('name', '')
+            return True
         if self._ctx.flm_loaded:
             return True
 

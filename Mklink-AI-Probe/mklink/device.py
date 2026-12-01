@@ -32,6 +32,7 @@ from typing import Any
 from mklink._types import DeviceState, DEFAULT_BAUDRATE
 from mklink.profiles import MuxAttachProfile, resolve_attach_profile
 from mklink.transport_factory import file_transfer_hook
+from mklink.mkp_transport import supports_mkp
 from mklink.sleep_debug import memory_transport, preserve_access_clock, selected_clock, set_mode
 
 
@@ -530,6 +531,8 @@ class Device:
                 raise
 
     def _deploy_flash_algorithm(self, algorithm):
+        if supports_mkp(self._bridge):
+            return algorithm  # Native jobs consume the catalog payload on the host.
         provider = file_transfer_hook(self._bridge, 'upload_algorithm')
         if provider is not None:
             return provider(algorithm)
@@ -1259,7 +1262,7 @@ class Device:
                 OSError,
                 RuntimeError,
             ):
-                if getattr(self._bridge, 'allow_algorithm_fallback', True) is False:
+                if supports_mkp(self._bridge) or getattr(self._bridge, 'allow_algorithm_fallback', True) is False:
                     raise  # An unconfirmed upload must not select an older FLM.
                 # A verified profile remains a conservative compatibility
                 # fallback when a standalone package omits the catalog or a
@@ -1307,6 +1310,8 @@ class Device:
         guarded = not atomic_flash and selected_clock(self._bridge) is not None
 
         def program(burn, *args, **kwargs):
+            if supports_mkp(self._bridge):
+                kwargs['verify'] = verify
             with halted(self, release_on_error=False) if guarded else nullcontext():
                 try:
                     programmed = burn(*args, **kwargs)
