@@ -1,12 +1,14 @@
 <script setup lang="ts">
 import { frontendFetch as fetch } from '../../lib/frontendControl'
 
-import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { API_BASE, IS_REMOTE } from '../../lib/runtimeEndpoint'
 import { tr } from '../../composables/useLanguage'
 import { useMklinkApi } from '../../composables/useMklinkApi'
 import ProbeSettingsPanel, { type ProbeSettings } from './ProbeSettingsPanel.vue'
 import DiagnosticsExport from '../DiagnosticsExport.vue'
+
+defineProps<{ openSessions?: boolean }>()
 
 interface Client { id: string; name: string; kind: string; streams: string[]; expires_in: number | null }
 interface Probe { probe_id: string; alias: string; port: string; identity_stable?: boolean; local_usb?: boolean }
@@ -30,7 +32,6 @@ const candidates = computed(() => (state.value?.probes || []).filter(probe => pr
 const choice = ref('')
 const selecting = ref(false)
 const bindError = ref('')
-const settingsPanel = ref<InstanceType<typeof ProbeSettingsPanel> | null>(null)
 watch([inLobby, candidates], () => {
   if (!inLobby.value || !candidates.value.some(probe => probe.probe_id === choice.value)) choice.value = ''
 })
@@ -106,8 +107,6 @@ async function bindSelection() {
     }
     if (refreshing) await refreshing
     await refresh()
-    await nextTick()
-    if (!disposed) settingsPanel.value?.selectBinding(requested, response.device_generation)
   } catch (e) { if (!disposed) bindError.value = String(e instanceof Error ? e.message : e) }
   finally { if (!disposed) selecting.value = false }
 }
@@ -200,73 +199,83 @@ onUnmounted(() => { disposed = true; if (timer) clearInterval(timer) })
     <p v-if="!candidates.length" class="runtime-muted">{{ tr('未发现本地 USB 下载器。', 'No local USB probe found.') }}</p>
     <p v-if="bindError" role="alert" class="runtime-error">{{ bindError }}</p>
   </section>
-  <ProbeSettingsPanel v-else ref="settingsPanel" :probe-id="state?.probe_id || ''" :generation="state?.device_generation"
+  <ProbeSettingsPanel v-else :probe-id="state?.probe_id || ''" :generation="state?.device_generation"
     :present="!!(statusFresh && !stopped && state?.status === 'present' && state.probe && state.probe.local_usb !== false)"
     :connected="!!(state?.connected && !state.target_binding_lost)" :stable="state?.probe?.identity_stable"
     :busy="!!(acting || state?.busy || state?.streams?.some(stream => stream.running))"
     :alias="state?.probe?.alias" :port="state?.probe?.port" :remote="IS_REMOTE" :settings="state?.probe_settings" />
   <section class="card runtime-panel" data-testid="runtime-panel">
-    <header class="runtime-heading">
-      <div><h2>{{ tr('运行环境', 'Runtime environment') }}</h2><p>{{ tr('同一下载器共享连接，不同下载器独立运行。', 'Clients share one probe connection; different probes run independently.') }}</p></div>
-      <div class="runtime-actions">
-        <DiagnosticsExport />
-        <button class="btn btn-sm" @click="refresh">{{ tr('刷新', 'Refresh') }}</button>
-      </div>
-    </header>
+
     <p v-if="error" role="alert" class="runtime-error">{{ error }}</p>
     <p v-if="stopped" role="status">{{ tr('后台已退出。重新打开设备窗口可再次启动。', 'Backend exited. Open a device window to start it again.') }}</p>
-    <template v-else-if="state">
-      <dl class="runtime-details">
-        <dt>{{ tr('下载器', 'Probe') }}</dt><dd>{{ state.probe?.alias || state.probe_id }} <span v-if="state.probe">· {{ state.probe.port }}</span></dd>
-        <dt>{{ tr('连接状态', 'Connection') }}</dt><dd data-testid="runtime-presence">{{ presenceLabel(state.status) }} · {{ state.connected ? tr('已连接', 'Connected') : tr('已释放', 'Released') }}</dd>
-        <dt>{{ tr('工程', 'Project') }}</dt><dd>{{ state.project_root }}</dd>
-        <dt>{{ tr('当前操作', 'Current operation') }}</dt><dd data-testid="runtime-operation">{{ state.operation ? `${state.operation.client} · ${state.operation.path}` : tr('空闲', 'Idle') }}</dd>
-      </dl>
-      <p v-if="state.status !== 'present'" class="runtime-error">{{ tr('原设备未就绪。请结束旧会话、停止采集并释放连接，然后按原设备身份重新连接。不会自动选择其他下载器。', 'Bound probe is not ready. End old sessions, stop capture, release the connection, then reconnect the same identity.') }}</p>
-      <div v-if="state.probe?.identity_stable" class="runtime-alias">
-        <label for="probe-alias">{{ tr('本机别名', 'Local alias') }}</label>
-        <input id="probe-alias" v-model="probeAlias" class="form-input" data-testid="probe-alias" maxlength="64" :disabled="aliasSaving" @input="aliasEdited = true; aliasSaved = false" />
-        <button class="btn btn-sm" data-testid="save-probe-alias" :disabled="aliasSaving || !aliasEdited" @click="saveProbeAlias">{{ tr('保存别名', 'Save alias') }}</button>
-        <span v-if="aliasSaved" role="status">{{ tr('别名已保存', 'Alias saved') }}</span>
-        <p class="runtime-muted">{{ tr('别名仅保存在本机，用于区分下载器，不修改下载器固件。', 'Aliases identify probes on this computer only; probe firmware is unchanged.') }}</p>
+    <details data-testid="runtime-environment">
+      <summary>{{ tr('运行环境', 'Runtime environment') }}</summary>
+      <div class="group-body">
+        <button class="btn btn-sm" @click="refresh">{{ tr('刷新状态', 'Refresh status') }}</button>
+        <template v-if="state && !stopped">
+          <dl class="runtime-details">
+            <dt>{{ tr('下载器', 'Probe') }}</dt><dd>{{ state.probe?.alias || state.probe_id }} <span v-if="state.probe">· {{ state.probe.port }}</span></dd>
+            <dt>{{ tr('连接状态', 'Connection') }}</dt><dd data-testid="runtime-presence">{{ presenceLabel(state.status) }} · {{ state.connected ? tr('已连接', 'Connected') : tr('已释放', 'Released') }}</dd>
+            <dt>{{ tr('工程', 'Project') }}</dt><dd>{{ state.project_root }}</dd>
+            <dt>{{ tr('当前操作', 'Current operation') }}</dt><dd data-testid="runtime-operation">{{ state.operation ? `${state.operation.client} · ${state.operation.path}` : tr('空闲', 'Idle') }}</dd>
+          </dl>
+          <p v-if="(state.status === 'missing' || state.status === 'port_changed')" class="runtime-error">{{ tr('原设备未就绪。请结束旧会话、停止采集并释放连接，然后按原设备身份重新连接。不会自动选择其他下载器。', 'Bound probe is not ready. End old sessions, stop capture, release the connection, then reconnect the same identity.') }}</p>
+          <div v-if="state.probe?.identity_stable" class="runtime-alias">
+            <label for="probe-alias">{{ tr('本机别名', 'Local alias') }}</label>
+            <input id="probe-alias" v-model="probeAlias" class="form-input" data-testid="probe-alias" maxlength="64" :disabled="aliasSaving" @input="aliasEdited = true; aliasSaved = false" />
+            <button class="btn btn-sm" data-testid="save-probe-alias" :disabled="aliasSaving || !aliasEdited" @click="saveProbeAlias">{{ tr('保存别名', 'Save alias') }}</button>
+            <span v-if="aliasSaved" role="status">{{ tr('别名已保存', 'Alias saved') }}</span>
+            <p class="runtime-muted">{{ tr('别名仅保存在本机，用于区分下载器，不修改下载器固件。', 'Aliases identify probes on this computer only; probe firmware is unchanged.') }}</p>
+          </div>
+          <div v-if="state.connected && state.status === 'present' && state.sleep_access_supported" class="runtime-row">
+            <div><strong>{{ tr('睡眠访问', 'Sleep access') }}</strong>
+              <p class="runtime-muted">{{ state.sleep_access_atomic
+                ? tr('内存访问后恢复原运行状态。关闭睡眠访问后可启动 RTT、SuperWatch 或 SystemView。', 'Memory access restores the previous core state. Turn off sleep access to start RTT, SuperWatch or SystemView.')
+                : tr('用于周期唤醒的 Cortex-M 内存访问，可能短暂停核。开启前请停止实时采集。', 'For memory access on periodically waking Cortex-M targets. The core may halt briefly. Stop live captures before enabling.') }}</p>
+            </div>
+            <button class="btn btn-sm" data-testid="sleep-access" :aria-pressed="!!state.sleep_access_enabled"
+              :disabled="acting || state.busy || state.device_generation === undefined" @click="toggleSleepAccess">{{ state.sleep_access_enabled
+                ? tr('关闭睡眠访问', 'Turn off sleep access') : tr('开启睡眠访问', 'Enable sleep access') }}</button>
+          </div>
+          <div class="runtime-actions">
+            <button v-if="state.status === 'present'" class="btn" :disabled="acting" @click="checkVolume">{{ tr('核对下载器磁盘', 'Check probe volume') }}</button><span>{{ volume }}</span>
+            <button v-if="state.probe_id !== 'lobby'" class="btn" :disabled="acting" data-testid="runtime-release" @click="act('release-device')">{{ tr('释放下载器', 'Release probe') }}</button>
+            <button class="btn" :disabled="acting || state.busy" @click="act('stop-backend')">{{ tr('退出后台', 'Exit backend') }}</button>
+          </div>
+        </template>
       </div>
-      <div v-if="state.connected && state.status === 'present' && state.sleep_access_supported" class="runtime-row">
-        <div><strong>{{ tr('睡眠访问', 'Sleep access') }}</strong>
-          <p class="runtime-muted">{{ state.sleep_access_atomic
-            ? tr('内存访问后恢复原运行状态。关闭睡眠访问后可启动 RTT、SuperWatch 或 SystemView。', 'Memory access restores the previous core state. Turn off sleep access to start RTT, SuperWatch or SystemView.')
-            : tr('用于周期唤醒的 Cortex-M 内存访问，可能短暂停核。开启前请停止实时采集。', 'For memory access on periodically waking Cortex-M targets. The core may halt briefly. Stop live captures before enabling.') }}</p>
+    </details>
+    <details v-if="state && !stopped" :open="openSessions" data-testid="runtime-sessions">
+      <summary>{{ tr('会话与采集', 'Sessions and captures') }}</summary>
+      <div class="group-body">
+        <h3>{{ tr('客户端', 'Clients') }} · {{ state.clients.length }}</h3>
+        <p v-if="!state.clients.length">{{ tr('暂无客户端', 'No clients') }}</p>
+        <div v-for="client in state.clients" :key="client.id" class="runtime-row" data-testid="runtime-client">
+          <div><strong>{{ client.name }}</strong> <span class="runtime-muted">{{ client.kind }} · {{ client.id.slice(0, 8) }}</span><p>{{ client.streams.join(', ') || tr('无采集订阅', 'No capture subscriptions') }}</p></div>
+          <button v-if="client.kind !== 'gui'" class="btn btn-sm" :disabled="acting || state.busy" @click="act('detach-client', { client_id: client.id })">{{ tr('结束会话', 'End session') }}</button>
+          <span v-else class="runtime-muted">{{ tr('桌面端可关闭窗口或从托盘菜单退出；网页端关闭标签页', 'Use the desktop close button or tray menu, or close the browser tab') }}</span>
         </div>
-        <button class="btn btn-sm" data-testid="sleep-access" :aria-pressed="!!state.sleep_access_enabled"
-          :disabled="acting || state.busy || state.device_generation === undefined" @click="toggleSleepAccess">{{ state.sleep_access_enabled
-            ? tr('关闭睡眠访问', 'Turn off sleep access') : tr('开启睡眠访问', 'Enable sleep access') }}</button>
-      </div>
-      <h3>{{ tr('客户端', 'Clients') }} · {{ state.clients.length }}</h3>
-      <p v-if="!state.clients.length">{{ tr('暂无客户端', 'No clients') }}</p>
-      <div v-for="client in state.clients" :key="client.id" class="runtime-row" data-testid="runtime-client">
-        <div><strong>{{ client.name }}</strong> <span class="runtime-muted">{{ client.kind }} · {{ client.id.slice(0, 8) }}</span><p>{{ client.streams.join(', ') || tr('无采集订阅', 'No capture subscriptions') }}</p></div>
-        <button v-if="client.kind !== 'gui'" class="btn btn-sm" :disabled="acting || state.busy" @click="act('detach-client', { client_id: client.id })">{{ tr('结束会话', 'End session') }}</button>
-        <span v-else class="runtime-muted">{{ tr('桌面端可关闭窗口或从托盘菜单退出；网页端关闭标签页', 'Use the desktop close button or tray menu, or close the browser tab') }}</span>
-      </div>
-      <h3>{{ tr('运行中的采集', 'Active captures') }}</h3>
-      <p v-if="!state.streams.some(s => s.running)">{{ tr('暂无采集', 'No active capture') }}</p>
-      <div v-for="stream in state.streams.filter(s => s.running)" :key="stream.name" class="runtime-row">
-        <span>{{ stream.name }} · {{ stream.subscribers }} {{ tr('个 AI/CLI/SDK 订阅', 'AI/CLI/SDK subscribers') }}</span>
-        <button v-if="['rtt', 'superwatch', 'systemview', 'vofa', 'serial', 'modbus'].includes(stream.name)" class="btn btn-sm" :disabled="acting || (state.busy && !['serial', 'modbus'].includes(stream.name)) || stream.subscribers > 0" @click="act('stop-acquisition', { stream: stream.name })">{{ tr('停止采集', 'Stop capture') }}</button>
-      </div>
-      <div class="runtime-actions">
-        <button class="btn" :disabled="acting" @click="checkVolume">{{ tr('核对下载器磁盘', 'Check probe volume') }}</button><span>{{ volume }}</span>
-        <button class="btn" :disabled="acting" data-testid="runtime-release" @click="act('release-device')">{{ tr('释放下载器', 'Release probe') }}</button>
-        <button class="btn" :disabled="acting || state.busy" @click="act('stop-backend')">{{ tr('退出后台', 'Exit backend') }}</button>
-      </div>
-      <template v-if="state.jobs?.length">
-        <h3>{{ tr('最近独占任务', 'Recent exclusive jobs') }}</h3>
-        <div v-for="job in state.jobs.slice(0, 8)" :key="job.job_id" class="runtime-row" data-testid="runtime-job">
-          <div><strong>{{ job.action }} · {{ jobLabel(job.state) }}</strong><p>{{ job.job_id }}</p><p v-if="job.error">{{ job.error }}</p></div>
+        <h3>{{ tr('运行中的采集', 'Active captures') }}</h3>
+        <p v-if="!state.streams.some(s => s.running)">{{ tr('暂无采集', 'No active capture') }}</p>
+        <div v-for="stream in state.streams.filter(s => s.running)" :key="stream.name" class="runtime-row">
+          <span>{{ stream.name }} · {{ stream.subscribers }} {{ tr('个 AI/CLI/SDK 订阅', 'AI/CLI/SDK subscribers') }}</span>
+          <button v-if="['rtt', 'superwatch', 'systemview', 'vofa', 'serial', 'modbus'].includes(stream.name)" class="btn btn-sm" :disabled="acting || (state.busy && !['serial', 'modbus'].includes(stream.name)) || stream.subscribers > 0" @click="act('stop-acquisition', { stream: stream.name })">{{ tr('停止采集', 'Stop capture') }}</button>
         </div>
-        <p class="runtime-muted">{{ tr('关闭客户端不会取消任务。结果未知时请先核对目标，不要重新提交。后台最多保留 64 个任务。', 'Closing a client does not cancel its job. Inspect the target before submitting again after an unknown result. Up to 64 jobs are retained.') }}</p>
-      </template>
-      <p class="runtime-muted">{{ tr('结束会话不会停止采集。释放设备前，请先结束 AI/CLI/SDK 会话并停止采集。GUI 窗口意外退出后，最多 45 秒从列表移除。', 'Ending a session keeps capture running. End AI/CLI/SDK sessions and stop capture before releasing the probe. Lost GUI windows expire after 45 seconds.') }}</p>
-    </template>
+      </div>
+    </details>
+    <details data-testid="runtime-diagnostics">
+      <summary>{{ tr('诊断与任务记录', 'Diagnostics and jobs') }}</summary>
+      <div class="group-body">
+        <DiagnosticsExport />
+        <template v-if="state?.jobs?.length">
+          <h3>{{ tr('最近独占任务', 'Recent exclusive jobs') }}</h3>
+          <div v-for="job in state.jobs.slice(0, 8)" :key="job.job_id" class="runtime-row" data-testid="runtime-job">
+            <div><strong>{{ job.action }} · {{ jobLabel(job.state) }}</strong><p>{{ job.job_id }}</p><p v-if="job.error">{{ job.error }}</p></div>
+          </div>
+          <p class="runtime-muted">{{ tr('关闭客户端不会取消任务。结果未知时请先核对目标，不要重新提交。后台最多保留 64 个任务。', 'Closing a client does not cancel its job. Inspect the target before submitting again after an unknown result. Up to 64 jobs are retained.') }}</p>
+        </template>
+      </div>
+    </details>
   </section>
 </template>
 
@@ -276,15 +285,25 @@ onUnmounted(() => { disposed = true; if (timer) clearInterval(timer) })
 .runtime-alias { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
 .runtime-alias input { flex: 1; min-width: 120px; }
 .runtime-alias p { flex-basis: 100%; }
+.runtime-panel:not(.lobby-selection) { gap: 0; padding-block: 0; }
+.runtime-panel details + details { border-top: 1px solid var(--border); }
+.runtime-panel summary { padding: 14px 0; font-weight: 600; cursor: pointer; }
+.group-body { display: grid; gap: 12px; padding: 0 0 16px; }
+.group-body > button { justify-self: start; }
 .runtime-panel { display: flex; flex-direction: column; gap: 16px; }
-.runtime-heading, .runtime-row, .runtime-actions { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-.runtime-heading h2, h3, p { margin: 0; }
-.runtime-heading p, .runtime-row p { margin-top: 6px; }
-.runtime-muted, .runtime-heading p { color: var(--muted); font-size: 12px; }
+.runtime-row, .runtime-actions { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+h2, h3, p { margin: 0; }
+.runtime-row p { margin-top: 6px; }
+.runtime-muted { color: var(--muted); font-size: 12px; }
 .runtime-details { display: grid; grid-template-columns: 100px 1fr; gap: 10px; margin: 0; }
 .runtime-details dt { color: var(--muted); }
 .runtime-details dd { margin: 0; overflow-wrap: anywhere; }
 .runtime-row { border: 1px solid var(--border); border-radius: var(--radius); padding: 12px; }
 .runtime-actions { justify-content: flex-start; flex-wrap: wrap; }
 .runtime-error { color: var(--accent); overflow-wrap: anywhere; }
+@media (max-width: 680px) {
+  .runtime-row { flex-wrap: wrap; }
+  .runtime-details { grid-template-columns: auto minmax(0, 1fr); }
+  .lobby-selection label, .lobby-selection select { max-width: 100%; }
+}
 </style>

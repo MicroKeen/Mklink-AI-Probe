@@ -896,7 +896,7 @@ describe('ConfigView', () => {
     sharedRuntime.value = true
     const wrapper = await mountView()
     expect(wrapper.findAll('[data-testid="config-section"]').map(item => item.text())).toEqual([
-      '本地设备', '文件来源', '固件升级', '下载器设置',
+      '本地设备', '文件来源', '固件升级', '后台设置',
     ])
     expect(wrapper.find('[data-testid="probe-alias"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="config-section-remote"]').exists()).toBe(false)

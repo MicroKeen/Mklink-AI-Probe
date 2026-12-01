@@ -5,9 +5,9 @@ import { frontendFetch } from '../../lib/frontendControl'
 import { API_BASE } from '../../lib/runtimeEndpoint'
 import ConfirmationDialog from '../ConfirmationDialog.vue'
 
-const props = defineProps<{ probeId: string; generation: number; probeName: string; available: boolean; writable: boolean }>()
+const props = defineProps<{ probeId: string; generation: number; probeName: string; available: boolean; writable: boolean; supportsConfig: boolean; supportsRecord: boolean }>()
 const emit = defineEmits<{ busy: [value: boolean] }>()
-interface RecordData { source: string; vout_mv: number | null; auto_scan: boolean | null }
+interface RecordData { source: string; vout_mv: number | null; auto_scan: boolean | null; revision?: string | null }
 const saved = ref<RecordData | null>(null)
 const boot = ref<RecordData | null>(null)
 const voltage = ref('')
@@ -25,7 +25,7 @@ const millivolts = computed(() => {
   return value === 0 || (value >= 1201 && value <= 5499) ? value : null
 })
 const high = computed(() => millivolts.value !== null && millivolts.value >= 5000)
-const canSave = computed(() => ready.value && props.writable && saved.value !== null && millivolts.value !== null
+const canSave = computed(() => ready.value && props.supportsConfig && props.writable && saved.value !== null && millivolts.value !== null
   && (scan.value === 'on' || scan.value === 'off') && (!high.value || confirmHigh.value)
   && (saved.value.vout_mv !== millivolts.value || saved.value.auto_scan !== (scan.value === 'on')))
 watch([voltage, scan], () => { confirmHigh.value = false; confirming.value = false; receipt.value = '' }, { flush: 'sync' })
@@ -55,22 +55,21 @@ function parseRecord(record: RecordData, savedFile: boolean) {
       (record.vout_mv !== null && (!Number.isInteger(record.vout_mv) || record.vout_mv !== 0 && (record.vout_mv < 1201 || record.vout_mv > 5499))) ||
       (record.auto_scan !== null && typeof record.auto_scan !== 'boolean')) throw new Error(tr('启动配置响应无效', 'Invalid startup configuration response'))
   if (savedFile && !(record.source === 'new' && record.vout_mv !== null && record.auto_scan !== null
-    || record.source === 'absent' && record.vout_mv === null && record.auto_scan === null)) {
+    && typeof record.revision === 'string' && /^[0-9a-f]{64}$/.test(record.revision)
+    || record.source === 'absent' && record.vout_mv === null && record.auto_scan === null && record.revision === null)) {
     throw new Error(tr('无法确认已保存的启动配置', 'Could not verify the saved startup configuration'))
   }
   return record
 }
 async function run(action: 'read' | 'save' | 'boot-record') {
   if (!ready.value || (action === 'save' && !canSave.value)) return
-  const prior = saved.value
-  const expectedConfig = action === 'save' && prior
-    ? { source: prior.source, vout_mv: prior.vout_mv, auto_scan: prior.auto_scan } : undefined
+  if (action === 'boot-record' ? !props.supportsRecord : !props.supportsConfig) return
+  const expectedConfig = saved.value
   const requested = { vout_mv: millivolts.value, auto_scan: scan.value === 'on' }
   const confirmation = high.value && confirmHigh.value ? { confirm_5v: true } : {}
   error.value = ''
   receipt.value = ''
   if (action === 'boot-record') boot.value = null
-  else saved.value = null
   pending.value = true
   emit('busy', true)
   confirmHigh.value = false
@@ -98,6 +97,7 @@ async function run(action: 'read' | 'save' | 'boot-record') {
       const reason = String(e instanceof Error ? e.message : e)
       if (action === 'boot-record') error.value = reason
       else {
+        saved.value = null
         const hint = action === 'save'
           ? tr('请重新读取已保存配置，核对当前参数后再确认保存。', 'Read the saved configuration again, review the current values, then confirm a new save.')
           : tr('请核对所选下载器及其 USB 磁盘上的 MKLINK.CFG，然后重新读取已保存配置。',
@@ -122,10 +122,10 @@ const summary = computed(() => tr(
 
 <template>
   <div class="startup">
-    <p>{{ tr('MKLINK.CFG 保存下载器下次上电时使用的设置。', 'MKLINK.CFG stores settings for the next probe startup.') }}</p>
-    <div class="actions">
+    <p v-if="supportsConfig">{{ tr('MKLINK.CFG · JSON 格式，下次上电时生效。', 'MKLINK.CFG · JSON settings applied at the next power-on.') }}</p>
+    <p v-else>{{ tr('当前固件未提供 JSON 启动配置。', 'This firmware does not provide JSON startup settings.') }}</p>
+    <div v-if="supportsConfig" class="actions">
       <button type="button" class="btn btn-sm" data-testid="startup-read" :disabled="!ready" @click="run('read')">{{ tr('读取已保存配置', 'Read saved configuration') }}</button>
-      <button type="button" class="btn btn-sm" data-testid="boot-read" :disabled="!ready" @click="run('boot-record')">{{ tr('读取本次开机记录', 'Read this boot record') }}</button>
     </div>
     <div v-if="saved" class="editor">
       <p v-if="saved.source === 'absent'">{{ tr('下载器上尚无 MKLINK.CFG。保存将创建该文件。', 'MKLINK.CFG is absent. Saving creates the file.') }}</p>
@@ -143,7 +143,11 @@ const summary = computed(() => tr(
         {{ tr(`已确认目标可承受启动电压 ${millivolts} mV`, `I verified the target accepts ${millivolts} mV at startup`) }}</label>
       <button type="button" class="btn btn-sm" data-testid="startup-save" :disabled="!canSave" @click="confirming = true">{{ tr('保存 MKLINK.CFG', 'Save MKLINK.CFG') }}</button>
     </div>
-    <p v-if="boot" data-testid="boot-result">{{ tr('本次开机记录', 'This boot record') }} · {{ bootSource(boot.source) }} · {{ voltageText(boot.vout_mv) }} · {{ tr('自动扫描', 'Auto scan') }} {{ scanText(boot.auto_scan) }}</p>
+    <details v-if="supportsRecord" class="boot-record">
+      <summary>{{ tr('本次开机记录', 'This boot record') }}</summary>
+      <button type="button" class="btn btn-sm" data-testid="boot-read" :disabled="!ready" @click="run('boot-record')">{{ tr('读取开机记录', 'Read boot record') }}</button>
+      <p v-if="boot" data-testid="boot-result">{{ bootSource(boot.source) }} · {{ voltageText(boot.vout_mv) }} · {{ tr('自动扫描', 'Auto scan') }} {{ scanText(boot.auto_scan) }}</p>
+    </details>
     <p v-if="error" role="alert">{{ error }}</p>
     <p v-if="receipt" role="status">{{ receipt }}</p>
     <ConfirmationDialog v-if="confirming" :message="summary" :accept-label="tr('保存', 'Save')" @answer="answer" />
@@ -156,5 +160,7 @@ const summary = computed(() => tr(
 .startup [role=alert] { color: var(--danger); }
 .actions, .actions label { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .startup button { justify-self: start; }
+.boot-record summary { cursor: pointer; color: var(--muted); }
+.boot-record[open] > * + * { margin-top: 8px; }
 .editor input[type=text] { width: 7em; }
 </style>

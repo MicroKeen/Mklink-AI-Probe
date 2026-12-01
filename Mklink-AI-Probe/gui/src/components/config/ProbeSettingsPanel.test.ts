@@ -17,8 +17,6 @@ const props = {
 
 async function openPanel(overrides: Partial<typeof props> = {}) {
   const wrapper = mount(ProbeSettingsPanel, { props: { ...props, ...overrides } })
-  const select = wrapper.get(button('settings-probe'))
-  await select.setValue(select.findAll('option')[1].element.value)
   return wrapper
 }
 
@@ -26,13 +24,19 @@ it('performs no probe I/O on navigation or selection and leaves capability-gated
   const fetch = vi.fn()
   vi.stubGlobal('fetch', fetch)
   const wrapper = await openPanel()
-  expect(wrapper.text()).toContain('V3.7.2')
+  expect(wrapper.get(button('probe-summary')).text()).toBe('V3 · Firmware 3.7.2 · /dev/acm1')
+  const details = wrapper.get(button('bound-probe')).get('details')
+  expect(details.attributes('open')).toBeUndefined()
+  expect(details.text()).toContain('usb-1')
   expect(wrapper.text()).toContain('Capability not reported')
+  expect(wrapper.text()).not.toContain('Brightness')
+  await wrapper.setProps({ settings: { ...props.settings, brightness: true } })
   expect(wrapper.text()).not.toContain('Brightness')
   await wrapper.setProps({ settings: { product: 'V4', power_control: false, startup: true, brightness: true, buzzer: false } })
   expect(wrapper.text()).toContain('Brightness')
   expect(wrapper.text()).toContain('client support pending')
   expect(wrapper.text()).toContain('Unsupported by this firmware')
+  expect(wrapper.text()).not.toContain('Buzzer')
   expect(wrapper.find(button('power-on')).exists()).toBe(false)
   expect(wrapper.find(button('power-read')).exists()).toBe(false)
   expect(fetch).not.toHaveBeenCalled()
@@ -79,7 +83,7 @@ it('does not claim success for a nonzero firmware status, or interpret missing t
   await wrapper.get(button('power-read')).trigger('click')
   await flushPromises()
   expect(wrapper.get(button('power-result')).text()).toContain('3301 mV')
-  expect(wrapper.get(button('power-result')).text()).toContain('No measurement')
+  expect(wrapper.get(button('power-result')).findAll('dt').map(item => item.text())).toEqual(['Voltage'])
   await wrapper.get(button('power-read')).trigger('click')
   await flushPromises()
   expect(wrapper.get(button('power-result')).text()).toContain('0 mV')
@@ -89,7 +93,7 @@ it('does not claim success for a nonzero firmware status, or interpret missing t
   expect(wrapper.get('[role=alert]').text()).toContain('Incomplete')
 })
 
-it('requires selecting the new binding and drops delayed results across disconnect and same-ID reconnect', async () => {
+it('reflects the new binding and drops delayed results across disconnect and same-ID reconnect', async () => {
   let finish!: (response: ReturnType<typeof reply>) => void
   const fetch = vi.fn(() => new Promise<ReturnType<typeof reply>>(resolve => { finish = resolve }))
   vi.stubGlobal('fetch', fetch)
@@ -97,16 +101,13 @@ it('requires selecting the new binding and drops delayed results across disconne
   await wrapper.get(button('power-read')).trigger('click')
   await wrapper.setProps({ connected: false })
   await wrapper.setProps({ connected: true, generation: 5 })
-  const select = wrapper.get(button('settings-probe'))
-  expect((select.element as HTMLSelectElement).value).toBe('')
-  await select.setValue(select.findAll('option')[1].element.value)
   finish(reply(measured))
   await flushPromises()
   expect(wrapper.find(button('power-result')).exists()).toBe(false)
   await wrapper.get(button('power-off')).trigger('click')
   await wrapper.setProps({ probeId: 'usb-2' })
   expect(wrapper.find('[role=alertdialog]').exists()).toBe(false)
-  expect(wrapper.find(button('power-off')).exists()).toBe(false)
+  expect(wrapper.get(button('bound-probe')).text()).toContain('usb-2')
   expect(fetch).toHaveBeenCalledTimes(1)
 })
 
@@ -117,8 +118,6 @@ it('blocks remote and busy sessions, including a capture starting while a write 
   expect(wrapper.get(button('power-off')).attributes('disabled')).toBeDefined()
   expect(wrapper.get(button('power-read')).attributes('disabled')).toBeDefined()
   await wrapper.setProps({ remote: false })
-  const select = wrapper.get(button('settings-probe'))
-  await select.setValue(select.findAll('option')[1].element.value)
   await wrapper.get(button('power-off')).trigger('click')
   await wrapper.setProps({ busy: true })
   expect(wrapper.find('[role=alertdialog]').exists()).toBe(false)
@@ -145,9 +144,6 @@ it('queries a targetless local probe only after selection and an explicit click,
   expect(wrapper.get(button('power-result')).text()).toContain('3301 mV')
   await wrapper.setProps({ connected: true })
   await wrapper.setProps({ connected: false })
-  const select = wrapper.get(button('settings-probe'))
-  expect((select.element as HTMLSelectElement).value).toBe('')
-  await select.setValue(select.findAll('option')[1].element.value)
   expect(wrapper.find(button('power-read')).exists()).toBe(false)
   expect(wrapper.find(button('settings-identity')).exists()).toBe(true)
   expect(fetch).toHaveBeenCalledTimes(2)
@@ -160,10 +156,8 @@ it('rejects late identity results after an unplug and blocks remote targetless p
   const wrapper = await openPanel({ connected: false })
   await wrapper.get(button('settings-identity')).trigger('click')
   await wrapper.setProps({ present: false })
-  expect(wrapper.find(button('settings-probe')).exists()).toBe(false)
+  expect(wrapper.find(button('bound-probe')).exists()).toBe(false)
   await wrapper.setProps({ present: true, generation: 5, remote: true })
-  const select = wrapper.get(button('settings-probe'))
-  await select.setValue(select.findAll('option')[1].element.value)
   finish(reply(props.settings)); await flushPromises()
   expect(wrapper.find(button('power-read')).exists()).toBe(false)
   expect(wrapper.get(button('settings-identity')).attributes('disabled')).toBeDefined()
@@ -173,7 +167,7 @@ it('rejects late identity results after an unplug and blocks remote targetless p
 
 it('allows reads on a targetless serial-less device and blocks power writes and editing saved startup values', async () => {
   const fetch = vi.fn().mockResolvedValueOnce(reply({ ...props.settings, startup: true }))
-    .mockResolvedValueOnce(reply({ source: 'new', vout_mv: 3333, auto_scan: true }))
+    .mockResolvedValueOnce(reply({ source: 'new', vout_mv: 3333, auto_scan: true, revision: 'a'.repeat(64) }))
   vi.stubGlobal('fetch', fetch)
   const wrapper = await openPanel({ stable: false, connected: false })
   expect(wrapper.text()).toContain('lacks a unique USB serial number')
@@ -187,4 +181,14 @@ it('allows reads on a targetless serial-less device and blocks power writes and 
   expect(wrapper.get(button('startup-scan')).attributes('disabled')).toBeDefined()
   expect(wrapper.get(button('startup-save')).attributes('disabled')).toBeDefined()
   expect(fetch).toHaveBeenCalledTimes(2)
+})
+
+it('keeps supported current and power fields visible when the probe reports no samples', async () => {
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(reply({ ...measured, current_supported: true })))
+  const wrapper = await openPanel()
+  await wrapper.get(button('power-read')).trigger('click')
+  await flushPromises()
+  const result = wrapper.get(button('power-result'))
+  expect(result.findAll('dt').map(field => field.text())).toEqual(['Voltage', 'Current', 'Power'])
+  expect(result.findAll('dd').map(field => field.text())).toEqual(['3301 mV', 'No measurement', 'No measurement'])
 })

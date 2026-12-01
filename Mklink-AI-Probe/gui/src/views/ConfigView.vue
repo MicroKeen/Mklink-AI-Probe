@@ -54,6 +54,7 @@ const { message: confirmationMessage, confirm: confirmPortNaming, answer: answer
 const symbolCatalog = useSymbolCatalog()
 
 const props = defineProps<{ embedded?: boolean; section?: ConfigSection }>()
+const showSessionsOnEntry = ref(false)
 const activeSection = ref<ConfigSection>(props.section || 'local')
 const route = useRoute()
 const router = useRouter()
@@ -62,6 +63,7 @@ watch(() => route?.query.section, section => {
   if (typeof section === 'string' && ['local', 'files', 'firmware', 'runtime'].includes(section)) activeSection.value = section as ConfigSection
 }, { immediate: true })
 watch(activeSection, section => {
+  if (section !== 'runtime') showSessionsOnEntry.value = false
   if (!props.embedded && route?.query.section !== section) {
     void router.replace({ query: { ...route?.query, section } })
   }
@@ -557,7 +559,7 @@ onUnmounted(() => {
     <ConfigSectionNav v-model="activeSection" />
 
     <main class="section-content">
-      <RuntimePanel v-if="activeSection === 'runtime'" />
+      <RuntimePanel v-if="activeSection === 'runtime'" :open-sessions="showSessionsOnEntry" />
       <section
         v-else-if="activeSection === 'local'"
         class="card local-panel"
@@ -638,8 +640,8 @@ onUnmounted(() => {
         </div>
 
         <div v-if="connectionOwners !== null" role="alert" data-testid="connection-owners">
-          <p>{{ tr('设备仍被以下客户端共享，断开前请在下载器设置的“运行环境”中结束相应会话：', 'The device is shared by these clients. End their sessions under Probe settings → Runtime environment before disconnecting:') }} {{ connectionOwners.join('、') }}</p>
-          <button class="btn btn-sm" type="button" data-testid="manage-connection-owners" @click="activeSection = 'runtime'">{{ tr('打开下载器设置', 'Open probe settings') }}</button>
+          <p>{{ tr('设备仍被以下客户端共享，断开前请在后台设置的“会话与采集”中结束相应会话：', 'The device is shared by these clients. End their sessions under Backend settings → Sessions and captures before disconnecting:') }} {{ connectionOwners.join('、') }}</p>
+          <button class="btn btn-sm" type="button" data-testid="manage-connection-owners" @click="showSessionsOnEntry = true; activeSection = 'runtime'">{{ tr('打开后台设置', 'Open backend settings') }}</button>
         </div>
 
         <div v-if="IS_TAURI" class="port-naming-actions" data-testid="usb-port-naming">

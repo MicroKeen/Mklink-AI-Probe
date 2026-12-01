@@ -18,7 +18,7 @@ async function api(path: string, options?: RequestInit) {
     if (Array.isArray(detail?.busy) && detail.busy.length) {
       const labels: Record<string, string> = { rtt: 'RTT View', superwatch: 'SuperWatch', systemview: 'RTOS Trace', vofa: 'VOFA+' }
       const names = detail.busy.map((name: string) => labels[name] || name).join(', ')
-      throw new Error(tr(`${names} 正在采集，请先在下载器设置的“运行环境”中停止采集，再执行此操作。`, `${names} is capturing. Stop acquisition under Probe settings → Runtime environment before this operation.`))
+      throw new Error(tr(`${names} 正在采集，请先在后台设置的“会话与采集”中停止采集，再执行此操作。`, `${names} is capturing. Stop acquisition under Backend settings → Sessions and captures before this operation.`))
     }
     if (detail?.code === 'PROBE_BUSY') {
       const owner = String(detail.conflict_owner ?? '').split(':').at(-1)

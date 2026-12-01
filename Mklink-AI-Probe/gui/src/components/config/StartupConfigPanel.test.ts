@@ -6,17 +6,15 @@ import ProbeSettingsPanel from './ProbeSettingsPanel.vue'
 enableAutoUnmount(afterEach)
 beforeEach(() => setLanguage('en'))
 afterEach(() => { vi.unstubAllGlobals(); setLanguage('zh') })
-const saved = { source: 'new', vout_mv: 3300, auto_scan: false }
-const absent = { source: 'absent', vout_mv: null, auto_scan: null }
+const saved = { source: 'new', vout_mv: 3300, auto_scan: false, revision: 'a'.repeat(64) }
+const absent = { source: 'absent', vout_mv: null, auto_scan: null, revision: null }
 const reply = (value: unknown, ok = true) => ({ ok, json: async () => value })
 const id = (name: string) => `[data-testid="${name}"]`
 async function connected() {
   const wrapper = mount(ProbeSettingsPanel, { props: {
     probeId: 'usb-1', generation: 8, stable: true, present: true, connected: true, busy: false, remote: false,
-    settings: { startup: true, product: 'V3', power_control: true, power_read: true },
+    settings: { startup: true, startup_record: true, product: 'V3', power_control: true, power_read: true },
   } })
-  const selection = wrapper.get(id('settings-probe'))
-  await selection.setValue(selection.findAll('option')[1].element.value)
   return wrapper
 }
 
@@ -122,8 +120,6 @@ it('blocks other power changes during file I/O and discards delayed reads after 
   await wrapper.get(id('startup-read')).trigger('click')
   expect(wrapper.get(id('power-off')).attributes('disabled')).toBeDefined()
   await wrapper.setProps({ probeId: 'usb-2', generation: 9, remote: true })
-  const selector = wrapper.get(id('settings-probe'))
-  await selector.setValue(selector.findAll('option')[1].element.value)
   finish(reply(saved)); await flushPromises()
   expect(wrapper.find(id('startup-save')).exists()).toBe(false)
   expect(wrapper.get(id('startup-read')).attributes('disabled')).toBeDefined()
@@ -144,9 +140,9 @@ it.each([
 })
 
 it('requires a new read and confirmation after another client replaces the saved configuration', async () => {
-  const other = { source: 'new', vout_mv: 2800, auto_scan: true }
+  const other = { source: 'new', vout_mv: 2800, auto_scan: true, revision: 'b'.repeat(64) }
   const next = { ...other, vout_mv: 3333 }
-  const fetch = vi.fn().mockResolvedValueOnce(reply({ ...saved, revision: 'ignored metadata' }))
+  const fetch = vi.fn().mockResolvedValueOnce(reply(saved))
     .mockResolvedValueOnce({ ...reply({ detail: 'Configuration changed since read' }, false), status: 409 })
     .mockResolvedValueOnce(reply(other)).mockResolvedValueOnce(reply(next))
   vi.stubGlobal('fetch', fetch)
@@ -173,3 +169,28 @@ it('requires a new read and confirmation after another client replaces the saved
   expect(JSON.parse(fetch.mock.calls[3][1].body)).toMatchObject({ expected_config: other, vout_mv: 3333, auto_scan: true })
   expect(wrapper.get('[role=status]').text()).toContain('next startup')
 })
+
+it('exposes boot history without JSON file operations for legacy record-only firmware', async () => {
+  const fetch = vi.fn().mockResolvedValue(reply({ source: 'legacy_default', vout_mv: 3300, auto_scan: false }))
+  vi.stubGlobal('fetch', fetch)
+  const wrapper = await connected()
+  await wrapper.setProps({ settings: { startup: false, startup_record: true, product: 'V3' } })
+  expect(wrapper.find(id('startup-read')).exists()).toBe(false)
+  expect(wrapper.find(id('startup-save')).exists()).toBe(false)
+  expect(fetch).not.toHaveBeenCalled()
+  await wrapper.get(id('boot-read')).trigger('click')
+  await flushPromises()
+  expect(wrapper.get(id('boot-result')).text()).toContain('Used legacy defaults')
+  expect(fetch.mock.calls.map(call => call[0])).toEqual(['/api/runtime/control/startup-config/boot-record'])
+})
+
+it.each([{ ...saved, revision: undefined }, { ...saved, revision: 'invalid' }, { ...absent, revision: undefined }])(
+  'blocks editing when the JSON snapshot is missing its valid file revision', async record => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(reply(record)))
+    const wrapper = await connected()
+    await wrapper.get(id('startup-read')).trigger('click')
+    await flushPromises()
+    expect(wrapper.find(id('startup-save')).exists()).toBe(false)
+    expect(wrapper.get('[role=alert]').text()).toContain('Could not verify')
+  },
+)

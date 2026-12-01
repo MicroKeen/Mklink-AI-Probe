@@ -42,7 +42,7 @@ export function requestError(detail: unknown, status: number, operation: string)
   } else if (status === 400 || status === 422) {
     hint = tr('后台未接受输入。请检查所选项目、地址及参数。', 'The backend rejected the input. Check the selection, address and parameters.')
   } else {
-    hint = tr('操作未正常完成。请在下载器设置的“运行环境”中查看连接状态和任务日志。', 'The operation did not complete. Check the connection and job log under Probe settings → Runtime environment.')
+    hint = tr('操作未正常完成。请在后台设置中查看运行环境和诊断记录。', 'The operation did not complete. Check Runtime environment and Diagnostics under Backend settings.')
   }
   return [operation, hint, message, status ? 'HTTP ' + status : ''].filter(Boolean).join(' · ')
 }
