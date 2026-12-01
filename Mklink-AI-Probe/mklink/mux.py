@@ -455,7 +455,11 @@ class MuxTransport:
         return self.capabilities
 
     def handshake(self):
-        if self.hello() & 3 != 3:
+        self.hello()
+        self.claim()
+
+    def claim(self):
+        if self.capabilities & 3 != 3:
             raise MuxError(upgrade_message('Multiplex target operations', 'MUX HELLO 0x3'))
         if self.request(4, self.nonce) != self.nonce:
             raise MuxError('Session claim mismatch')

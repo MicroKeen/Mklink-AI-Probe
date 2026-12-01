@@ -29,6 +29,8 @@ class ProbeSerial:
         self.epoch = 19
         self.bad_crc = None
         self.slice = 256
+        self.repl_delivery = 'coalesced'
+        self.clock_result = b'SWD profile=10000000\r\nset clock 10000000\r\nSWD clock_state=applied\r\n'
         self.writes = []
         self.frames = []
         self.is_open = True
@@ -68,10 +70,26 @@ class ProbeSerial:
             reply = b''
         elif data == b'cmd.get_version()\n':
             reply = self.version + b'>>> '
+        elif data in (b'cmd.get_power()\n', b'cmd.set_swd_clock(10000000)\n'):
+            body = (b'MKLINK_POWER {"schema":1,"current_supported":false,"voltage_mv":3299,'
+                    b'"current_ua":null,"power_uw":null,"sample_age_ms":3}\r\n'
+                    if data == b'cmd.get_power()\n' else self.clock_result)
+            actual = data.rstrip() + b'\r\n' + body + b'>>> '
+            if self.repl_delivery == 'delayed':
+                reply = b'\r\n>>'
+                def deliver_rest():
+                    with self._condition:
+                        self._buf.extend(b'> >>> ' + actual)
+                        self._condition.notify_all()
+                threading.Timer(.012, deliver_rest).start()
+            else:
+                reply = b'\r\n>>> >>> ' + actual
         elif data.startswith(b'MLX1'):
             _, _, op, size, epoch, rid = struct.unpack_from('<4sBBHII', data)
             self.frames.append((op, epoch, data[16:16 + size]))
-            payload = {1: b'\0' + self.hello, 5: self.info, 6: self.startup, 3: b'\0'}[op]
+            payload = {1: b'\0' + self.hello, 5: self.info, 6: self.startup, 3: b'\0',
+                       4: b'\0' + data[16:16 + size], 0x25: b'\0',
+                       0x19: b'\0' + struct.pack('<II', 0x1ba01477, 0)}[op]
             reply = packet(op | 0x80, self.epoch, rid, payload)
             if op == self.bad_crc:
                 reply = reply[:-1] + bytes([reply[-1] ^ 1])
@@ -249,3 +267,47 @@ def test_reconnect_with_durable_marker_refreshes_native_info(cold_probe, monkeyp
     assert link.frames == [(1, 0, b''), (5, 19, b''), (3, 19, b'')]
     assert 'V3.7.2' in bridge.read_probe_version_response()
     assert not bridge._mux_marker.exists()
+
+
+@pytest.mark.parametrize('delivery', ['delayed', 'coalesced'])
+def test_sdk_single_hello_promotes_to_claim_and_verifies_first_clock(cold_probe, monkeypatch, delivery):
+    from mklink.device import Device
+    bridge, link = cold_probe
+    link.hello = struct.pack('<IHH', 0xe103, 256, 1)
+    link.repl_delivery = delivery
+    link.slice = 2 if delivery == 'delayed' else 256
+    device = Device(port='TEST_NATIVE_USB', initialize_target_now=False)
+    monkeypatch.setattr('mklink.project_config.load_config', lambda _: {'swd_clock': 10000000})
+    monkeypatch.setattr('mklink.transport_factory.create_bridge', lambda _: bridge)
+    monkeypatch.setattr(device, '_hold_hil_lock', lambda *_: None)
+    try:
+        device._connect()
+        assert device.connected and device.clock_warning is None
+        assert bridge._ctx.swd_clock_hz == 10000000
+        assert [op for op, _, _ in link.frames] == [1, 5, 4, 0x25, 0x19, 3]
+        assert link.writes.count(ENTRY) == 1
+        assert link.writes.count(b'cmd.set_swd_clock(10000000)\n') == 1
+    finally:
+        device.close()
+
+
+@pytest.mark.parametrize('delivery', ['delayed', 'coalesced'])
+def test_first_power_read_after_record_exit_requires_real_telemetry(cold_probe, delivery):
+    from mklink.power import read_power
+    bridge, link = cold_probe
+    link.repl_delivery = delivery
+    link.slice = 2 if delivery == 'delayed' else 256
+    assert bridge.connect(recover_stream=False)
+    bridge.read_startup_record()
+    assert read_power(bridge)['voltage_mv'] == 3299
+    assert link.writes.count(b'cmd.get_power()\n') == 1
+
+
+def test_empty_clock_status_does_not_publish_or_replay_clock(cold_probe):
+    from mklink.flash import FlashError, MKLinkFlash
+    bridge, link = cold_probe
+    assert bridge.connect()
+    link.clock_result = b''
+    with pytest.raises(FlashError, match='acknowledge'):
+        MKLinkFlash(bridge).set_swd_clock(10000000)
+    assert link.writes.count(b'cmd.set_swd_clock(10000000)\n') == 1

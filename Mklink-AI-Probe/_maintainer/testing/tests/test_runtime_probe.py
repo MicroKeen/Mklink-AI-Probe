@@ -279,6 +279,7 @@ def test_cold_identity_uses_bridge_query_without_target_or_stream_recovery(probe
 @pytest.mark.parametrize('body_id,header_id,generation', [
     ('other', 'test-probe', '2'), ('test-probe', 'other', '2'),
     ('test-probe', 'test-probe', '1'), (None, 'test-probe', '2'),
+    ('test-probe', 'test-probe', ''), ('test-probe', '', '2'),
 ])
 def test_stale_settings_write_cannot_reach_probe(probe, body_id, header_id, generation):
     client, _, state, bridge, calls, _, _ = probe

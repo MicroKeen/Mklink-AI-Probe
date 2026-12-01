@@ -105,6 +105,7 @@ class MKLinkSerialBridge:
         self._buffer_lock = threading.Lock()
         self._cmd_lock = threading.RLock()  # Includes explicit framed/legacy transitions.
         self._mux = None
+        self._retain_native_mux = False
         self._profile_renewal_required = False
         self.attach_profile = None  # Selected by the physical connection owner, before MUX entry.
         self._mux_selected_profile = None
@@ -112,6 +113,9 @@ class MKLinkSerialBridge:
         self._firmware_capabilities: frozenset[str] | None = None
         self._firmware_version_response: str | None = None
         self._native_probe_info_verified = False
+        self._native_unclaimed = False
+        self._native_text_sync = False
+        self._first_reply_prefix = None
         self._echo_enabled = False
         self._echo_prefix = "[SERIAL] "
         self._echo_offset = 0
@@ -183,6 +187,14 @@ class MKLinkSerialBridge:
             for line in response.splitlines()
         )
 
+    def connect_for_target(self) -> bool:
+        """Keep a verified native HELLO only until the SDK's immediate claim."""
+        self._retain_native_mux = True
+        try:
+            return self.connect()
+        finally:
+            self._retain_native_mux = False
+
     def connect(self, *, recover_stream: bool = True) -> bool:
         self._diagnostic_id = uuid.uuid4().hex[:12]
         self._diagnostic_started = time.monotonic()
@@ -213,6 +225,9 @@ class MKLinkSerialBridge:
         self._firmware_capabilities = None
         self._firmware_version_response = None
         self._native_probe_info_verified = False
+        self._native_unclaimed = False
+        self._native_text_sync = False
+        self._first_reply_prefix = None
         self._sleep_debug_previous_clock = None
         self._sleep_debug_atomic = False
         # 进程级互斥：获取文件锁
@@ -506,12 +521,13 @@ class MKLinkSerialBridge:
                     response = decode_probe_info(transport.request(PROBE_INFO_COMMAND))
                 elif recovered is None:
                     raise MuxError('Native probe information is unconfirmed by MUX HELLO')
-                # Finish the unclaimed session before publishing information.
-                # Profile selection, first target CLAIM, and legacy commands can
-                # then proceed independently on the established physical handle.
-                transport.close()
-                self._mux = None
-                self._mux_marker.unlink(missing_ok=True)
+                if self._retain_native_mux and response is not None and caps & 3 == 3:
+                    self._native_unclaimed = True
+                else:
+                    transport.close()
+                    self._mux = None
+                    self._mux_marker.unlink(missing_ok=True)
+                    self._native_text_sync = response is not None
                 self._mux_capabilities = caps
                 if response is not None:
                     self._cache_firmware_version(response)
@@ -543,6 +559,7 @@ class MKLinkSerialBridge:
                 transport.close()
                 self._mux = None
                 self._mux_marker.unlink(missing_ok=True)
+                self._native_text_sync = True
                 return record
             except BaseException as error:
                 transport.fail(error)
@@ -603,6 +620,9 @@ class MKLinkSerialBridge:
         self._port_lock.release()
         self._firmware_version_response = None
         self._native_probe_info_verified = False
+        self._native_unclaimed = False
+        self._native_text_sync = False
+        self._first_reply_prefix = None
         self._firmware_capabilities = None
         self._mux_capabilities = None
         self._mux_supported = None
@@ -652,7 +672,7 @@ class MKLinkSerialBridge:
         from mklink.profiles import TargetProfileError
         from mklink.s32k3 import MIDR1_MODEL_MASK, MIDR1_MODELS, hardware_profile
 
-        if self._mux is not None:
+        if self._mux is not None and not self._native_unclaimed:
             raise RuntimeError('Hardware discovery requires a fresh command connection')
         required = HARDWARE_ID_CAPABILITY | PROFILE_ATTACH_CAPABILITY
         profile = None
@@ -793,7 +813,7 @@ class MKLinkSerialBridge:
         with self._cmd_lock:
             if self._profile_renewal_required and not identity_only:
                 raise RuntimeError('Target binding is unconfirmed; verify the original target before access')
-            if self._mux is not None:
+            if self._mux is not None and not self._native_unclaimed:
                 self._mux._check()
                 if self._mux_selected_profile != self.attach_profile:
                     raise RuntimeError('Changing the target profile requires an explicit reconnect')
@@ -811,10 +831,16 @@ class MKLinkSerialBridge:
                     raise FirmwareUpgradeRequired('Profile-based SWD attach', 'MUX_TARGET=1 and MUX HELLO 0x2000')
                 return None
             self._mux_selected_profile = self.attach_profile
-            transport = self._enter_mux_transport()
+            reuse_hello = self._mux is not None and self._native_unclaimed
+            transport = self._mux if reuse_hello else self._enter_mux_transport()
+            self._native_unclaimed = False
             try:
                 transport.sleep_access = bool(getattr(self, '_sleep_debug_previous_clock', None))
-                transport.handshake()
+                if reuse_hello:
+                    transport._check()
+                    transport.claim()
+                else:
+                    transport.handshake()
                 self._mux_capabilities = transport.capabilities
                 if transport.sleep_access and transport.supports_atomic_sleep != getattr(self, '_sleep_debug_atomic', False):
                     raise RuntimeError('Probe sleep access capability changed; reconfigure the connection')
@@ -859,6 +885,8 @@ class MKLinkSerialBridge:
         with self._mux._commands:
             self._mux.close()
             self._mux = None
+            self._native_unclaimed = False
+            self._native_text_sync = self._native_probe_info_verified
             self._mux_marker.unlink(missing_ok=True)
 
     def send_command(
@@ -889,6 +917,9 @@ class MKLinkSerialBridge:
             self._prompt_event.clear()
             with self._buffer_lock:
                 self._response_buffer.clear()
+                if self._native_text_sync and cmd.strip():
+                    self._first_reply_prefix = b''
+                    self._native_text_sync = False
             self._echo_enabled = echo
             self._echo_prefix = echo_prefix
             self._echo_offset = 0
@@ -1346,6 +1377,20 @@ class MKLinkSerialBridge:
     # ------------------------------------------------------------------
     # 内部方法
     # ------------------------------------------------------------------
+    def _skip_precommand_prompts(self, data: bytes) -> bytes:
+        # A freshly initialized Pika line editor can emit one or more bare
+        # prompts before echoing the command. Keep everything after them,
+        # including a complete reply delivered in the same or next USB read.
+        with self._buffer_lock:
+            data = (self._first_reply_prefix + data).lstrip(b' \t\r\n')
+            while data.startswith(b'>>>'):
+                data = data[3:].lstrip(b' \t\r\n')
+            if data in (b'', b'>', b'>>'):
+                self._first_reply_prefix = data
+                return b''
+            self._first_reply_prefix = None
+            return data
+
     def _reader_loop(self):
         """后台读线程：持续从串口读取，检测 >>> 提示符。"""
         line_buf = ""
@@ -1382,6 +1427,10 @@ class MKLinkSerialBridge:
             if not data:
                 continue
 
+            if self._first_reply_prefix is not None:
+                data = self._skip_precommand_prompts(data)
+                if not data:
+                    continue
             # A stream-producing command can return its final ``>>>`` prompt
             # and the first stream bytes in one USB read.  Preserve those raw
             # bytes (and anything received before _enter_stream runs) instead

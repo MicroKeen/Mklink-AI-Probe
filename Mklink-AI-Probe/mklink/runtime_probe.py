@@ -232,6 +232,12 @@ def create_probe_router(state):
 
     def register_operation(capability, path):
         async def operation(request: Request, arguments: dict = Body(...)):
+            if capability in ('set_power_on', 'set_power_off', 'probe_control') and 'expected_probe_id' in arguments:
+                probe_id = request.headers.get('x-mklink-probe')
+                generation = request.headers.get('x-mklink-device-generation')
+                if (not probe_id or probe_id != arguments['expected_probe_id']
+                        or generation != str(state.get('device_generation', 0))):
+                    raise HTTPException(409, 'Probe settings require the selected probe ID and current generation')
             if capability == 'isp_link_probe':
                 runtime = getattr(request.app.state, 'shared_runtime', None)
                 if runtime is not None:

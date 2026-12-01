@@ -412,7 +412,14 @@ class Device:
                 bridge.attach_profile = self._attach_profile
                 # A profile can update the target. Re-entry requires an explicit connection.
                 bridge.auto_recovery = False
-            if not bridge.connect():
+            # The SDK immediately performs hardware discovery or binds a selected
+            # profile. Reuse native HELLO/INFO for that claim on this exact handle.
+            connect_target = getattr(type(bridge), 'connect_for_target', None)
+            if connect_target is not None and (hardware_discovery or self._attach_profile is not None):
+                opened = connect_target(bridge)
+            else:
+                opened = bridge.connect()
+            if not opened:
                 reason = getattr(bridge, 'last_connect_error', None) or 'Command-port handshake failed'
                 raise DeviceNotConnectedError(f'Failed to connect to selected MKLink port {candidate}: {reason}; no fallback attempted')
             if hardware_discovery:
