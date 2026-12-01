@@ -2,6 +2,7 @@
 
 import ctypes
 import json
+import subprocess
 import sys
 import time
 from urllib.request import ProxyHandler, build_opener
@@ -38,6 +39,26 @@ def verify(pid, main, port, instance):
     # The tray-icon crate registers this Shell_NotifyIcon callback message.
     tray_callback = 6002
     win32gui.PostMessage(main, win32con.WM_CLOSE, 0, 0)
+    # Invoke the WebView2 button from this desktop's accessibility tree.
+    choose_hide = """
+Add-Type -AssemblyName UIAutomationClient
+$root = [Windows.Automation.AutomationElement]::FromHandle([IntPtr]::new(MAIN_HWND))
+$scope = [Windows.Automation.TreeScope]::Descendants
+$limit = [DateTime]::UtcNow.AddSeconds(12)
+do {
+    foreach ($name in @('隐藏到托盘','Hide to Tray')) {
+        $match = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty, $name)
+        $button = $root.FindFirst($scope, $match)
+        if ($button) {
+            $button.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+            exit 0
+        }
+    }
+    Start-Sleep -Milliseconds 100
+} while ([DateTime]::UtcNow -lt $limit)
+throw 'Missing Hide to Tray close choice'
+""".replace('MAIN_HWND', str(main))
+    subprocess.run(['pwsh', '-NoProfile', '-Command', choose_hide], check=True, timeout=20)
     wait_for(lambda: not win32gui.IsWindowVisible(main), 'Main window did not hide')
     assert win32gui.IsWindow(main)
     with build_opener(ProxyHandler({})).open(f'http://127.0.0.1:{port}/api/health', timeout=3) as res:

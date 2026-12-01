@@ -635,6 +635,45 @@ fn show_main_window(app: &tauri::AppHandle) {
     }
 }
 
+#[derive(Default)]
+struct ClosePrompt(AtomicBool);
+
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum CloseAction { Hide, Exit, Cancel }
+
+#[tauri::command]
+fn desktop_close_pending(prompt: State<'_, ClosePrompt>) -> bool {
+    prompt.0.load(Ordering::Acquire)
+}
+
+#[tauri::command]
+fn resolve_desktop_close(
+    window: tauri::WebviewWindow,
+    prompt: State<'_, ClosePrompt>,
+    state: State<'_, Sidecar>,
+    action: CloseAction,
+) -> Result<(), String> {
+    if window.label() != "main" || !prompt.0.swap(false, Ordering::AcqRel) {
+        return Ok(());
+    }
+    match action {
+        CloseAction::Exit => request_desktop_exit(window.app_handle().clone(), state.shutdown.clone()),
+        CloseAction::Hide => {
+            if let Err(error) = window.hide() {
+                prompt.0.store(true, Ordering::Release);
+                return Err(error.to_string());
+            }
+            #[cfg(target_os = "macos")]
+            if let Err(error) = window.app_handle().set_activation_policy(tauri::ActivationPolicy::Accessory) {
+                eprintln!("[tauri] could not hide the Dock icon: {error}");
+            }
+        }
+        CloseAction::Cancel => {}
+    }
+    Ok(())
+}
+
 fn request_desktop_exit(app: tauri::AppHandle, shutdown: std::sync::Arc<AtomicBool>) {
     if shutdown.swap(true, Ordering::Relaxed) {
         return;
@@ -1035,6 +1074,7 @@ pub fn run() {
     };
     builder
         .manage(startup_timing)
+        .manage(ClosePrompt::default())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
@@ -1058,6 +1098,8 @@ pub fn run() {
             begin_desktop_install,
             prepare_desktop_overwrite,
             end_desktop_install,
+            desktop_close_pending,
+            resolve_desktop_close,
             record_startup_timing,
             sidecar_status,
             start_sidecar,
@@ -1187,13 +1229,11 @@ pub fn run() {
             if window.label() == "main" {
                 if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                     api.prevent_close();
-                    if let Err(error) = window.hide() {
-                        eprintln!("[tauri] could not hide the main window: {error}");
-                        return;
-                    }
-                    #[cfg(target_os = "macos")]
-                    if let Err(error) = window.app_handle().set_activation_policy(tauri::ActivationPolicy::Accessory) {
-                        eprintln!("[tauri] could not hide the Dock icon: {error}");
+                    // Preserve a close click during the splash until the WebView is listening.
+                    let prompt = window.state::<ClosePrompt>();
+                    prompt.0.store(true, Ordering::Release);
+                    if let Err(error) = window.emit("desktop-close-requested", ()) {
+                        eprintln!("[tauri] could not present close choices: {error}");
                     }
                 }
             }

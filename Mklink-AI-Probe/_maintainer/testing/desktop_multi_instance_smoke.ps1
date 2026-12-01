@@ -32,8 +32,14 @@ try {
             $process = Start-Process -FilePath $resolvedExecutable -PassThru
         }
         else {
-            $process = Start-Process `
+            $savedProfile = $env:WEBVIEW2_USER_DATA_FOLDER
+            $env:WEBVIEW2_USER_DATA_FOLDER = Join-Path $env:TEMP ('mklink-tray-' + [guid]::NewGuid().ToString('N'))
+            try {
+                $process = Start-Process `
                 -FilePath $resolvedExecutable -PassThru -WindowStyle Hidden
+            } finally {
+                $env:WEBVIEW2_USER_DATA_FOLDER = $savedProfile
+            }
         }
         $started += $process
         $deadline = [DateTime]::UtcNow.AddSeconds(30)

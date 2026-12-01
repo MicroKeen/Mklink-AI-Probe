@@ -58,6 +58,17 @@ func check(_ pid: pid_t) throws {
     let close = try waitFor("main window close button") { element(window, kAXCloseButtonAttribute) }
     let number = try waitFor("visible main window number") { visibleMainWindows().first }
     try press(close)
+    let hide = try waitFor("Hide to Tray close choice") { () -> AXUIElement? in
+        var pending = [window]
+        while let node = pending.popLast() {
+            let label = attribute(node, kAXTitleAttribute) as? String
+            if attribute(node, kAXRoleAttribute) as? String == kAXButtonRole as String,
+               label == "隐藏到托盘" || label == "Hide to Tray" { return node }
+            pending.append(contentsOf: attribute(node, kAXChildrenAttribute) as? [AXUIElement] ?? [])
+        }
+        return nil
+    }
+    try press(hide)
     _ = try waitFor("closed window with accessory activation policy") {
         policy() == .accessory && !visibleMainWindows().contains(number) ? true : nil
     }

@@ -122,6 +122,7 @@
       <VersionHistoryPopover :version="appVersion" />
     </footer>
     <ToastContainer />
+    <DesktopCloseDialog v-if="isTauri" />
   </div>
 </template>
 
@@ -134,6 +135,7 @@ import { useDownloadViewKey } from './lib/downloadProbe'
 import RemoteSessionBar from './components/RemoteSessionBar.vue'
 import StatusBar from './components/StatusBar.vue'
 import ToastContainer from './components/ToastContainer.vue'
+import DesktopCloseDialog from './components/DesktopCloseDialog.vue'
 import AppUpdateBanner from './components/AppUpdateBanner.vue'
 import FirmwareCompatibilityBanner from './components/FirmwareCompatibilityBanner.vue'
 import FirmwareUpdatePrompt from './components/FirmwareUpdatePrompt.vue'
