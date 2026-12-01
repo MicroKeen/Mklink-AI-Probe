@@ -1,0 +1,119 @@
+import struct
+import zlib
+from dataclasses import replace
+
+import pytest
+
+from mklink.flm_compiler import compile_flm
+from mklink.mkp import build_offline_groups, build_offline_job, build_online_job, image_segments, inspect_package, package_crc
+from mklink.mkp_options import f103_identity_checks
+from test_flm_compiler import RAM, flm_fixture
+
+
+BASE = 0x08000000
+
+
+@pytest.fixture
+def algorithm():
+    return compile_flm(flm_fixture(), **RAM)
+
+
+def records(package):
+    count = struct.unpack_from('<I', package, 12)[0]
+    return [struct.unpack_from('<4I', package, 32 + i * 16) for i in range(count)]
+
+
+def rechecksum(package):
+    struct.pack_into('<I', package, 24, 0)
+    struct.pack_into('<I', package, 24, zlib.crc32(package))
+    return bytes(package)
+
+
+def test_sparse_program_is_deterministic_and_does_not_erase_hole(algorithm):
+    image = [(BASE + 2080, b'hi'), (BASE + 10, b'bar'), (BASE, b'foo')]
+    inputs = {'clock_hz': 30_000_000, 'checks': f103_identity_checks('STM32F103RET6')}
+    package = build_offline_job(algorithm, image, **inputs)
+    assert package == build_offline_job(algorithm, reversed(image), **inputs)
+    assert package_crc(package) == zlib.crc32(package[:24] + bytes(4) + package[28:])
+    flash = bytearray(b'\x55' * 4096)
+    for kind, address, length, offset in records(package):
+        start = address - BASE
+        if kind == 2:
+            assert offset == 0
+            flash[start:start + length] = b'\xff' * length
+        if kind == 4:
+            flash[start:start + length] = package[offset:offset + length]
+    assert flash[:13] == b'foo' + b'\xff' * 7 + b'bar'
+    assert flash[512:2048] == b'\x55' * 1536
+    assert flash[2080:2082] == b'hi'
+    assert flash[3072:] == b'\x55' * 1024
+    info = inspect_package(package)
+    assert info['erase_bytes'] == 1536 and info['program_bytes'] == 15
+    assert [r['kind'] for r in info['records'][:3]] == ['CHECK32', 'CHECK16', 'ALGO']
+
+
+def test_chip_and_isolated_erase_ranges(algorithm):
+    chip = build_online_job(algorithm, action='erase_chip', address=BASE)
+    assert records(chip)[-1] == (3, BASE, 4096, 0)
+    sector = build_online_job(algorithm, action='erase_sector', address=BASE+2048)
+    assert records(sector)[-1] == (2, BASE+2048, 1024, 0)
+    with pytest.raises(ValueError):
+        build_online_job(algorithm, action='erase_sector', address=BASE+2049)
+    with pytest.raises(ValueError):
+        build_offline_job(replace(algorithm, entries={**algorithm.entries, 'EraseChip': 0}),
+                          [(BASE, b'x')], erase_mode='chip')
+
+
+@pytest.mark.parametrize('images', [
+    [(BASE - 1, b'x')], [(BASE + 4095, b'xx')], [(BASE, b'aa'), (BASE+1, b'a')],
+    [(BASE, b'')], [],
+])
+def test_reject_bad_image_ranges(algorithm, images):
+    with pytest.raises(ValueError):
+        build_offline_job(algorithm, images)
+
+
+def test_bounds_and_erase_coverage_checked_after_valid_crc(algorithm):
+    source = build_offline_job(algorithm, [(BASE+23, b'ab')])
+    modified = bytearray(source)
+    modified[-1] ^= 1
+    with pytest.raises(ValueError, match='CRC'):
+        inspect_package(modified)
+    modified = bytearray(source)
+    struct.pack_into('<I', modified, 32 + 16 + 8, 513)
+    with pytest.raises(ValueError, match='sector'):
+        inspect_package(rechecksum(modified))
+    modified = bytearray(source)
+    struct.pack_into('<I', modified, 32 + 32 + 4, BASE+768)
+    with pytest.raises(ValueError, match='preceding erases'):
+        inspect_package(rechecksum(modified))
+    modified = bytearray(source)
+    struct.pack_into('<I', modified, 32 + 12, len(source)-1)
+    with pytest.raises(ValueError, match='payload'):
+        inspect_package(rechecksum(modified))
+
+
+def test_real_hex_decoder_and_explicit_bin_address():
+    hex_file = b':020000040800F2\r\n:020002000102F9\r\n:00000001FF\r\n'
+    assert image_segments(hex_file, 'hex') == ((BASE+2, b'\x01\x02'),)
+    with pytest.raises(ValueError):
+        image_segments(b'ab', 'bin')
+    with pytest.raises(ValueError):
+        image_segments(hex_file, 'bin', BASE)
+    with pytest.raises(ValueError):
+        image_segments(hex_file, 'hex', BASE)
+    from mklink.cmsis_dap.errors import FlashError
+    with pytest.raises(FlashError):
+        image_segments(hex_file.replace(b'F9', b'F8'), 'hex')
+
+
+def test_bank_isolation_and_reset_flag(algorithm):
+    other = replace(algorithm, flash_base=BASE+4096)
+    package = build_offline_groups([(algorithm, [(BASE, b'a')]), (other, [(BASE+4096, b'b')])],
+                                   connect_under_reset=True)
+    assert inspect_package(package)['connect_under_reset']
+    assert [r[0] for r in records(package) if r[0] in (2, 4)] == [2, 2, 4, 4]
+    with pytest.raises(ValueError):
+        build_offline_groups([(algorithm, [(BASE, b'a')]), (algorithm, [(BASE+2, b'b')])])
+    with pytest.raises(ValueError):
+        build_offline_job(algorithm, [(BASE, b'a')], clock_hz=24_000_000)
