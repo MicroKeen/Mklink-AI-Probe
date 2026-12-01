@@ -10,15 +10,15 @@ export interface ReleaseHistoryEntry {
 export const releaseHistory: ReleaseHistoryEntry[] = [
   {
     version: '0.5.3', date: '2026-12-01',
-    summary: '桌面升级与关闭选择',
+    summary: '桌面升级与窗口关闭',
     summaryEn: 'Desktop updates and window closing',
     changes: [
       '启动时发现新版，可选择稍后升级或立即升级。确认升级后下载并校验安装包，结束旧后台，覆盖安装并重启。',
-      '关闭窗口时可选择退出软件或隐藏到托盘。勾选“记住我的选择”后，下次关闭会沿用该选择。',
+      '关闭桌面窗口会直接退出该实例，其他已打开的实例可继续使用。',
     ],
     changesEn: [
       'At startup, choose Upgrade Later or Upgrade Now when an update is available. Upgrade Now downloads and verifies the package, stops old backends, replaces the app and restarts it.',
-      'When closing the window, choose Exit App or Hide to Tray. Select Remember my choice to use the same action next time.',
+      'Closing a desktop window exits that instance. Other open instances continue running.',
     ],
   },
   {

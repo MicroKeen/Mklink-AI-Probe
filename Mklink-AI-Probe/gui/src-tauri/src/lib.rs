@@ -1,5 +1,3 @@
-mod desktop_close;
-use desktop_close::{desktop_close_pending, resolve_desktop_close, ClosePrompt};
 mod desktop_clipboard;
 mod desktop_install;
 use desktop_install::{begin_desktop_install, end_desktop_install, prepare_desktop_overwrite, DesktopInstall};
@@ -17,8 +15,6 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
-use tauri::menu::{Menu, MenuItem};
-use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{Emitter, Manager, State};
 
 #[cfg(target_os = "windows")]
@@ -625,24 +621,13 @@ fn terminate_sidecar_tree(state: &Sidecar) -> Result<(), String> {
     Ok(())
 }
 
-fn show_main_window(app: &tauri::AppHandle) {
-    if let Some(window) = app.get_webview_window("main") {
-        #[cfg(target_os = "macos")]
-        if let Err(error) = app.set_activation_policy(tauri::ActivationPolicy::Regular) {
-            eprintln!("[tauri] could not restore the Dock icon: {error}");
-        }
-        let _ = window.show();
-        let _ = window.unminimize();
-        let _ = window.set_focus();
-    }
-}
-
-fn request_desktop_exit(app: tauri::AppHandle, shutdown: std::sync::Arc<AtomicBool>) {
-    if shutdown.swap(true, Ordering::Relaxed) {
+fn request_desktop_exit(app: &tauri::AppHandle) {
+    if app.state::<Sidecar>().shutdown.swap(true, Ordering::Relaxed) {
         return;
     }
     // Proxy shutdown can wait for HTTP and process termination. Keep the
     // native event loop available while those operations settle.
+    let app = app.clone();
     std::thread::spawn(move || {
         let state: State<Sidecar> = app.state();
         let _lifecycle = state.lifecycle.lock().unwrap();
@@ -1037,7 +1022,6 @@ pub fn run() {
     };
     builder
         .manage(startup_timing)
-        .manage(ClosePrompt::default())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
@@ -1061,8 +1045,6 @@ pub fn run() {
             begin_desktop_install,
             prepare_desktop_overwrite,
             end_desktop_install,
-            desktop_close_pending,
-            resolve_desktop_close,
             record_startup_timing,
             sidecar_status,
             start_sidecar,
@@ -1106,50 +1088,6 @@ pub fn run() {
             let handle = app.handle().clone();
             let shutdown_clone = shutdown.clone();
 
-            let show_item = MenuItem::with_id(app, "show", "Show MKLink", true, None::<&str>)?;
-            let exit_item = MenuItem::with_id(app, "exit", "Exit", true, None::<&str>)?;
-            let tray_menu = Menu::with_items(app, &[&show_item, &exit_item])?;
-            let tray_shutdown = shutdown.clone();
-            // TrayIconBuilder does not inherit the window icon automatically.
-            // Reuse the generated bundle icon so Windows never creates an
-            // empty tray item when the app starts from the installer.
-            let tray_icon = app
-                .default_window_icon()
-                .cloned()
-                .map(tauri::image::Image::to_owned)
-                .ok_or_else(|| {
-                    std::io::Error::new(
-                        std::io::ErrorKind::NotFound,
-                        "Tauri default window icon is missing",
-                    )
-                })?;
-            TrayIconBuilder::new()
-                .icon(tray_icon)
-                .tooltip("MKLink AI Probe")
-                .menu(&tray_menu)
-                .show_menu_on_left_click(cfg!(target_os = "macos"))
-                .on_menu_event(move |app, event| match event.id.as_ref() {
-                    "show" => show_main_window(app),
-                    "exit" => {
-                        request_desktop_exit(app.clone(), tray_shutdown.clone());
-                    }
-                    _ => {}
-                })
-                .on_tray_icon_event(|tray, event| {
-                    if cfg!(target_os = "macos") {
-                        return; // The native menu offers both Show and Exit on a single click.
-                    }
-                    if let TrayIconEvent::Click {
-                        button: MouseButton::Left,
-                        button_state: MouseButtonState::Up,
-                        ..
-                    } = event
-                    {
-                        show_main_window(tray.app_handle());
-                    }
-                })
-                .build(app)?;
-
             std::thread::spawn(move || {
                 let state: State<Sidecar> = handle.state();
                 match start_owned_sidecar(state.inner(), None, None) {
@@ -1192,7 +1130,7 @@ pub fn run() {
             if window.label() == "main" {
                 if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                     api.prevent_close();
-                    desktop_close::request(window);
+                    request_desktop_exit(window.app_handle());
                 }
             }
         })
@@ -1200,7 +1138,13 @@ pub fn run() {
         .expect("error while building tauri application")
         .run(|app, event| match event {
             #[cfg(target_os = "macos")]
-            tauri::RunEvent::Reopen { has_visible_windows: false, .. } => show_main_window(app),
+            tauri::RunEvent::Reopen { has_visible_windows: false, .. } => {
+                if let Some(window) = app.get_webview_window("main") {
+                    let _ = window.show();
+                    let _ = window.unminimize();
+                    let _ = window.set_focus();
+                }
+            }
             tauri::RunEvent::Exit => {
                 // Native Quit (such as Cmd+Q) also owns cleanup of this desktop's proxy.
                 let state: State<Sidecar> = app.state();
