@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { frontendFetch as fetch } from '../../lib/frontendControl'
 
-import { onMounted, onUnmounted, ref } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { API_BASE, IS_REMOTE } from '../../lib/runtimeEndpoint'
 import { tr } from '../../composables/useLanguage'
 import { useMklinkApi } from '../../composables/useMklinkApi'
@@ -9,20 +9,31 @@ import ProbeSettingsPanel, { type ProbeSettings } from './ProbeSettingsPanel.vue
 import DiagnosticsExport from '../DiagnosticsExport.vue'
 
 interface Client { id: string; name: string; kind: string; streams: string[]; expires_in: number | null }
+interface Probe { probe_id: string; alias: string; port: string; identity_stable?: boolean; local_usb?: boolean }
 interface Runtime {
   sleep_access_supported?: boolean; sleep_access_enabled?: boolean; sleep_access_atomic?: boolean
   device_generation?: number
   probe_settings?: ProbeSettings
   jobs?: { job_id: string; request_id: string; action: string; state: string; error: string | null }[]
   probe_id: string; status: string; connected: boolean; target_binding_lost?: boolean; busy: boolean; project_root: string
-  probe: { alias: string; port: string; identity_stable?: boolean; local_usb?: boolean } | null
+  probe: Probe | null
+  probes?: Probe[]
   clients: Client[]; streams: { name: string; running: boolean; subscribers: number }[]
   operation: { path: string; client: string } | null
   last_operation: { path: string; http_status: number | null; duration_seconds: number } | null
 }
-const { refreshStatus: refreshDeviceStatus } = useMklinkApi()
+const { bindProbe, refreshStatus: refreshDeviceStatus } = useMklinkApi()
 const state = ref<Runtime | null>(null)
 const statusFresh = ref(false)
+const inLobby = computed(() => state.value?.status === 'unselected' && state.value.probe_id === 'lobby')
+const candidates = computed(() => (state.value?.probes || []).filter(probe => probe.probe_id && probe.local_usb !== false))
+const choice = ref('')
+const selecting = ref(false)
+const bindError = ref('')
+const settingsPanel = ref<InstanceType<typeof ProbeSettingsPanel> | null>(null)
+watch([inLobby, candidates], () => {
+  if (!inLobby.value || !candidates.value.some(probe => probe.probe_id === choice.value)) choice.value = ''
+})
 const error = ref('')
 const acting = ref(false)
 const stopped = ref(false)
@@ -33,7 +44,7 @@ const aliasSaving = ref(false)
 const aliasSaved = ref(false)
 let timer: ReturnType<typeof setInterval> | undefined
 let disposed = false
-let refreshing = false
+let refreshing: Promise<void> | undefined
 
 function presenceLabel(status: string) {
   return ({ present: tr('设备在线', 'Present'), missing: tr('设备未连接', 'Missing'),
@@ -58,9 +69,13 @@ async function checkVolume() {
   finally { acting.value = false }
 }
 
-async function refresh() {
-  if (refreshing || stopped.value) return
-  refreshing = true
+function refresh() {
+  if (stopped.value) return Promise.resolve()
+  if (!refreshing) refreshing = readStatus().finally(() => { refreshing = undefined })
+  return refreshing
+}
+
+async function readStatus() {
   try {
     const response = await fetch(`${API_BASE}/api/runtime/control/status`)
     if (!response.ok) throw new Error(tr('读取后台状态失败', 'Could not read runtime status'))
@@ -75,7 +90,26 @@ async function refresh() {
     }
   } catch (e: any) {
     if (!disposed) { statusFresh.value = false; error.value = e.message }
-  } finally { refreshing = false }
+  }
+}
+
+async function bindSelection() {
+  const requested = choice.value
+  if (!inLobby.value || !statusFresh.value || stopped.value || IS_REMOTE || selecting.value || state.value?.busy
+    || !candidates.value.some(probe => probe.probe_id === requested)) return
+  selecting.value = true
+  bindError.value = ''
+  try {
+    const response = await bindProbe(requested)
+    if (response.probe_id !== requested || !Number.isInteger(response.device_generation)) {
+      throw new Error(tr('下载器身份未确认，请刷新后重新选择。', 'Could not confirm this probe. Refresh and select again.'))
+    }
+    if (refreshing) await refreshing
+    await refresh()
+    await nextTick()
+    if (!disposed) settingsPanel.value?.selectBinding(requested, response.device_generation)
+  } catch (e) { if (!disposed) bindError.value = String(e instanceof Error ? e.message : e) }
+  finally { if (!disposed) selecting.value = false }
 }
 
 async function toggleSleepAccess() {
@@ -152,7 +186,21 @@ onUnmounted(() => { disposed = true; if (timer) clearInterval(timer) })
 </script>
 
 <template>
-  <ProbeSettingsPanel :probe-id="state?.probe_id || ''" :generation="state?.device_generation"
+  <section v-if="inLobby && !stopped" class="card runtime-panel lobby-selection" data-testid="settings-lobby">
+    <h2>{{ tr('下载器参数', 'Probe parameters') }}</h2>
+    <div class="runtime-actions">
+      <label>{{ tr('本地 USB 下载器', 'Local USB probe') }}
+        <select v-model="choice" class="form-input" data-testid="lobby-probe" :disabled="!statusFresh || selecting || IS_REMOTE">
+          <option value="">{{ tr('请选择下载器', 'Select a probe') }}</option>
+          <option v-for="probe in candidates" :key="probe.probe_id" :value="probe.probe_id">{{ [probe.alias, probe.port, probe.probe_id].filter(Boolean).join(' · ') }}</option>
+        </select>
+      </label>
+      <button type="button" class="btn btn-sm" data-testid="bind-probe" :disabled="!choice || !statusFresh || selecting || IS_REMOTE || state?.busy" @click="bindSelection">{{ tr('选择此下载器', 'Use this probe') }}</button>
+    </div>
+    <p v-if="!candidates.length" class="runtime-muted">{{ tr('未发现本地 USB 下载器。', 'No local USB probe found.') }}</p>
+    <p v-if="bindError" role="alert" class="runtime-error">{{ bindError }}</p>
+  </section>
+  <ProbeSettingsPanel v-else ref="settingsPanel" :probe-id="state?.probe_id || ''" :generation="state?.device_generation"
     :present="!!(statusFresh && !stopped && state?.status === 'present' && state.probe && state.probe.local_usb !== false)"
     :connected="!!(state?.connected && !state.target_binding_lost)"
     :busy="!!(acting || state?.busy || state?.streams?.some(stream => stream.running))"
@@ -223,6 +271,8 @@ onUnmounted(() => { disposed = true; if (timer) clearInterval(timer) })
 </template>
 
 <style scoped>
+.lobby-selection { margin-bottom: 16px; }
+.lobby-selection label { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .runtime-alias { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
 .runtime-alias input { flex: 1; min-width: 120px; }
 .runtime-alias p { flex-basis: 100%; }

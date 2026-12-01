@@ -14,9 +14,13 @@ _CRC = struct.Struct('<I')
 _FILENAME = 'MKLINK.CFG'
 
 
-def encode_config(vout_mv, auto_scan):
+def _validate_voltage(vout_mv):
     if type(vout_mv) is not int or not (vout_mv == 0 or 1201 <= vout_mv <= 5499):
         raise ValueError('Startup voltage must be 0 (off) or 1201–5499 mV')
+
+
+def encode_config(vout_mv, auto_scan):
+    _validate_voltage(vout_mv)
     if type(auto_scan) is not bool:
         raise ValueError('auto_scan must be a boolean')
     body = _BODY.pack(b'MKCF', 1, 16, vout_mv, auto_scan, 0, 0)
@@ -31,8 +35,7 @@ def decode_config(data):
         raise ValueError('Invalid MKLINK.CFG header or reserved fields')
     if _CRC.unpack_from(data, 12)[0] != zlib.crc32(data[:12]):
         raise ValueError('MKLINK.CFG CRC mismatch')
-    if encode_config(voltage, bool(scan)) != data:
-        raise ValueError('Invalid MKLINK.CFG configuration')
+    _validate_voltage(voltage)
     return {'source': 'new', 'vout_mv': voltage, 'auto_scan': bool(scan)}
 
 

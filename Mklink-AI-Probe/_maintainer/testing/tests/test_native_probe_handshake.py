@@ -89,6 +89,7 @@ class ProbeSerial:
             self.frames.append((op, epoch, data[16:16 + size]))
             payload = {1: b'\0' + self.hello, 5: self.info, 6: self.startup, 3: b'\0',
                        4: b'\0' + data[16:16 + size], 0x25: b'\0',
+                       0x10: b'\0' * 16 + b'\x02',  # JTAG target for profile mismatch coverage.
                        0x19: b'\0' + struct.pack('<II', 0x1ba01477, 0)}[op]
             reply = packet(op | 0x80, self.epoch, rid, payload)
             if op == self.bad_crc:
@@ -311,3 +312,27 @@ def test_empty_clock_status_does_not_publish_or_replay_clock(cold_probe):
     with pytest.raises(FlashError, match='acknowledge'):
         MKLinkFlash(bridge).set_swd_clock(10000000)
     assert link.writes.count(b'cmd.set_swd_clock(10000000)\n') == 1
+
+
+def test_retained_hello_does_not_bypass_profile_interface_or_generic_attach(cold_probe):
+    bridge, link = cold_probe
+    bridge.attach_profile = object()
+    assert bridge.connect_for_target()
+    with pytest.raises(RuntimeError, match='requires a SWD'):
+        bridge.enable_multiplex()
+    assert [op for op, _, _ in link.frames] == [1, 5, 4, 0x10]
+    assert not bridge.transport_healthy
+
+
+def test_failed_promotion_cannot_reuse_verified_info_or_attempt_another_claim(cold_probe):
+    bridge, link = cold_probe
+    assert bridge.connect_for_target()
+    link.bad_crc = 4
+    with pytest.raises(MuxError, match='CRC'):
+        bridge.enable_multiplex(identity_only=True)
+    assert [op for op, _, _ in link.frames] == [1, 5, 4]
+    with pytest.raises(ConnectionError):
+        bridge.read_probe_version_response()
+    with pytest.raises(MuxError):
+        bridge.enable_multiplex(identity_only=True)
+    assert len(link.frames) == 3

@@ -21,7 +21,7 @@ async function connected() {
 }
 
 it('reads only on demand, distinguishes the current boot record from the saved file, and saves exact millivolts', async () => {
-  const fetch = vi.fn().mockResolvedValueOnce(reply({ source: 'legacy', vout_mv: null, auto_scan: true }))
+  const fetch = vi.fn().mockResolvedValueOnce(reply({ source: 'legacy_py', vout_mv: null, auto_scan: true }))
     .mockResolvedValueOnce(reply(absent)).mockResolvedValueOnce(reply({ ...saved, vout_mv: 3333 }))
   vi.stubGlobal('fetch', fetch)
   const wrapper = await connected()
@@ -29,7 +29,7 @@ it('reads only on demand, distinguishes the current boot record from the saved f
   expect(wrapper.find(id('startup-save')).exists()).toBe(false)
   await wrapper.get(id('boot-read')).trigger('click')
   await flushPromises()
-  expect(wrapper.get(id('boot-result')).text()).toContain('legacy')
+  expect(wrapper.get(id('boot-result')).text()).toContain('Ran the legacy startup script')
   expect(wrapper.find(id('startup-save')).exists()).toBe(false)
   await wrapper.get(id('startup-read')).trigger('click')
   await flushPromises()
@@ -52,7 +52,7 @@ it('reads only on demand, distinguishes the current boot record from the saved f
   expect(options.headers).toMatchObject({ 'X-MKLink-Probe': 'usb-1', 'X-MKLink-Device-Generation': '8' })
   expect(JSON.parse(options.body)).toEqual({ expected_probe_id: 'usb-1', vout_mv: 3333, auto_scan: false, confirm_user: true })
   expect(wrapper.get('[role=status]').text()).toContain('next startup')
-  expect(wrapper.get(id('boot-result')).text()).toContain('legacy')
+  expect(wrapper.get(id('boot-result')).text()).toContain('Ran the legacy startup script')
   expect(wrapper.get(id('startup-save')).attributes('disabled')).toBeDefined()
 })
 
@@ -100,6 +100,7 @@ it('clears write permission after malformed reads, I/O errors, and inconsistent 
   expect(wrapper.find(id('startup-save')).exists()).toBe(true)
   await read.trigger('click'); await flushPromises()
   expect(wrapper.get('[role=alert]').text()).toContain('corrupt')
+  expect(wrapper.get('[role=alert]').text()).toContain('USB volume')
   expect(wrapper.find(id('startup-save')).exists()).toBe(false)
   await read.trigger('click'); await flushPromises()
   expect(wrapper.get('[role=alert]').text()).toContain('Invalid')
@@ -127,4 +128,17 @@ it('blocks other power changes during file I/O and discards delayed reads after 
   expect(wrapper.find(id('startup-save')).exists()).toBe(false)
   expect(wrapper.get(id('startup-read')).attributes('disabled')).toBeDefined()
   expect(fetch).toHaveBeenCalledTimes(1)
+})
+
+it.each([
+  ['pending', '启动记录尚未就绪'], ['new', '已使用 MKLINK.CFG'], ['legacy_py', '已执行旧版启动脚本'],
+  ['legacy_default', '已使用旧版缺省设置'], ['invalid', '故障安全设置'], ['io_error', '故障安全设置'],
+  ['legacy_vm_unavailable', '旧版启动脚本解释器不可用'],
+])('renders boot source %s for a Chinese operator', async (source, label) => {
+  setLanguage('zh')
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(reply({ source, vout_mv: null, auto_scan: null })))
+  const wrapper = await connected()
+  await wrapper.get(id('boot-read')).trigger('click'); await flushPromises()
+  expect(wrapper.get(id('boot-result')).text()).toContain(label)
+  expect(wrapper.get(id('boot-result')).text()).toContain('未报告')
 })

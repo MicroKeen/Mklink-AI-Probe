@@ -28,6 +28,10 @@ const identity = computed(() => props.present && props.probeId && Number.isInteg
 const queriedSettings = ref<ProbeSettings | null>(null)
 const probeSettings = computed(() => props.connected ? props.settings : queriedSettings.value)
 const selected = ref('')
+function selectBinding(probeId: string, generation: number) {
+  if (identity.value && props.probeId === probeId && props.generation === generation) selected.value = identity.value
+}
+defineExpose({ selectBinding })
 const voltage = ref('')
 const fiveVolts = ref(false)
 const prompt = ref<'on' | 'off' | null>(null)

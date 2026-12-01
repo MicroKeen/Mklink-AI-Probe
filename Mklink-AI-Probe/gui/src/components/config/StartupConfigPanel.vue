@@ -38,6 +38,18 @@ function voltageText(value: number | null) {
 function scanText(value: boolean | null) {
   return value === null ? tr('未报告', 'Not reported') : value ? tr('开启', 'On') : tr('关闭', 'Off')
 }
+function bootSource(source: string) {
+  const names: Record<string, string> = {
+    pending: tr('启动记录尚未就绪', 'Startup record pending'),
+    new: tr('已使用 MKLINK.CFG', 'Used MKLINK.CFG'),
+    legacy_py: tr('已执行旧版启动脚本', 'Ran the legacy startup script'),
+    legacy_default: tr('已使用旧版缺省设置', 'Used legacy defaults'),
+    invalid: tr('MKLINK.CFG 损坏，已采用故障安全设置', 'Invalid MKLINK.CFG; used fail-safe settings'),
+    io_error: tr('MKLINK.CFG 读取失败，已采用故障安全设置', 'Could not read MKLINK.CFG; used fail-safe settings'),
+    legacy_vm_unavailable: tr('旧版启动脚本解释器不可用', 'Legacy startup script interpreter unavailable'),
+  }
+  return Object.hasOwn(names, source) ? names[source] : tr(`未知启动来源（${source}）`, `Unknown startup source (${source})`)
+}
 function parseRecord(record: RecordData, savedFile: boolean) {
   if (typeof record?.source !== 'string' || !record.source ||
       (record.vout_mv !== null && (!Number.isInteger(record.vout_mv) || record.vout_mv !== 0 && (record.vout_mv < 1201 || record.vout_mv > 5499))) ||
@@ -79,7 +91,15 @@ async function run(action: 'read' | 'save' | 'boot-record') {
     scan.value = record.auto_scan === null ? '' : record.auto_scan ? 'on' : 'off'
     if (action === 'save') receipt.value = tr('MKLINK.CFG 已保存，将在下次启动时使用。', 'MKLINK.CFG saved for the next startup.')
   } catch (e) {
-    if (active) error.value = String(e instanceof Error ? e.message : e)
+    if (active) {
+      const reason = String(e instanceof Error ? e.message : e)
+      if (action === 'boot-record') error.value = reason
+      else {
+        const hint = tr('请核对所选下载器及其 USB 磁盘上的 MKLINK.CFG，然后重新读取已保存配置。',
+          'Check MKLINK.CFG on the selected probe’s USB volume, then read the saved configuration again.')
+        error.value = `${hint} ${reason}`
+      }
+    }
   } finally {
     if (active) { pending.value = false; emit('busy', false) }
   }
@@ -118,7 +138,7 @@ const summary = computed(() => tr(
         {{ tr(`已确认目标可承受启动电压 ${millivolts} mV`, `I verified the target accepts ${millivolts} mV at startup`) }}</label>
       <button type="button" class="btn btn-sm" data-testid="startup-save" :disabled="!canSave" @click="confirming = true">{{ tr('保存 MKLINK.CFG', 'Save MKLINK.CFG') }}</button>
     </div>
-    <p v-if="boot" data-testid="boot-result">{{ tr('本次开机记录', 'This boot record') }} · {{ boot.source }} · {{ voltageText(boot.vout_mv) }} · {{ tr('自动扫描', 'Auto scan') }} {{ scanText(boot.auto_scan) }}</p>
+    <p v-if="boot" data-testid="boot-result">{{ tr('本次开机记录', 'This boot record') }} · {{ bootSource(boot.source) }} · {{ voltageText(boot.vout_mv) }} · {{ tr('自动扫描', 'Auto scan') }} {{ scanText(boot.auto_scan) }}</p>
     <p v-if="error" role="alert">{{ error }}</p>
     <p v-if="receipt" role="status">{{ receipt }}</p>
     <ConfirmationDialog v-if="confirming" :message="summary" :accept-label="tr('保存', 'Save')" @answer="answer" />

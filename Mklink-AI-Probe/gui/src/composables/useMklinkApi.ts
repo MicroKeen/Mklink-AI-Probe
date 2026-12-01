@@ -166,6 +166,12 @@ export function useMklinkApi(context?: SemanticExecutionContext) {
     return api('/api/microkeen')
   }
 
+  function bindProbe(probe: string) {
+    return api<{ probe_id: string; device_generation: number }>('/api/runtime/select', {
+      method: 'POST', body: JSON.stringify({ probe }),
+    })
+  }
+
   async function firmwareProbeHeaders(port?: string): Promise<Record<string, string>> {
     if (!sharedRuntime.value) return {}
     const presence = await api<{
@@ -185,9 +191,7 @@ export function useMklinkApi(context?: SemanticExecutionContext) {
       : probes.length
         ? tr('检测到多个下载器，请先在本地设备页选择要升级的下载器。', 'Multiple probes found. Select the probe in Local Device first.')
         : tr('未检测到下载器，请连接 USB 后重试。', 'No probe found. Connect USB and try again.'))
-    const selection = await api<{ probe_id: string; device_generation: number }>('/api/runtime/select', {
-      method: 'POST', body: JSON.stringify({ probe: selected.probe_id }),
-    })
+    const selection = await bindProbe(selected.probe_id)
     return {
       'X-MKLink-Probe': selection.probe_id,
       'X-MKLink-Device-Generation': String(selection.device_generation),
@@ -460,6 +464,7 @@ export function useMklinkApi(context?: SemanticExecutionContext) {
     probeFirmwareCheck,
     upgradeProbeFirmware,
     downloadProbeFirmware,
+    bindProbe,
     connectDevice,
     disconnectDevice,
     openExistingProbe: (probe: string) => api<{browser_requested: boolean}>('/api/desktop/open-existing', {
