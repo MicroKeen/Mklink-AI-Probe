@@ -16,7 +16,7 @@ const sections = computed(() => [
   { id: 'local' as const, label: tr('本地设备', 'Local Device'), icon: Cable },
   { id: 'files' as const, label: tr('文件来源', 'File Sources'), icon: FileCode },
   { id: 'firmware' as const, label: tr('固件升级', 'Firmware Update'), icon: Upload },
-  ...(sharedRuntime.value ? [{ id: 'runtime' as const, label: tr('后台管理', 'Backend'), icon: Server }] : []),
+  ...(sharedRuntime.value ? [{ id: 'runtime' as const, label: tr('下载器设置', 'Probe settings'), icon: Server }] : []),
 ])
 </script>
 

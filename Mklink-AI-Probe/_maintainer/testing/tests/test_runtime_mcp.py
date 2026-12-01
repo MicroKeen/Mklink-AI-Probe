@@ -76,7 +76,8 @@ def test_diagnostics_keep_selected_identity_after_disconnect_without_reattaching
     assert selections == ['original', 'other', 'original'] and len(connections) == 1
 
 
-def test_power_query_uses_selected_or_attached_backend_without_implicit_target(monkeypatch):
+@pytest.mark.parametrize('tool,capability', [('get_power', 'power_read'), ('get_probe_info', 'probe_version')])
+def test_probe_query_uses_selected_or_attached_backend_without_implicit_target(monkeypatch, tool, capability):
     created, queries = [], []
     class ProbeClient:
         info = {'port': 8765, 'token': 'existing'}
@@ -88,23 +89,59 @@ def test_power_query_uses_selected_or_attached_backend_without_implicit_target(m
             pass
     def query(capability, **kwargs):
         queries.append((capability, kwargs))
-        return {'voltage_mv': 3300}
+        return {'raw': 'wire result'}
     monkeypatch.setattr(runtime_mcp, 'RuntimeClient', ProbeClient)
     monkeypatch.setattr('mklink.runtime.query_probe', query)
     async def scenario():
         async with Client(runtime_mcp.build_server()) as mcp:
-            assert (await mcp.call_tool('get_power', {'probe': 'second'})).data['voltage_mv'] == 3300
+            assert (await mcp.call_tool(tool, {'probe': 'second'})).data == {'raw': 'wire result'}
             assert not created
             await mcp.call_tool('connect', {'probe': 'first'})
-            await mcp.call_tool('get_power', {})
-            await mcp.call_tool('get_power', {'probe': 'second'})
-            await mcp.call_tool('get_power', {})
+            await mcp.call_tool(tool, {})
+            await mcp.call_tool(tool, {'probe': 'second'})
+            await mcp.call_tool(tool, {})
     asyncio.run(scenario())
     assert len(created) == 1
-    assert queries == [('power_read', {'info': None, 'probe': 'second'}),
-                       ('power_read', {'info': ProbeClient.info, 'probe': None}),
-                       ('power_read', {'info': None, 'probe': 'second'}),
-                       ('power_read', {'info': ProbeClient.info, 'probe': None})]
+    assert queries == [(capability, {'info': None, 'probe': 'second'}),
+                       (capability, {'info': ProbeClient.info, 'probe': None}),
+                       (capability, {'info': None, 'probe': 'second'}),
+                       (capability, {'info': ProbeClient.info, 'probe': None})]
+
+
+def test_startup_config_preserves_observed_binding_and_never_attaches_or_replays(monkeypatch):
+    records = []
+    info = {'probe_id': 'selected', 'port': 1234}
+    def request(endpoint, method, path, payload, *, device_generation):
+        records.append((endpoint, method, path, payload, device_generation))
+        if path.endswith('/save'):
+            raise runtime_mcp.RuntimeErrorResponse('Response lost')
+        return {'source': 'boot' if path.endswith('/boot-record') else 'file', 'vout_mv': 3300, 'auto_scan': False}
+    monkeypatch.setattr('mklink.runtime.selected_runtime', lambda selector: info)
+    monkeypatch.setattr('mklink.runtime.request', request)
+    monkeypatch.setattr(runtime_mcp, 'RuntimeClient', lambda **kw: pytest.fail('Startup configuration attached a target'))
+    async def scenario():
+        async with Client(runtime_mcp.build_server()) as mcp:
+            bound = {'expected_probe_id': 'selected', 'device_generation': 4}
+            for action in ('read', 'boot-record'):
+                result = await mcp.call_tool('probe_startup_config', dict(bound, action=action))
+                assert result.data['auto_scan'] is False
+            changes = dict(action='save', vout_mv=3300, auto_scan=False)
+            for args in [dict(bound, **changes), dict(bound, action='read', auto_scan=True),
+                         dict(bound, **changes, confirm_user=True, expected_probe_id='other'),
+                         {**bound, **changes, 'vout_mv': 5000, 'confirm_user': True}]:
+                assert (await mcp.call_tool('probe_startup_config', args, raise_on_error=False)).is_error
+            assert len(records) == 2
+            assert (await mcp.call_tool('probe_startup_config', dict(bound, **changes, confirm_user=True),
+                                        raise_on_error=False)).is_error
+            high = {**bound, **changes, 'vout_mv': 5100, 'confirm_user': True, 'confirm_5v': True}
+            assert (await mcp.call_tool('probe_startup_config', high, raise_on_error=False)).is_error
+    asyncio.run(scenario())
+    path = '/api/runtime/control/startup-config/'
+    assert records == [(info, 'POST', path+'read', {}, 4), (info, 'POST', path+'boot-record', {}, 4),
+                       (info, 'POST', path+'save', {'expected_probe_id': 'selected', 'vout_mv': 3300,
+                                                    'auto_scan': False, 'confirm_user': True}, 4),
+                       (info, 'POST', path+'save', {'expected_probe_id': 'selected', 'vout_mv': 5100,
+                                                    'auto_scan': False, 'confirm_user': True, 'confirm_5v': True}, 4)]
 
 
 def test_tools_before_connect_do_not_create_implicit_client(monkeypatch):

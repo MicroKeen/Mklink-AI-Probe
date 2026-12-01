@@ -638,8 +638,8 @@ onUnmounted(() => {
         </div>
 
         <div v-if="connectionOwners !== null" role="alert" data-testid="connection-owners">
-          <p>{{ tr('设备仍被以下客户端共享，断开前请在后台管理中结束相应会话：', 'The device is shared by these clients. End their sessions in Backend Management before disconnecting:') }} {{ connectionOwners.join('、') }}</p>
-          <button class="btn btn-sm" type="button" data-testid="manage-connection-owners" @click="activeSection = 'runtime'">{{ tr('打开后台管理', 'Open Backend Management') }}</button>
+          <p>{{ tr('设备仍被以下客户端共享，断开前请在下载器设置的“运行环境”中结束相应会话：', 'The device is shared by these clients. End their sessions under Probe settings → Runtime environment before disconnecting:') }} {{ connectionOwners.join('、') }}</p>
+          <button class="btn btn-sm" type="button" data-testid="manage-connection-owners" @click="activeSection = 'runtime'">{{ tr('打开下载器设置', 'Open probe settings') }}</button>
         </div>
 
         <div v-if="IS_TAURI" class="port-naming-actions" data-testid="usb-port-naming">

@@ -2,24 +2,27 @@
 import { frontendFetch as fetch } from '../../lib/frontendControl'
 
 import { onMounted, onUnmounted, ref } from 'vue'
-import { API_BASE } from '../../lib/runtimeEndpoint'
+import { API_BASE, IS_REMOTE } from '../../lib/runtimeEndpoint'
 import { tr } from '../../composables/useLanguage'
 import { useMklinkApi } from '../../composables/useMklinkApi'
+import ProbeSettingsPanel, { type ProbeSettings } from './ProbeSettingsPanel.vue'
 import DiagnosticsExport from '../DiagnosticsExport.vue'
 
 interface Client { id: string; name: string; kind: string; streams: string[]; expires_in: number | null }
 interface Runtime {
   sleep_access_supported?: boolean; sleep_access_enabled?: boolean; sleep_access_atomic?: boolean
   device_generation?: number
+  probe_settings?: ProbeSettings
   jobs?: { job_id: string; request_id: string; action: string; state: string; error: string | null }[]
-  probe_id: string; status: string; connected: boolean; busy: boolean; project_root: string
-  probe: { alias: string; port: string; identity_stable?: boolean } | null
+  probe_id: string; status: string; connected: boolean; target_binding_lost?: boolean; busy: boolean; project_root: string
+  probe: { alias: string; port: string; identity_stable?: boolean; local_usb?: boolean } | null
   clients: Client[]; streams: { name: string; running: boolean; subscribers: number }[]
   operation: { path: string; client: string } | null
   last_operation: { path: string; http_status: number | null; duration_seconds: number } | null
 }
 const { refreshStatus: refreshDeviceStatus } = useMklinkApi()
 const state = ref<Runtime | null>(null)
+const statusFresh = ref(false)
 const error = ref('')
 const acting = ref(false)
 const stopped = ref(false)
@@ -68,9 +71,11 @@ async function refresh() {
         aliasEdited.value = false
       }
       state.value = value
+      statusFresh.value = true
     }
-  } catch (e: any) { if (!disposed) error.value = e.message }
-  finally { refreshing = false }
+  } catch (e: any) {
+    if (!disposed) { statusFresh.value = false; error.value = e.message }
+  } finally { refreshing = false }
 }
 
 async function toggleSleepAccess() {
@@ -147,9 +152,14 @@ onUnmounted(() => { disposed = true; if (timer) clearInterval(timer) })
 </script>
 
 <template>
+  <ProbeSettingsPanel :probe-id="state?.probe_id || ''" :generation="state?.device_generation"
+    :present="!!(statusFresh && !stopped && state?.status === 'present' && state.probe && state.probe.local_usb !== false)"
+    :connected="!!(state?.connected && !state.target_binding_lost)"
+    :busy="!!(acting || state?.busy || state?.streams?.some(stream => stream.running))"
+    :alias="state?.probe?.alias" :port="state?.probe?.port" :remote="IS_REMOTE" :settings="state?.probe_settings" />
   <section class="card runtime-panel" data-testid="runtime-panel">
     <header class="runtime-heading">
-      <div><h2>{{ tr('共享后台', 'Shared backend') }}</h2><p>{{ tr('同一下载器共享连接，不同下载器独立运行。', 'Clients share one probe connection; different probes run independently.') }}</p></div>
+      <div><h2>{{ tr('运行环境', 'Runtime environment') }}</h2><p>{{ tr('同一下载器共享连接，不同下载器独立运行。', 'Clients share one probe connection; different probes run independently.') }}</p></div>
       <div class="runtime-actions">
         <DiagnosticsExport />
         <button class="btn btn-sm" @click="refresh">{{ tr('刷新', 'Refresh') }}</button>

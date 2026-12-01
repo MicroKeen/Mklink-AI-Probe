@@ -996,7 +996,8 @@ def test_read_device_version_imports_the_serial_bridge(monkeypatch):
         def __init__(self, port):
             calls.append(("init", port))
 
-        def connect(self):
+        def connect(self, *, recover_stream):
+            assert recover_stream is False
             calls.append(("connect",))
             return True
 
@@ -1034,7 +1035,8 @@ def test_read_device_version_rejects_failed_serial_connection(monkeypatch):
         def __init__(self, port):
             calls.append(("init", port))
 
-        def connect(self):
+        def connect(self, *, recover_stream):
+            assert recover_stream is False
             calls.append(("connect",))
             return False
 

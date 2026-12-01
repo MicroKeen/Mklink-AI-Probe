@@ -262,6 +262,20 @@ def build_server():
         return query_probe('power_read', info=info, probe=probe)
 
     @server.tool()
+    def get_probe_info(probe: str | None = None) -> dict:
+        """Read the probe firmware's ordered version, product and capability report.
+
+        Uses the current connection's handshake when available. A cold query
+        requires an idle command port and does not attach or initialize a target.
+        Select a probe ID/alias, or omit it to use the current shared backend.
+        """
+        from mklink.runtime import query_probe
+        with lock:
+            current = holder.get('client')
+            info = current.info if current and not probe else None
+        return query_probe('probe_version', info=info, probe=probe)
+
+    @server.tool()
     def read_configuration(part_number: str, model: str = "V4", otp_words: bool = False) -> dict:
         """Read configuration fields or request HPM JTAG words 0..127 with otp_words=True.
 
@@ -568,6 +582,44 @@ def build_server():
         """
         from mklink.runtime import control_runtime
         return control_runtime(probe=runtime_selector(probe))
+
+    @server.tool()
+    def probe_startup_config(action: Literal['read', 'save', 'boot-record'], expected_probe_id: str,
+                             device_generation: StrictInt, vout_mv: StrictInt | None = None,
+                             auto_scan: StrictBool | None = None, confirm_user: StrictBool = False,
+                             confirm_5v: StrictBool = False) -> dict:
+        """Read or save probe startup parameters, or read the last boot record.
+
+        Copy the physical probe_id and device_generation from runtime_status.
+        Save requires both values and explicit user consent for persistent storage.
+        Supply 0 (off) or 1201..5499 mV. From 5000 mV, require a separate
+        confirm_5v=true. A successful save changes the next startup configuration.
+        boot-record reports what the firmware observed at startup.
+        """
+        from mklink.runtime import request, selected_runtime
+        if not expected_probe_id or expected_probe_id == 'lobby' or device_generation < 0:
+            raise ValueError('Select a physical probe and generation from runtime_status')
+        body = {}
+        if action == 'save':
+            if not confirm_user or vout_mv is None or auto_scan is None:
+                raise ValueError('Save requires confirmed startup voltage and auto_scan')
+            if vout_mv >= 5000 and not confirm_5v:
+                raise ValueError('Voltages at or above 5000 mV require an additional confirm_5v')
+            body = {'expected_probe_id': expected_probe_id, 'vout_mv': vout_mv,
+                    'auto_scan': auto_scan, 'confirm_user': True}
+            if confirm_5v:
+                body['confirm_5v'] = True
+        elif vout_mv is not None or auto_scan is not None or confirm_user or confirm_5v:
+            raise ValueError('Startup read actions accept only probe ID and generation')
+        with lock:
+            current = holder.get('client')
+            info = current.info if current else None
+        if info is None:
+            info = selected_runtime(expected_probe_id)
+        if not info or info.get('probe_id') != expected_probe_id:
+            raise RuntimeErrorResponse('The requested probe is not bound to this backend; inspect runtime_status')
+        return request(info, 'POST', '/api/runtime/control/startup-config/' + action, body,
+                       device_generation=device_generation)
 
     @server.tool()
     def probe_firmware(action: Literal['check', 'upgrade'] = 'check',

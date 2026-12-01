@@ -43,7 +43,6 @@ def detect_probe_model(port: Optional[str] = None, bridge: Optional[object] = No
     from mklink.discovery import find_mklink_cdc_port
     from mklink.firmware_check import read_bridge_version, read_device_version
 
-    last_error: Optional[BaseException] = None
     for attempt in range(2):
         resolved_port = port or (None if bridge is not None else find_mklink_cdc_port())
         if bridge is not None or resolved_port:
@@ -54,7 +53,7 @@ def detect_probe_model(port: Optional[str] = None, bridge: Optional[object] = No
                     else read_device_version(resolved_port)
                 )
             except (ConnectionError, TimeoutError, OSError) as error:
-                last_error = error
+                raise OfflineDownloadError(f"Probe identity query failed: {error}") from error
             else:
                 if version is not None:
                     if version.major not in (2, 3, 4):
@@ -64,8 +63,6 @@ def detect_probe_model(port: Optional[str] = None, bridge: Optional[object] = No
                     return {"model": f"V{version.major}", "version": str(version)}
         if attempt == 0:
             time.sleep(0.5)
-    if last_error is not None:
-        raise OfflineDownloadError(f"cmd.get_version() failed: {last_error}")
     raise OfflineDownloadError("cmd.get_version() did not return a version")
 
 
@@ -701,8 +698,18 @@ def create_offline_download_router(
             if Path(volume['root']).resolve() != disk_root.resolve():
                 raise OfflineDownloadError("Capability probe does not match the deployment disk")
             resource_manager.acquire_many(_resources(), owner, preempt=False)
-            response = await asyncio.to_thread(_send_trigger, 'cmd.get_version()',
-                _connected_bridge(selected['port']), selected['port'], None, 5)
+            from mklink.firmware_check import read_bridge_version_response, read_device_version_response
+            bridge = _connected_bridge(selected['port'])
+            if runtime is not None:
+                recovery = runtime.app.state.mklink_state.get('connection_recovery') or {}
+                if recovery.get('state') not in (None, 'idle'):
+                    raise OfflineDownloadError('Wait for probe connection recovery before deployment')
+            if bridge is None and callable(device_provider) and device_provider() is not None:
+                raise OfflineDownloadError('Selected probe connection changed before capability verification')
+            if bridge is None:
+                response = await asyncio.to_thread(read_device_version_response, selected['port'])
+            else:
+                response = await asyncio.to_thread(read_bridge_version_response, bridge)
             require_verify_capabilities(config, response)
             return response
         except ResourceError as error:

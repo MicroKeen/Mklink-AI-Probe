@@ -94,7 +94,7 @@ def runtime_lock(name: str, probe_id=None):
                 fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
 
 
-def request(info: dict, method: str, path: str, payload=None, *, timeout=35, form=False):
+def request(info: dict, method: str, path: str, payload=None, *, timeout=35, form=False, device_generation=None):
     port = info.get("port")
     if type(port) is not int or not 1 <= port <= 65535:
         raise RuntimeErrorResponse("Invalid runtime endpoint")
@@ -107,6 +107,10 @@ def request(info: dict, method: str, path: str, payload=None, *, timeout=35, for
                "application/x-www-form-urlencoded" if form else "application/json"}
     if info.get('probe_id'):
         headers['X-MKLink-Probe'] = info['probe_id']
+    if device_generation is not None:
+        if not info.get('probe_id') or type(device_generation) is not int or device_generation < 0:
+            raise ValueError('A probe ID and nonnegative integer device generation are required')
+        headers['X-MKLink-Device-Generation'] = str(device_generation)
     # A fixed numeric loopback destination neither consults proxies nor follows
     # redirects. Bind reuse to this backend and target, not just a recycled port.
     key = (port, info.get('instance_id'), info.get('probe_id'), info['token'])

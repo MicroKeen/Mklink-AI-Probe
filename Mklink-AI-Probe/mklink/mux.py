@@ -22,6 +22,7 @@ class MuxError(ConnectionError):
 
 
 PROBE_INFO_COMMAND = 0x05
+STARTUP_RECORD_COMMAND = 0x06
 PROBE_INFO_CAPABILITY = 1 << 15
 SLEEP_ACCESS_COMMAND = 0x17
 SLEEP_COMMAND_TIMEOUT = 12.0
@@ -38,6 +39,19 @@ PROFILE_DIAGNOSTIC = struct.Struct('<BBBBI')
 PROFILE_REASONS = ('success', 'format', 'DP initialization', 'AP read', 'AP value',
                    'AP write', 'AP write verification', 'memory read', 'memory value',
                    'AP binding', 'target or binding lost', 'TARGETID read', 'TARGETID mismatch')
+
+
+def decode_startup_record(payload: bytes) -> dict:
+    if len(payload) != 6:
+        raise MuxError('Invalid startup record length')
+    schema, source, auto_scan, reserved, voltage = struct.unpack('<BBBBH', payload)
+    sources = ('pending', 'new', 'legacy_py', 'legacy_default', 'invalid', 'io_error',
+               'legacy_vm_unavailable')
+    if (schema != 1 or source >= len(sources) or reserved != 0 or auto_scan not in (0, 1, 0xff)
+            or voltage not in (0, 0xffff) and not 1201 <= voltage <= 5499):
+        raise MuxError('Invalid startup record')
+    return {'source': sources[source], 'auto_scan': None if auto_scan == 0xff else bool(auto_scan),
+            'vout_mv': None if voltage == 0xffff else voltage}
 
 
 def encode_attach_profile(profile):

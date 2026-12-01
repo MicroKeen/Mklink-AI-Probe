@@ -41,6 +41,9 @@ def test_unrecognized_recommends_upgrade_without_cloud_and_disconnect_clears_it(
     candidate['device']._bridge._firmware_capabilities |= {'V4.7.1'}
     assert monitor.snapshot(candidate) == dict(status='unrecognized', probe_id='COM9',
         device_generation=1, action='upgrade_probe_firmware')
+    candidate['connection_recovery'] = {'state': 'waiting'}
+    assert monitor.snapshot(candidate) is None
+    candidate['connection_recovery'] = {'state': 'idle'}
     candidate['device'].connected = False
     assert monitor.snapshot(candidate) is None
     assert monitor.snapshot({}) is None
@@ -51,6 +54,11 @@ def test_handshake_preserves_current_version_before_history_without_an_extra_que
     from mklink.bridge import MKLinkSerialBridge
     from mklink.firmware_compatibility import compatibility_snapshot
     bridge = MKLinkSerialBridge('fixture')
+    from mklink._types import DeviceState
+    bridge._running = True
+    bridge._ctx.state = DeviceState.READY
+    bridge._serial = SimpleNamespace(is_open=True)
+    bridge._port_lock = SimpleNamespace(_locked=True)
     calls = []
     response = 'cmd.get_version()\r\nV4.7.3\r\nHistory:\r\n  V4.7.2\r\n  V4.7.1\r\n'
     def command(*args, **kwargs):
@@ -64,7 +72,9 @@ def test_handshake_preserves_current_version_before_history_without_an_extra_que
     assert compatibility_snapshot(bridge)['version'] == 'V4.7.3'
     assert len(calls) == 1
     # Cache reset happens even when reconnect cannot acquire the port lock.
-    bridge._port_lock = SimpleNamespace(acquire=lambda: False, last_error=None)
+    bridge._serial.is_open = False
+    assert cached_identity(candidate) is None
+    bridge._port_lock = SimpleNamespace(acquire=lambda: False, _locked=False, last_error=None)
     assert bridge.connect() is False
     assert bridge._firmware_version_response is None
     assert cached_identity(candidate) is None

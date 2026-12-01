@@ -1,0 +1,120 @@
+"""Probe settings on the selected local runtime, independently of target attachment."""
+import asyncio
+
+from fastapi import HTTPException, Request
+
+from mklink.capture_clock import firmware_lines
+from mklink.firmware_check import Version
+from mklink.firmware_notice import cached_bridge_identity
+from mklink.remote.resource_manager import ResourceError, ResourceGroup
+from mklink.startup_config import access_config, encode_config
+
+
+def cached_settings(bridge):
+    from mklink.firmware_check import cached_bridge_version_response
+    if cached_bridge_version_response(bridge) is None:
+        return {}
+    identity = cached_bridge_identity(bridge)
+    if identity is None:
+        return {}
+    family, model, version = identity
+    result = {'product': 'HPMLink' if family == 'hpmlink' else model,
+              'firmware_version': str(version),
+              'startup': (getattr(bridge, '_native_probe_info_verified', False) is True
+                          and 'STARTUP_CONFIG_V1=1' in firmware_lines(bridge))}
+    if model == 'V2':
+        result.update(power_control=False, power_read=False, buzzer=False)
+    else:
+        # Earliest versions recorded in the V3/V4 power telemetry regressions.
+        if version >= (Version(3, 5, 1) if model == 'V3' else Version(4, 5, 2)):
+            result.update(power_read=True, power_control=True)
+    return result
+
+
+def register_probe_settings(api, control):
+    @api.post('/startup-config/{action}')
+    async def configure(action: str, request: Request, body: dict):
+        if action not in ('identity', 'read', 'save', 'boot-record'):
+            raise HTTPException(404, 'Unknown probe setting')
+        key = request.headers.get('x-mklink-probe')
+        generation = request.headers.get('x-mklink-device-generation')
+        state = control.app.state.mklink_state
+        stamp = control.identity_stamp()
+        def check():
+            if (not key or key == 'lobby' or key != control.info.get('probe_id')
+                    or (state.get('shared_probe_id'), str(state.get('device_generation', 0))) != (key, generation)
+                    or stamp != control.identity_stamp()
+                    or (state.get('connection_recovery') or {}).get('state') not in (None, 'idle')):
+                raise HTTPException(409, 'Selected probe connection changed; select it again')
+        check()
+        data = None
+        if action == 'save':
+            if body.get('expected_probe_id') != key:
+                raise HTTPException(409, 'Save requires the selected probe identity')
+            if body.keys() - {'expected_probe_id', 'vout_mv', 'auto_scan', 'confirm_user', 'confirm_5v'}:
+                raise HTTPException(422, 'Unexpected startup configuration field')
+            try:
+                data = encode_config(body.get('vout_mv'), body.get('auto_scan'))
+            except ValueError as error:
+                raise HTTPException(422, str(error)) from error
+            if (body.get('confirm_user') is not True
+                    or (body['vout_mv'] >= 5000 and body.get('confirm_5v') is not True)):
+                raise HTTPException(422, 'Confirm this specific startup voltage and high-voltage selection')
+        elif body:
+            raise HTTPException(422, 'Read accepts an empty object')
+
+        def apply(selected):
+            from mklink.firmware_check import read_bridge_version_response
+            from mklink.transport_factory import create_bridge
+
+            check()
+            device = state.get('device')
+            if device is not None and (not device.connected or device.port.casefold() != selected['port'].casefold()):
+                raise HTTPException(409, 'Release the stale connection before accessing settings')
+            manager = state['resource_manager']
+            owner = 'user:api:probe-settings'
+            # Disk-only I/O on a continuously owned bridge needs no CDC traffic.
+            cached_disk_op = device is not None and action in ('read', 'save')
+            if not cached_disk_op:
+                manager.acquire_many((ResourceGroup.MKLINK_BRIDGE, ResourceGroup.TARGET_DEBUG, ResourceGroup.MUX_RTT,
+                                      ResourceGroup.MUX_WATCH, ResourceGroup.MUX_SYSTEMVIEW), owner, preempt=False)
+            bridge = None
+            try:
+                if device is None:
+                    bridge = create_bridge(selected['port'])
+                    if not bridge.connect(recover_stream=False):
+                        raise RuntimeError('Probe command port is unavailable or busy')
+                else:
+                    bridge = device._bridge
+                if action == 'identity':
+                    read_bridge_version_response(bridge)
+                capabilities = cached_settings(bridge)
+                check()
+                if action == 'identity':
+                    return capabilities
+                if capabilities.get('startup') is not True:
+                    raise HTTPException(409, 'Connected firmware has not advertised native startup configuration')
+                if action == 'boot-record':
+                    result = bridge.read_startup_record()
+                    check()
+                    return result
+                return access_config(key, check, data)
+            finally:
+                try:
+                    if device is None and bridge is not None:
+                        bridge.close()
+                finally:
+                    if not cached_disk_op:
+                        manager.release(owner)
+
+        async def admitted():
+            presence = await control.require_identity_async()
+            check()
+            if not presence or not presence.get('probe') or presence['probe'].get('local_usb', True) is not True:
+                raise HTTPException(409, 'Select a local USB probe before accessing its settings')
+            try:
+                return await asyncio.to_thread(apply, presence['probe'])
+            except (ResourceError, RuntimeError, OSError, ValueError) as error:
+                raise HTTPException(409, str(error)) from error
+        return await control.run_operation('/api/runtime/control/startup-config/' + action, admitted,
+                                           session_id=request.headers.get('x-mklink-session'))
