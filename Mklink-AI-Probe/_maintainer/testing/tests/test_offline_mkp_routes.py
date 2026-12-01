@@ -30,8 +30,8 @@ def project(tmp_path, monkeypatch):
                        'algorithm_id': 'a', 'upload_index': 1}],
     }
     files = [('firmware_files', ('boot.bin', b'boot1234')),
-             ('firmware_files', ('app.hex', b':020000040800F2\n:02080000A1B2A3\n:00000001FF\n')),
-             ('flm_files', ('chip.FLM', flm_fixture()))]
+             ('firmware_files', ('app.hex', b':020000040800F2\n:080800000102030405060708CC\n:00000001FF\n')),
+             ('flm_files', ('chip.FLM', flm_fixture(page=8)))]
     return app, config, files
 
 
@@ -47,7 +47,7 @@ def test_gui_form_exports_same_sparse_package_as_preview(project):
     assert result.status_code == 200, result.text
     manifest = inspect_package(result.content)
     assert preview.json()['manifest']['sha256'] == manifest['sha256']
-    assert manifest['connect_under_reset'] and manifest['program_bytes'] == 10
+    assert manifest['connect_under_reset'] and manifest['program_bytes'] == 16
     assert manifest['erase_bytes'] == 512 + 1024
 
 
@@ -62,6 +62,23 @@ def test_unsupported_policy_or_unconfirmed_voltage_produces_no_package(project, 
     assert result.status_code == 422 and result.content[:4] != b'MKP1'
 
 
+def test_fragment_with_unknown_algorithm_granularity_never_exports_or_installs(project, tmp_path, monkeypatch):
+    app, config, files = project
+    config['firmwares'] = config['firmwares'][:1]
+    files = [('firmware_files', ('boot.bin', b'odd')), files[-1]]
+    client = TestClient(app)
+    for path in ('/package', '/package?download=true'):
+        response = client.post('/api/offline-download' + path, data={'config_json': json.dumps(config)}, files=files)
+        assert response.status_code == 422 and response.content[:4] != b'MKP1'
+        assert 'page' in response.text.lower() or 'granul' in response.text.lower()
+    # Run through deploy admission too. A source error must occur before a
+    # job can be accepted, including on a connected / identity-bound runtime.
+    app.state.shared_runtime = SimpleNamespace(info={'probe_id': 'probe-a'}, app=app)
+    monkeypatch.setattr('mklink.probe_volumes.resolve_volume', lambda key: {'root': str(tmp_path), 'probe_id': key})
+    response = client.post('/api/offline-download/deploy', data={'config_json': json.dumps(config), 'request_id':'bad-granule'}, files=files)
+    assert response.status_code == 422 and not (tmp_path / 'MKLINK.MKP').exists()
+
+
 def test_native_json_preview_accepts_mcp_local_files_and_never_enumerates_probe(project, tmp_path, monkeypatch):
     app, config, files = project
     monkeypatch.setattr('mklink.probes.select_probe', lambda *_: pytest.fail('preview selected a probe'))
@@ -72,7 +89,7 @@ def test_native_json_preview_accepts_mcp_local_files_and_never_enumerates_probe(
         row['source_path'] = str(path)
     result = TestClient(app).post('/api/offline-download/preview', json=config)
     assert result.status_code == 200, result.text
-    assert result.json()['manifest']['program_bytes'] == 10
+    assert result.json()['manifest']['program_bytes'] == 16
 
 
 def test_native_deployment_and_trigger_preserve_probe_id_and_CRC(project, native, monkeypatch):
@@ -173,3 +190,44 @@ def test_shared_journal_reopens_and_reuses_native_offline_jobs(project, runtime,
     assert client.post('/api/runtime/jobs/',json=request).json()['job_id'] == job_id
     assert RuntimeJobs(control).jobs[job_id]['state'] == 'succeeded'
     assert [f[0] for f in link.frames].count(0x1c) == 1 and not calls
+
+
+def test_native_job_capability_preserves_nrf_online_ctrl_ap_route(project, native, tmp_path, monkeypatch):
+    import time
+    from mklink.cmsis_dap.models import ProbeRecord, TargetRecord
+    from mklink.runtime_api import install_runtime
+    from mklink.remote import online_flash_api
+
+    app, _, _ = project
+    bridge, link, _, row = native
+    before = list(link.frames)
+    info = {'probe_id': row['probe_id'], 'port': 8765, 'instance_id': 'native-nrf',
+            'token': 'test', 'jobs_path': str(tmp_path / 'jobs.json')}
+    app.state.mklink_state['device'] = SimpleNamespace(connected=True, port=row['port'], _bridge=bridge)
+    monkeypatch.setattr('mklink.probes.inventory', lambda: [row.copy()])
+    monkeypatch.setattr('mklink.probes.select_probe', lambda key: row.copy())
+    services = app.state.online_flash
+    services.probe_provider = lambda: [ProbeRecord(row['serial_number'], product_name='MKLink CMSIS-DAP')]
+    services.catalog.search = lambda *args, **kwargs: [TargetRecord('nRF54L15','Nordic', installed=True, source='installed')]
+    admissions = []
+    def admit(services, body, target):
+        admissions.append((target.part_number, body.actions, body.connect_mode, body.reset_mode, body.reset_voltage_mv, body.probe_id))
+        return 'ctrl-ap-mock', {}
+    monkeypatch.setattr(online_flash_api, '_start_job_with_configuration', admit)
+    monkeypatch.setattr(online_flash_api, 'wait_online_job', lambda services, job_id: {'status': 'completed'})
+    install_runtime(app, info)
+    with TestClient(app, base_url='http://127.0.0.1:8765', headers={'X-Auth-Token':'test'}) as client:
+        body = dict(action='security', request_id='nrf-recovery', confirm=True,
+                    arguments=dict(action='unlock', target_part='nRF54L15', confirm_user=True, confirm_data_loss=False))
+        assert client.post('/api/runtime/jobs/', json=body).status_code == 422
+        body['arguments']['confirm_data_loss'] = True
+        result = client.post('/api/runtime/jobs/', json=body)
+        assert result.status_code == 202, result.text
+        for _ in range(200):
+            job = client.get('/api/runtime/jobs/' + result.json()['job_id']).json()
+            if job['state'] in ('succeeded', 'failed', 'unknown'):
+                break
+            time.sleep(.01)
+        assert job['state'] == 'succeeded', job
+    assert admissions == [('nRF54L15', ['connect','unlock','reset','disconnect'], 'attach','default',None, row['serial_number'])]
+    assert link.frames == before
