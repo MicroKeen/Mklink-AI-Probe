@@ -16,6 +16,8 @@ from pathlib import Path
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
+from desktop_unix_close import run as check_native_close
+
 
 async def check_mcp(executable, env, workspace):
     parameters = StdioServerParameters(command=str(executable), args=["mcp"], env=env, cwd=str(workspace))
@@ -75,10 +77,6 @@ def main():
             update = updater_bin / executable
             assert os.access(update, os.X_OK), "Updater lost executable permissions"
             assert hashlib.sha256(packaged.read_bytes()).digest() == hashlib.sha256(update.read_bytes()).digest()
-        dock = subprocess.run(["swift", str(Path(__file__).with_name("macos_dock.swift")),
-                               str(binary_root / "mklink-ai-probe")], cwd=workspace, env=env, timeout=180)
-        if dock.returncode != 77:
-            dock.check_returncode()
     else:
         extracted = work / "deb-root"
         subprocess.run(["dpkg-deb", "-x", str(next(output.glob("*.deb"))), str(extracted)], check=True)
@@ -87,6 +85,7 @@ def main():
         image = next(output.glob("*.AppImage"))
         subprocess.run([str(image), "--appimage-extract"], cwd=work, check=True, stdout=subprocess.DEVNULL)
         assert (work / "squashfs-root" / "usr" / "bin" / "mklink-sidecar").is_file()
+    close_result = check_native_close(binary_root / "mklink-ai-probe", work / "close-test", env)
     sidecar = binary_root / "mklink-sidecar"
     cli = subprocess.run([str(sidecar), "mcu-detect", "--device", "STM32F103RE", "--json"], cwd=workspace, env=env, text=True, capture_output=True, timeout=90)
     if cli.returncode or '"candidates"' not in cli.stdout or "STM32F103" not in cli.stdout:
@@ -149,14 +148,13 @@ def main():
     report = {"target": target, "frozen_cli": "passed", "frozen_mcp": "passed", "backend_health": health,
               "firmware_download": firmware,
               "store_menu_webkit": "passed" if platform.system() == "Darwin" else None,
-              "dock_close_restore": ("passed" if dock.returncode == 0 else "Accessibility permission unavailable")
-                                    if platform.system() == "Darwin" else None,
+              "desktop_close": close_result,
               "production_web_assets": len(assets), "startup_seconds": round(elapsed, 3), "graceful_shutdown": "passed",
               "package_contents": "DMG mounted/copied" if platform.system() == "Darwin" else "DEB and AppImage extracted",
               "updater_payload": "app.tar.gz matches DMG executables and preserves executable permissions" if platform.system() == "Darwin" else "DEB and AppImage payloads use installer-specific updater keys",
               "signed_update_installation": "not tested; unsigned candidate",
               "macos_signatures": "final app verified; ad-hoc without hardened runtime" if platform.system() == 'Darwin' else None,
-              "native_gui_interaction": "not tested", "system_installer_interaction": "not tested", "usb_hardware": "not tested"}
+              "native_gui_interaction": close_result["result"], "system_installer_interaction": "not tested", "usb_hardware": "not tested"}
     (output / "qualification.json").write_text(json.dumps(report, indent=2) + "\n")
     print(json.dumps(report, indent=2))
 

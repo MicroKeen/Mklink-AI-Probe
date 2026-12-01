@@ -2767,13 +2767,39 @@ def test_final_reset_checks_execution_and_never_resumes_stranded_algorithm(state
     backend.disconnect()
 
 
-def test_power_cycle_reset_uses_exact_probe_and_validated_restore_voltage() -> None:
-    calls = []
+@pytest.mark.parametrize("failure", [None, "release", "external DAP busy", "lost power receipt", "reattach", "protected"])
+def test_power_cycle_reset_releases_own_dap_before_cdc_and_never_replays(failure) -> None:
+    events = []
+    sessions = []
     probe = FakeProbe("MKLINK-POWER")
+
+    def session_factory(selected, options):
+        assert selected is probe
+        if sessions and failure == "reattach":
+            raise OSError("reattach failed")
+        session = FakeSession()
+        session.options = options
+        session.open = lambda: events.append(("open", options["connect_mode"]))
+        def close():
+            if session is sessions[0]:
+                assert options["resume_on_disconnect"] is False
+            events.append(("close",))
+            if failure == "release":
+                raise OSError("release failed")
+        session.close = close
+        sessions.append(session)
+        return session
+
+    def power_cycle(identifier, voltage):
+        assert events[-1] == ("close",)
+        events.append(("power", identifier, voltage))
+        if failure in ("external DAP busy", "lost power receipt"):
+            raise OSError(failure)
+
     backend = PyOcdBackend(
-        session_factory=lambda selected, _options: FakeSession(),
+        session_factory=session_factory,
         probe_provider=lambda: [probe],
-        power_cycle=lambda identifier, voltage: calls.append((identifier, voltage)),
+        power_cycle=power_cycle,
     )
     backend.connect(
         "MKLINK-POWER",
@@ -2783,9 +2809,20 @@ def test_power_cycle_reset_uses_exact_probe_and_validated_restore_voltage() -> N
         reset_voltage_mv=3300,
     )
 
-    backend.reset_run()
-
-    assert calls == [("MKLINK-POWER", 3300)]
+    if failure == "protected":
+        backend._security_family = "stm32f103-rdp1"
+    if failure in (None, "protected"):
+        backend.reset_run()
+    else:
+        with pytest.raises(FlashError, match=failure):
+            backend.reset_run()
+    expected = [("open", "halt"), ("close",)]
+    if failure != "release":
+        expected.append(("power", "MKLINK-POWER", 3300))
+    if failure is None:
+        expected.append(("open", "attach"))
+    assert events == expected
+    assert (backend._session is not None) is (failure is None)
     backend.disconnect()
 
 
@@ -2815,8 +2852,8 @@ def test_default_power_cycle_uses_matching_cdc_commands(monkeypatch) -> None:
         def __init__(self, port):
             calls.append(("bridge", port))
 
-        def connect(self):
-            calls.append(("connect",))
+        def connect(self, *, recover_stream):
+            calls.append(("connect", recover_stream))
             return True
 
         def send_command(self, command, timeout):
@@ -2839,7 +2876,7 @@ def test_default_power_cycle_uses_matching_cdc_commands(monkeypatch) -> None:
 
     assert calls == [
         ("bridge", "COM42"),
-        ("connect",),
+        ("connect", False),
         ("command", "cmd.set_power_off()", 10.0),
         ("wait", 3.0),
         ("command", "cmd.set_power_on(1800)", 10.0),

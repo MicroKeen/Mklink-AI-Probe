@@ -412,7 +412,14 @@ class Device:
                 bridge.attach_profile = self._attach_profile
                 # A profile can update the target. Re-entry requires an explicit connection.
                 bridge.auto_recovery = False
-            if not bridge.connect():
+            # The SDK immediately performs hardware discovery or binds a selected
+            # profile. Reuse native HELLO/INFO for that claim on this exact handle.
+            connect_target = getattr(type(bridge), 'connect_for_target', None)
+            if connect_target is not None and (hardware_discovery or self._attach_profile is not None):
+                opened = connect_target(bridge)
+            else:
+                opened = bridge.connect()
+            if not opened:
                 reason = getattr(bridge, 'last_connect_error', None) or 'Command-port handshake failed'
                 raise DeviceNotConnectedError(f'Failed to connect to selected MKLink port {candidate}: {reason}; no fallback attempted')
             if hardware_discovery:
@@ -1539,15 +1546,15 @@ class Device:
                 "5 V may damage a 3.3 V target; pass confirm_5v=True only "
                 "after verifying the connected hardware is 5 V tolerant"
             )
-        self._stop_active_probe_streams()
-        self._bridge.send_command(f"cmd.set_power_on({voltage_mv})", timeout=10.0)
+        from mklink.power import set_output
+        set_output(self._bridge, voltage_mv, before_legacy=self._stop_active_probe_streams)
 
     def set_power_off(self) -> None:
         """Disable probe VCC output without disconnecting the command interface."""
 
         self._require_connected()
-        self._stop_active_probe_streams()
-        self._bridge.send_command("cmd.set_power_off()", timeout=10.0)
+        from mklink.power import set_output
+        set_output(self._bridge, 0, before_legacy=self._stop_active_probe_streams)
 
     def reboot(self) -> None:
         """Reboot the MKLink probe, then release serial and HIL locks.

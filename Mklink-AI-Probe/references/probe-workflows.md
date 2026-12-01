@@ -1,8 +1,24 @@
 # 探针、离线下载与 HPM OTP
 
-这些 MCP 工具复用共享后台协议 53。先 `connect(probe=...)`，按 `tools/list` 与
+这些 MCP 工具复用共享后台协议 53。需要目标会话的操作先 `connect(probe=...)`，按 `tools/list` 与
 `ping.capabilities` 核对当前安装；旧后台报版本不匹配时需更新/重启后台，不另开串口绕过。
 下列能力缺少固件应答时明确报错；不能把“入口存在”当作这台探针已经支持。
+
+## 下载器信息与启动配置
+
+`get_probe_info(probe=...)` 返回该下载器的有序版本、产品与能力文本。已连接时复用本次握手，采集中也可读取。冷查询需要空闲命令口。
+
+使用 `runtime_status(probe=...)` 取得所选后台的 `probe_id` 和 `device_generation`。调用 `probe_startup_config` 时原样传入 `expected_probe_id` 和 `device_generation`。
+
+| action | 行为 |
+|---|---|
+| `read` | 读取已绑定下载器卷上的下次启动配置。`source=absent` 表示没有配置文件。 |
+| `save` | 先将同一下载器上次 `read` 返回的完整对象作为 `expected_config` 传入，保留 `source`、`vout_mv`、`auto_scan` 和 `revision` 四项。用户确认后传入 `confirm_user=true` 及要保存的 `auto_scan` 和 `vout_mv`。0 表示关闭输出，可设置电压为 1201–5499 mV。从 5000 mV 起还需用户单独确认并传 `confirm_5v=true`。回读校验成功后返回保存值。 |
+| `boot-record` | 下载器声明支持时，读取固件记录的本次启动来源及生效参数。 |
+
+`revision` 为读取时整份文件的 SHA-256，缺文件时为 `null`。只在原生固件报告 `STARTUP_CONFIG_JSON_V1` 时读写新文件。格式及手改示例见[后台设置](commands-remote-gui.md)。
+
+保存操作配置下次启动。要立即改变供电，使用下表的电源命令。若其他窗口已改动配置或保存响应丢失，先重新读取同一下载器的配置，核对当前值。仍需修改时，用本次读回的快照重新确认。
 
 ## 探针诊断与配置
 
@@ -16,7 +32,7 @@
 | `reboot_probe` | `confirm=true`，重启所选下载器而非 MCU；主动停止该探针的采集并结束其目标订阅，其他下载器不受影响。已接受的烧录操作先完成，不自动重连或重发。 |
 | `isp_link_probe` | `baud_rate=115200/1000000/2000000/5000000/10000000`、`duration_ms=1000..120000`、可选 `strict=false`。目标预先处于匹配波特率的 ROM ISP；释放独立 UART 客户端。 |
 
-所有操作要求采集空闲，不抢停任务。配置的 `acknowledged` 只确认固件返回值，
+上表的诊断与控制操作要求采集空闲。配置的 `acknowledged` 只确认固件返回值，
 不证明持久化或物理电压；需要测量时另读 `get_power`。结果未知不重放写命令。
 `auto_follow_vref=false` 可关闭跟随；开启暂拒绝，因为固件尚无可确认参考电压的受限接口。
 不得用原始命令绕过，用单独确认的 `set_power_on` 设置具体电压。

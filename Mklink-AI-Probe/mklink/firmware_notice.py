@@ -16,8 +16,12 @@ from mklink.firmware_check import cached_probe_version, _remote_firmwares
 def cached_identity(device):
     if device is None or not device.connected:
         return None
-    lines = firmware_lines(getattr(device, '_bridge', None))
-    version = cached_probe_version(getattr(device, '_bridge', None))
+    return cached_bridge_identity(getattr(device, '_bridge', None))
+
+
+def cached_bridge_identity(bridge):
+    lines = firmware_lines(bridge)
+    version = cached_probe_version(bridge)
     if version is None or version.major not in (2, 3, 4):
         return None
     products = {line.partition('=')[2].upper() for line in lines if line.startswith('PROBE_PRODUCT=')}
@@ -44,7 +48,8 @@ class FirmwareNotice:
 
     def snapshot(self, state):
         device = state.get('device')
-        if device is None or not device.connected:
+        if (device is None or not device.connected
+                or (state.get('connection_recovery') or {}).get('state') not in (None, 'idle')):
             return None
         connection = dict(probe_id=state.get('shared_probe_id') or device.port,
                           device_generation=state.get('device_generation', 0))

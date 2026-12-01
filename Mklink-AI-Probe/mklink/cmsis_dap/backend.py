@@ -48,7 +48,10 @@ def _power_cycle_mklink_probe(probe_identifier: str, voltage_mv: int) -> None:
 
     from mklink.bridge import MKLinkSerialBridge
     from mklink.discovery import discover_mklink_command_ports
+    from mklink.power import set_output
 
+    if type(voltage_mv) is not int or voltage_mv not in _POWER_CYCLE_VOLTAGES_MV:
+        raise ValueError("power-cycle reset requires a validated restore voltage")
     identifier = str(probe_identifier or "").strip().casefold()
     if not identifier:
         raise RuntimeError("the selected CMSIS-DAP probe has no stable USB identity")
@@ -63,21 +66,15 @@ def _power_cycle_mklink_probe(probe_identifier: str, voltage_mv: int) -> None:
             "could not map the selected CMSIS-DAP probe to exactly one MKLink command port"
         )
     bridge = MKLinkSerialBridge(str(matches[0].device))
-    if not bridge.connect():
+    if not bridge.connect(recover_stream=False):
         raise RuntimeError("could not open the selected MKLink command port")
-    powered_off = False
     try:
-        bridge.send_command("cmd.set_power_off()", timeout=10.0)
-        powered_off = True
-        time.sleep(_POWER_CYCLE_OFF_SECONDS)
-        bridge.send_command(f"cmd.set_power_on({voltage_mv})", timeout=10.0)
-    except Exception:
-        if powered_off:
-            try:
-                bridge.send_command(f"cmd.set_power_on({voltage_mv})", timeout=10.0)
-            except Exception:
-                pass
-        raise
+        set_output(bridge, 0)
+        try:
+            time.sleep(_POWER_CYCLE_OFF_SECONDS)
+        finally:
+            # A lost receipt may mean VCC was already restored.
+            set_output(bridge, voltage_mv)
     finally:
         bridge.close()
 
@@ -823,19 +820,11 @@ class HpmRomBackend:
                 device.set_power_off()
                 try:
                     time.sleep(_POWER_CYCLE_OFF_SECONDS)
+                finally:
                     device.set_power_on(
                         self._reset_voltage_mv,
                         confirm_5v=self._reset_voltage_mv == 5000,
                     )
-                except Exception:
-                    try:
-                        device.set_power_on(
-                            self._reset_voltage_mv,
-                            confirm_5v=self._reset_voltage_mv == 5000,
-                        )
-                    except Exception:
-                        pass
-                    raise
                 return
             device.reset()
         except FlashError:
@@ -3079,18 +3068,24 @@ class PyOcdBackend:
                         raise ValueError(
                             "power-cycle reset requires a validated restore voltage"
                         )
-                    self._power_cycle(
-                        self._probe_identifier,
-                        self._reset_voltage_mv,
-                    )
-                    if self._py32f030_unlock_transition_pending:
-                        reconnect = self._connection_arguments
-                        if reconnect is None:
-                            raise RuntimeError(
-                                "PY32F030 unlock verification has no reconnect configuration"
-                            )
-                        reconnect = dict(reconnect)
-                        self.connect(**reconnect)
+                    if self._connection_arguments is None:
+                        raise RuntimeError("Power-cycle reset has no reconnect configuration")
+                    verify_unlock = self._py32f030_unlock_transition_pending
+                    protected_transition = bool(self._security_family)
+                    reconnect = dict(self._connection_arguments)
+                    if not verify_unlock:
+                        reconnect["connect_mode"] = "attach"
+                    identifier, voltage = self._probe_identifier, self._reset_voltage_mv
+                    # The probe refuses live output changes while anyone owns DAP.
+                    session.options["resume_on_disconnect"] = False
+                    self.disconnect()
+                    self._power_cycle(identifier, voltage)
+                    # Protection may now block debug attachment. The completed
+                    # security reset itself requires no further target access.
+                    if protected_transition and not verify_unlock:
+                        return
+                    self.connect(**reconnect)
+                    if verify_unlock:
                         session = self._require_session()
                         option = self._read_target_bytes(
                             session.target,
@@ -3183,16 +3178,22 @@ class PyOcdBackend:
             # its transport ACK is lost. No later operation can use the old core.
             self._session = None
             self._profile_core = None
+            if mode == "power-cycle":
+                # Release only our DAP transport before requesting VCC over CDC.
+                # Rebinding and every target access use a fresh session below.
+                close_reset_transport(probe)
             evidence["reset_outcome"] = "unknown"
             try:
                 command()
-                probe.flush()
+                if mode != "power-cycle":
+                    probe.flush()
                 evidence["reset_outcome"] = "acknowledged"
             finally:
-                try:
-                    close_reset_transport(probe)
-                except Exception as exc:
-                    evidence["transport_close_error"] = str(exc)
+                if mode != "power-cycle":
+                    try:
+                        close_reset_transport(probe)
+                    except Exception as exc:
+                        evidence["transport_close_error"] = str(exc)
             if "transport_close_error" in evidence:
                 raise RuntimeError("Could not release the pre-reset probe transport")
             if evidence["command"] in ("SYSRESETREQ", "VECTRESET"):

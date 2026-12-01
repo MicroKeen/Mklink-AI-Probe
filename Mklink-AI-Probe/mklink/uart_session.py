@@ -33,7 +33,7 @@ def uart_session(stream, settings, *, probe=None, project_root=".", kind="cli",
                     client.call(f'{stream}_stop')
                 except BaseException as exc:
                     if isinstance(exc, RuntimeErrorResponse) and exc.status_code == 409:
-                        notify('info', '未取得停止权限，保留连接；可在后台管理中显式停止。')
+                        notify('info', '未取得停止权限，保留连接；可在“后台设置”的“会话与采集”中停止。')
                     else:
                         cleanup_errors.append(exc)
             if after_stop is not None and operation_error is None and not cleanup_errors:

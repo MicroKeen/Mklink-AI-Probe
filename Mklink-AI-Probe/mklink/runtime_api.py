@@ -667,6 +667,22 @@ class RuntimeGate:
             check_connection()
         except HTTPException as exc:
             return await reject(exc.status_code, exc.detail)
+        if (path == '/api/probe/version' and method == 'POST'
+                and not c.lifecycle_pending and not c.job_busy() and not c.operation_lock.locked()):
+            from mklink.runtime_probe import cached_connected_version_response
+            response = cached_connected_version_response(c.app.state.mklink_state)
+            if response is not None:
+                try:
+                    await c.require_identity_async(memory_snapshot=True)
+                    check_connection()
+                    if session_id:
+                        c.validate_session(session_id)
+                    if (c.stopping or c.lifecycle_pending or c.job_busy()
+                            or response != cached_connected_version_response(c.app.state.mklink_state)):
+                        raise HTTPException(409, 'Probe connection changed while reading its identity')
+                except HTTPException as exc:
+                    return await reject(exc.status_code, exc.detail)
+                return await JSONResponse({'raw': response})(scope, receive, send)
         if path in {'/api/device/disconnect', '/api/device/reboot'}:
             async def disconnect():
                 check_connection()
@@ -773,7 +789,7 @@ class RuntimeGate:
                     "/api/probe/firmware-upgrade"} and (c.target_sessions or c.attach_lock.locked()):
             return await reject(409, {
                 'reason': 'shared_clients_attached',
-                'message': 'Other runtime clients are attached; open Backend Management to end their sessions before releasing the shared device',
+                'message': 'Other runtime clients are attached; open Probe Settings > Runtime to end their sessions before releasing the shared device',
                 'clients': [{'id': s.public_id, 'name': s.name, 'kind': s.kind} for s in c.target_sessions.values()],
             })
         if path in UART_EXCLUSIVE_PATHS and (c.sessions or c.attach_lock.locked() or c.uart_operations):

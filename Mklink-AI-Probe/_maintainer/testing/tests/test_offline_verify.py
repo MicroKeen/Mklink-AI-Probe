@@ -78,7 +78,8 @@ def test_preview_declares_requirements_without_opening_hardware(monkeypatch):
     ('OFFLINE_HEX_VERIFY=0', True, 422),
     ('OFFLINE_HEX_VERIFY=1', False, 422),
 ])
-def test_http_deployment_checks_bound_probe_before_writes(tmp_path, monkeypatch, capability, match_disk, expected):
+@pytest.mark.parametrize('transport', ['legacy', 'cached', 'stale'])
+def test_http_deployment_checks_bound_probe_before_writes(tmp_path, monkeypatch, capability, match_disk, expected, transport):
     payload = dict(_config(), verify_after_download=False)
     payload['firmwares'] = [dict(payload['firmwares'][1], upload_index=0)]
     payload['algorithms'] = payload['algorithms'][:1]
@@ -90,14 +91,23 @@ def test_http_deployment_checks_bound_probe_before_writes(tmp_path, monkeypatch,
         commands.append(command)
         return capability
     app = create_app(auth_token=None, project_root='.')
-    app.state.mklink_state['device'] = SimpleNamespace(connected=True, port='FIXTURE',
-        _bridge=SimpleNamespace(send_command=send), close=lambda: None)
+    bridge = SimpleNamespace(send_command=send)
+    if transport != 'legacy':
+        bridge.live_connection_token = ('session', 7, 'fixture')
+        bridge.transport_healthy = True
+        bridge._firmware_version_response = capability
+    if transport == 'stale':
+        expected = 422
+        monkeypatch.setattr('mklink.firmware_check.read_device_version_response',
+                            lambda *a: pytest.fail('Capability check opened another probe'))
+    app.state.mklink_state['device'] = SimpleNamespace(connected=transport != 'stale', port='FIXTURE',
+        _bridge=bridge, close=lambda: None)
     with TestClient(app) as client:
         response = client.post('/api/offline-download/deploy', data={'config_json': json.dumps(payload)},
             files=[('firmware_files', ('image.hex', b':00000001FF\n')),
                    ('flm_files', ('algo.flm', b'fixture algorithm'))])
     assert response.status_code == expected, response.text
-    assert commands == (['cmd.get_version()'] if match_disk else [])
+    assert commands == (['cmd.get_version()'] if match_disk and transport == 'legacy' else [])
     if expected == 200:
         script = (tmp_path / 'python' / payload['script_name']).read_text()
         assert 'load.hex("rt-thread.hex", 0)' in script

@@ -1,0 +1,582 @@
+"""The USB cold probe uses only the idle command port and read-only control frames."""
+import struct
+import threading
+
+import pytest
+
+from mklink._types import DeviceState
+from mklink.bridge import MKLinkSerialBridge
+from mklink.mux import (MuxError, MuxTargetError, POWER_GET_COMMAND, POWER_SET_COMMAND,
+                        decode_native_power, decode_startup_record, packet)
+
+
+QUERY = b'#MKLINK-MUX?\n'
+ACK = b'#MKLINK-MUX!1\n'
+ENTRY = b'~MKLINK-MUX1\n'
+INFO = struct.pack('<8BI3B', 1, 1, 3, 7, 2, 2, 1, 0, 0x83ff, 0, 0, 0)
+BOOT = struct.pack('<BBBBH', 1, 1, 0, 0, 5000)
+POWER_INFO = struct.pack('<8BI3B', 1, 1, 3, 7, 2, 2, 1, 0, 0x183ff, 0, 0, 0)
+POWER = struct.pack('<BBHIIII', 1, 7, 0, 51, 3333, 2000, 6666)
+
+
+class ProbeSerial:
+    """A byte-level USB link with independently fragmented input and request logging."""
+
+    def __init__(self):
+        self.response = ACK
+        self.sync = b''
+        self.version = b'V3.6.0\nV3.5.0\n'
+        self.hello = struct.pack('<IHH', 0x8003, 256, 1)
+        self.info = b'\0' + INFO
+        self.startup = b'\0' + BOOT
+        self.power_get = b'\0' + POWER
+        self.power_set = b'\0'
+        self.silent_op = None
+        self.epoch = 19
+        self.bad_crc = None
+        self.slice = 256
+        self.repl_delivery = 'coalesced'
+        self.clock_result = b'SWD profile=10000000\r\nset clock 10000000\r\nSWD clock_state=applied\r\n'
+        self.writes = []
+        self.frames = []
+        self.is_open = True
+        self._buf = bytearray()
+        self._condition = threading.Condition()
+
+    @property
+    def in_waiting(self):
+        with self._condition:
+            return min(self.slice, len(self._buf))
+
+    def reset_input_buffer(self):
+        with self._condition:
+            self._buf.clear()
+
+    def reset_output_buffer(self):
+        pass
+
+    def close(self):
+        self.is_open = False
+
+    def read(self, count):
+        with self._condition:
+            if not self._buf:
+                self._condition.wait(.002)
+            result = bytes(self._buf[:count])
+            del self._buf[:count]
+            return result
+
+    def write(self, data):
+        self.writes.append(data)
+        if data == QUERY:
+            reply = self.response
+        elif data == b'\n':
+            reply = self.sync
+        elif data == ENTRY:
+            reply = b''
+        elif data == b'cmd.get_version()\n':
+            reply = self.version + b'>>> '
+        elif data in (b'cmd.get_power()\n', b'cmd.set_swd_clock(10000000)\n'):
+            body = (b'MKLINK_POWER {"schema":1,"current_supported":false,"voltage_mv":3299,'
+                    b'"current_ua":null,"power_uw":null,"sample_age_ms":3}\r\n'
+                    if data == b'cmd.get_power()\n' else self.clock_result)
+            actual = data.rstrip() + b'\r\n' + body + b'>>> '
+            if self.repl_delivery == 'delayed':
+                reply = b'\r\n>>'
+                def deliver_rest():
+                    with self._condition:
+                        self._buf.extend(b'> >>> ' + actual)
+                        self._condition.notify_all()
+                threading.Timer(.012, deliver_rest).start()
+            else:
+                reply = b'\r\n>>> >>> ' + actual
+        elif data.startswith(b'MLX1'):
+            _, _, op, size, epoch, rid = struct.unpack_from('<4sBBHII', data)
+            self.frames.append((op, epoch, data[16:16 + size]))
+            payload = {1: b'\0' + self.hello, 5: self.info, 6: self.startup, 3: b'\0',
+                       4: b'\0' + data[16:16 + size], 0x25: b'\0',
+                       POWER_GET_COMMAND: self.power_get, POWER_SET_COMMAND: self.power_set,
+                       0x10: b'\0' * 16 + b'\x02',  # JTAG target for profile mismatch coverage.
+                       0x19: b'\0' + struct.pack('<II', 0x1ba01477, 0)}[op]
+            reply = packet(op | 0x80, self.epoch, rid, payload)
+            if op == self.silent_op:
+                reply = b''
+            if op == self.bad_crc:
+                reply = reply[:-1] + bytes([reply[-1] ^ 1])
+        else:
+            raise AssertionError(f'Unexpected serial write {data!r}')
+        with self._condition:
+            self._buf.extend(reply)
+            self._condition.notify_all()
+        return len(data)
+
+
+@pytest.fixture
+def cold_probe(monkeypatch, tmp_path):
+    monkeypatch.setenv('MKLINK_LOCK_DIR', str(tmp_path))
+    monkeypatch.setattr('mklink.probes.require_runtime_port', lambda _: None)
+    monkeypatch.setattr('mklink.dap_recovery.reconcile_dap_owner', lambda _: None)
+    link = ProbeSerial()
+    monkeypatch.setattr('mklink.bridge.serial.Serial', lambda *_a, **_kw: link)
+    bridge = MKLinkSerialBridge('TEST_NATIVE_USB')
+    monkeypatch.setattr(bridge, '_is_known_command_port', lambda: True)
+    bridge.mux_timeout = .3
+    try:
+        yield bridge, link
+    finally:
+        bridge.close()
+
+
+@pytest.mark.parametrize('fragment', [1, 2, 256])
+def test_ack_info_then_exit_without_target_or_extra_hot_frames(cold_probe, fragment):
+    bridge, link = cold_probe
+    link.slice = fragment
+    link.response = ACK.replace(b'\n', b'\r\n')
+    assert bridge.connect(recover_stream=False)
+    assert link.writes[:2] == [QUERY, ENTRY]
+    assert link.frames == [(1, 0, b''), (5, 19, b''), (3, 19, b'')]
+    assert not bridge._mux_marker.exists()
+    assert bridge.read_probe_version_response().splitlines()[0] == 'V3.7.2'
+    bridge._ctx.state = DeviceState.RTT_STREAM
+    assert bridge.supports_multiplex()
+    assert 'PROBE_PRODUCT=MKLINK' in bridge.read_probe_version_response()
+    assert len(link.writes) == 5
+    bridge.close()
+    with pytest.raises(ConnectionError, match='live'):
+        bridge.read_probe_version_response()
+
+
+@pytest.mark.parametrize(('answer', 'fragment'), [
+    (b'>>>', 1), (b'>>> \r\n', 256), (QUERY.rstrip() + b'\r\n>>> ', 1),
+])
+def test_legacy_prompt_uses_same_window_and_preserves_version_order(cold_probe, answer, fragment):
+    bridge, link = cold_probe
+    link.response, link.slice = answer, fragment
+    assert bridge.connect(recover_stream=False)
+    assert link.writes == [QUERY]
+    assert bridge.read_probe_version_response().splitlines()[:2] == ['V3.6.0', 'V3.5.0']
+    bridge.read_probe_version_response()
+    assert link.writes == [QUERY, b'cmd.get_version()\n']
+
+
+@pytest.mark.parametrize('answer', [
+    b'MUX BUSY\r\n>>>', b'other ' + ACK, ACK + b'garbage', b'#MKLINK-MUX!2\n>>>',
+    b'RTT payload >>> here\n', b' \t#MKLINK-MUX!1\n', b'MLX1\x00\x80\n',
+])
+def test_unknown_or_busy_text_never_enters_mux_or_stops_stream(cold_probe, answer):
+    bridge, link = cold_probe
+    link.response = answer
+    assert not bridge.connect()
+    assert link.writes == [QUERY]
+    assert not link.is_open
+
+
+@pytest.mark.parametrize('failure', ['short_hello', 'missing_cap', 'zero_epoch', 'busy', 'crc', 'info_schema'])
+def test_ack_then_uncertain_frame_preserves_marker_without_fallback_or_exit(cold_probe, failure):
+    bridge, link = cold_probe
+    if failure == 'short_hello':
+        link.hello = link.hello[:-1]
+    if failure == 'missing_cap':
+        link.hello = struct.pack('<IHH', 3, 256, 1)
+    if failure == 'zero_epoch':
+        link.epoch = 0
+    if failure == 'busy':
+        link.info = b'\x06'
+    if failure == 'crc':
+        link.bad_crc = 5
+    if failure == 'info_schema':
+        link.info = b'\0\x02' + INFO[1:]
+    assert not bridge.connect()
+    expected = [1] if failure in ('short_hello', 'missing_cap', 'zero_epoch') else [1, 5]
+    assert [op for op, _, _ in link.frames] == expected
+    assert link.writes[:2] == [QUERY, ENTRY]
+    assert len(link.writes) == 2 + len(expected)
+    assert bridge._mux_marker.exists()
+    assert bridge._firmware_version_response is None
+    assert bridge.last_connect_error
+
+
+def test_record_is_a_separate_explicit_read_and_never_sent_during_capture(cold_probe):
+    bridge, link = cold_probe
+    assert bridge.connect()
+    assert bridge.read_startup_record() == {'source': 'new', 'auto_scan': False, 'vout_mv': 5000}
+    assert link.frames == [(1, 0, b''), (5, 19, b''), (3, 19, b''),
+                           (1, 0, b''), (6, 19, b''), (3, 19, b'')]
+    bridge._ctx.state = DeviceState.DUMP_STREAM
+    with pytest.raises(ConnectionError, match='busy'):
+        bridge.read_startup_record()
+    assert len(link.frames) == 6
+
+
+def test_legacy_feature_spelling_does_not_grant_native_access(cold_probe):
+    bridge, link = cold_probe
+    link.response = b'>>>'
+    link.version += b'STARTUP_CONFIG_V1=1\n'
+    assert bridge.connect()
+    bridge.read_probe_version_response()
+    with pytest.raises(MuxError, match='unavailable'):
+        bridge.read_startup_record()
+    assert not link.frames
+
+
+@pytest.mark.parametrize('source', range(7))
+def test_boot_source_mapping_and_unknown_values(source):
+    names = ['pending', 'new', 'legacy_py', 'legacy_default', 'invalid', 'io_error', 'legacy_vm_unavailable']
+    assert decode_startup_record(struct.pack('<BBBBH', 1, source, 0xff, 0, 0xffff)) == {
+        'source': names[source], 'auto_scan': None, 'vout_mv': None}
+
+
+@pytest.mark.parametrize('body', [b'', b'\x01' * 7, struct.pack('<BBBBH', 2, 0, 0, 0, 0),
+                                  struct.pack('<BBBBH', 1, 7, 0, 0, 0),
+                                  struct.pack('<BBBBH', 1, 0, 2, 0, 0),
+                                  struct.pack('<BBBBH', 1, 0, 1, 1, 0),
+                                  struct.pack('<BBBBH', 1, 0, 1, 0, 1200),
+                                  struct.pack('<BBBBH', 1, 0, 1, 0, 5500)])
+def test_invalid_startup_record_is_rejected(body):
+    with pytest.raises(MuxError, match='startup record'):
+        decode_startup_record(body)
+
+
+
+@pytest.mark.parametrize('recover', [True, False])
+def test_read_only_connection_never_reconciles_dap_hoststatus(cold_probe, monkeypatch, recover):
+    bridge, _ = cold_probe
+    calls = []
+    monkeypatch.setattr('mklink.dap_recovery.reconcile_dap_owner', calls.append)
+    assert bridge.connect(recover_stream=recover)
+    assert calls == (['TEST_NATIVE_USB'] if recover else [])
+
+
+@pytest.mark.parametrize('occupied', ['raw', 'marker'])
+def test_read_only_connect_never_writes_on_occupied_interface(cold_probe, occupied):
+    bridge, link = cold_probe
+    if occupied == 'raw':
+        link._buf.extend(b'boot RTT on startup')
+    else:
+        bridge._mux_marker.parent.mkdir(exist_ok=True, parents=True)
+        bridge._mux_marker.write_text('MLX1', encoding='ascii')
+    assert not bridge.connect(recover_stream=False)
+    assert not link.writes
+    assert not link.is_open
+
+
+@pytest.mark.parametrize('rebooted', [True, False])
+def test_reconnect_with_durable_marker_refreshes_native_info(cold_probe, monkeypatch, rebooted):
+    bridge, link = cold_probe
+    monkeypatch.setattr('mklink.bridge._SYNC_TIMEOUTS', (.02, .04))
+    bridge._mux_marker.parent.mkdir(exist_ok=True, parents=True)
+    bridge._mux_marker.write_text('MLX1', encoding='ascii')
+    link.sync = b'>>> ' if rebooted else b''
+    assert bridge.connect()
+    if rebooted:
+        assert link.writes[:3] == [b'\n', QUERY, ENTRY]
+    else:
+        assert link.writes[:2] == [b'\n', b'\n']
+    assert (QUERY in link.writes) == rebooted
+    assert (ENTRY in link.writes) == rebooted
+    assert link.frames == [(1, 0, b''), (5, 19, b''), (3, 19, b'')]
+    assert 'V3.7.2' in bridge.read_probe_version_response()
+    assert not bridge._mux_marker.exists()
+
+
+@pytest.mark.parametrize('delivery', ['delayed', 'coalesced'])
+def test_sdk_single_hello_promotes_to_claim_and_verifies_first_clock(cold_probe, monkeypatch, delivery):
+    from mklink.device import Device
+    bridge, link = cold_probe
+    link.hello = struct.pack('<IHH', 0xe103, 256, 1)
+    link.repl_delivery = delivery
+    link.slice = 2 if delivery == 'delayed' else 256
+    device = Device(port='TEST_NATIVE_USB', initialize_target_now=False)
+    monkeypatch.setattr('mklink.project_config.load_config', lambda _: {'swd_clock': 10000000})
+    monkeypatch.setattr('mklink.transport_factory.create_bridge', lambda _: bridge)
+    monkeypatch.setattr(device, '_hold_hil_lock', lambda *_: None)
+    try:
+        device._connect()
+        assert device.connected and device.clock_warning is None
+        assert bridge._ctx.swd_clock_hz == 10000000
+        assert [op for op, _, _ in link.frames] == [1, 5, 4, 0x25, 0x19, 3]
+        assert link.writes.count(ENTRY) == 1
+        assert link.writes.count(b'cmd.set_swd_clock(10000000)\n') == 1
+    finally:
+        device.close()
+
+
+@pytest.mark.parametrize('delivery', ['delayed', 'coalesced'])
+def test_first_power_read_after_record_exit_requires_real_telemetry(cold_probe, delivery):
+    from mklink.power import read_power
+    bridge, link = cold_probe
+    link.repl_delivery = delivery
+    link.slice = 2 if delivery == 'delayed' else 256
+    assert bridge.connect(recover_stream=False)
+    bridge.read_startup_record()
+    assert read_power(bridge)['voltage_mv'] == 3299
+    assert link.writes.count(b'cmd.get_power()\n') == 1
+
+
+def test_empty_clock_status_does_not_publish_or_replay_clock(cold_probe):
+    from mklink.flash import FlashError, MKLinkFlash
+    bridge, link = cold_probe
+    assert bridge.connect()
+    link.clock_result = b''
+    with pytest.raises(FlashError, match='acknowledge'):
+        MKLinkFlash(bridge).set_swd_clock(10000000)
+    assert link.writes.count(b'cmd.set_swd_clock(10000000)\n') == 1
+
+
+def test_retained_hello_does_not_bypass_profile_interface_or_generic_attach(cold_probe):
+    bridge, link = cold_probe
+    bridge.attach_profile = object()
+    assert bridge.connect_for_target()
+    with pytest.raises(RuntimeError, match='requires a SWD'):
+        bridge.enable_multiplex()
+    assert [op for op, _, _ in link.frames] == [1, 5, 4, 0x10]
+    assert not bridge.transport_healthy
+
+
+def test_failed_promotion_cannot_reuse_verified_info_or_attempt_another_claim(cold_probe):
+    bridge, link = cold_probe
+    assert bridge.connect_for_target()
+    link.bad_crc = 4
+    with pytest.raises(MuxError, match='CRC'):
+        bridge.enable_multiplex(identity_only=True)
+    assert [op for op, _, _ in link.frames] == [1, 5, 4]
+    with pytest.raises(ConnectionError):
+        bridge.read_probe_version_response()
+    with pytest.raises(MuxError):
+        bridge.enable_multiplex(identity_only=True)
+    assert len(link.frames) == 3
+
+
+@pytest.fixture
+def power_probe(cold_probe):
+    bridge, link = cold_probe
+    link.hello = struct.pack('<IHH', 0x8103, 256, 1)
+    link.info = b'\0' + POWER_INFO
+    return bridge, link
+
+
+@pytest.mark.parametrize('retained', [True, False])
+def test_native_power_temporarily_claims_only_the_same_command_handle(power_probe, retained):
+    bridge, link = power_probe
+    assert (bridge.connect_for_target() if retained else bridge.connect(recover_stream=False))
+    assert bridge.supports_native_power()
+    baseline = len(link.frames)
+    assert bridge.native_read_power() == {'schema': 1, 'sample_age_ms': 51, 'voltage_mv': 3333,
+                                           'current_ua': 2000, 'power_uw': 6666, 'current_supported': True}
+    frames = link.frames[baseline:]
+    assert [op for op, _, _ in frames] == ([] if retained else [1]) + [4, POWER_GET_COMMAND, 3]
+    nonce = frames[-3][2]
+    assert len(nonce) == 8 and frames[-2] == (POWER_GET_COMMAND, 19, nonce)
+    assert bridge.native_set_power(3333) is None
+    hello, claim, write, leave = link.frames[-4:]
+    assert hello == (1, 0, b'') and claim[:2] == (4, 19)
+    assert write == (POWER_SET_COMMAND, 19, claim[2] + b'\x05\x0d') and leave == (3, 19, b'')
+    assert not bridge._mux_marker.exists() and bridge._mux is None
+    assert all(not w.startswith(b'cmd.') for w in link.writes)
+    # A later target consumer still negotiates its own transfer and AP/profile state.
+    assert bridge.enable_multiplex(identity_only=True).ready
+    assert [op for op, _, _ in link.frames[-3:]] == [1, 4, 0x25]
+    bridge.close()
+    assert not bridge.supports_native_power()
+
+
+def test_existing_claim_keeps_profile_nonce_and_request_order(power_probe):
+    bridge, link = power_probe
+    assert bridge.connect_for_target()
+    transport = bridge.enable_multiplex(identity_only=True)
+    binding = transport.attach_profile = object()
+    first = len(link.writes)
+    bridge.native_set_power(0)
+    bridge.native_read_power()
+    assert link.frames[-2:] == [(POWER_SET_COMMAND, 19, transport.nonce + b'\0\0'),
+                                (POWER_GET_COMMAND, 19, transport.nonce)]
+    assert len(link.writes) == first + 2
+    ids = [struct.unpack_from('<I', w, 12)[0] for w in link.writes if w.startswith(b'MLX1')]
+    assert ids == list(range(1, len(ids) + 1))
+    assert bridge._mux is transport and transport.ready and transport.attach_profile is binding
+
+
+def test_lost_target_retains_probe_power_only_without_restoring_memory_access(power_probe):
+    bridge, link = power_probe
+    assert bridge.connect_for_target()
+    mux = bridge.enable_multiplex(identity_only=True)
+    bridge.attach_profile = bridge._mux_selected_profile = mux.attach_profile = object()
+    mux.invalidate_target_binding()
+    start = len(link.frames)
+    assert bridge.native_read_power()['voltage_mv'] == 3333
+    bridge.native_set_power(0)
+    assert bridge.transport_healthy and mux.ready and mux._profile_failed and mux.attach_profile is None
+    with pytest.raises(MuxError, match='binding is unavailable'):
+        mux.read_memory(0x20000000, 4)
+    with pytest.raises(RuntimeError, match='binding is unconfirmed'):
+        bridge.enable_multiplex()
+    assert [f[0] for f in link.frames[start:]] == [POWER_GET_COMMAND, POWER_SET_COMMAND]
+
+
+def test_close_waits_for_single_inflight_power_transaction(power_probe, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    bridge, link = power_probe
+    assert bridge.connect_for_target()
+    received, acknowledge, closing = (threading.Event() for _ in range(3))
+    send = bridge._mux._write
+    def hold_set_ack(data):
+        if data.startswith(b'MLX1') and data[5] == POWER_SET_COMMAND:
+            received.set()
+            assert acknowledge.wait(2)
+        return send(data)
+    monkeypatch.setattr(bridge._mux, '_write', hold_set_ack)
+    def close():
+        closing.set()
+        bridge.close()
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        write = workers.submit(bridge.native_set_power, 3333)
+        try:
+            assert received.wait(1)
+            disconnect = workers.submit(close)
+            assert closing.wait(1)
+            assert not disconnect.done() and link.is_open
+        finally:
+            acknowledge.set()
+        assert write.result(2) is None
+        disconnect.result(2)
+    assert [f[0] for f in link.frames] == [1, 5, 4, POWER_SET_COMMAND, 3]
+    assert not bridge._mux_marker.exists() and not bridge.supports_native_power() and not link.is_open
+
+
+def test_close_with_reentrant_command_lock_rejects_new_native_admission(power_probe):
+    bridge, link = power_probe
+    assert bridge.connect_for_target()
+    with bridge._cmd_lock:
+        bridge.native_set_power(3333)
+        bridge.close()
+        count = len(link.writes)
+        with pytest.raises(MuxError, match='reconnect'):
+            bridge.native_set_power(3333)
+    assert count == len(link.writes)
+
+
+@pytest.mark.parametrize('state', ['stream', 'raw', 'lock'])
+def test_power_busy_never_writes_or_steals_existing_work(power_probe, state):
+    bridge, link = power_probe
+    assert bridge.connect_for_target()
+    transport = bridge.enable_multiplex(identity_only=True)
+    count = len(link.writes)
+    release = threading.Event()
+    held = threading.Event()
+    def hold_command_lock():
+        with bridge._cmd_lock:
+            held.set()
+            release.wait(2)
+    worker = None
+    try:
+        if state == 'stream':
+            transport.watch_running = True
+        elif state == 'raw':
+            bridge._ctx.state = DeviceState.RTT_STREAM
+        else:
+            worker = threading.Thread(target=hold_command_lock)
+            worker.start()
+            assert held.wait(1)
+        with pytest.raises(MuxTargetError) as error:
+            bridge.native_set_power(3333)
+        assert error.value.status == 6 and len(link.writes) == count
+    finally:
+        release.set()
+        if worker:
+            worker.join()
+        transport.watch_running = False
+
+
+@pytest.mark.parametrize('status', [2, 3, 4, 6])
+def test_known_set_rejection_is_reported_once(power_probe, status):
+    bridge, link = power_probe
+    assert bridge.connect_for_target()
+    link.power_set = bytes([status])
+    with pytest.raises(MuxTargetError) as error:
+        bridge.native_set_power(5499)
+    assert error.value.status == status and bridge.supports_native_power()
+    assert [f[0] for f in link.frames] == [1, 5, 4, POWER_SET_COMMAND] + ([3] if status in (2, 6) else [])
+    assert bridge.transport_healthy == (status in (2, 6))
+    assert all(not w.startswith(b'cmd.') for w in link.writes)
+
+
+@pytest.mark.parametrize('failure', ['timeout', 'invalid_ack', 'crc', 'epoch'])
+def test_uncertain_set_never_replays_or_drops_to_text(power_probe, failure):
+    bridge, link = power_probe
+    assert bridge.connect_for_target()
+    transport = bridge.enable_multiplex(identity_only=True)
+    transport.command_timeout = .075
+    if failure == 'timeout':
+        link.silent_op = POWER_SET_COMMAND
+    elif failure == 'invalid_ack':
+        link.power_set = b'\0\0'
+    elif failure == 'crc':
+        link.bad_crc = POWER_SET_COMMAND
+    else:
+        link.epoch += 1
+    with pytest.raises(MuxError):
+        bridge.native_set_power(1201)
+    assert bridge.supports_native_power() and not bridge.transport_healthy
+    writes = len(link.writes)
+    with pytest.raises(MuxError, match='reconnect'):
+        bridge.native_set_power(1201)
+    with pytest.raises(MuxError):
+        bridge.send_command('cmd.get_power()')
+    assert len(link.writes) == writes and bridge._mux_marker.exists()
+    assert [f[0] for f in link.frames].count(POWER_SET_COMMAND) == 1
+
+
+@pytest.mark.parametrize('value', [True, '3333', 3333.0, -1, 1, 1200, 5500, 65536])
+def test_native_set_invalid_input_never_opens_or_claims(power_probe, value):
+    bridge, link = power_probe
+    assert bridge.connect_for_target()
+    writes = len(link.writes)
+    with pytest.raises(ValueError):
+        bridge.native_set_power(value)
+    assert len(link.writes) == writes
+
+
+@pytest.mark.parametrize('legacy', [True, False])
+def test_old_firmware_cannot_gain_native_power_from_text_or_hello(cold_probe, legacy):
+    bridge, link = cold_probe
+    if legacy:
+        link.response = b'>>>'
+        link.version += b'NATIVE_POWER_V1=1\n'
+    assert bridge.connect()
+    bridge.read_probe_version_response()
+    assert not bridge.supports_native_power()
+    count = len(link.writes)
+    with pytest.raises(MuxError, match='unavailable'):
+        bridge.native_read_power()
+    assert len(link.writes) == count
+
+
+@pytest.mark.parametrize('fields', [
+    (2, 1, 0, 1, 3300, 0, 0), (1, 8, 0, 1, 0, 0, 0), (1, 0, 1, 1, 0, 0, 0),
+    (1, 2, 0, 1, 0, 10, 0), (1, 0, 0, 1, 3300, 0, 0), (1, 4, 0, 1, 0, 1, 0),
+    (1, 1, 0, 1, 3300, 0, 100), (1, 6, 0, 1, 0, 2000, 1),
+])
+def test_invalid_native_telemetry_has_no_fallback(power_probe, fields):
+    bridge, link = power_probe
+    link.power_get = b'\0' + struct.pack('<BBHIIII', *fields)
+    assert bridge.connect_for_target()
+    with pytest.raises(MuxError, match='native power telemetry'):
+        bridge.native_read_power()
+    assert not bridge.transport_healthy
+    assert [op for op, _, _ in link.frames] == [1, 5, 4, POWER_GET_COMMAND]
+
+
+@pytest.mark.parametrize('data', [b'', POWER[:-1], POWER + b'\0'])
+def test_power_layout_rejects_wrong_length(data):
+    with pytest.raises(MuxError, match='length'):
+        decode_native_power(data)
+
+
+@pytest.mark.parametrize(('flags', 'expected'), [
+    (0, (False, None, None, None)), (1, (False, 0, None, None)), (4, (True, None, None, None)),
+    (5, (True, 0, None, None)), (6, (True, None, 0, None)), (7, (True, 0, 0, 0)),
+])
+def test_valid_zero_and_unavailable_readings_are_distinct(flags, expected):
+    info = decode_native_power(struct.pack('<BBHIIII', 1, flags, 0, 0xffffffff, 0, 0, 0))
+    assert info['sample_age_ms'] == 0xffffffff
+    assert tuple(info[name] for name in ('current_supported', 'voltage_mv', 'current_ua', 'power_uw')) == expected

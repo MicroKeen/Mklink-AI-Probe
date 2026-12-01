@@ -1,6 +1,6 @@
 [package]
 name = "mklink-ai-probe"
-version = "0.5.2"
+version = "0.5.3"
 description = "Mklink AI Probe"
 authors = ["MicroKeen"]
 edition = "2021"
@@ -13,7 +13,7 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-tauri = { version = "2", features = ["tray-icon"] }
+tauri = "2"
 tauri-plugin-shell = "2"
 base64 = "0.22"
 get_if_addrs = "0.5"

@@ -1,6 +1,6 @@
 mod desktop_clipboard;
 mod desktop_install;
-use desktop_install::{begin_desktop_install, end_desktop_install, DesktopInstall};
+use desktop_install::{begin_desktop_install, end_desktop_install, prepare_desktop_overwrite, DesktopInstall};
 mod sidecar_diagnostics;
 mod startup_timing;
 use startup_timing::record_startup_timing;
@@ -15,8 +15,6 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
-use tauri::menu::{Menu, MenuItem};
-use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{Emitter, Manager, State};
 
 #[cfg(target_os = "windows")]
@@ -46,7 +44,9 @@ impl Drop for JobHandle {
 }
 
 struct Sidecar {
+    install: DesktopInstall,
     lifecycle: Mutex<()>,
+    final_cleanup: std::sync::Once,
     shutdown: std::sync::Arc<AtomicBool>,
     child: Mutex<Option<Child>>,
     port: Mutex<Option<u16>>,
@@ -622,30 +622,26 @@ fn terminate_sidecar_tree(state: &Sidecar) -> Result<(), String> {
     Ok(())
 }
 
-fn show_main_window(app: &tauri::AppHandle) {
-    if let Some(window) = app.get_webview_window("main") {
-        #[cfg(target_os = "macos")]
-        if let Err(error) = app.set_activation_policy(tauri::ActivationPolicy::Regular) {
-            eprintln!("[tauri] could not restore the Dock icon: {error}");
+fn finish_desktop_shutdown(state: &Sidecar) {
+    state.shutdown.store(true, Ordering::Relaxed);
+    // A native Quit during a window close must wait for the worker's cleanup.
+    state.final_cleanup.call_once(|| {
+        let _lifecycle = state.lifecycle.lock().unwrap_or_else(|e| e.into_inner());
+        if let Err(error) = terminate_sidecar_tree(state) {
+            eprintln!("[tauri] proxy shutdown failed: {error}");
         }
-        let _ = window.show();
-        let _ = window.unminimize();
-        let _ = window.set_focus();
-    }
+    });
 }
 
-fn request_desktop_exit(app: tauri::AppHandle, shutdown: std::sync::Arc<AtomicBool>) {
-    if shutdown.swap(true, Ordering::Relaxed) {
+fn request_desktop_exit(app: &tauri::AppHandle) {
+    if app.state::<Sidecar>().shutdown.swap(true, Ordering::Relaxed) {
         return;
     }
     // Proxy shutdown can wait for HTTP and process termination. Keep the
     // native event loop available while those operations settle.
+    let app = app.clone();
     std::thread::spawn(move || {
-        let state: State<Sidecar> = app.state();
-        let _lifecycle = state.lifecycle.lock().unwrap();
-        if let Err(error) = terminate_sidecar_tree(state.inner()) {
-            eprintln!("[tauri] proxy shutdown failed: {error}");
-        }
+        finish_desktop_shutdown(&app.state::<Sidecar>());
         app.exit(0);
     });
 }
@@ -767,6 +763,10 @@ fn start_owned_sidecar_locked(
     project_root: Option<String>,
     preferred_port: Option<u16>,
 ) -> Result<BackendEndpoint, String> {
+    #[cfg(unix)]
+    if state.install.is_active() {
+        return Err("Desktop update in progress".into());
+    }
     *state.startup_error.lock().map_err(|error| error.to_string())? = None;
     *state.health_error.lock().map_err(|error| error.to_string())? = None;
     let result = start_owned_sidecar_attempt(state, project_root, preferred_port);
@@ -920,6 +920,10 @@ fn run_monitor(handle: tauri::AppHandle, shutdown: std::sync::Arc<AtomicBool>) {
         // A slow cold start/restart is not an unhealthy running backend.
         let Ok(_lifecycle) = state.lifecycle.try_lock() else { continue };
 
+        #[cfg(unix)]
+        if state.install.is_active() {
+            continue;
+        }
         let process_alive = {
             let mut guard = state.child.lock().unwrap();
             match guard.as_mut() {
@@ -941,11 +945,13 @@ fn run_monitor(handle: tauri::AppHandle, shutdown: std::sync::Arc<AtomicBool>) {
                 "[tauri] sidecar exited, restarting ({}/{})...",
                 restart_count, MAX_RESTARTS
             );
-            // Longer backoff: 3s base + 2s per restart attempt
+            // Release the lifecycle lock while backing off so closing the window
+            // or starting an update doesn't have to wait for a scheduled restart.
+            drop(_lifecycle);
             let backoff = 3 + 2 * (restart_count - 1);
             std::thread::sleep(std::time::Duration::from_secs(backoff as u64));
             let preferred_port = state.port.lock().ok().and_then(|port| *port);
-            match start_owned_sidecar_locked(state.inner(), None, preferred_port) {
+            match start_owned_sidecar(state.inner(), None, preferred_port) {
                 Ok(endpoint) => {
                     let _ = handle.emit("backend-endpoint-changed", &endpoint);
                     eprintln!("[tauri] sidecar restarted on port {}", endpoint.port);
@@ -1026,15 +1032,16 @@ pub fn run() {
     };
     builder
         .manage(startup_timing)
-        .manage(DesktopInstall::default())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
         .manage(Sidecar {
+            install: DesktopInstall::default(),
             startup_error: Mutex::new(None),
             health_error: Mutex::new(None),
             lifecycle: Mutex::new(()),
+            final_cleanup: std::sync::Once::new(),
             shutdown: shutdown.clone(),
             child: Mutex::new(None),
             port: Mutex::new(None),
@@ -1047,6 +1054,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             begin_desktop_install,
+            prepare_desktop_overwrite,
             end_desktop_install,
             record_startup_timing,
             sidecar_status,
@@ -1091,50 +1099,6 @@ pub fn run() {
             let handle = app.handle().clone();
             let shutdown_clone = shutdown.clone();
 
-            let show_item = MenuItem::with_id(app, "show", "Show MKLink", true, None::<&str>)?;
-            let exit_item = MenuItem::with_id(app, "exit", "Exit", true, None::<&str>)?;
-            let tray_menu = Menu::with_items(app, &[&show_item, &exit_item])?;
-            let tray_shutdown = shutdown.clone();
-            // TrayIconBuilder does not inherit the window icon automatically.
-            // Reuse the generated bundle icon so Windows never creates an
-            // empty tray item when the app starts from the installer.
-            let tray_icon = app
-                .default_window_icon()
-                .cloned()
-                .map(tauri::image::Image::to_owned)
-                .ok_or_else(|| {
-                    std::io::Error::new(
-                        std::io::ErrorKind::NotFound,
-                        "Tauri default window icon is missing",
-                    )
-                })?;
-            TrayIconBuilder::new()
-                .icon(tray_icon)
-                .tooltip("MKLink AI Probe")
-                .menu(&tray_menu)
-                .show_menu_on_left_click(cfg!(target_os = "macos"))
-                .on_menu_event(move |app, event| match event.id.as_ref() {
-                    "show" => show_main_window(app),
-                    "exit" => {
-                        request_desktop_exit(app.clone(), tray_shutdown.clone());
-                    }
-                    _ => {}
-                })
-                .on_tray_icon_event(|tray, event| {
-                    if cfg!(target_os = "macos") {
-                        return; // The native menu offers both Show and Exit on a single click.
-                    }
-                    if let TrayIconEvent::Click {
-                        button: MouseButton::Left,
-                        button_state: MouseButtonState::Up,
-                        ..
-                    } = event
-                    {
-                        show_main_window(tray.app_handle());
-                    }
-                })
-                .build(app)?;
-
             std::thread::spawn(move || {
                 let state: State<Sidecar> = handle.state();
                 match start_owned_sidecar(state.inner(), None, None) {
@@ -1177,14 +1141,7 @@ pub fn run() {
             if window.label() == "main" {
                 if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                     api.prevent_close();
-                    if let Err(error) = window.hide() {
-                        eprintln!("[tauri] could not hide the main window: {error}");
-                        return;
-                    }
-                    #[cfg(target_os = "macos")]
-                    if let Err(error) = window.app_handle().set_activation_policy(tauri::ActivationPolicy::Accessory) {
-                        eprintln!("[tauri] could not hide the Dock icon: {error}");
-                    }
+                    request_desktop_exit(window.app_handle());
                 }
             }
         })
@@ -1192,16 +1149,16 @@ pub fn run() {
         .expect("error while building tauri application")
         .run(|app, event| match event {
             #[cfg(target_os = "macos")]
-            tauri::RunEvent::Reopen { has_visible_windows: false, .. } => show_main_window(app),
+            tauri::RunEvent::Reopen { has_visible_windows: false, .. } => {
+                if let Some(window) = app.get_webview_window("main") {
+                    let _ = window.show();
+                    let _ = window.unminimize();
+                    let _ = window.set_focus();
+                }
+            }
             tauri::RunEvent::Exit => {
                 // Native Quit (such as Cmd+Q) also owns cleanup of this desktop's proxy.
-                let state: State<Sidecar> = app.state();
-                if !state.shutdown.swap(true, Ordering::Relaxed) {
-                    let _lifecycle = state.lifecycle.lock().unwrap();
-                    if let Err(error) = terminate_sidecar_tree(state.inner()) {
-                        eprintln!("[tauri] proxy shutdown failed: {error}");
-                    }
-                }
+                finish_desktop_shutdown(&app.state::<Sidecar>());
             }
             _ => {}
         });
@@ -1243,8 +1200,8 @@ mod tests {
     #[test]
     fn installed_runtime_uses_a_user_writable_workspace() {
         assert_eq!(
-            desktop_workspace_root(Path::new(r"C:\Users\test\AppData\Local\Mklink AI Probe")),
-            PathBuf::from(r"C:\Users\test\AppData\Local\Mklink AI Probe\workspace"),
+            desktop_workspace_root(Path::new("app-data/Mklink AI Probe")),
+            PathBuf::from("app-data/Mklink AI Probe/workspace"),
         );
     }
 
@@ -1286,19 +1243,45 @@ mod tests {
         ));
     }
 
-    #[test]
-    fn remote_credentials_are_scoped_to_valid_probe_identities() {
-        let state = Sidecar {
+    fn idle_test_sidecar() -> Sidecar {
+        Sidecar {
+            install: DesktopInstall::default(),
             startup_error: Mutex::new(None),
             health_error: Mutex::new(None),
             lifecycle: Mutex::new(()),
+            final_cleanup: std::sync::Once::new(),
             shutdown: std::sync::Arc::new(AtomicBool::new(false)),
             child: Mutex::new(None), port: Mutex::new(None), instance_id: "test".into(),
             runtime_info_path: PathBuf::new(), project_root: Mutex::new(String::new()),
             site_agent_root: Mutex::new(Some(PathBuf::from("storage"))),
             #[cfg(target_os = "windows")]
             job: Mutex::new(None),
-        };
+        }
+    }
+
+    #[test]
+    fn native_quit_completes_an_already_requested_close_once() {
+        let mut state = idle_test_sidecar();
+        state.runtime_info_path = std::env::temp_dir()
+            .join(format!("mklink-quit-{}.json", rand::random::<u128>()));
+        std::fs::write(&state.runtime_info_path, b"endpoint").unwrap();
+        // The close button has signalled the monitor but teardown hasn't started.
+        state.shutdown.store(true, Ordering::Relaxed);
+        std::thread::scope(|scope| {
+            scope.spawn(|| finish_desktop_shutdown(&state));
+            finish_desktop_shutdown(&state);
+        });
+        assert!(!state.runtime_info_path.exists());
+        assert!(start_owned_sidecar(&state, None, None).is_err());
+        std::fs::write(&state.runtime_info_path, b"sentinel").unwrap();
+        finish_desktop_shutdown(&state);
+        assert_eq!(std::fs::read(&state.runtime_info_path).unwrap(), b"sentinel");
+        std::fs::remove_file(&state.runtime_info_path).unwrap();
+    }
+
+    #[test]
+    fn remote_credentials_are_scoped_to_valid_probe_identities() {
+        let state = idle_test_sidecar();
         let first = format!("usb-{}", "a".repeat(24));
         let second = format!("usb-{}", "b".repeat(24));
         assert_ne!(configured_site_agent_root(&state, &first).unwrap(), configured_site_agent_root(&state, &second).unwrap());
@@ -1325,9 +1308,11 @@ mod tests {
             .creation_flags(0x08000000)
             .spawn().unwrap();
         let state = Sidecar {
+            install: DesktopInstall::default(),
             startup_error: Mutex::new(None),
             health_error: Mutex::new(None),
             lifecycle: Mutex::new(()),
+            final_cleanup: std::sync::Once::new(),
             shutdown: std::sync::Arc::new(AtomicBool::new(false)),
             child: Mutex::new(Some(child)), port: Mutex::new(None),
             instance_id: "slow-instance".into(),
@@ -1393,9 +1378,11 @@ mod tests {
         assign_to_job(&job, &worker).expect("assign untracked worker");
 
         let state = Sidecar {
+            install: DesktopInstall::default(),
             startup_error: Mutex::new(None),
             health_error: Mutex::new(None),
             lifecycle: Mutex::new(()),
+            final_cleanup: std::sync::Once::new(),
             shutdown: std::sync::Arc::new(AtomicBool::new(false)),
             child: Mutex::new(Some(tracked)),
             port: Mutex::new(Some(DEFAULT_SIDECAR_PORT)),

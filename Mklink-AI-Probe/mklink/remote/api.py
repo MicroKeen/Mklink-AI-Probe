@@ -2622,9 +2622,12 @@ def create_app(
         if not _state["device"] or not _state["device"].connected:
             raise HTTPException(status_code=400, detail="Device not connected")
         from mklink.remote.dashboards import BRIDGE_DASHBOARD_TYPES, stop_bridge_dashboards
+        from mklink.power import supports_native_power
 
         async with _dashboard_start_lock(_state):
-            if (_state.get("shared_runtime") and operation != 'reboot-probe') or operation in ('debug-speed', 'config-clock', 'sleep-debug'):
+            native_power = operation == 'set-power' and supports_native_power(getattr(_state["device"], '_bridge', None))
+            if (native_power or (_state.get("shared_runtime") and operation != 'reboot-probe')
+                    or operation in ('debug-speed', 'config-clock', 'sleep-debug')):
                 active = [name for name in BRIDGE_DASHBOARD_TYPES
                           if _dashboard_worker_alive(get_managers().get(name))]
                 if active:
@@ -2652,6 +2655,7 @@ def create_app(
         voltage_mv: int = Body(...),
         confirm_5v: bool = Body(default=False),
     ):
+        from mklink.mux import MuxTargetError
         try:
             async with _exclusive_probe_control("set-power") as (device, stopped):
                 await run_in_threadpool(
@@ -2659,7 +2663,9 @@ def create_app(
                     voltage_mv,
                     confirm_5v=confirm_5v,
                 )
-        except ValueError as error:
+        except MuxTargetError as error:
+            raise HTTPException(409 if error.status in (3, 4, 6) else 400, str(error)) from error
+        except (ValueError, ConnectionError, TimeoutError) as error:
             raise HTTPException(status_code=400, detail=str(error)) from error
         return {
             "status": "ok",

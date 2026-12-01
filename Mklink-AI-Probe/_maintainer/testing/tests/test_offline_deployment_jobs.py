@@ -471,7 +471,8 @@ def test_verify_capability_is_bound_and_journaled_without_replay(deployment, mon
     class Bridge:
         def __init__(self, port):
             assert port == 'FIXTURE'
-        def connect(self):
+        def connect(self, *, recover_stream):
+            assert recover_stream is False
             return True
         def send_command(self, command, **kwargs):
             commands.append(command)

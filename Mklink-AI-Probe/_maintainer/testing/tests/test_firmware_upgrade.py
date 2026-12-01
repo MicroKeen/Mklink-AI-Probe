@@ -39,6 +39,9 @@ def isolated_release_catalog(monkeypatch, tmp_path):
 def test_install_lock_blocks_confirmed_firmware_before_device_io(tmp_path):
     from mklink.desktop_install import DesktopInstallInProgress, probe_firmware_transfer
 
+    from mklink.desktop_install import runtime_start_allowed
+    from mklink.runtime import RuntimeErrorResponse, serve_runtime
+    assert runtime_start_allowed()
     with probe_firmware_transfer(), probe_firmware_transfer():
         pass  # Independent probes can transfer at the same time.
     with (tmp_path / '.mklink' / 'desktop-install.lock').open('r+b') as lock:
@@ -48,6 +51,8 @@ def test_install_lock_blocks_confirmed_firmware_before_device_io(tmp_path):
         else:
             import fcntl
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        with pytest.raises(RuntimeErrorResponse, match='Desktop update in progress'):
+            serve_runtime()
         with pytest.raises(DesktopInstallInProgress, match='上位机正在安装更新'):
             fc.upgrade_probe_firmware(None, tmp_path, confirm=True, disk_reader=lambda: pytest.fail('device I/O'))
         with pytest.raises(ValueError, match='confirm=True'):

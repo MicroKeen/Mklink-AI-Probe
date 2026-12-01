@@ -104,8 +104,10 @@ DEB includes narrowly scoped USB/tty udev rules; the AppImage artifact includes
 the same rules as a separate file for the user's system administrator.
 
 `_maintainer/testing/desktop_unix_smoke.py <target>` checks packaged backend
-CLI/MCP, Web assets, health and shutdown. This is package-content qualification,
-not interactive installation, native WebView or USB hardware acceptance.
+CLI/MCP, Web assets, health, and shutdown. It also closes two isolated native
+windows and checks process ownership and proxy cleanup. macOS records a skip
+when the runner lacks Accessibility permission. Interactive installer and USB
+hardware tests are separate.
 Mac candidate bundles use ad-hoc signing only and are not Developer ID notarized.
 The candidate configuration explicitly disables Hardened Runtime: ad-hoc binaries
 have no Team ID, so enabling its library validation on the onefile launcher can

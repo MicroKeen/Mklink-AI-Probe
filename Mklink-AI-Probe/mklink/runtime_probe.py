@@ -6,18 +6,54 @@ from mklink._types import DeviceState
 from mklink.runtime_capabilities import PROBE_QUERIES, PROBE_OPERATIONS
 
 
+def cached_connected_version_response(state):
+    """Read only the current device generation's continuously owned bridge."""
+    from mklink.firmware_check import cached_bridge_version_response
+    device = state.get('device')
+    generation = state.get('device_generation', 0)
+    probe_id = state.get('shared_probe_id')
+    if device is None or not device.connected or not probe_id or probe_id == 'lobby':
+        return None
+    if (state.get('connection_recovery') or {}).get('state') not in (None, 'idle'):
+        return None
+    bridge = getattr(device, '_bridge', None)
+    token = getattr(bridge, 'live_connection_token', None)
+    if not isinstance(token, tuple) or len(token) != 3 or token[2] != (device.port or '').casefold():
+        return None
+    response = cached_bridge_version_response(bridge)
+    if (device is state.get('device') and generation == state.get('device_generation', 0)
+            and probe_id == state.get('shared_probe_id') and token == bridge.live_connection_token):
+        return response
+    return None
+
+
 def _query(state, capability, arguments=None):
     if capability not in PROBE_QUERIES and capability not in PROBE_OPERATIONS:
         raise ValueError('Unsupported probe query')
+    expected_probe = None
     if capability in PROBE_OPERATIONS:
         from mklink.probe_commands import validate
-        arguments = validate(capability, arguments or {})
+        arguments = dict(arguments or {})
+        if capability in ('set_power_on', 'set_power_off', 'probe_control') and 'expected_probe_id' in arguments:
+            expected_probe = arguments.pop('expected_probe_id')
+            if not expected_probe or expected_probe == 'lobby' or expected_probe != state.get('shared_probe_id'):
+                raise HTTPException(409, 'Selected probe changed; reopen its settings before applying changes')
+        arguments = validate(capability, arguments)
+    if capability == 'probe_version':
+        response = cached_connected_version_response(state)
+        if response is not None:
+            return {'raw': response}
     from mklink.transport_factory import create_bridge
-    from mklink.power import read_power
+    from mklink.power import read_power, supports_native_power
     from mklink.probes import select_probe
     from mklink.remote.resource_manager import ResourceGroup
 
     selected = select_probe(state['shared_probe_id'])
+    if expected_probe is not None and selected['probe_id'] != expected_probe:
+        raise HTTPException(409, 'Selected probe changed; reopen its settings before applying changes')
+    if (expected_probe is not None and capability in ('set_power_on', 'set_power_off')
+            and selected.get('identity_stable') is not True):
+        raise HTTPException(409, 'Power control requires a unique USB probe identity')
     device = state.get('device')
     if device is not None and (not device.connected or device.port.casefold() != selected['port'].casefold()):
         raise HTTPException(409, 'Release the stale connection explicitly before querying this probe')
@@ -37,6 +73,22 @@ def _query(state, capability, arguments=None):
             raise HTTPException(409, 'Stop the active acquisition explicitly before querying the probe')
         if capability == 'power_read':
             return read_power(bridge)
+        write_power = capability in ('set_power_on', 'set_power_off')
+        if write_power and (expected_probe is not None or supports_native_power(bridge)):
+            from mklink.firmware_check import read_bridge_version_response
+            from mklink.probe_settings import cached_settings
+            if not selected.get('probe_id') or selected['probe_id'] == 'lobby' or selected.get('identity_stable') is not True:
+                raise HTTPException(409, 'Power control requires a unique USB probe identity')
+            if (state.get('connection_recovery') or {}).get('state') not in (None, 'idle'):
+                raise HTTPException(409, 'Wait for probe recovery before changing power')
+            read_bridge_version_response(bridge)
+            current = select_probe(selected['probe_id'])
+            if (current.get('identity_stable') is not True or current.get('probe_id') != selected['probe_id']
+                    or current['port'].casefold() != selected['port'].casefold()):
+                raise HTTPException(409, 'USB identity or command port changed before applying power')
+            if (state.get('shared_probe_id') != selected['probe_id']
+                    or cached_settings(bridge).get('power_control') is not True):
+                raise HTTPException(409, 'The selected probe has no confirmed power-control support')
         if capability in PROBE_OPERATIONS:
             from mklink.probe_commands import execute
             return execute(bridge, capability, arguments)
@@ -46,7 +98,15 @@ def _query(state, capability, arguments=None):
                 return {'idcode': MKLinkFlash(bridge).get_idcode()}
             except IDCODEError as error:
                 raise HTTPException(400, str(error)) from error
-        return {'raw': bridge.send_command('cmd.get_version()', timeout=5.0)}
+        from mklink.firmware_check import read_bridge_version_response
+        if not owned:
+            if (state.get('connection_recovery') or {}).get('state') not in (None, 'idle'):
+                raise HTTPException(409, 'Probe connection is recovering; reconnect before reading its identity')
+            if hasattr(bridge, 'live_connection_token'):
+                token = bridge.live_connection_token
+                if not token or token[2] != selected['port'].casefold() or not bridge.transport_healthy:
+                    raise HTTPException(409, 'Probe connection changed; reconnect before reading its identity')
+        return {'raw': read_bridge_version_response(bridge)}
     finally:
         try:
             if owned and bridge is not None:
@@ -159,12 +219,15 @@ def create_probe_router(state):
     router = APIRouter()
 
     async def execute(capability, arguments=None):
+        from mklink.mux import MuxTargetError
         from mklink.remote.resource_manager import ResourceError
         from mklink.runtime import RuntimeErrorResponse
         try:
             return await run_in_threadpool(_query, state, capability, arguments)
         except (ResourceError, RuntimeErrorResponse) as error:
             raise HTTPException(409, str(error)) from error
+        except MuxTargetError as error:
+            raise HTTPException(409 if error.status in (3, 4, 6) else 400, str(error)) from error
         except (ConnectionError, TimeoutError, ValueError) as error:
             raise HTTPException(400, str(error)) from error
 
@@ -182,6 +245,12 @@ def create_probe_router(state):
 
     def register_operation(capability, path):
         async def operation(request: Request, arguments: dict = Body(...)):
+            if capability in ('set_power_on', 'set_power_off', 'probe_control') and 'expected_probe_id' in arguments:
+                probe_id = request.headers.get('x-mklink-probe')
+                generation = request.headers.get('x-mklink-device-generation')
+                if (not probe_id or probe_id != arguments['expected_probe_id']
+                        or generation != str(state.get('device_generation', 0))):
+                    raise HTTPException(409, 'Probe settings require the selected probe ID and current generation')
             if capability == 'isp_link_probe':
                 runtime = getattr(request.app.state, 'shared_runtime', None)
                 if runtime is not None:
