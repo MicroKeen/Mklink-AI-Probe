@@ -10,6 +10,7 @@ from mklink.remote.api import create_app
 from test_flm_compiler import flm_fixture
 from test_native_probe_handshake import cold_probe
 from test_mkp_sdk import native
+from test_shared_runtime import runtime
 from test_offline_download import _configure_offline_target_metadata
 
 
@@ -130,3 +131,45 @@ def test_option_only_and_post_lock_select_separate_algorithms_and_reset_policy(p
     config.update(reset_after_download=True, reset_mode='hardware')
     rejected = preview(config, files)
     assert rejected.status_code == 422 and 'additional completion reset' in rejected.text
+
+def test_shared_journal_reopens_and_reuses_native_offline_jobs(project, runtime, native, tmp_path, monkeypatch):
+    import time
+    from mklink.remote.offline_download_api import create_offline_download_router
+    from mklink.runtime_jobs import RuntimeJobs
+
+    client, control, calls, _, app = runtime
+    sample, config, files = project
+    bridge, link, disk, row = native
+    state = app.state.mklink_state
+    state['device'].port = row['port']
+    state['device']._bridge = bridge
+    control.info.update(probe_id=row['probe_id'], jobs_path=str(tmp_path / 'journal.json'))
+    control.jobs = RuntimeJobs(control)
+    monkeypatch.setattr('mklink.probes.inventory', lambda: [row.copy()])
+    monkeypatch.setattr('mklink.probes.select_probe', lambda key: row.copy())
+    monkeypatch.setattr('mklink.probe_volumes.resolve_volume', lambda key: {'root': str(disk), 'probe_id': key})
+    app.include_router(create_offline_download_router(sample.state.online_flash, state['resource_manager'], lambda: state['device']))
+    form = {'config_json': json.dumps(config), 'request_id': 'shared-install'}
+    first = client.post('/api/offline-download/deploy', data=form, files=files)
+    assert first.status_code == 200, first.text
+    deployed = first.json()
+    def forbidden(*_a, **_kw):
+        pytest.fail('journal replay attempted another package write')
+    monkeypatch.setattr('mklink.mkp_transport.deploy_job', forbidden)
+    duplicate = client.post('/api/offline-download/deploy', data=form, files=files)
+    assert duplicate.json()['job_id'] == deployed['job_id']
+    request = dict(action='offline_trigger', request_id='shared-run', confirm=True,
+                   arguments={'model':'V3','task_format':'mkp_v1','package_crc':deployed['package_crc']})
+    result = client.post('/api/runtime/jobs/', json=request)
+    assert result.status_code == 202, result.text
+    job_id = result.json()['job_id']
+    for _ in range(200):
+        job = client.get('/api/runtime/jobs/' + job_id).json()
+        if job['state'] in ('succeeded', 'failed', 'unknown'):
+            break
+        time.sleep(.01)
+    assert job['state'] == 'succeeded', job
+    assert job['result']['receipt']['record_index'] is None
+    assert client.post('/api/runtime/jobs/',json=request).json()['job_id'] == job_id
+    assert RuntimeJobs(control).jobs[job_id]['state'] == 'succeeded'
+    assert [f[0] for f in link.frames].count(0x1c) == 1 and not calls
