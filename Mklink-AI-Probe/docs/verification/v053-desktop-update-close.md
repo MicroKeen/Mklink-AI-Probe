@@ -1,6 +1,6 @@
 # 三平台桌面升级与关闭选择
 
-实现提交为 `4da40d97`，基于 `microkeen/main` 的 `d7f678fb`，产品版本保持 0.5.2。修复在 [PR #101](https://github.com/MicroKeen/Mklink-AI-Probe/pull/101)。
+实现提交为 `4da40d97`，基于 `microkeen/main` 的 `d7f678fb`，首次验证使用 0.5.2 版本号。修复在 [PR #101](https://github.com/MicroKeen/Mklink-AI-Probe/pull/101)。
 
 ## 行为
 
@@ -23,3 +23,18 @@
 ## 测试边界
 
 三平台正式签名包覆盖、用户现场从旧版本首次升级、Linux/macOS 实际桌面的托盘点击和 USB 真机重连仍待验证。已安装的 0.5.0 和 0.5.2 首次升级会运行各自已有的更新代码。本次没有操作下载器或目标板。
+
+
+## 2026-12-01 本机 0.5.3 覆盖安装
+
+从 `9755915e` 构建 Windows x64 本地 NSIS 和完整 Skill ZIP。原目录从 0.5.2 升到 0.5.3，版本号覆盖桌面、共享后台、Skill 和 Codex 已配置的 Python 运行环境。该次使用本地未签名包，线上正式版本仍为 0.5.2。
+
+| 实际入口 | 结果 |
+| --- | --- |
+| Windows 安装器 | 原目录覆盖返回 0。系统安装登记和 EXE 产品版本均为 0.5.3。逐文件核对安装载荷共 3433 个文件，设置和原桌面快捷方式保留。 |
+| 完整 Skill | 先备份旧版，再覆盖 2757 个文件，逐个与 ZIP 比对。桌面与 Skill 的 92 个 Web 资源逐字节一致。 |
+| 安装后的程序 | WebView2 桌面实窗、Edge Web 页面、冻结 CLI 和 Skill CLI 均显示 0.5.3。后台健康检查、枚举接口、从托盘还原及正常退出通过。 |
+| MCP | 分别从安装后的桌面 sidecar 和 Codex 配置的 Skill Python 启动 stdio MCP，均列出 60 个工具。两端的型号检查和安全能力查询成功。覆盖会结束宿主已有的 MCP 连接，重新加载后使用新版。 |
+| 软件回归 | 版本记录、升级、关闭和安装协调 5 个测试文件共 27 项通过。本轮未连接或刷写目标板。 |
+
+本机包在 `F:/MKLink-Build/artifacts/v053-local-9755915e`，校验值见同目录的 `SHA256SUMS.txt`。实际安装与运行证据见 `F:/MKLink-Build/reports/v053-local-9755915e` 下的 `install.json`、`skill-install.json`、`installed-smoke.json`。

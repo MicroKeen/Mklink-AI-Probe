@@ -5,16 +5,16 @@
     "url": "https://github.com/MicroKeen/Mklink-AI-Probe",
     "project_root": "Mklink-AI-Probe",
     "branch": "codex/v0.5.3-fixes",
-    "head": "4da40d97",
-    "remote_head": "4da40d97",
-    "working_tree": "0.5.3 修复分支，记录已验证的实现提交。"
+    "head": "9755915e",
+    "remote_head": "9755915e",
+    "working_tree": "0.5.3 修复分支，记录本机安装包与完整 Skill 的构建源码。"
   },
   "mission": {
     "product": "维护 MKLink 烧录、调试、桌面/Web、Skill/CLI/MCP。"
   },
   "current_session": {
-    "status": "0.5.2 已发布，0.5.3 修复在 PR #101。",
-    "current_task": "[三平台桌面升级与关闭选择](../verification/v053-desktop-update-close.md)。"
+    "status": "本机桌面与完整 Skill 已覆盖为 0.5.3；线上 0.5.2，PR #101 开放。",
+    "current_task": "[三平台升级、关闭选择及本机 0.5.3 覆盖验收](../verification/v053-desktop-update-close.md)。"
   },
   "milestones": [
     {
