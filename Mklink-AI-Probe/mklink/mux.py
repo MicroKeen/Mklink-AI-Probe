@@ -21,6 +21,8 @@ class MuxError(ConnectionError):
     pass
 
 
+PROBE_INFO_COMMAND = 0x05
+PROBE_INFO_CAPABILITY = 1 << 15
 SLEEP_ACCESS_COMMAND = 0x17
 SLEEP_COMMAND_TIMEOUT = 12.0
 SLEEP_READ_MAX = 480
@@ -431,13 +433,16 @@ class MuxTransport:
         self._condition.wait(min(remaining, .1))
         self._check()
 
-    def handshake(self):
+    def hello(self):
         caps = self.request(1)
         if len(caps) != 8:
             raise MuxError('Invalid MUX HELLO response; firmware capabilities are unconfirmed')
-        if struct.unpack_from('<I', caps)[0] & 3 != 3:
-            raise MuxError(upgrade_message('Multiplex target operations', 'MUX HELLO 0x3'))
         self.capabilities = struct.unpack_from('<I', caps)[0]
+        return self.capabilities
+
+    def handshake(self):
+        if self.hello() & 3 != 3:
+            raise MuxError(upgrade_message('Multiplex target operations', 'MUX HELLO 0x3'))
         if self.request(4, self.nonce) != self.nonce:
             raise MuxError('Session claim mismatch')
         if self.capabilities & self.FAST_TRANSFER_CAPABILITY and (not self.sleep_access or self.supports_atomic_sleep):

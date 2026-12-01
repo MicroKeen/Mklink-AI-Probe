@@ -46,6 +46,9 @@ _STREAM_FALLBACK_STOP_COMMANDS = [
 ]
 _STREAM_READ_POLL_INTERVAL = 0.01
 _SYNC_TIMEOUTS = (0.3, 0.7)
+_NATIVE_DISCOVERY_QUERY = b'#MKLINK-MUX?\n'
+_NATIVE_DISCOVERY_ACK = b'#MKLINK-MUX!1'
+_MUX_ENTRY = b'~MKLINK-MUX1\n'
 _RECOVERY_PROMPT_TIMEOUT = 1.0
 _FAILED_STREAM_STOP_ATTEMPTS = 2
 _FAILED_STREAM_STOP_TIMEOUT = 0.75
@@ -141,16 +144,29 @@ class MKLinkSerialBridge:
     def supports_hpm_dump_write(self) -> bool:
         return self.supports_multiplex()
 
+    def _cache_firmware_version(self, response: str) -> None:
+        # The first version is installed; any later versions are changelog entries.
+        self._firmware_version_response = response
+        self._firmware_capabilities = frozenset(line.strip() for line in response.splitlines())
+
+    def read_probe_version_response(self) -> str:
+        """Read metadata for this live handle without interrupting target traffic."""
+        with self._cmd_lock:
+            if self.live_connection_token is None or not self.transport_healthy:
+                raise ConnectionError('Probe version requires a live command connection')
+            if self._firmware_version_response is None:
+                if self._mux is not None or self.state is not DeviceState.READY:
+                    raise ConnectionError('Probe version unavailable until the command connection is idle')
+                self._cache_firmware_version(self.send_command('cmd.get_version()', timeout=3.0))
+            return self._firmware_version_response
+
     def _get_firmware_capabilities(self) -> frozenset[str]:
         # Capture all advertised features before entering MUX. Later dashboard
         # starts must not leave a running RTT/Watch session to query legacy REPL.
         with self._cmd_lock:
             if self._firmware_capabilities is None:
                 response = self.send_command("cmd.get_version()", timeout=3.0)
-                # Preserve response order: the first version is installed;
-                # later version lines belong to the firmware changelog.
-                self._firmware_version_response = response
-                self._firmware_capabilities = frozenset(line.strip() for line in response.splitlines())
+                self._cache_firmware_version(response)
             return self._firmware_capabilities
 
     def _verify_identity(self) -> bool:
@@ -243,15 +259,33 @@ class MKLinkSerialBridge:
         self._ctx.state = DeviceState.CONNECTING
         self._running = True
 
+        # Only a positively identified, idle USB command interface may receive
+        # the comment probe. A durable framed session follows its own recovery.
+        discover = False
+        if self._is_known_command_port() and not self._mux_marker.exists():
+            pending = self._serial.in_waiting
+            if isinstance(pending, int) and 0 <= pending <= 64:
+                residue = self._serial.read(pending) if pending else b''
+                discover = residue.strip() in (b'', b'>>>')
+
         # 清空缓冲区（丢弃历史数据）
         self._serial.reset_input_buffer()
         self._serial.reset_output_buffer()
+
+        protocol = self._discover_idle_protocol() if discover else None
 
         # 启动后台读线程
         self._reader_thread = threading.Thread(
             target=self._reader_loop, daemon=True
         )
         self._reader_thread.start()
+
+        if protocol is not None:
+            if protocol == 'native':
+                self._read_native_probe_info()
+            self._ctx.state = DeviceState.READY
+            self.last_connect_error = None
+            return True
 
         # 正常 CMD 口会立即返回提示符。分两级短等待兼顾 USB 调度抖动，
         # 无响应时尽快进入流模式恢复，避免固定阻塞 2 秒三次。
@@ -370,6 +404,57 @@ class MKLinkSerialBridge:
         self.close()
         return False
 
+    def _discover_idle_protocol(self) -> str:
+        """Use the existing sync window for both native ACK and the old prompt."""
+        self._serial.write(_NATIVE_DISCOVERY_QUERY)
+        deadline = time.monotonic() + sum(_SYNC_TIMEOUTS)
+        buf = bytearray()
+        while time.monotonic() < deadline:
+            part = self._serial.read(min(self._serial.in_waiting or 1, 256))
+            if not part:
+                continue
+            buf.extend(part)
+            if len(buf) > 256:
+                raise ConnectionError('Unrecognized data during probe discovery')
+            while b'\n' in buf:
+                line, _, rest = buf.partition(b'\n')
+                buf = bytearray(rest)
+                line = line.removesuffix(b'\r')
+                if line == _NATIVE_DISCOVERY_ACK and not buf.strip():
+                    return 'native'
+                if line == b'MUX BUSY':
+                    raise ConnectionError('Probe command interface is busy')
+                # Old Pika may echo the comment, sometimes after its prompt.
+                if line.strip() not in (b'', b'>>>', _NATIVE_DISCOVERY_QUERY.rstrip(),
+                                        b'>>> ' + _NATIVE_DISCOVERY_QUERY.rstrip()):
+                    raise ConnectionError('Unexpected response during probe discovery')
+            if buf.strip() == b'>>>':
+                return 'legacy'
+        raise TimeoutError('Probe discovery returned neither a native ACK nor a legacy prompt')
+
+    def _read_native_probe_info(self) -> None:
+        from mklink.mux import MuxError, PROBE_INFO_CAPABILITY, PROBE_INFO_COMMAND
+        from mklink.probe_info import decode_probe_info
+
+        with self._cmd_lock:
+            transport = self._enter_mux_transport()
+            try:
+                caps = transport.hello()
+                if not transport.epoch or caps & (1 | PROBE_INFO_CAPABILITY) != (1 | PROBE_INFO_CAPABILITY):
+                    raise MuxError('Native probe information is unconfirmed by MUX HELLO')
+                response = decode_probe_info(transport.request(PROBE_INFO_COMMAND))
+                # Finish the unclaimed session before publishing information.
+                # Profile selection, first target CLAIM, and legacy commands can
+                # then proceed independently on the established physical handle.
+                transport.close()
+                self._mux = None
+                self._mux_marker.unlink(missing_ok=True)
+                self._mux_capabilities = caps
+                self._cache_firmware_version(response)
+            except BaseException as error:
+                transport.fail(error)
+                raise
+
     def _is_known_command_port(self) -> bool:
         """MI_04 is the fixed MKLink command interface on V2/V3/V4."""
         try:
@@ -421,6 +506,10 @@ class MKLinkSerialBridge:
                 raise serial.SerialException('Serial port close is unconfirmed; ownership retained')
         # 释放进程级文件锁
         self._port_lock.release()
+        self._firmware_version_response = None
+        self._firmware_capabilities = None
+        self._mux_capabilities = None
+        self._mux_supported = None
         # 重置上下文
         self._ctx = DeviceContext()
         self._ctx.state = DeviceState.DISCONNECTED
@@ -584,9 +673,27 @@ class MKLinkSerialBridge:
             if not self.connect():
                 raise ConnectionError('Could not restore the command connection after read-only discovery')
 
+    def _enter_mux_transport(self):
+        from mklink.mux import MuxTransport
+
+        transport = MuxTransport(self._serial.write, self._cmd_lock,
+                                 command_timeout=getattr(self, 'mux_timeout', 3.0),
+                                 background_heartbeats=getattr(self, 'mux_background_heartbeats', False),
+                                 diagnostic_context={'connection': getattr(self, '_diagnostic_id', None),
+                                                     'port': getattr(self, '_port', None)})
+        self._mux = transport  # Switch the existing reader before writing the entry line.
+        try:
+            self._mux_marker.parent.mkdir(parents=True, exist_ok=True)
+            self._mux_marker.write_text('MLX1', encoding='ascii')
+            self._serial.write(_MUX_ENTRY)
+        except BaseException as error:
+            transport.fail(error)
+            raise
+        return transport
+
     def enable_multiplex(self, *, identity_only=False):
         from mklink.firmware_compatibility import FirmwareUpgradeRequired
-        from mklink.mux import MuxTargetError, MuxTransport
+        from mklink.mux import MuxTargetError
         with self._cmd_lock:
             if self._profile_renewal_required and not identity_only:
                 raise RuntimeError('Target binding is unconfirmed; verify the original target before access')
@@ -607,16 +714,9 @@ class MKLinkSerialBridge:
                 if self.attach_profile is not None:
                     raise FirmwareUpgradeRequired('Profile-based SWD attach', 'MUX_TARGET=1 and MUX HELLO 0x2000')
                 return None
-            transport = MuxTransport(self._serial.write, self._cmd_lock,
-                                     command_timeout=getattr(self, 'mux_timeout', 3.0),
-                                     background_heartbeats=getattr(self, 'mux_background_heartbeats', False),
-                                     diagnostic_context={'connection': getattr(self, '_diagnostic_id', None), 'port': getattr(self, '_port', None)})
             self._mux_selected_profile = self.attach_profile
-            self._mux = transport  # The existing reader changes decoder before entry.
+            transport = self._enter_mux_transport()
             try:
-                self._mux_marker.parent.mkdir(parents=True, exist_ok=True)
-                self._mux_marker.write_text('MLX1', encoding='ascii')
-                self._serial.write(b'~MKLINK-MUX1\n')
                 transport.sleep_access = bool(getattr(self, '_sleep_debug_previous_clock', None))
                 transport.handshake()
                 self._mux_capabilities = transport.capabilities

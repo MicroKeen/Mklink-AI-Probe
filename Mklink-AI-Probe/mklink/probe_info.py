@@ -1,0 +1,53 @@
+"""Decode the read-only MUX PROBE_INFO v1 body into the shared version/capability view."""
+import struct
+
+from mklink.mux import MuxError
+
+
+_HEADER = struct.Struct('<8BI')
+_FEATURES = (
+    'DUMP_WRITE', 'DUMP_MEMORY', 'DUMP_STOP', 'MUX_FRAME', 'MUX_TARGET',
+    'MUX_ATOMIC_SLEEP', 'SWD_CLOCK_ACK', 'OFFLINE_BIN_VERIFY', 'OFFLINE_HEX_VERIFY',
+    'OFFLINE_H7_DUALCORE', 'DUMP_WRITE_HPM', 'JTAG_CLOCK_ACK',
+)
+
+
+def decode_probe_info(payload: bytes) -> str:
+    # request() already checked status. A v1 frame has a 16-byte header,
+    # one status byte and a 4-byte CRC; the complete INFO frame is <256 B.
+    if len(payload) < _HEADER.size + 3 or len(payload) + 21 >= 256:
+        raise MuxError('Invalid PROBE_INFO frame length')
+    schema, product, major, minor, patch, watch, uart, rs485, features = _HEADER.unpack_from(payload)
+    if schema != 1:
+        raise MuxError(f'Unsupported PROBE_INFO schema {schema}')
+    if product not in (1, 2, 3) or major != (3 if product == 1 else 4):
+        raise MuxError('Unrecognized or conflicting PROBE_INFO product and firmware version')
+
+    lines = [f'V{major}.{minor}.{patch}', 'PROBE_PRODUCT=' + ('HPMLINK' if product == 3 else 'MKLINK')]
+    lines.extend(f'{key}=1' for shift, key in enumerate(_FEATURES) if features & (1 << shift))
+    if features & (1 << 14):
+        lines.append('STARTUP_CONFIG_V1=1')
+    for name, value in [('WATCH_TIMING', watch), ('UART_BAUD_PROFILE', uart), ('RS485_BAUD_PROFILE', rs485)]:
+        if value:
+            lines.append(f'{name}={value}')
+
+    offset = _HEADER.size
+    for name in ('SWD_CLOCKS', 'SWD_CLOCKS_EXTRA', 'UART_BAUDS'):
+        if offset >= len(payload):
+            raise MuxError(f'Missing PROBE_INFO {name} count')
+        count = payload[offset]
+        offset += 1
+        end = offset + 4 * count
+        if end > len(payload):
+            raise MuxError(f'Truncated PROBE_INFO {name}')
+        if count:
+            values = ','.join(str(item[0]) for item in struct.iter_unpack('<I', payload[offset:end]))
+            lines.append(f'{name}={values}')
+            if name.startswith('SWD_') and features & (1 << 12):
+                lines.append(name.replace('SWD_', 'JTAG_', 1) + '=' + values)
+            if name == 'UART_BAUDS' and features & (1 << 13):
+                lines.append('RS485_BAUDS=' + values)
+        offset = end
+    if offset != len(payload):
+        raise MuxError('Trailing data in PROBE_INFO')
+    return '\n'.join(lines)
