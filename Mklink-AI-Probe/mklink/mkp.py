@@ -15,6 +15,7 @@ from .mkp_options import validate_action
 _HEADER = struct.Struct('<4sHH6I')
 _RECORD = struct.Struct('<4I')
 _CHECK = struct.Struct('<II')
+_POLICY = struct.Struct('<5I')
 MAX_RECORDS = 4096
 _U32 = 1 << 32
 
@@ -28,6 +29,7 @@ class Kind(IntEnum):
     CHECK16 = 6
     ATTACH_PROFILE = 7
     OPTION_ACTION = 8
+    JOB_POLICY = 9
 
 
 @dataclass(frozen=True)
@@ -180,13 +182,29 @@ def _action_records(actions, allowed):
     return rows
 
 
+def _policy_record(policy):
+    if len(policy) != 5 or any(type(value) is not int for value in policy):
+        raise ValueError('Job policy requires five integer fields')
+    count, wait_ms, beep_ms, mode, restore_mv = policy
+    if (not 1 <= count <= 9999 or not 500 <= wait_ms <= 600000 or wait_ms % 500
+            or not 0 <= beep_ms <= 10000 or mode not in range(5)
+            or (restore_mv not in (1800, 3300, 5000) if mode == 3 else restore_mv != 0)):
+        raise ValueError('Unsupported board count, timeout, beep, reset mode or restore voltage')
+    return _data_record(Kind.JOB_POLICY, 0, _POLICY.pack(*policy))
+
+
 def build_offline_groups(groups, *, erase_mode='sector', clock_hz=0, verify=True, reset_run=True,
-                         attach_profile=None, checks=(), before_actions=(), after_actions=(), connect_under_reset=False):
+                         attach_profile=None, checks=(), before_actions=(), after_actions=(), connect_under_reset=False,
+                         policy=None):
     from .mux import encode_attach_profile
     rows = []
     if attach_profile is not None:
         rows.append(_data_record(Kind.ATTACH_PROFILE, 0, encode_attach_profile(attach_profile)))
     rows.extend(_check_record(*check) for check in checks)
+    if policy is not None:
+        if reset_run:
+            raise ValueError('Use the completion reset in JOB_POLICY instead of the reset_run flag')
+        rows.append(_policy_record(policy))
     rows.extend(_action_records(before_actions, {3}))
     plans = []
     for algorithm, segments in groups:
@@ -207,13 +225,14 @@ def build_offline_groups(groups, *, erase_mode='sector', clock_hz=0, verify=True
 
 def build_offline_job(algorithm, segments, *, erase_mode='sector', clock_hz=0, verify=True,
                       reset_run=True, attach_profile=None, checks=(), option_algorithm=None, option_action=None,
-                      connect_under_reset=False):
+                      connect_under_reset=False, policy=None):
     if (option_algorithm is None) != (option_action is None):
         raise ValueError('An option operation requires its own algorithm and action')
     actions = () if option_action is None else ((option_algorithm, option_action),)
     return build_offline_groups([(algorithm, segments)], erase_mode=erase_mode, clock_hz=clock_hz,
                                 verify=verify, reset_run=reset_run, attach_profile=attach_profile,
-                                checks=checks, after_actions=actions, connect_under_reset=connect_under_reset)
+                                checks=checks, after_actions=actions, connect_under_reset=connect_under_reset,
+                                policy=policy)
 
 
 def build_online_job(algorithm, segments=(), *, action, address=None, clock_hz=0,
@@ -340,6 +359,12 @@ def inspect_package(payload):
             if index or address:
                 raise ValueError('An attach profile must be the first record')
             _decode_profile(data)
+        elif kind == Kind.JOB_POLICY:
+            if address or algorithm is not None or flags & 2 or 'policy' in manifest or length != _POLICY.size:
+                raise ValueError('Invalid job policy ordering, length, or competing reset')
+            policy = _POLICY.unpack(data)
+            _policy_record(policy)
+            manifest['policy'] = dict(zip(('board_count', 'wait_ms', 'beep_ms', 'completion_reset', 'restore_mv'), policy))
         elif kind == Kind.ALGO:
             if address or prior == Kind.ALGO:
                 raise ValueError('Invalid MKLA record address or unused preceding algorithm')
@@ -363,7 +388,8 @@ def inspect_package(payload):
                 if action == 3 and began_effects:
                     raise ValueError('Recovery must precede firmware erases and writes')
                 if action == 2:
-                    if not flags & 1 or not program_ranges or flags & 2:
+                    if (not flags & 1 or not program_ranges or flags & 2
+                            or manifest.get('policy', {}).get('completion_reset', 0) != 0):
                         raise ValueError('Lock-after-program requires a verified image and reset_run disabled')
                     locked = True
                 if action in (1, 2):

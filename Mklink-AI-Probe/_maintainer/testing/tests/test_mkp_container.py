@@ -117,3 +117,27 @@ def test_bank_isolation_and_reset_flag(algorithm):
         build_offline_groups([(algorithm, [(BASE, b'a')]), (algorithm, [(BASE+2, b'b')])])
     with pytest.raises(ValueError):
         build_offline_job(algorithm, [(BASE, b'a')], clock_hz=24_000_000)
+
+
+@pytest.mark.parametrize('policy', [
+    (1, 500, 0, 0, 0), (2, 10000, 1000, 4, 0), (9999, 600000, 10000, 3, 3300)
+])
+def test_offline_policy_v1_is_before_algorithm_and_controls_reset(algorithm, policy):
+    payload = build_offline_job(algorithm, [(BASE, b'x')], policy=policy, reset_run=False)
+    k, addr, length, offset = records(payload)[0]
+    assert (k, addr, length) == (9, 0, 20)
+    assert struct.unpack_from('<5I', payload, offset) == policy
+    view = inspect_package(payload)
+    assert not view['reset_run'] and view['policy']['board_count'] == policy[0]
+    with pytest.raises(ValueError, match='reset'):
+        build_offline_job(algorithm, [(BASE, b'x')], policy=policy, reset_run=True)
+
+
+@pytest.mark.parametrize('policy', [
+    (0, 500, 0, 0, 0), (10000, 500, 0, 0, 0), (1, 501, 0, 0, 0),
+    (1, 1000, 10001, 1, 0), (1, 500, 0, 0, 3300), (1, 500, 0, 3, 3100),
+    (True, 500, 0, 0, 0), (1, 500, 0, 5, 0),
+])
+def test_refuse_unsupported_policy_before_packaging(algorithm, policy):
+    with pytest.raises(ValueError):
+        build_offline_job(algorithm, [(BASE, b'x')], policy=policy, reset_run=False)
