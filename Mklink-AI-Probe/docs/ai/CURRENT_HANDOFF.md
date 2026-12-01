@@ -6,11 +6,11 @@
 
 - 更新时间：`2026-12-01`
 - 分支：`codex/v0.5.3-fixes`
-- HEAD：`02a64e8c`
-- 远端 HEAD：`02a64e8c`
-- 工作树：0.5.3 候选 6688a68f。已安装桌面/Skill 为 7786f76b。
-- 当前任务：[JSON 配置与后台设置](../verification/v053-json-backend-settings.md)；[升级与关闭](../verification/v053-desktop-update-close.md)。
-- 状态：`线上 0.5.2。0.5.3 主窗口关闭直接退出本实例，JSON 启动设置已通过 V3.7.2 实板验证。`
+- HEAD：`a4cd7186`
+- 远端 HEAD：`a4cd7186`
+- 工作树：候选 a4cd7186，本机桌面/Skill 为 7786f76b。
+- 当前任务：[后台设置](../verification/v053-json-backend-settings.md)、[升级与关闭](../verification/v053-desktop-update-close.md)、[即时供电](../verification/v053-native-power.md)。
+- 状态：`线上 0.5.2。0.5.3 三平台关窗退出当前实例，V3 实板已验证启动设置和即时供电。`
 
 ## 里程碑
 
