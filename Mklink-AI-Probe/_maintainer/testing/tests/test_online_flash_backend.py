@@ -2815,8 +2815,8 @@ def test_default_power_cycle_uses_matching_cdc_commands(monkeypatch) -> None:
         def __init__(self, port):
             calls.append(("bridge", port))
 
-        def connect(self):
-            calls.append(("connect",))
+        def connect(self, *, recover_stream):
+            calls.append(("connect", recover_stream))
             return True
 
         def send_command(self, command, timeout):
@@ -2839,7 +2839,7 @@ def test_default_power_cycle_uses_matching_cdc_commands(monkeypatch) -> None:
 
     assert calls == [
         ("bridge", "COM42"),
-        ("connect",),
+        ("connect", False),
         ("command", "cmd.set_power_off()", 10.0),
         ("wait", 3.0),
         ("command", "cmd.set_power_on(1800)", 10.0),

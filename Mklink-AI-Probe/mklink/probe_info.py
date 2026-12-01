@@ -29,6 +29,8 @@ def decode_probe_info(payload: bytes) -> str:
         lines.append('STARTUP_CONFIG_V1=1')
     if features & (1 << 15):
         lines.append('STARTUP_CONFIG_JSON_V1=1')
+    if features & (1 << 16):
+        lines.append('NATIVE_POWER_V1=1')
     for name, value in [('WATCH_TIMING', watch), ('UART_BAUD_PROFILE', uart), ('RS485_BAUD_PROFILE', rs485)]:
         if value:
             lines.append(f'{name}={value}')

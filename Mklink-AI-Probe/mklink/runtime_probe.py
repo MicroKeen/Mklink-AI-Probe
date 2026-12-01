@@ -44,7 +44,7 @@ def _query(state, capability, arguments=None):
         if response is not None:
             return {'raw': response}
     from mklink.transport_factory import create_bridge
-    from mklink.power import read_power
+    from mklink.power import read_power, supports_native_power
     from mklink.probes import select_probe
     from mklink.remote.resource_manager import ResourceGroup
 
@@ -73,13 +73,20 @@ def _query(state, capability, arguments=None):
             raise HTTPException(409, 'Stop the active acquisition explicitly before querying the probe')
         if capability == 'power_read':
             return read_power(bridge)
-        if expected_probe is not None and capability in ('set_power_on', 'set_power_off'):
+        write_power = capability in ('set_power_on', 'set_power_off')
+        if write_power and (expected_probe is not None or supports_native_power(bridge)):
             from mklink.firmware_check import read_bridge_version_response
             from mklink.probe_settings import cached_settings
+            if not selected.get('probe_id') or selected['probe_id'] == 'lobby' or selected.get('identity_stable') is not True:
+                raise HTTPException(409, 'Power control requires a unique USB probe identity')
             if (state.get('connection_recovery') or {}).get('state') not in (None, 'idle'):
                 raise HTTPException(409, 'Wait for probe recovery before changing power')
             read_bridge_version_response(bridge)
-            if (state.get('shared_probe_id') != expected_probe
+            current = select_probe(selected['probe_id'])
+            if (current.get('identity_stable') is not True or current.get('probe_id') != selected['probe_id']
+                    or current['port'].casefold() != selected['port'].casefold()):
+                raise HTTPException(409, 'USB identity or command port changed before applying power')
+            if (state.get('shared_probe_id') != selected['probe_id']
                     or cached_settings(bridge).get('power_control') is not True):
                 raise HTTPException(409, 'The selected probe has no confirmed power-control support')
         if capability in PROBE_OPERATIONS:
@@ -212,12 +219,15 @@ def create_probe_router(state):
     router = APIRouter()
 
     async def execute(capability, arguments=None):
+        from mklink.mux import MuxTargetError
         from mklink.remote.resource_manager import ResourceError
         from mklink.runtime import RuntimeErrorResponse
         try:
             return await run_in_threadpool(_query, state, capability, arguments)
         except (ResourceError, RuntimeErrorResponse) as error:
             raise HTTPException(409, str(error)) from error
+        except MuxTargetError as error:
+            raise HTTPException(409 if error.status in (3, 4, 6) else 400, str(error)) from error
         except (ConnectionError, TimeoutError, ValueError) as error:
             raise HTTPException(400, str(error)) from error
 

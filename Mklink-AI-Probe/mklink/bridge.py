@@ -113,6 +113,7 @@ class MKLinkSerialBridge:
         self._firmware_capabilities: frozenset[str] | None = None
         self._firmware_version_response: str | None = None
         self._native_probe_info_verified = False
+        self._native_power_token = None
         self._native_unclaimed = False
         self._native_text_sync = False
         self._first_reply_prefix = None
@@ -225,6 +226,7 @@ class MKLinkSerialBridge:
         self._firmware_capabilities = None
         self._firmware_version_response = None
         self._native_probe_info_verified = False
+        self._native_power_token = None
         self._native_unclaimed = False
         self._native_text_sync = False
         self._first_reply_prefix = None
@@ -532,9 +534,80 @@ class MKLinkSerialBridge:
                 if response is not None:
                     self._cache_firmware_version(response)
                     self._native_probe_info_verified = True
+                    if 'NATIVE_POWER_V1=1' in self._firmware_capabilities:
+                        self._native_power_token = (self._diagnostic_id, id(self._serial), self._port.casefold())
             except BaseException as error:
                 transport.fail(error)
                 raise
+
+    def supports_native_power(self) -> bool:
+        """Keep routing to native after failures, until explicit close or reconnect."""
+        return self._native_power_token is not None
+
+    def native_read_power(self) -> dict:
+        from mklink.mux import POWER_GET_COMMAND
+        return self._native_power_request(POWER_GET_COMMAND)
+
+    def native_set_power(self, vout_mv: int) -> None:
+        from mklink.mux import POWER_SET_COMMAND
+        if type(vout_mv) is not int or (vout_mv != 0 and not 1201 <= vout_mv <= 5499):
+            raise ValueError('Power output requires 0 or 1201–5499 mV')
+        self._native_power_request(POWER_SET_COMMAND, vout_mv.to_bytes(2, 'little'))
+
+    def _native_power_request(self, command, body=b''):
+        from mklink.mux import (MuxError, MuxTargetError, POWER_GET_COMMAND,
+                                PROBE_INFO_CAPABILITY, decode_native_power)
+
+        if not self._cmd_lock.acquire(blocking=False):
+            raise MuxTargetError(6, command)
+        try:
+            if not self.supports_native_power():
+                raise MuxError('Native power is unavailable on this firmware')
+            if self.live_connection_token != self._native_power_token or not self.transport_healthy:
+                raise MuxError('Native power requires the original live command connection; reconnect explicitly')
+            if self.state is not DeviceState.READY or (self._mux is not None and self._mux.sampling):
+                raise MuxTargetError(6, command)
+            fresh = self._mux is None
+            temporary = fresh or self._native_unclaimed
+            transport = self._enter_mux_transport() if fresh else self._mux
+            try:
+                if fresh:
+                    caps = transport.hello()
+                    if not transport.epoch or caps != self._mux_capabilities or not caps & PROBE_INFO_CAPABILITY:
+                        raise MuxError('Native power capabilities changed; reconnect explicitly')
+                if temporary:
+                    # Claim only the command link. No target attach, AP selection or transfer tuning.
+                    transport.claim(negotiate_transfer=False)
+                    self._native_unclaimed = False
+                elif not transport.ready:
+                    raise MuxError('Native power requires a confirmed claim; reconnect explicitly')
+            except Exception as error:
+                transport.fail(error)
+                raise
+            try:
+                reply = transport.request(command, body)
+                if command == POWER_GET_COMMAND:
+                    return decode_native_power(reply)
+                if reply:
+                    raise MuxError('Invalid native power SET acknowledgement; outcome unknown, do not replay')
+            except MuxTargetError:
+                raise  # A firmware rejection never triggers a retry or a text-mode write.
+            except Exception as error:
+                transport.fail(error)
+                raise
+            finally:
+                # Leave existing target/profile ownership exactly as we found it.
+                if temporary and transport._error is None:
+                    try:
+                        transport.close()
+                        self._mux_marker.unlink(missing_ok=True)
+                        self._mux = None
+                        self._native_text_sync = True
+                    except Exception as error:
+                        transport.fail(error)
+                        raise
+        finally:
+            self._cmd_lock.release()
 
     def read_startup_record(self) -> dict:
         """Read the probe's current boot record on demand without claiming a target."""
@@ -621,6 +694,7 @@ class MKLinkSerialBridge:
         self._port_lock.release()
         self._firmware_version_response = None
         self._native_probe_info_verified = False
+        self._native_power_token = None
         self._native_unclaimed = False
         self._native_text_sync = False
         self._first_reply_prefix = None
@@ -884,6 +958,7 @@ class MKLinkSerialBridge:
         if self._mux.sampling:
             raise RuntimeError('This command requires legacy mode; explicitly stop RTT and SuperWatch first')
         with self._mux._commands:
+            self._mux._check()  # Uncertain wire state requires explicit reconnect and its recovery marker.
             self._mux.close()
             self._mux = None
             self._native_unclaimed = False

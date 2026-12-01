@@ -116,9 +116,10 @@ def execute(bridge, capability, args):
         expression = (f'cmd.set_beep_{"on" if enabled else "off"}()' if setting == 'beep' else
                       f'cmd.set_{setting}({enabled})')
         expected = 0 if setting == 'beep' else int(enabled)
+        code, _ = integer_reply(bridge, expression)
     else:
-        expression = f"cmd.set_power_on({args['voltage_mv']})" if capability == 'set_power_on' else 'cmd.set_power_off()'
+        from mklink.power import set_output
+        code = set_output(bridge, args.get('voltage_mv', 0), require_receipt=True)
         expected = 0
-    code, _ = integer_reply(bridge, expression)
     return {'ok': code == expected, 'code': code, 'operation': capability, 'requested': args,
             'acknowledged': code == expected, 'measured': False}

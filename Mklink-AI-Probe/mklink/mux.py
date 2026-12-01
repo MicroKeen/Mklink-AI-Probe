@@ -24,6 +24,9 @@ class MuxError(ConnectionError):
 PROBE_INFO_COMMAND = 0x05
 STARTUP_RECORD_COMMAND = 0x06
 PROBE_INFO_CAPABILITY = 1 << 15
+POWER_GET_COMMAND = 0x1A
+POWER_SET_COMMAND = 0x1B
+_POWER_TELEMETRY = struct.Struct('<BBHIIII')
 SLEEP_ACCESS_COMMAND = 0x17
 SLEEP_COMMAND_TIMEOUT = 12.0
 SLEEP_READ_MAX = 480
@@ -52,6 +55,22 @@ def decode_startup_record(payload: bytes) -> dict:
         raise MuxError('Invalid startup record')
     return {'source': sources[source], 'auto_scan': None if auto_scan == 0xff else bool(auto_scan),
             'vout_mv': None if voltage == 0xffff else voltage}
+
+
+def decode_native_power(payload: bytes) -> dict:
+    if len(payload) != _POWER_TELEMETRY.size:
+        raise MuxError('Invalid native power telemetry length')
+    schema, flags, reserved, age, voltage, current, power = _POWER_TELEMETRY.unpack(payload)
+    voltage_valid, current_valid, current_supported = (bool(flags & bit) for bit in (1, 2, 4))
+    power_valid = voltage_valid and current_valid
+    if (schema != 1 or reserved or flags & ~7 or (current_valid and not current_supported)
+            or (voltage and not voltage_valid) or (current and not current_valid)
+            or (power and not power_valid)):
+        raise MuxError('Invalid native power telemetry fields')
+    return {'schema': schema, 'sample_age_ms': age, 'current_supported': current_supported,
+            'voltage_mv': voltage if voltage_valid else None,
+            'current_ua': current if current_valid else None,
+            'power_uw': power if power_valid else None}
 
 
 def encode_attach_profile(profile):
@@ -117,6 +136,8 @@ class MuxTargetError(RuntimeError):
             message = upgrade_message('Requested host operation', f'MUX command 0x{op:02X} (status 1: unsupported)')
         elif status == 2:
             message = '探针未接受命令参数。请核对通道、地址和长度，以及上位机与探针固件的兼容性。Multiplex target status 2'
+        elif status in (3, 4) and op in (POWER_GET_COMMAND, POWER_SET_COMMAND):
+            message = f'Probe rejected the power request (status {status}); reconnect explicitly'
         elif status == 6:
             message = ('Multiplex target busy or access preparation incomplete (status 6); '
                        'debugger ownership is one possible cause, not confirmed by this status. '
@@ -394,7 +415,7 @@ class MuxTransport:
                 raise MuxError('Empty command response')
             if answer[0] in (3, 4):
                 self.fail('Claim expired or request duplicated; reconnect explicitly')
-                if op == PROFILE_ATTACH_COMMAND:
+                if op in (PROFILE_ATTACH_COMMAND, POWER_GET_COMMAND, POWER_SET_COMMAND):
                     raise MuxTargetError(answer[0], op, payload, response=answer[1:])
                 self._check()
             if answer[0]:
@@ -458,12 +479,13 @@ class MuxTransport:
         self.hello()
         self.claim()
 
-    def claim(self):
+    def claim(self, *, negotiate_transfer=True):
         if self.capabilities & 3 != 3:
             raise MuxError(upgrade_message('Multiplex target operations', 'MUX HELLO 0x3'))
         if self.request(4, self.nonce) != self.nonce:
             raise MuxError('Session claim mismatch')
-        if self.capabilities & self.FAST_TRANSFER_CAPABILITY and (not self.sleep_access or self.supports_atomic_sleep):
+        if (negotiate_transfer and self.capabilities & self.FAST_TRANSFER_CAPABILITY
+                and (not self.sleep_access or self.supports_atomic_sleep)):
             self.set_transfer_quantum(self.FAST_TRANSFER_BYTES)
         self.ready = True
 

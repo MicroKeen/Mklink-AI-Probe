@@ -1546,15 +1546,15 @@ class Device:
                 "5 V may damage a 3.3 V target; pass confirm_5v=True only "
                 "after verifying the connected hardware is 5 V tolerant"
             )
-        self._stop_active_probe_streams()
-        self._bridge.send_command(f"cmd.set_power_on({voltage_mv})", timeout=10.0)
+        from mklink.power import set_output
+        set_output(self._bridge, voltage_mv, before_legacy=self._stop_active_probe_streams)
 
     def set_power_off(self) -> None:
         """Disable probe VCC output without disconnecting the command interface."""
 
         self._require_connected()
-        self._stop_active_probe_streams()
-        self._bridge.send_command("cmd.set_power_off()", timeout=10.0)
+        from mklink.power import set_output
+        set_output(self._bridge, 0, before_legacy=self._stop_active_probe_streams)
 
     def reboot(self) -> None:
         """Reboot the MKLink probe, then release serial and HIL locks.

@@ -25,6 +25,8 @@ def cached_settings(bridge):
               'startup': json_config, 'startup_record': json_config or 'STARTUP_CONFIG_V1=1' in features}
     if model == 'V2':
         result.update(power_control=False, power_read=False, buzzer=False)
+    elif 'NATIVE_POWER_V1=1' in features:
+        result.update(power_read=True, power_control=True)
     else:
         # Earliest versions recorded in the V3/V4 power telemetry regressions.
         if version >= (Version(3, 5, 1) if model == 'V3' else Version(4, 5, 2)):

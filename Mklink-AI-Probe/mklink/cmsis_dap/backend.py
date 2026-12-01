@@ -48,7 +48,10 @@ def _power_cycle_mklink_probe(probe_identifier: str, voltage_mv: int) -> None:
 
     from mklink.bridge import MKLinkSerialBridge
     from mklink.discovery import discover_mklink_command_ports
+    from mklink.power import set_output
 
+    if type(voltage_mv) is not int or voltage_mv not in _POWER_CYCLE_VOLTAGES_MV:
+        raise ValueError("power-cycle reset requires a validated restore voltage")
     identifier = str(probe_identifier or "").strip().casefold()
     if not identifier:
         raise RuntimeError("the selected CMSIS-DAP probe has no stable USB identity")
@@ -63,21 +66,15 @@ def _power_cycle_mklink_probe(probe_identifier: str, voltage_mv: int) -> None:
             "could not map the selected CMSIS-DAP probe to exactly one MKLink command port"
         )
     bridge = MKLinkSerialBridge(str(matches[0].device))
-    if not bridge.connect():
+    if not bridge.connect(recover_stream=False):
         raise RuntimeError("could not open the selected MKLink command port")
-    powered_off = False
     try:
-        bridge.send_command("cmd.set_power_off()", timeout=10.0)
-        powered_off = True
-        time.sleep(_POWER_CYCLE_OFF_SECONDS)
-        bridge.send_command(f"cmd.set_power_on({voltage_mv})", timeout=10.0)
-    except Exception:
-        if powered_off:
-            try:
-                bridge.send_command(f"cmd.set_power_on({voltage_mv})", timeout=10.0)
-            except Exception:
-                pass
-        raise
+        set_output(bridge, 0)
+        try:
+            time.sleep(_POWER_CYCLE_OFF_SECONDS)
+        finally:
+            # A lost receipt may mean VCC was already restored.
+            set_output(bridge, voltage_mv)
     finally:
         bridge.close()
 
@@ -823,19 +820,11 @@ class HpmRomBackend:
                 device.set_power_off()
                 try:
                     time.sleep(_POWER_CYCLE_OFF_SECONDS)
+                finally:
                     device.set_power_on(
                         self._reset_voltage_mv,
                         confirm_5v=self._reset_voltage_mv == 5000,
                     )
-                except Exception:
-                    try:
-                        device.set_power_on(
-                            self._reset_voltage_mv,
-                            confirm_5v=self._reset_voltage_mv == 5000,
-                        )
-                    except Exception:
-                        pass
-                    raise
                 return
             device.reset()
         except FlashError:
