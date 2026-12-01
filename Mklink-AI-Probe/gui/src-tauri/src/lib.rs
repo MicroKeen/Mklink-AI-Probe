@@ -46,6 +46,7 @@ impl Drop for JobHandle {
 struct Sidecar {
     install: DesktopInstall,
     lifecycle: Mutex<()>,
+    final_cleanup: std::sync::Once,
     shutdown: std::sync::Arc<AtomicBool>,
     child: Mutex<Option<Child>>,
     port: Mutex<Option<u16>>,
@@ -621,6 +622,17 @@ fn terminate_sidecar_tree(state: &Sidecar) -> Result<(), String> {
     Ok(())
 }
 
+fn finish_desktop_shutdown(state: &Sidecar) {
+    state.shutdown.store(true, Ordering::Relaxed);
+    // A native Quit during a window close must wait for the worker's cleanup.
+    state.final_cleanup.call_once(|| {
+        let _lifecycle = state.lifecycle.lock().unwrap_or_else(|e| e.into_inner());
+        if let Err(error) = terminate_sidecar_tree(state) {
+            eprintln!("[tauri] proxy shutdown failed: {error}");
+        }
+    });
+}
+
 fn request_desktop_exit(app: &tauri::AppHandle) {
     if app.state::<Sidecar>().shutdown.swap(true, Ordering::Relaxed) {
         return;
@@ -629,11 +641,7 @@ fn request_desktop_exit(app: &tauri::AppHandle) {
     // native event loop available while those operations settle.
     let app = app.clone();
     std::thread::spawn(move || {
-        let state: State<Sidecar> = app.state();
-        let _lifecycle = state.lifecycle.lock().unwrap();
-        if let Err(error) = terminate_sidecar_tree(state.inner()) {
-            eprintln!("[tauri] proxy shutdown failed: {error}");
-        }
+        finish_desktop_shutdown(&app.state::<Sidecar>());
         app.exit(0);
     });
 }
@@ -937,11 +945,13 @@ fn run_monitor(handle: tauri::AppHandle, shutdown: std::sync::Arc<AtomicBool>) {
                 "[tauri] sidecar exited, restarting ({}/{})...",
                 restart_count, MAX_RESTARTS
             );
-            // Longer backoff: 3s base + 2s per restart attempt
+            // Release the lifecycle lock while backing off so closing the window
+            // or starting an update doesn't have to wait for a scheduled restart.
+            drop(_lifecycle);
             let backoff = 3 + 2 * (restart_count - 1);
             std::thread::sleep(std::time::Duration::from_secs(backoff as u64));
             let preferred_port = state.port.lock().ok().and_then(|port| *port);
-            match start_owned_sidecar_locked(state.inner(), None, preferred_port) {
+            match start_owned_sidecar(state.inner(), None, preferred_port) {
                 Ok(endpoint) => {
                     let _ = handle.emit("backend-endpoint-changed", &endpoint);
                     eprintln!("[tauri] sidecar restarted on port {}", endpoint.port);
@@ -1031,6 +1041,7 @@ pub fn run() {
             startup_error: Mutex::new(None),
             health_error: Mutex::new(None),
             lifecycle: Mutex::new(()),
+            final_cleanup: std::sync::Once::new(),
             shutdown: shutdown.clone(),
             child: Mutex::new(None),
             port: Mutex::new(None),
@@ -1147,13 +1158,7 @@ pub fn run() {
             }
             tauri::RunEvent::Exit => {
                 // Native Quit (such as Cmd+Q) also owns cleanup of this desktop's proxy.
-                let state: State<Sidecar> = app.state();
-                if !state.shutdown.swap(true, Ordering::Relaxed) {
-                    let _lifecycle = state.lifecycle.lock().unwrap();
-                    if let Err(error) = terminate_sidecar_tree(state.inner()) {
-                        eprintln!("[tauri] proxy shutdown failed: {error}");
-                    }
-                }
+                finish_desktop_shutdown(&app.state::<Sidecar>());
             }
             _ => {}
         });
@@ -1195,8 +1200,8 @@ mod tests {
     #[test]
     fn installed_runtime_uses_a_user_writable_workspace() {
         assert_eq!(
-            desktop_workspace_root(Path::new(r"C:\Users\test\AppData\Local\Mklink AI Probe")),
-            PathBuf::from(r"C:\Users\test\AppData\Local\Mklink AI Probe\workspace"),
+            desktop_workspace_root(Path::new("app-data/Mklink AI Probe")),
+            PathBuf::from("app-data/Mklink AI Probe/workspace"),
         );
     }
 
@@ -1238,20 +1243,45 @@ mod tests {
         ));
     }
 
-    #[test]
-    fn remote_credentials_are_scoped_to_valid_probe_identities() {
-        let state = Sidecar {
+    fn idle_test_sidecar() -> Sidecar {
+        Sidecar {
             install: DesktopInstall::default(),
             startup_error: Mutex::new(None),
             health_error: Mutex::new(None),
             lifecycle: Mutex::new(()),
+            final_cleanup: std::sync::Once::new(),
             shutdown: std::sync::Arc::new(AtomicBool::new(false)),
             child: Mutex::new(None), port: Mutex::new(None), instance_id: "test".into(),
             runtime_info_path: PathBuf::new(), project_root: Mutex::new(String::new()),
             site_agent_root: Mutex::new(Some(PathBuf::from("storage"))),
             #[cfg(target_os = "windows")]
             job: Mutex::new(None),
-        };
+        }
+    }
+
+    #[test]
+    fn native_quit_completes_an_already_requested_close_once() {
+        let mut state = idle_test_sidecar();
+        state.runtime_info_path = std::env::temp_dir()
+            .join(format!("mklink-quit-{}.json", rand::random::<u128>()));
+        std::fs::write(&state.runtime_info_path, b"endpoint").unwrap();
+        // The close button has signalled the monitor but teardown hasn't started.
+        state.shutdown.store(true, Ordering::Relaxed);
+        std::thread::scope(|scope| {
+            scope.spawn(|| finish_desktop_shutdown(&state));
+            finish_desktop_shutdown(&state);
+        });
+        assert!(!state.runtime_info_path.exists());
+        assert!(start_owned_sidecar(&state, None, None).is_err());
+        std::fs::write(&state.runtime_info_path, b"sentinel").unwrap();
+        finish_desktop_shutdown(&state);
+        assert_eq!(std::fs::read(&state.runtime_info_path).unwrap(), b"sentinel");
+        std::fs::remove_file(&state.runtime_info_path).unwrap();
+    }
+
+    #[test]
+    fn remote_credentials_are_scoped_to_valid_probe_identities() {
+        let state = idle_test_sidecar();
         let first = format!("usb-{}", "a".repeat(24));
         let second = format!("usb-{}", "b".repeat(24));
         assert_ne!(configured_site_agent_root(&state, &first).unwrap(), configured_site_agent_root(&state, &second).unwrap());
@@ -1282,6 +1312,7 @@ mod tests {
             startup_error: Mutex::new(None),
             health_error: Mutex::new(None),
             lifecycle: Mutex::new(()),
+            final_cleanup: std::sync::Once::new(),
             shutdown: std::sync::Arc::new(AtomicBool::new(false)),
             child: Mutex::new(Some(child)), port: Mutex::new(None),
             instance_id: "slow-instance".into(),
@@ -1351,6 +1382,7 @@ mod tests {
             startup_error: Mutex::new(None),
             health_error: Mutex::new(None),
             lifecycle: Mutex::new(()),
+            final_cleanup: std::sync::Once::new(),
             shutdown: std::sync::Arc::new(AtomicBool::new(false)),
             child: Mutex::new(Some(tracked)),
             port: Mutex::new(Some(DEFAULT_SIDECAR_PORT)),
