@@ -479,8 +479,10 @@ def build_server():
         All attached clients share it. Inspect gui_call('debug_speed') for cached status.
         No target MCU is required; profile_confirmed reports the optional timing-profile ACK.
         Pass exactly one of profile or integer clock_hz. Read gui_call('debug_speed')
-        interfaces/active_interface and clocks_hz first: modern SWD and HPM JTAG
-        advertise 14 discrete clocks. The interface selection never switches the
+        interfaces/active_interface and clocks_hz for presets. On a native V3
+        SWD interface, custom_range_hz also accepts every integer in the reported
+        range (1..10000000 Hz). Other interfaces follow their own clock list.
+        The interface selection never switches the
         physical debug mode. Default is 10 MHz. configured means saved, still
         pending application; only applied confirms timing configuration, not
         electrical calibration. Do not stop streams or replay a failed request.

@@ -221,6 +221,7 @@ HPM V4 的 JTAG 完整读视图使用 `otp_words=True`，CLI 对应
 SWD/JTAG 分别保存，默认 10 MHz；选择接口只保存配置，不切换物理调试模式。
 先读 `gui_call("debug_speed")` 的 `active_interface`、`interfaces`、`clocks_hz` 和 `apply_state`，
 再传 `set_debug_speed(clock_hz=...)` 或兼容 `profile="medium"`，两者只能选一个。
+V3 的原生 INFO 声明 `NATIVE_SWD_CLOCK_V1=1` 时，SWD 的 `custom_range_hz` 为 1 至 10,000,000 Hz，此外可选 20 或 30 MHz。连接设置中可直接输入整数 Hz 后点“应用”。无目标时也可配置下载器的应用时钟；IDE 占用时以 `configured` 回执显示待应用。此命令只在命令口空闲时执行一次。
 明确声明能力的 SWD/JTAG 都有 14 档：1/5/10/20/50/100/200/500 kHz、1/2/5/10/20/30 MHz。
 以每个接口的能力为准，不凭 V2/V3/V4 名称推断。现代 SWD 的旧 4 MHz 配置需显式改选；
 JTAG 保留 4 MHz 兼容入口，旧固件只有四档。需要新增档位时更新匹配型号的固件。

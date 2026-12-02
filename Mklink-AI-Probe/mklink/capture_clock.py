@@ -85,11 +85,13 @@ def clock_options(bridge, *, hpm=False, interface=None):
     mode = 'JTAG' if hpm else 'SWD'
     if (modern_jtag or modern) and f'{mode}_CLOCKS_EXTRA=4000000' in lines:
         choices = CONFIGURATION_CLOCKS
-    if not hpm and supports_native_swd_clock(bridge):
+    native_swd = not hpm and supports_native_swd_clock(bridge)
+    if native_swd:
         choices = CONFIGURATION_CLOCKS
     return {'interface': 'JTAG' if hpm else 'SWD',
             'clocks_hz': list(choices),
-            'clock_source': 'jtag-advertised' if modern_jtag else 'v3-advertised' if v3 else 'swd-advertised' if modern else 'hpm-profiles' if hpm else 'legacy',
+            **({'custom_range_hz': [1, 10_000_000]} if native_swd else {}),
+            'clock_source': 'jtag-advertised' if modern_jtag else 'v3-advertised' if v3 or native_swd else 'swd-advertised' if modern else 'hpm-profiles' if hpm else 'legacy',
             'live_change_supported': False}
 
 

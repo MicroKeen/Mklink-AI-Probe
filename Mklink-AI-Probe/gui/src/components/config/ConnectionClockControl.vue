@@ -6,7 +6,7 @@ const guiId = useGuiId()
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { API_BASE } from '../../lib/runtimeEndpoint'
 import { tr } from '../../composables/useLanguage'
-import { applyConnectionClock } from '../../lib/connectionClock'
+import { applyConnectionClock, supportsConnectionClock } from '../../lib/connectionClock'
 
 interface ClockStatus {
   connected: boolean
@@ -14,7 +14,8 @@ interface ClockStatus {
   interface: string
   active_interface?: string
   selected_interface?: string
-  interfaces?: Record<string, { clocks_hz: number[]; clock_source: string; requested_hz: number | null }>
+  interfaces?: Record<string, { clocks_hz: number[]; custom_range_hz?: number[]; clock_source: string; requested_hz: number | null }>
+  custom_range_hz?: number[]
   clocks_hz: number[]
   clock_source: string
   requested_hz: number | null
@@ -46,13 +47,14 @@ const interfaceConfig = computed(() => status.value?.interfaces?.[selectedInterf
 const clockRangeLimited = computed(() => matchingInterface.value
   && ['legacy', 'hpm-profiles'].includes(interfaceConfig.value?.clock_source ?? ''))
 const clocks = computed(() => interfaceConfig.value?.clocks_hz || [])
+const customRange = computed(() => selectedInterface.value === 'SWD' && interfaceConfig.value?.custom_range_hz)
 const migration = computed(() => ['v3-advertised', 'swd-advertised'].includes(interfaceConfig.value?.clock_source ?? '')
   && !clocks.value.includes(4_000_000)
   && (interfaceConfig.value?.requested_hz === 4_000_000 || (matchingInterface.value && status.value?.configured_hz === 4_000_000))
   ? { from_hz: 4_000_000, to_hz: 2_000_000, pending: true } : null)
 const legacyChoice = computed(() => selected.value && !clocks.value.includes(Number(selected.value)))
 const canApply = computed(() => status.value?.connected === props.deviceConnected && !busy.value && !props.disabled
-  && clocks.value.includes(Number(selected.value)))
+  && /^\d+$/.test(selected.value) && supportsConnectionClock(status.value, selectedInterface.value, Number(selected.value)))
 const effectiveLabel = computed(() => {
   const s = status.value
   if (!props.deviceConnected || !s?.connected) return tr('连接时使用：', 'On connection: ') + frequency(interfaceConfig.value?.requested_hz ?? 10_000_000)
@@ -173,14 +175,20 @@ onUnmounted(() => { disposed = true; revision++; clearTimeout(timer); emit('busy
       <select :id="guiId('connection-clock-interface')" v-model="selectedInterface" class="form-select interface-select" :aria-label="tr('时钟接口', 'Clock interface')" :disabled="busy || disabled || !status" @change="selectInterface">
         <option value="SWD">SWD</option><option value="JTAG">JTAG</option>
       </select>
-      <select :id="guiId('connection-clock-hz')" v-model="selected" class="form-select" data-testid="swd-clock" :aria-label="tr('时钟频率', 'Clock frequency')" :disabled="busy || disabled || !status" @change="selectClock">
+      <template v-if="customRange">
+        <input :id="guiId('connection-clock-hz')" v-model="selected" type="text" inputmode="numeric" :list="guiId('swd-clock-presets')" class="form-select" data-testid="swd-clock" :aria-label="tr('SWD 时钟（Hz）', 'SWD clock (Hz)')" :disabled="busy || disabled" @input="dirty = true" @keydown.enter.prevent="apply">
+        <span>Hz</span>
+        <datalist :id="guiId('swd-clock-presets')"><option v-for="hz in clocks" :key="hz" :value="hz">{{ frequency(hz) }}</option></datalist>
+      </template>
+      <select v-else :id="guiId('connection-clock-hz')" v-model="selected" class="form-select" data-testid="swd-clock" :aria-label="tr('时钟频率', 'Clock frequency')" :disabled="busy || disabled || !status" @change="selectClock">
         <option v-if="legacyChoice" :value="selected" disabled>{{ frequency(Number(selected)) }} · {{ tr('旧配置，请重新选择', 'Previous setting; select a supported clock') }}</option>
         <option v-for="hz in clocks" :key="hz" :value="String(hz)">{{ frequency(hz) }}</option>
       </select>
-      <button v-if="dirty || (matchingInterface && status?.apply_state === 'configured')" class="btn btn-sm" data-testid="apply-connection-clock" :disabled="!canApply" @click="apply">{{ busy ? tr('保存中…', 'Saving…') : tr('重新应用', 'Apply again') }}</button>
+      <button v-if="dirty || (matchingInterface && status?.apply_state === 'configured')" class="btn btn-sm" data-testid="apply-connection-clock" :disabled="!canApply" @click="apply">{{ busy ? tr('保存中…', 'Saving…') : dirty ? tr('应用', 'Apply') : tr('重新应用', 'Apply again') }}</button>
       <span class="clock-state" data-testid="connection-clock-state">{{ effectiveLabel }}</span>
       <span v-if="deviceConnected" class="clock-state">{{ tr('当前接口：', 'Active interface: ') }}{{ activeInterface === 'unknown' ? tr('未确认', 'Unconfirmed') : activeInterface }}</span>
     </div>
+    <p v-if="customRange && dirty && !busy && !disabled && !canApply" class="clock-message" role="status">{{ tr('请输入 1 至 10,000,000 的整数 Hz，或 20,000,000、30,000,000。', 'Enter an integer from 1 to 10,000,000 Hz, or 20,000,000 or 30,000,000.') }}</p>
     <p class="clock-help">{{ tr('SWD/JTAG 分别保存，默认 10 MHz；连接后按下载器支持的档位应用，采集与内存访问共用。', 'SWD/JTAG settings are saved separately, defaulting to 10 MHz. Supported settings apply on connection and are shared by acquisition and memory access.') }}</p>
     <p v-if="clockRangeLimited" class="clock-message" role="status" data-testid="clock-range-limited">
       {{ tr('下载器未声明完整时钟档位，当前显示兼容档位。', 'The probe did not advertise its full clock range. The list shows compatible settings.') }}

@@ -9,9 +9,16 @@ export async function readConnectionClock() {
   return payload
 }
 
+export function supportsConnectionClock(status: any, mode: string, requested: number): boolean {
+  if (!status || !['SWD', 'JTAG'].includes(mode) || !Number.isSafeInteger(requested)) return false
+  const options = status.interfaces?.[mode] ?? status
+  if (options.clocks_hz?.includes(requested)) return true
+  const range = options.custom_range_hz
+  return mode === 'SWD' && Array.isArray(range) && range.length === 2 && requested >= range[0] && requested <= range[1]
+}
+
 export async function applyConnectionClock(status: any, mode: string, requested: number, applyToProbe: boolean) {
-  const supported = status.interfaces?.[mode]?.clocks_hz || status.clocks_hz
-  if (!['SWD', 'JTAG'].includes(mode) || !supported?.includes(requested)) throw new Error('Unsupported connection clock')
+  if (!supportsConnectionClock(status, mode, requested)) throw new Error('Unsupported connection clock')
   const response = await fetch(`${API_BASE}${applyToProbe ? '/api/device/debug-speed' : '/api/config'}`, {
     method: applyToProbe ? 'POST' : 'PUT',
     headers: { 'Content-Type': 'application/json', ...(status.device_generation !== undefined ? { 'X-MKLink-Device-Generation': String(status.device_generation) } : {}) },
