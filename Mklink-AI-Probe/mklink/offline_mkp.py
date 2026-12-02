@@ -15,6 +15,25 @@ def is_package_project(payload):
     return mode == 'mkp_v1'
 
 
+def is_host_package_preview(payload):
+    """A host-only preview may read named host files / Pack assets, never resolve a probe volume."""
+    if (not isinstance(payload, dict) or payload.get('model') != 'V3' or payload.get('task_format') != 'mkp_v1'
+            or payload.get('programming_protocol', 'debug') != 'debug' or payload.get('port')):
+        return False
+    algorithms, firmwares = payload.get('algorithms'), payload.get('firmwares')
+    if not isinstance(algorithms, list) or not isinstance(firmwares, list):
+        return False
+    def local_file(row):
+        return isinstance(row.get('source_path'), str) and bool(row['source_path'].strip()) and row.get('upload_index') is None
+    for row in algorithms:
+        if not isinstance(row, dict):
+            return False
+        kind = str(row.get('source_kind') or 'upload').casefold()
+        if not (kind == 'pack' or (kind == 'upload' and local_file(row))):
+            return False
+    return all(isinstance(row, dict) and local_file(row) for row in firmwares)
+
+
 def validate_project(payload, config):
     known = {
         'task_format', 'model', 'target_part', 'board', 'port', 'script_name',

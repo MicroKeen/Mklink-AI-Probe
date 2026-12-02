@@ -18,6 +18,7 @@ from starlette.routing import Mount
 
 from mklink.device import probe_session_connected
 from mklink.runtime import PROTOCOL, VERSION
+from mklink.offline_mkp import is_host_package_preview
 from mklink.runtime_capabilities import CAPABILITIES, STREAMS, LIFECYCLE_CAPABILITIES, UART_CAPABILITIES, is_uart_path, validate_arguments
 from mklink.remote.stream_api import STREAM_TYPES
 
@@ -32,6 +33,7 @@ UART_EXCLUSIVE_PATHS = RESOURCE_RELEASE_PATHS | {'/api/probe/firmware-upgrade'}
 LOCAL_IMAGE_INSPECTION_PATHS = frozenset({
     '/api/online-flash/images/inspect',
     '/api/online-flash/images/inspect-path',
+    '/api/offline-download/preview-host-package',
 })
 # Closed recording conversion only reads host files. It must not reserve or
 # stop a probe when the next acquisition is already running.
@@ -502,8 +504,12 @@ class RuntimeControl:
         capability = body.get('capability')
         if not isinstance(capability, str) or capability not in CAPABILITIES:
             raise HTTPException(422, 'Unsupported shared capability; no direct CDC fallback')
-        self.validate_session(session_id, target=capability not in UART_CAPABILITIES)
-        return session_id, capability, self.prepare_arguments(capability, body.get('arguments', {}))
+        arguments = body.get('arguments', {})
+        target = capability not in UART_CAPABILITIES
+        if capability == 'offline_preview':
+            target = not is_host_package_preview(arguments)
+        self.validate_session(session_id, target=target)
+        return session_id, capability, self.prepare_arguments(capability, arguments)
 
     def prepare_arguments(self, capability, arguments):
         if not isinstance(capability, str) or capability not in CAPABILITIES:
@@ -1078,6 +1084,8 @@ fetch('/_runtime/login', {method:'POST', headers:{'Content-Type':'application/js
         if action in ('pause', 'resume'):
             control.require_acquisition_control(stream, session_id)
         method, path = CAPABILITIES[capability]
+        if capability == 'offline_preview' and is_host_package_preview(arguments):
+            path = '/api/offline-download/preview-host-package'
         return await settle(asyncio.create_task(control.invoke(method, path, arguments, session_id=session_id)))
 
     @api.post("/stop")

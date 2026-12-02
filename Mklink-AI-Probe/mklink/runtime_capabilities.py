@@ -217,6 +217,7 @@ def is_uart_path(path: str) -> bool:
 
 
 UART_CAPABILITIES = frozenset(name for name, (_, path) in CAPABILITIES.items() if is_uart_path(path)) | {
+    'offline_preview',  # Host-local MKP configurations only. RuntimeControl checks the sources.
     'gui_windows', 'gui_present', 'gui_action', 'gui_snapshot', 'gui_frontend_pages', 'gui_frontend_read', 'gui_frontend_call', 'gui_frontend_receipt',
     'gui_frontend_layout', 'gui_frontend_save_layout', 'gui_frontend_intents', 'gui_frontend_intent', 'gui_frontend_reply', 'gui_frontend_capabilities',
 }

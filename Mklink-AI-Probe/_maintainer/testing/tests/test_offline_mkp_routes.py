@@ -231,3 +231,81 @@ def test_native_job_capability_preserves_nrf_online_ctrl_ap_route(project, nativ
         assert job['state'] == 'succeeded', job
     assert admissions == [('nRF54L15', ['connect','unlock','reset','disconnect'], 'attach','default',None, row['serial_number'])]
     assert link.frames == before
+
+def test_stdio_mcp_lobby_previews_only_host_local_mkp(project, tmp_path, monkeypatch):
+    import asyncio
+    import os
+    from pathlib import Path
+    import secrets
+    import socket
+    import sys
+    import threading
+    import time
+    import uvicorn
+    from mcp import ClientSession, StdioServerParameters
+    from mcp.client.stdio import stdio_client
+    from mklink.runtime_api import install_runtime
+
+    app, config, files = project
+    for row, (_, (name, data)) in zip([*config['firmwares'], *config['algorithms']], files):
+        (tmp_path / name).write_bytes(data)
+        row.pop('upload_index')
+        row['source_path'] = str(tmp_path / name)
+    app.state.mklink_state['project_root'] = str(tmp_path)
+    monkeypatch.setattr('mklink.probes.inventory', lambda: [])
+    hardware_calls = []
+    def no_hardware(*_a, **_kw):
+        hardware_calls.append(True)
+        raise AssertionError('A host-local preview touched a probe')
+    monkeypatch.setattr('mklink.probe_volumes.resolve_volume', no_hardware)
+    monkeypatch.setattr('mklink.probes.select_probe', no_hardware)
+    monkeypatch.setattr('mklink.transport_factory.create_bridge', no_hardware)
+    monkeypatch.setattr('serial.Serial.open', no_hardware)
+    registry = tmp_path / 'registry'
+    monkeypatch.setenv('MKLINK_RUNTIME_DIR', str(registry))
+    with socket.socket() as sock:
+        sock.bind(('127.0.0.1', 0))
+        runtime_id = 'local-' + secrets.token_hex(12)
+        info = dict(runtime_id=runtime_id, probe_id='lobby', instance_id=secrets.token_hex(12),
+                    token=secrets.token_hex(24), port=sock.getsockname()[1], project_root=str(tmp_path))
+        control = install_runtime(app, info)
+        endpoint = registry / 'probes' / runtime_id / 'endpoint.json'
+        endpoint.parent.mkdir(parents=True)
+        endpoint.write_text(json.dumps(info),encoding='utf8')
+        server = uvicorn.Server(uvicorn.Config(app, log_level='warning', access_log=False))
+        thread = threading.Thread(target=server.run, kwargs={'sockets':[sock]}, daemon=True)
+        thread.start()
+        async def calls():
+            command = StdioServerParameters(command=sys.executable, args=['-B', '-m', 'mklink', 'mcp'],
+                        cwd=str(Path(__file__).resolve().parents[3]), env=os.environ.copy())
+            async with stdio_client(command) as (reader, writer), ClientSession(reader, writer) as client:
+                await client.initialize()
+                selected = await client.call_tool('gui_open', {'runtime_id':runtime_id, 'open_browser':False})
+                assert not selected.isError, selected
+                response = await client.call_tool('offline_download', {'action':'preview','config':config})
+                assert not response.isError, response
+                data = response.structuredContent or json.loads(response.content[0].text)
+                assert data['manifest']['program_bytes'] == 16 and data['task_format'] == 'mkp_v1'
+                legacy = {k:v for k,v in config.items() if k != 'task_format'}
+                for denied in [legacy, dict(config, port='COM999'),
+                               dict(config, algorithms=[dict(config['algorithms'][0], source_kind='existing')]),
+                               dict(config, algorithms=[*config['algorithms'], {'id':'other', 'source_kind':'profile'}])]:
+                    refusal = await client.call_tool('offline_download', {'action':'preview','config':denied})
+                    assert refusal.isError and 'UART-only' in refusal.content[0].text
+                for action in ('status','deploy','trigger'):
+                    args = {'action':action}
+                    if action != 'status':
+                        args.update(config=config, confirm=True, request_id='should-not-start')
+                    refusal = await client.call_tool('offline_download', args)
+                    assert refusal.isError and 'UART-only' in refusal.content[0].text
+        try:
+            for _ in range(200):
+                if server.started:
+                    break
+                time.sleep(.01)
+            assert server.started
+            asyncio.run(asyncio.wait_for(calls(),30))
+            assert not hardware_calls and not control.jobs.jobs
+        finally:
+            server.should_exit = True
+            thread.join(5)

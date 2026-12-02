@@ -30,7 +30,7 @@ from mklink.offline_download import (
     script_filename,
 )
 from mklink.offline_security import offline_security_capability
-from mklink.offline_mkp import compile_project, is_package_project
+from mklink.offline_mkp import compile_project, is_host_package_preview, is_package_project
 
 
 _UPLOAD_CHUNK = 1024 * 1024
@@ -1128,8 +1128,11 @@ def create_offline_download_router(
                 await upload.close()
 
     @router.post("/preview")
+    @router.post("/preview-host-package")
     async def preview(payload: dict = Body(...), request: Request = None) -> object:
         try:
+            if request is not None and request.url.path.endswith('/preview-host-package') and not is_host_package_preview(payload):
+                raise OfflineDownloadError('A host-only MKP preview requires local firmware files and local FLM or Pack sources')
             if is_package_project(payload):
                 return await package_preview(request, payload)
             config = parse_offline_config(payload)
