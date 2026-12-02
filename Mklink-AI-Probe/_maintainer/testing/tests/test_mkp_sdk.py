@@ -226,3 +226,30 @@ def test_sdk_exact_target_density_and_h7_core_selection_precede_erase(native):
     assert flash.erase_sector(0x08000000)
     manifest = inspect_package((disk / 'MKLJOB.MKP').read_bytes())
     assert manifest['uses_cm7_flash'] and manifest['connect_under_reset']
+
+
+@pytest.mark.parametrize('slot', [0, 1])
+def test_h7_packages_require_the_bound_probe_dualcore_capability_before_deploy_and_trigger(native, slot):
+    from mklink.flm_compiler import compile_flm
+    from mklink.mkp import build_online_job, package_crc
+    bridge, link, disk, _ = native
+    algorithm = compile_flm(flm_fixture(), ram_start=0x20000000, ram_size=8192)
+    package = build_online_job(algorithm, action='erase_sector', address=0x08000000, uses_cm7_flash=True)
+    crc = package_crc(package)
+    capabilities = bridge._firmware_capabilities
+    assert 'OFFLINE_H7_DUALCORE=1' in capabilities
+    bridge._firmware_capabilities = capabilities - {'OFFLINE_H7_DUALCORE=1'}
+    path = disk / jobs.slot_name(slot)
+    path.write_bytes(b'previous active task')
+    start_frames = list(link.frames)
+    with pytest.raises(ValueError, match='OFFLINE_H7_DUALCORE=1'):
+        jobs.deploy_job(bridge, package, slot=slot, execute=True)
+    assert path.read_bytes() == b'previous active task'
+    path.write_bytes(package)  # Already installed on a different firmware version.
+    with pytest.raises(ValueError, match='OFFLINE_H7_DUALCORE=1'):
+        jobs.run_deployed_job(bridge, crc, slot=slot)
+    assert link.frames == start_frames
+    bridge._firmware_capabilities = capabilities
+    assert jobs.deploy_job(bridge, package, slot=slot)['package_crc'] == crc
+    assert jobs.run_deployed_job(bridge, crc, slot=slot)['receipt']['detail'] == 0
+    assert [frame[0] for frame in link.frames[len(start_frames):]].count(0x1c) == 1

@@ -88,6 +88,11 @@ def _submit(bridge, manifest, slot):
         raise
 
 
+def _check_job_capabilities(bridge, manifest):
+    if manifest['uses_cm7_flash'] and 'OFFLINE_H7_DUALCORE=1' not in (bridge._firmware_capabilities or ()):
+        raise ValueError('This job requires the STM32H7 dual-core flash guard (OFFLINE_H7_DUALCORE=1)')
+
+
 def _active_file(root, slot):
     path = root / slot_name(slot)
     if path.is_symlink() or (path.exists() and not path.is_file()):
@@ -107,6 +112,7 @@ def deploy_job(bridge, payload: bytes, *, slot: int, execute=False, probe_id=Non
     # replacement and submission by multiple clients of that same handle.
     with bridge._native_command_slot(NATIVE_JOB_COMMAND):
         key, root = bound_disk(bridge, probe_id)
+        _check_job_capabilities(bridge, manifest)
         path = _active_file(root, slot)
         temporary = None
         try:
@@ -142,6 +148,7 @@ def run_deployed_job(bridge, expected_crc: int, *, slot: int, probe_id=None):
         key, root = bound_disk(bridge, probe_id)
         path = _active_file(root, slot)
         manifest = inspect_package(path.read_bytes())
+        _check_job_capabilities(bridge, manifest)
         if manifest['crc32'] != expected_crc or bound_disk(bridge, key)[1] != root:
             raise MuxError('Native job slot or volume changed before execution')
         return {'probe_id': key, 'filename': name, 'slot': slot, 'package_crc': expected_crc,
