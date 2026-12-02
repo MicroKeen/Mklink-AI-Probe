@@ -999,6 +999,26 @@ class MKLinkSerialBridge:
             self._native_text_sync = self._native_probe_info_verified
             self._mux_marker.unlink(missing_ok=True)
 
+    @contextmanager
+    def idle_probe_console(self):
+        """Hold command admission across diagnostic identity selection and the text reply."""
+        from mklink.probe_commands import ProbeDiagnosticBusy
+
+        if not self._cmd_lock.acquire(blocking=False):
+            raise ProbeDiagnosticBusy('Probe command port is in use')
+        try:
+            if self.state is not DeviceState.READY:
+                raise ProbeDiagnosticBusy('Probe diagnostics require an idle command port')
+            if self.live_connection_token is None or not self.transport_healthy:
+                raise ConnectionError('Probe diagnostics require a live command connection')
+            mux = self._mux
+            if mux is not None and (mux.sampling or mux.sleep_access or mux.attach_profile is not None
+                                    or mux._profile_failed or self._mux_selected_profile is not None):
+                raise ProbeDiagnosticBusy('Probe diagnostics would interrupt capture or a target profile')
+            yield
+        finally:
+            self._cmd_lock.release()
+
     def send_command(
         self,
         cmd: str,

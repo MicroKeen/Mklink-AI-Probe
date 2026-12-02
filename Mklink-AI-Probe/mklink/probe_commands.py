@@ -1,8 +1,13 @@
 """Bounded probe operations. Never evaluate caller-supplied firmware code."""
 from __future__ import annotations
 
+from contextlib import nullcontext
 import json
 import re
+
+
+class ProbeDiagnosticBusy(ConnectionError):
+    """The console cannot be used without interrupting another operation."""
 
 
 def validate(capability, args):
@@ -69,13 +74,22 @@ def require_model_operation(bridge, operation):
         loader = getattr(bridge, '_get_firmware_capabilities', None)
         if callable(loader):
             loader()
-    if any(re.search(r'\bV2\.\d+\.\d+\b', line) for line in firmware_lines(bridge)):
+    is_v2 = any(re.search(r'\bV2\.\d+\.\d+\b', line) for line in firmware_lines(bridge))
+    if operation == 'probe_diagnostics':
+        from mklink.firmware_notice import cached_bridge_identity
+        identity = cached_bridge_identity(bridge)
+        if identity is not None:
+            model = identity[1]
+            if model != 'V2':
+                return model
+            is_v2 = True
+    if is_v2:
         raise ValueError(f'当前 V2 型号固件不支持 {operation}。Current V2 firmware does not support this operation; upgrading is not known to add it.')
 
 
 def execute(bridge, capability, args):
     args = validate(capability, args)
-    if capability in ('probe_diagnostics', 'probe_control', 'set_power_on', 'set_power_off'):
+    if capability in ('probe_control', 'set_power_on', 'set_power_off'):
         require_model_operation(bridge, capability)
     if capability == 'probe_presence':
         interface = args['interface']
@@ -93,7 +107,13 @@ def execute(bridge, capability, args):
                 'idcode': code, 'identity': 'debug transport only; does not identify the exact MCU'}
     if capability == 'probe_diagnostics':
         index = args.get('index', -1)
-        raw = bridge.send_command(f'cmd.get_memory({index})', timeout=5)
+        console = getattr(bridge, 'idle_probe_console', nullcontext)
+        with console():
+            if require_model_operation(bridge, capability) == 'V3':
+                command = {-2: 'diag reset', -1: 'diag heap'}.get(index, f'diag stack {index}')
+            else:
+                command = f'cmd.get_memory({index})'
+            raw = bridge.send_command(command, timeout=5)
         records = [line.strip() for line in raw.splitlines() if line.strip().startswith(('MEM_', 'RESET '))]
         pattern = (r'RESET flags=[0-9a-fA-F]+ status=[0-9a-fA-F]+ live=[0-9a-fA-F]+ ticks=\d+ port=\d+ idcode=[0-9a-fA-F]+'
                    if index == -2 else r'MEM_HEAP total=\d+ used=\d+ peak=\d+' if index == -1 else

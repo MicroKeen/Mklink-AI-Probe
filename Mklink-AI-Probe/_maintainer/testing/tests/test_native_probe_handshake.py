@@ -56,6 +56,7 @@ class ProbeSerial:
         self.slice = 256
         self.repl_delivery = 'coalesced'
         self.clock_result = b'SWD profile=10000000\r\nset clock 10000000\r\nSWD clock_state=applied\r\n'
+        self.console_replies = {}
         self.writes = []
         self.frames = []
         self.is_open = True
@@ -95,6 +96,8 @@ class ProbeSerial:
             reply = b''
         elif data == b'cmd.get_version()\n':
             reply = self.version + b'>>> '
+        elif data in self.console_replies:
+            reply = self.console_replies[data] + b'\r\n>>> '
         elif data in (b'cmd.get_power()\n', b'cmd.set_swd_clock(10000000)\n'):
             body = (b'MKLINK_POWER {"schema":1,"current_supported":false,"voltage_mv":3299,'
                     b'"current_ua":null,"power_uw":null,"sample_age_ms":3}\r\n'
@@ -164,6 +167,83 @@ def test_ack_info_then_exit_without_target_or_extra_hot_frames(cold_probe, fragm
     bridge.close()
     with pytest.raises(ConnectionError, match='live'):
         bridge.read_probe_version_response()
+
+
+@pytest.mark.parametrize('args,command,record', [
+    ({}, b'diag heap\n', 'MEM_HEAP total=30000 used=12222 peak=20000'),
+    ({'index': -2}, b'diag reset\n', 'RESET flags=2 status=FF live=0 ticks=4 port=0 idcode=0'),
+    ({'index': 0}, b'diag stack 0\n', 'MEM_STACK id=ab12 name=console size=1024 untouched=80'),
+    ({'index': 31}, b'diag stack 31\n', 'MEM_END'),
+    ({'index': 8}, b'diag stack 8\n', 'MEM_ERROR changed'),
+])
+def test_v3_console_sends_one_explicit_text_query(cold_probe, args, command, record):
+    from mklink.probe_commands import execute
+    bridge, link = cold_probe
+    link.slice = 2
+    assert bridge.connect(recover_stream=False)
+    assert [op for op, _, _ in link.frames] == [1, 5, 3]
+    start = len(link.writes)
+    link.console_replies[command] = record.encode()
+    assert execute(bridge, 'probe_diagnostics', args) == {
+        'ok': not record.startswith('MEM_ERROR'), 'index': args.get('index', -1),
+        'records': [record], 'scope': 'probe'}
+    assert link.writes[start:] == [command]
+
+
+def test_v3_console_refuses_active_stream_profile_and_command_owner(cold_probe):
+    from mklink.probe_commands import ProbeDiagnosticBusy, execute
+    bridge, link = cold_probe
+    assert bridge.connect_for_target()
+    mux = bridge.enable_multiplex(identity_only=True)
+    start = len(link.writes)
+    def refused():
+        with pytest.raises(ProbeDiagnosticBusy):
+            execute(bridge, 'probe_diagnostics', {})
+        assert bridge._mux is mux and len(link.writes) == start
+    for name in ('rtt_mask', 'watch_running', 'bulk_running', 'sleep_access', '_profile_failed'):
+        setattr(mux, name, True)
+        refused()
+        setattr(mux, name, False)
+    mux.rtt_mask = 1
+    mux.watch_running = True
+    refused()
+    mux.rtt_mask = 0
+    mux.watch_running = False
+    bridge._ctx.state = DeviceState.RTT_STREAM
+    refused()
+    bridge._ctx.state = DeviceState.READY
+    bridge._mux_selected_profile = object()
+    refused()
+    bridge._mux_selected_profile = None
+    entered, release = threading.Event(), threading.Event()
+    def hold_command():
+        with bridge._cmd_lock:
+            entered.set()
+            release.wait(3)
+    thread = threading.Thread(target=hold_command)
+    thread.start()
+    try:
+        assert entered.wait(1)
+        refused()
+    finally:
+        release.set()
+        thread.join()
+
+
+@pytest.mark.parametrize('product,major,command', [
+    (1, 3, b'diag heap\n'), (2, 4, b'cmd.get_memory(-1)\n'), (3, 4, b'cmd.get_memory(-1)\n'),
+])
+def test_explicit_idle_diagnostics_after_retained_hello(cold_probe, product, major, command):
+    from mklink.probe_commands import execute
+    bridge, link = cold_probe
+    link.info = b'\0' + struct.pack('<8BI3B', 1, product, major, 7, 3, 2, 1, 0, 0x3ff, 0, 0, 0)
+    assert bridge.connect_for_target()
+    assert [op for op, _, _ in link.frames] == [1, 5]
+    start = len(link.writes)
+    link.console_replies[command] = b'\r\n>>> MEM_HEAP total=8192 used=1 peak=2'
+    assert execute(bridge, 'probe_diagnostics', {})['records'] == ['MEM_HEAP total=8192 used=1 peak=2']
+    assert [op for op, _, _ in link.frames] == [1, 5, 3]  # EXIT only; no target CLAIM.
+    assert link.writes[start + 1:] == [command]
 
 
 @pytest.mark.parametrize(('answer', 'fragment'), [

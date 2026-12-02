@@ -220,11 +220,12 @@ def create_probe_router(state):
 
     async def execute(capability, arguments=None):
         from mklink.mux import MuxTargetError
+        from mklink.probe_commands import ProbeDiagnosticBusy
         from mklink.remote.resource_manager import ResourceError
         from mklink.runtime import RuntimeErrorResponse
         try:
             return await run_in_threadpool(_query, state, capability, arguments)
-        except (ResourceError, RuntimeErrorResponse) as error:
+        except (ResourceError, RuntimeErrorResponse, ProbeDiagnosticBusy) as error:
             raise HTTPException(409, str(error)) from error
         except MuxTargetError as error:
             raise HTTPException(409 if error.status in (3, 4, 6) else 400, str(error)) from error
