@@ -5,22 +5,22 @@
     "url": "https://github.com/MicroKeen/Mklink-AI-Probe",
     "project_root": "Mklink-AI-Probe",
     "branch": "codex/v3-native-flash-jobs",
-    "head": "333150d1",
-    "remote_head": "333150d1",
-    "working_tree": "0.5.3 原生烧录包候选 333150d1，基于 f8ea4770。分支交接文档在运行时代码之后单列提交。"
+    "head": "b3c7ece6",
+    "remote_head": "b3c7ece6",
+    "working_tree": "0.5.3 候选运行时 b3c7ece6。交接文档在运行时代码之后单列提交。"
   },
   "mission": {
     "product": "维护 MKLink 烧录、调试、桌面/Web、Skill/CLI/MCP。"
   },
   "current_session": {
-    "status": "线上 0.5.2。0.5.3 候选支持三平台关窗退出当前实例。V3.7.3 固件已移除 FLM 解析器，PC 生成单一烧录包。",
-    "current_task": "[V3 原生烧录包、测试与用法](../verification/v053-v3-native-flash-jobs.md)。既有[后台设置](../verification/v053-json-backend-settings.md)、[升级与关闭](../verification/v053-desktop-update-close.md)、[即时供电](../verification/v053-native-power.md)。"
+    "status": "线上 0.5.2，0.5.3 候选按版本号提示升级。新版 V3 使用 MKP 和原生出厂启动设置。",
+    "current_task": "[升级提示与三平台关窗](../verification/v053-desktop-update-close.md)。[V3 原生作业与出厂启动设置](../verification/v053-v3-native-flash-jobs.md)。"
   },
   "milestones": [
     {
       "name": "V3 原生烧录包",
       "status": "0.5.3 开发候选",
-      "notes": "上位机 333150d1；配套 V3 固件 9c8fcb9。F103RE 的 BOOT+APP、两算法、稀疏 HEX、普通选项与擦除通过台架验证。 [上位机草稿 PR #102](https://github.com/MicroKeen/Mklink-AI-Probe/pull/102)。"
+      "notes": "上位机 b3c7ece6 与固件 192f1837 复验开机记录。早期配套 333150d1 与 9c8fcb9 完成 F103RE 烧录、选项与擦除台架验收。[上位机草稿 PR #102](https://github.com/MicroKeen/Mklink-AI-Probe/pull/102)。"
     },
     {
       "name": "MKLink 0.5.0",
@@ -57,7 +57,7 @@
     },
     {
       "area": "固件能力提醒与采集中写入",
-      "result": "同一V4/STM32F103RC实测V4.7.3与V4.7.4写入前后最大采样间隔0.195/0.208/0.192ms；RTT并行为1.562ms，各轮10次写入成功且无序号/读错。真实Web写入保持约15.9kHz，三端警告一致，状态检查无设备I/O，见[能力报告](../verification/v050-firmware-capabilities.md)。V2.9.4与云端V2.9.3不误报降级；版本缓存/提醒/跳转验收见[提醒报告](../verification/v050-firmware-update-notice.md)。客户端先行、MCP重载与重启失败互斥恢复见[更新顺序](../verification/v050-update-order.md)。专项用例有重叠，最终全量结果以发布交接为准。 V3/V4拔插恢复既有实物证据见[恢复报告](../verification/v050-superwatch-swclk.md)。"
+      "result": "Windows Tauri 更新 12/12，零下载。GUI 1534/1534。V3.7.3 实测开机记录来源 7/4/1；见[版本判断](../verification/v053-desktop-update-close.md)与[V3 验收](../verification/v053-v3-native-flash-jobs.md)。 同一V4/STM32F103RC实测V4.7.3与V4.7.4写入前后最大采样间隔0.195/0.208/0.192ms；RTT并行为1.562ms，各轮10次写入成功且无序号/读错。真实Web写入保持约15.9kHz，三端警告一致，状态检查无设备I/O，见[能力报告](../verification/v050-firmware-capabilities.md)。V2.9.4与云端V2.9.3不误报降级；版本缓存/提醒/跳转验收见[提醒报告](../verification/v050-firmware-update-notice.md)。客户端先行、MCP重载与重启失败互斥恢复见[更新顺序](../verification/v050-update-order.md)。V3/V4拔插恢复既有实物证据见[恢复报告](../verification/v050-superwatch-swclk.md)。"
     },
     {
       "area": "macOS 兼容性与跨平台回归",

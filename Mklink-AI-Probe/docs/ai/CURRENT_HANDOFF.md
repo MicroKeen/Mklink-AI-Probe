@@ -6,15 +6,15 @@
 
 - 更新时间：`2026-12-02`
 - 分支：`codex/v3-native-flash-jobs`
-- HEAD：`333150d1`
-- 远端 HEAD：`333150d1`
-- 工作树：0.5.3 原生烧录包候选 333150d1，基于 f8ea4770。分支交接文档在运行时代码之后单列提交。
-- 当前任务：[V3 原生烧录包、测试与用法](../verification/v053-v3-native-flash-jobs.md)。既有[后台设置](../verification/v053-json-backend-settings.md)、[升级与关闭](../verification/v053-desktop-update-close.md)、[即时供电](../verification/v053-native-power.md)。
-- 状态：`线上 0.5.2。0.5.3 候选支持三平台关窗退出当前实例。V3.7.3 固件已移除 FLM 解析器，PC 生成单一烧录包。`
+- HEAD：`b3c7ece6`
+- 远端 HEAD：`b3c7ece6`
+- 工作树：0.5.3 候选运行时 b3c7ece6。交接文档在运行时代码之后单列提交。
+- 当前任务：[升级提示与三平台关窗](../verification/v053-desktop-update-close.md)。[V3 原生作业与出厂启动设置](../verification/v053-v3-native-flash-jobs.md)。
+- 状态：`线上 0.5.2，0.5.3 候选按版本号提示升级。新版 V3 使用 MKP 和原生出厂启动设置。`
 
 ## 里程碑
 
-- **V3 原生烧录包** — `0.5.3 开发候选`。上位机 333150d1；配套 V3 固件 9c8fcb9。F103RE 的 BOOT+APP、两算法、稀疏 HEX、普通选项与擦除通过台架验证。 [上位机草稿 PR #102](https://github.com/MicroKeen/Mklink-AI-Probe/pull/102)。
+- **V3 原生烧录包** — `0.5.3 开发候选`。上位机 b3c7ece6 与固件 192f1837 复验开机记录。早期配套 333150d1 与 9c8fcb9 完成 F103RE 烧录、选项与擦除台架验收。[上位机草稿 PR #102](https://github.com/MicroKeen/Mklink-AI-Probe/pull/102)。
 - **MKLink 0.5.0** — `正式`。[PR #79](https://github.com/MicroKeen/Mklink-AI-Probe/pull/79) 与 v0.5.0 为 1097f98e。后续 PR #84 与 PR #86 更新 Windows 和完整 Skill；最终双渠道记录见慢下载验收。
 - **0.5.0 上位机开发基线** — `已合入 main`。[PR #78](https://github.com/MicroKeen/Mklink-AI-Probe/pull/78) 以2861d7a6合入，新增显式重载AXF/ELF；[PR #76](https://github.com/MicroKeen/Mklink-AI-Probe/pull/76) 以cf034fe1合入，修复普通用户jobs.json权限导致连接失败。[Issue #77](https://github.com/MicroKeen/Mklink-AI-Probe/issues/77)、[Issue #75](https://github.com/MicroKeen/Mklink-AI-Probe/issues/75) 均已Completed。
 - **MKLink 0.4.3** — `正式`。`v0.4.3` 指向 `3905a68b`。Windows 上位机、完整 Skill、Site Agent、MicroLink V3.6.9、MicroLink V4.7.3 和 HPMLink V4.7.3 已发布。MicroLink V2 沿用 V2.9.3。
@@ -25,7 +25,7 @@
 - **GUI共享控制、回放与多窗口健康**：多窗口桌面/Web、暂停回放、探针后台复用、SystemView与同步采集验收见[共享控制](../verification/v050-gui-control.md)、[IRQ锁与重启](../verification/v050-systemview-loss-reboot.md)、[刷新](../verification/v050-systemview-refresh.md)。0.5.1 修复公式保存时保留曲线颜色、视口固定网格、悬浮读数避边与拖动换组，已在 Edge/WebView2 验证。 0.5.2 全局断开通过 STM32F103 实测。 三平台直接关窗与更新弹窗见[验收](../verification/v053-desktop-update-close.md)。
 - **HPM Flash 配置、连接设置与脱机 OTP**：目录覆盖 41 个型号，见[读取验收](../verification/v051-hpm-jtag-otp.md)。HPM6E80 桌面 MCP 核对 256 个显示值，ROM 读芯片标识通过。首次编程 rc=-10，Word 72 仍为 0，见[读写验收](../verification/v051-hpm-jtag-otp-write.md)。
 - **ELF 解析与完整 UART 波特率**：ELF 可写范围合并 PT_LOAD，客户 ELF 的结构体成员恢复，400 项解析/共享关联及真实浏览器通过，未操作客户板，见[ELF 报告](../verification/v050-elf-load-segments.md)。串口助手/Modbus 按 UART、RS485 独立声明使用 34 档至 10M，870 后端/25 GUI/69 Skill 及双 V4 实读通过，未发高速载荷，见[波特率报告](../verification/v050-uart-baud.md)。两项已随 ad00c962 普通用户覆盖并复验，见[覆盖报告](../verification/v050-elf-baud-overwrite.md)。
-- **固件能力提醒与采集中写入**：同一V4/STM32F103RC实测V4.7.3与V4.7.4写入前后最大采样间隔0.195/0.208/0.192ms；RTT并行为1.562ms，各轮10次写入成功且无序号/读错。真实Web写入保持约15.9kHz，三端警告一致，状态检查无设备I/O，见[能力报告](../verification/v050-firmware-capabilities.md)。V2.9.4与云端V2.9.3不误报降级；版本缓存/提醒/跳转验收见[提醒报告](../verification/v050-firmware-update-notice.md)。客户端先行、MCP重载与重启失败互斥恢复见[更新顺序](../verification/v050-update-order.md)。专项用例有重叠，最终全量结果以发布交接为准。 V3/V4拔插恢复既有实物证据见[恢复报告](../verification/v050-superwatch-swclk.md)。
+- **固件能力提醒与采集中写入**：Windows Tauri 更新 12/12，零下载。GUI 1534/1534。V3.7.3 实测开机记录来源 7/4/1；见[版本判断](../verification/v053-desktop-update-close.md)与[V3 验收](../verification/v053-v3-native-flash-jobs.md)。 同一V4/STM32F103RC实测V4.7.3与V4.7.4写入前后最大采样间隔0.195/0.208/0.192ms；RTT并行为1.562ms，各轮10次写入成功且无序号/读错。真实Web写入保持约15.9kHz，三端警告一致，状态检查无设备I/O，见[能力报告](../verification/v050-firmware-capabilities.md)。V2.9.4与云端V2.9.3不误报降级；版本缓存/提醒/跳转验收见[提醒报告](../verification/v050-firmware-update-notice.md)。客户端先行、MCP重载与重启失败互斥恢复见[更新顺序](../verification/v050-update-order.md)。V3/V4拔插恢复既有实物证据见[恢复报告](../verification/v050-superwatch-swclk.md)。
 - **macOS 兼容性与跨平台回归**：最终原生包源8d532019；Mac ARM/Intel DMG与Linux AppImage/DEB的冻结后台、真实WebView/MCP操作、错误签名拒绝、有效更新与重启通过。USB各73项通过/1项Windows专属跳过。Windows Python7175/2跳过、GUI1291和生产构建通过；两渠道13附件及5平台索引验证完成。设施边界见[原生验收](../verification/v050-native-release.md)。
 - **SuperWatch 配置与手动日志转换**：Excel 1,114,032组/4,456,128值、RTT 505行，对照[转换](../verification/v050-manual-recording-export.md)、[配置](../verification/v050-superwatch-profile.md)及[TXT](../verification/v050-rtt-txt-readable.md)。0.5.1修复导出，仪表盘可打开AXF，分组勾选控制采集；波形或日志有助判断时Skill主动展示，见[Windows验收](../verification/v051-superwatch-export-profile.md)。 Windows 安装、桌面/Web/CLI/MCP、终端查找、TTL 双向及 Modbus 见[验收](../verification/v051-f103-desktop-uart.md)。 0.5.2 回放：832 万值、RTT/串口各 2.4 万条，Edge 跳转及启停分文件通过。
 - **V0.5.0 发布、安装与升级**：首发源1097f98e的安装、四类回放、冻结MCP与双渠道发布见[首发交接](../verification/v050-release-handoff.md)；PR #84 main ed5d55aa的安装路径、脱机静默刷新与工程日志修订，及V2.9.5双渠道发布/归档见[修订发布](../verification/v050-revision-release.md)。本轮最新Windows/Skill修订见本页首项；原标签与其他平台保留。
