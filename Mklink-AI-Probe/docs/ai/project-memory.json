@@ -5,16 +5,16 @@
     "url": "https://github.com/MicroKeen/Mklink-AI-Probe",
     "project_root": "Mklink-AI-Probe",
     "branch": "codex/v3-native-flash-jobs",
-    "head": "7ad433f0",
-    "remote_head": "7ad433f0",
-    "working_tree": "0.5.3 运行时 7ad433f0，生产 Web 资源 17b69920。"
+    "head": "baafebc9",
+    "remote_head": "baafebc9",
+    "working_tree": "0.5.3 本机候选 baafebc9，生产 Web 资源 17b69920。"
   },
   "mission": {
     "product": "维护 MKLink 烧录、调试、桌面/Web、Skill/CLI/MCP。"
   },
   "current_session": {
     "status": "线上 0.5.2，0.5.3 候选按版本号提示升级。新版 V3 使用 MKP 和原生出厂启动设置。",
-    "current_task": "[V3 原生复位、UF2 与 V3.7.1 冷连接验收](../verification/v053-v3-native-flash-jobs.md)。"
+    "current_task": "[V3 去 Pika 上位机及三镜像实板验收](../verification/v053-v3-native-flash-jobs.md)。"
   },
   "milestones": [
     {

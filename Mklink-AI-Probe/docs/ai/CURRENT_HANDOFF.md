@@ -6,10 +6,10 @@
 
 - 更新时间：`2026-12-02`
 - 分支：`codex/v3-native-flash-jobs`
-- HEAD：`7ad433f0`
-- 远端 HEAD：`7ad433f0`
-- 工作树：0.5.3 运行时 7ad433f0，生产 Web 资源 17b69920。
-- 当前任务：[V3 原生复位、UF2 与 V3.7.1 冷连接验收](../verification/v053-v3-native-flash-jobs.md)。
+- HEAD：`baafebc9`
+- 远端 HEAD：`baafebc9`
+- 工作树：0.5.3 本机候选 baafebc9，生产 Web 资源 17b69920。
+- 当前任务：[V3 去 Pika 上位机及三镜像实板验收](../verification/v053-v3-native-flash-jobs.md)。
 - 状态：`线上 0.5.2，0.5.3 候选按版本号提示升级。新版 V3 使用 MKP 和原生出厂启动设置。`
 
 ## 里程碑

@@ -76,3 +76,16 @@ Windows 本机源码候选位于构建根目录下的 `artifacts/v3-native-clock
 台架在从新固件切回 V3.7.1 时发现启动提示符可先于发现命令回显到达。该修订在一次版本请求中处理迟到、分片和同包提示符。只有含完整版本行的回复才进入版本和能力缓存。现场往返后已恢复目标和下载器用户盘。原始记录位于 `v3-native-reset-20261202/bench`，其中 `compat-release-cold.json`、`reset-new-stream-fixed.json`、`install-new-to-cold-release.json` 和 `install-cold-release-to-final.json` 对应冷连接、采集内复位及两次升级方向。
 
 软件回归通过 958 项 Python 用例和 92 项 GUI 用例，覆盖独立能力位四种组合、发布机与无 INFO 设备、普通 V4 和 HPMLink、HELLO 不支持复位、占用、坏回执、超时、错卷与复制前换盘，以及直接 SDK、共享 HTTP、CLI、MCP 和桌面/Web 的固件选择。V4、HPMLink 和 POSIX 卷匹配本轮使用软件模型。Windows 桌面与 Web 均在未选设备状态启动并打开连接配置页，实际后端源码为 `7ad433f0`，Web 资源为 `17b69920`。本机启动入口位于构建根目录的 `artifacts/v3-native-controls-7ad433f0/host-candidate-7ad433f0`，双击 `Open-Desktop.cmd` 或 `Open-Web.cmd`。启动回执为候选目录旁的 `entrypoints.json`。
+## V3 去 Pika 的上位机与三种固件
+
+上位机候选 `baafebc9` 只在当前 CDC 接口的原生 PROBE_INFO 确认产品为 V3 且 feature bit 21 置位时启用无 Pika 路径。蜂鸣器、即时扫描、SWD 在位检测和下载器正常重启分别发送 `probe beep`、`probe scan`、`probe presence` 和 `probe reboot`。扫描开关不写启动配置。两种 VREF 跟随开关请求均在主机拒绝，VOUT 不变。正常重启只发送一次，必须先看到原应用 CDC 消失，再看到同 USB 身份的应用接口出现。设备明确报告忙时保留连接。仅正常重启可以用此结果确认，进入 UF2 仍单独校验升级卷。
+
+普通 ARM 目标的寄存器、断点、单步和读写内存共用 MUX。单步释放 C_HALT 并等待重新暂停。帧式 RTT、SystemView、SuperWatch 与 VOFA 继续使用已协商的流，运行中的采集会阻止切换到文本。被移除的旧 DMPM、设备 Python 脚本和独立 VREF 开关在新设备上给出明确错误。脱机作业使用 MKP，上电配置使用 MKLINK.CFG。主机仍可为旧固件生成旧脚本文本。
+
+| 验证 | 结果 |
+| --- | --- |
+| Windows 桌面与 Web | 分别启动独立的 WebView2 窗口和 Edge 页面，显示 0.5.3，打开连接配置页，校验实际后端来源和前端资源，确认关窗后退出。候选在 `artifacts/v3-pika-free-host-baafebc9/host-candidate-baafebc9`。同目录的 `Open-Desktop.cmd` 和 `Open-Web.cmd` 可直接启动。509 个文件的清单摘要为 `7f9b6bbf0d49ec2e1cca44b21cabbfb2b74fcf9916fdb4e9201de10d042f088c`。 |
+| V3/F103 真机 | 固件组直接从此候选加载 SDK，轮换了发布 V3.7.1、缺 bit21 的旧 V3.7.3、声明 bit21 的新 V3.7.3。三者均读到目标身份和 VTOR。新固件上实测内存读写、寄存器、断点、蜂鸣器、即时扫描、在位检测、同设备正常重启。单步前后 PC 从 `0x08009238` 变为 `0x0800923A`。首轮 `b868cd82` 另从 SystemView 通道 2 收到 94 字节。 |
+| 现场恢复 | 固件组回读并核对了 512 KiB 主 Flash、选项和卷上原有五个文件，恢复 10 MHz 及开机 3333 mV 配置。记录位于 `v3-pika-free-20261202/bench` 的 `sdk-shipped.json`、`sdk-reboot-shipped.json`、`sdk-ship-{release,prior,return}.json`、`ship-target.json`。 |
+| 软件回归 | 最终源码的 Python 测试首轮 2831 项通过，1 项需要 Keil STM32G4xx_DFP 1.6.0。指定本机 Pack 后该项通过，共 2832 项。GUI 全套 143 个文件、1535 项通过。复核日志为 `reports/run-20261202-214400-879a36a5.log`、`reports/run-20261202-214644-8f0c54b5.log` 和 `reports/run-20261202-213359-9ff0f39d.log`。 |
+| 验证范围 | V4、HPMLink 使用软件兼容测试。本轮桌面实测为 Windows。Linux/macOS 的 USB 重枚举及该版本实体设备组合待实测。 |
