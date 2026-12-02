@@ -1935,6 +1935,14 @@ def _cli_runtime(args):
         elif args.runtime_command == 'firmware':
             from mklink.runtime import probe_firmware
             result = probe_firmware(args.action, probe=args.probe, confirm=args.confirm)
+        elif args.runtime_command == 'startup-config':
+            if args.probe == 'lobby' or args.generation < 0:
+                raise RuntimeErrorResponse('Select a physical probe and its current device generation')
+            info = selected_runtime(args.probe)
+            if not info or info.get('probe_id') != args.probe:
+                raise RuntimeErrorResponse('Select the probe ID of an existing backend')
+            result = request(info, 'POST', '/api/runtime/control/startup-config/' + args.action, {},
+                             device_generation=args.generation)
         elif args.runtime_command == 'jobs':
             info = selected_runtime(args.probe)
             if info is None:
@@ -2104,13 +2112,16 @@ def main():
                                 help="默认 MUX；dmpm 显式选择固件兼容采集，不自动回退")
     config_parser = subparsers.add_parser(
         "configuration",
-        help="Inspect option bytes/OTP and generate option configuration scripts",
+        help="Inspect option bytes/OTP and generate an offline configuration task",
     )
     config_parser.add_argument("action", choices=("describe", "read", "generate"))
     config_parser.add_argument("--set", action="append", default=[], metavar="FIELD=VALUE")
     config_parser.add_argument("--chip", required=True)
     config_parser.add_argument("--otp-words", action="store_true", help="Read HPM JTAG OTP words 0..127")
     config_parser.add_argument("--model", choices=("V2", "V3", "V4"), default="V4")
+    config_parser.add_argument("--task-format", choices=("mkp_v1", "script"),
+                               help="Generate a native V3 MKP task by default. Select script for older V3 firmware.")
+    config_parser.add_argument("--output", help="Write the generated native V3 task to a local .MKP file")
     config_parser.add_argument("--port")
     config_parser.add_argument("--project-root", default=None)
     config_parser.add_argument("--probe", help="共享后台下载器 ID 或别名")
@@ -2802,6 +2813,10 @@ def main():
     runtime_firmware.add_argument('action', choices=['check', 'upgrade'])
     runtime_firmware.add_argument('--probe')
     runtime_firmware.add_argument('--confirm', action='store_true')
+    startup = runtime_sub.add_parser('startup-config', help='读取盘上配置或固件报告的本次开机记录')
+    startup.add_argument('action', choices=['read', 'boot-record'])
+    startup.add_argument('--probe', required=True, help='runtime control 返回的物理下载器 ID')
+    startup.add_argument('--generation', type=int, required=True, help='runtime control 返回的 device_generation')
     runtime_jobs = runtime_sub.add_parser('jobs', help='只查询已保留的独占任务，不连接硬件')
     runtime_jobs.add_argument('--probe')
     runtime_jobs.add_argument('--job')

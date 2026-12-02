@@ -246,8 +246,48 @@ def test_boot_source_mapping_and_unknown_values(source):
         'source': names[source], 'auto_scan': None, 'vout_mv': None}
 
 
+def test_factory_defaults_reported_by_boot_record(cold_probe):
+    bridge, link = cold_probe
+    link.startup = b'\0' + struct.pack('<BBBBH', 1, 7, 0, 0, 3300)
+    assert bridge.connect(recover_stream=False)
+    assert bridge.read_startup_record() == {'source': 'factory_default', 'auto_scan': False, 'vout_mv': 3300}
+
+
+@pytest.mark.parametrize('product,features,legacy,warns', [
+    (1, 0x3827f, False, False),  # V3 native jobs, Pika BIN/HEX verification bits cleared
+    (1, 0x1827f, False, True), (2, 0x3827f, False, True), (3, 0x3827f, False, True),
+    (1, 0, True, True),
+])
+def test_offline_verification_guidance_uses_live_native_job_identity(cold_probe, product, features, legacy, warns):
+    from mklink.firmware_compatibility import compatibility_snapshot
+    bridge, link = cold_probe
+    if legacy:
+        link.response = b'>>> '
+        link.version = b'V3.7.3\r\nNATIVE_JOB_V1=1\r\n'
+    else:
+        major = 3 if product == 1 else 4
+        link.info = b'\0' + struct.pack('<8BI3B', 1, product, major, 7, 3, 2, 1, 0, features, 0, 0, 0)
+    assert bridge.connect(recover_stream=False)
+    raw = bridge.read_probe_version_response()
+    if not legacy:
+        assert 'OFFLINE_H7_DUALCORE=1' in raw
+        assert 'OFFLINE_BIN_VERIFY=1' not in raw and 'OFFLINE_HEX_VERIFY=1' not in raw
+    bridge._ctx.clock_interface = 'SWD'
+    writes = list(link.writes)
+    verification = {'OFFLINE_BIN_VERIFY=1', 'OFFLINE_HEX_VERIFY=1'}
+
+    def warnings():
+        return verification & {item['required'] for item in compatibility_snapshot(bridge)['warnings']}
+
+    assert warnings() == (verification if warns else set())
+    if not warns:
+        bridge._native_job_token = ('prior', 0, 'prior-port')
+        assert warnings() == verification
+    assert link.writes == writes
+
+
 @pytest.mark.parametrize('body', [b'', b'\x01' * 7, struct.pack('<BBBBH', 2, 0, 0, 0, 0),
-                                  struct.pack('<BBBBH', 1, 7, 0, 0, 0),
+                                  struct.pack('<BBBBH', 1, 8, 0, 0, 0),
                                   struct.pack('<BBBBH', 1, 0, 2, 0, 0),
                                   struct.pack('<BBBBH', 1, 0, 1, 1, 0),
                                   struct.pack('<BBBBH', 1, 0, 1, 0, 1200),

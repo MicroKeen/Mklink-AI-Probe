@@ -201,6 +201,7 @@ const nextId = (prefix: string) => `${prefix}-${++sequence}`
 const effectiveModel = computed(() => model.value)
 const formatOverride = ref<'mkp_v1' | 'script' | null>(null)
 const checkedCapability = ref<{ probe_id: string; mkp_v1: boolean } | null>(null)
+let probeSelectionRevision = 0
 const currentPackageSupport = computed(() => disk.value?.mkp_v1 ?? (
   disk.value?.probe_id && checkedCapability.value?.probe_id === disk.value.probe_id ? checkedCapability.value.mkp_v1 : null
 ))
@@ -415,12 +416,16 @@ async function refreshDisk(quiet = false, force = false): Promise<void> {
     if (JSON.stringify(previous) !== JSON.stringify(status)) disk.value = status
     diskProbe.value = status.probe_id || ''
     if (previous?.probe_id && (previous.probe_id !== status.probe_id || previous.version !== status.version || !status.available)) {
+      probeSelectionRevision++
       checkedCapability.value = null
       formatOverride.value = null
       preview.value = null
       deployedScriptName.value = ''
       deployedModel.value = ''
       notice.value = ''
+    }
+    if (status.available && status.probe_id && typeof status.mkp_v1 === 'boolean') {
+      checkedCapability.value = { probe_id: status.probe_id, mkp_v1: status.mkp_v1 }
     }
     const detected = status.available ? status.model : null
     if (detected && ['V2', 'V3', 'V4'].includes(detected)) {
@@ -433,6 +438,9 @@ async function refreshDisk(quiet = false, force = false): Promise<void> {
   catch (value) {
     if (revision !== diskRequestRevision || operationBusy.value) return
     if (disk.value?.model) { model.value = ''; modelChanged() }
+    probeSelectionRevision++
+    checkedCapability.value = null
+    formatOverride.value = null
     preview.value = null
     deployedScriptName.value = ''
     deployedModel.value = ''
@@ -451,12 +459,17 @@ async function refreshDisk(quiet = false, force = false): Promise<void> {
 
 async function checkPackageCapability() {
   const probeId = disk.value?.probe_id
-  if (!probeId || operationBusy.value) return
+  if (!probeId || !disk.value?.available || operationBusy.value) return
+  const revision = probeSelectionRevision
   try {
     const identityHeaders = await selectDownloadProbe(probeId)
     const result = await offline.packageCapability(probeId, identityHeaders)
-    if (disk.value?.probe_id === probeId && result.probe_id === probeId) checkedCapability.value = result
-  } catch (value) { setError(value) }
+    if (revision === probeSelectionRevision && disk.value?.probe_id === probeId && result.probe_id === probeId && disk.value.mkp_v1 == null) {
+      checkedCapability.value = result
+    }
+  } catch (value) {
+    if (revision === probeSelectionRevision && disk.value?.probe_id === probeId) setError(value)
+  }
 }
 
 function selectDiskProbe(event: Event): void {
@@ -1283,8 +1296,8 @@ onBeforeUnmount(() => {
         <p v-if="disk?.reason" class="muted" data-testid="offline-probe-reason">{{ disk.reason }}</p>
         <label v-if="effectiveModel === 'V3'" class="setting-row"><span>{{ tr('脱机任务格式', 'Offline task format') }}</span>
           <select v-model="taskFormat" class="form-select" data-testid="offline-format" :disabled="currentPackageSupport !== null">
-            <option value="mkp_v1">{{ tr('原生烧录包 (.MKP)', 'Native package (.MKP)') }}</option>
-            <option value="script">{{ tr('旧固件脚本 (.py)', 'Legacy script (.py)') }}</option>
+            <option v-if="currentPackageSupport !== false" value="mkp_v1">{{ tr('原生烧录包 (.MKP)', 'Native package (.MKP)') }}</option>
+            <option v-if="currentPackageSupport !== true" value="script">{{ tr('旧固件脚本 (.py)', 'Legacy script (.py)') }}</option>
           </select>
         </label>
         <button v-if="effectiveModel === 'V3' && disk?.available && disk.probe_id && currentPackageSupport === null" type="button" class="btn btn-sm" data-testid="offline-format-detect" @click="checkPackageCapability">{{ tr('识别此下载器的任务格式', 'Detect this probe’s task format') }}</button>
@@ -1313,7 +1326,7 @@ onBeforeUnmount(() => {
         <HpmIspSettings v-if="ispMode" v-model="ispConfig" />
         <div v-else class="security-settings">
           <label v-if="!hpmMode" class="security-option"><input v-model="verifyAfterDownload" data-testid="offline-verify" type="checkbox" />{{ tr('烧录后校验', 'Verify after programming') }}</label>
-          <p v-if="!hpmMode && !verifyAfterDownload" class="muted">{{ tr('仅跳过 Flash 内容校验；HEX 格式检查仍保留。部署时核对固件是否支持关闭校验，不支持时需升级。', 'Skips Flash verification only; HEX format checks remain active. Deployment checks firmware support and requires an upgrade if unavailable.') }}</p>
+          <p v-if="!hpmMode && !verifyAfterDownload" class="muted">{{ tr('仍会检查 HEX 格式。部署时将确认下载器是否支持跳过 Flash 内容校验。', 'HEX format checks remain active. Deployment checks whether the probe supports skipping Flash content verification.') }}</p>
           <label class="security-option"><input v-model="beepOnCompletion" type="checkbox" />{{ tr('下载完成响蜂鸣器', 'Beep on completion') }}</label>
           <label class="setting-row"><span>{{ tr('蜂鸣时长（ms）', 'Beep duration (ms)') }}</span><input v-model.number="beepDurationMs" data-testid="offline-beep-duration" type="number" min="1" max="10000" step="1" class="form-input" :disabled="!beepOnCompletion" /></label>
           <label class="security-option"><input :checked="nativePackage && lockAfterDownload ? false : resetAfterDownload" type="checkbox" :disabled="hpmMode || (nativePackage && lockAfterDownload)" @change="resetAfterDownload = ($event.target as HTMLInputElement).checked" />{{ nativePackage && lockAfterDownload ? tr('由保护流程完成重载', 'Reload handled by protection') : tr('下载完成复位', 'Reset on completion') }}</label>
@@ -1326,9 +1339,9 @@ onBeforeUnmount(() => {
         <label class="setting-row"><span>{{ tr('自动烧录次数', 'Automatic Flash Count') }}</span><input v-model.number="automaticCount" data-testid="offline-automatic-count" type="number" min="1" max="9999" class="form-input" :disabled="effectiveModel === 'V2'"></label>
         <label v-if="!ispMode && automaticCount > 1" class="setting-row"><span>{{ tr('目标连接／换板等待时间（ms）', 'Connection / board replacement timeout (ms)') }}</span><input v-model.number="idcodeTimeout" data-testid="offline-connection-timeout" type="number" min="500" max="600000" step="500" class="form-input"></label>
         <label v-if="!ispMode" class="setting-row"><span>{{ hpmMode ? 'JTAG' : 'SWD' }} {{ tr('时钟', 'clock') }}</span><select :value="offlineClocks.includes(swdClock) ? swdClock : ''" class="form-select" data-testid="offline-clock" @change="swdClock = Number(($event.target as HTMLSelectElement).value)"><option v-if="!offlineClocks.includes(swdClock)" value="" disabled>{{ formatFlashClock(swdClock) }} — {{ tr('请重新选择', 'Choose again') }}</option><option v-for="hz in offlineClocks" :key="hz" :value="hz">{{ formatFlashClock(hz) }}</option></select></label>
-        <p v-if="!ispMode" class="muted">{{ tr('部署前核验固件支持的档位；旧固件不支持时会提示更新。', 'Firmware clock support is checked before deployment; update older firmware when prompted.') }}</p>
+        <p v-if="!ispMode" class="muted">{{ tr('部署前会核验下载器是否支持所选时钟。', 'Deployment checks whether the probe supports the selected clock.') }}</p>
         <p v-if="!ispMode && hpmMode && disk?.available && !disk.flash_clocks_hz?.JTAG" class="muted">{{ tr('配置候选；连接所选探针可核对支持的 JTAG 档位。', 'Configuration choices. Connect the selected probe to confirm supported JTAG rates.') }}</p>
-        <p v-if="effectiveModel === 'V2' && swdClock > 10000000" class="muted">{{ tr('V2 的 20/30 MHz 需要支持高速时序的新版固件。', 'V2 20/30 MHz requires updated firmware with high-speed timing support.') }}</p>
+        <p v-if="effectiveModel === 'V2' && swdClock > 10000000" class="muted">{{ tr('V2 使用 20/30 MHz 需要固件支持高速时序。', 'V2 requires high-speed timing support for 20/30 MHz.') }}</p>
         </fieldset>
       </aside>
       <main class="programming-workspace">
@@ -1353,7 +1366,7 @@ onBeforeUnmount(() => {
         </div>          </section>
       <section class="work-panel firmware-panel" :class="{ dragging: firmwareDropActive }" data-testid="offline-firmware-drop-zone" @dragenter.prevent="firmwareDropActive = true" @dragover.prevent="firmwareDropActive = true" @dragleave.prevent="firmwareDropActive = false" @drop.prevent="dropFirmware">
         <div class="panel-heading step-heading"><div class="step-title"><div><h2>{{ tr('固件镜像', 'Firmware images') }}</h2><small>{{ ispMode ? tr('按地址升序写入，相邻 BIN 合并烧录', 'Program in address order; adjacent BINs are combined') : nativePackage ? tr('按算法分组擦除，再按地址烧录', 'Erase by algorithm, then program in address order') : tr('固件按从上到下顺序依次写入', 'Firmware is programmed from top to bottom') }}</small></div></div><button class="btn btn-sm" type="button" @click="browseFirmware">{{ tr('添加固件', 'Add Firmware') }}</button><input class="visually-hidden" data-testid="offline-firmware-input" type="file" multiple accept=".bin,.hex" @change="addFirmware"></div>
-        <p v-if="hpmMode && !ispMode" class="empty-state">{{ tr('HPM HEX 使用文件内的绝对地址，需要新版 V4 固件；BIN 需填写基地址。HEX 未覆盖的完整扇区保留，覆盖扇区内的空隙会擦除。', 'HPM HEX uses absolute file addresses and requires updated V4 firmware; BIN requires a base address. Untouched sectors are preserved; gaps within touched sectors are erased.') }}</p>
+        <p v-if="hpmMode && !ispMode" class="empty-state">{{ tr('HPM HEX 需要 V4 支持按文件内的绝对地址烧录。BIN 需填写基地址。HEX 未覆盖的完整扇区保留，覆盖扇区内的空隙会擦除。', 'HPM HEX requires V4 support for programming absolute file addresses. BIN requires a base address. Untouched sectors are preserved. Gaps within touched sectors are erased.') }}</p>
         <div class="firmware-list">
           <div v-for="(item, index) in firmwares" :key="item.id" class="firmware-row" data-testid="offline-firmware-row">
             <div class="sequence-number">{{ ispMode ? 'BIN' : index + 1 }}</div>

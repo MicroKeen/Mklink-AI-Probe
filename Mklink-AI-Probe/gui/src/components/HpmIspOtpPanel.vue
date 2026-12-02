@@ -115,7 +115,7 @@ function reason(value: string | null) {
   const messages: Record<string, string> = {
     expected_mismatch: tr('当前值已改变，请刷新', 'Current value changed; refresh'),
     bit_clear_requested: tr('不能清除已有的 1', 'Existing 1 bits cannot be cleared'),
-    read_semantics_and_locks_unknown: tr('当前固件暂不支持写入，请更新', 'Update firmware to enable programming'),
+    read_semantics_and_locks_unknown: tr('当前固件暂不支持写入', 'Programming is unavailable with this firmware'),
     hard_locked: tr('已永久锁定', 'Permanently locked'),
     unsupported_rom: tr('ROM 版本不支持', 'Unsupported ROM version'),
     no_change: tr('无需写入', 'No change'),
@@ -127,7 +127,7 @@ function reason(value: string | null) {
 <template>
   <section class="otp-workspace" data-testid="hpm-isp-otp" :aria-busy="busy">
         <header><div><h2>{{ tr('OTP 读写', 'OTP Read / Write') }}</h2><small>{{ tr('所选型号', 'Selected target') }} {{ partNumber || snapshot?.part_number || profile?.name }} · USART ISP · Word 0–127</small></div></header>
-        <p v-if="snapshot?.capability === 'legacy_user'" class="legacy-hint">{{ tr('当前下载器固件仅支持 HPM5301 用户区 Word 69–79；其他区域需升级下载器固件。', 'This probe firmware supports only HPM5301 user words 69–79. Update the probe firmware to access other regions.') }}</p>
+        <p v-if="snapshot?.capability === 'legacy_user'" class="legacy-hint">{{ tr('当前下载器固件仅支持 HPM5301 用户区 Word 69–79。', 'This probe firmware supports only HPM5301 user words 69–79.') }}</p>
         <div class="toolbar">
           <div class="view-switch" role="group" :aria-label="tr('OTP 视图', 'OTP view')"><button class="btn" :class="{ active: view === 'read' }" :aria-pressed="view === 'read'" data-testid="isp-otp-read-view" @click="view = 'read'">{{ tr('读视图', 'Read view') }}</button><button class="btn" :class="{ active: view === 'write' }" :aria-pressed="view === 'write'" data-testid="isp-otp-write-view" @click="view = 'write'">{{ tr('写视图', 'Write view') }}<span v-if="pending.length" class="badge">{{ pending.length }}</span></button></div>
           <div class="actions"><button v-if="view === 'write'" class="btn" :disabled="unavailable" data-testid="isp-otp-import" @click="fileInput?.click()">{{ tr('导入', 'Import') }}</button><button class="btn" :disabled="saving || !(view === 'read' ? knownEntries.length : pending.length)" @click="exportFile">{{ tr('导出', 'Export') }}</button><button class="btn" data-testid="isp-otp-read" :disabled="unavailable" @click="refresh">{{ busy ? tr('处理中…', 'Working…') : tr('刷新', 'Refresh') }}</button></div>

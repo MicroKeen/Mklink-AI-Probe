@@ -32,7 +32,7 @@ def test_missing_hello_features_reported_from_cache_only(mask):
     candidate.send_command = lambda *a: pytest.fail('status must never query the probe')
     warnings = compatibility_snapshot(candidate)['warnings']
     assert any(w['required'] == f'MUX HELLO 0x{mask:X}' for w in warnings)
-    assert all(w['action'] == 'upgrade_probe_firmware' for w in warnings)
+    assert all('action' not in w and 'upgrade' not in w['message'] and '升级' not in w['message'] for w in warnings)
 
 
 def test_unnegotiated_hello_is_unknown_not_missing():
@@ -53,9 +53,10 @@ def test_target_errors_are_not_capability_evidence(status):
 
 
 @pytest.mark.parametrize('op', [0x12, 0x15, 0x16, 0x17, 0x20, 0x23, 0x25, 0x32, 0x33, 0x34])
-def test_explicit_unsupported_host_command_requests_upgrade(op):
-    assert 'upgrade' in str(MuxTargetError(1, op))
-    assert '升级' in str(MuxTargetError(1, op))
+def test_explicit_unsupported_host_command_reports_capability(op):
+    message = str(MuxTargetError(1, op))
+    assert f'MUX command 0x{op:02X}' in message
+    assert 'upgrade' not in message and '升级' not in message
 
 
 def test_malformed_hello_does_not_claim_missing_firmware():

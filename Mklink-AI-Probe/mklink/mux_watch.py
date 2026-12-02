@@ -82,7 +82,7 @@ class MuxWatchSession:
         # Negotiate units only after the real firmware capabilities are known.
         capabilities = getattr(self.transport, 'capabilities', 0)
         if capabilities & self.REQUIRED_CAPABILITIES != self.REQUIRED_CAPABILITIES:
-            raise RuntimeError('SuperWatch requires MUX sampling capabilities 0x618; update the probe firmware and host together')
+            raise RuntimeError('SuperWatch requires MUX sampling capabilities 0x618')
         self.timing = None
         self._narrow_batch = False
         # Select before any target command. HELLO support alone must never

@@ -12,9 +12,9 @@
 
 | action | 行为 |
 |---|---|
-| `read` | 读取已绑定下载器卷上的下次启动配置。`source=absent` 表示没有配置文件。 |
+| `read` | 读取已绑定下载器卷上的下次启动配置。`source=missing` 表示没有配置文件，电压、自动扫描和修订值均为 `null`。 |
 | `save` | 先将同一下载器上次 `read` 返回的完整对象作为 `expected_config` 传入，保留 `source`、`vout_mv`、`auto_scan` 和 `revision` 四项。用户确认后传入 `confirm_user=true` 及要保存的 `auto_scan` 和 `vout_mv`。0 表示关闭输出，可设置电压为 1201–5499 mV。从 5000 mV 起还需用户单独确认并传 `confirm_5v=true`。回读校验成功后返回保存值。 |
-| `boot-record` | 下载器声明支持时，读取固件记录的本次启动来源及生效参数。 |
+| `boot-record` | 下载器声明支持时，读取固件记录的本次启动来源及生效参数。`source=factory_default` 表示采用出厂参数，V3 此时报告 3300 mV、关闭自动扫描。 |
 
 `revision` 为读取时整份文件的 SHA-256，缺文件时为 `null`。只在原生固件报告 `STARTUP_CONFIG_JSON_V1` 时读写新文件。格式及手改示例见[后台设置](commands-remote-gui.md)。
 
@@ -103,7 +103,7 @@ JTAG 完整读取使用 `action="read", arguments={"part_number":"HPM6E80","mode
 
 HPM6E80（含 IGN、IVM）的 JTAG 用户字写入需要 HPMLink 的 `otp_rom_version() == 1`。宿主按已核对的 CHIP_ID、ROM ABI、暂存 RAM 和 3.3 V 板级供电配置生成参数，固件现场核对电压、保护和原值。Word 69–79 可存应用数据。先确认目标由 Flash 启动、复位后 hart 0 的 ILM 尾部 4 KiB 可临时使用，其他内核和总线主设备不会使用这段 RAM。每块板的业务位分配由用户确认。读出 0 不能证明位置空闲。
 
-桌面和 Web 的脱机 OTP 页刷新后可切到写视图。展开「直接写入当前芯片」可预览并单次写入，下面的编辑器可将用户字加入脱机配方。V4.7.4 能读取 HPM6E80，缺少 ROM v1 能力时预检返回升级提示。CLI 和 MCP 的 `plan` 接受型号、Word、原值和目标值，`program` 只接受同一型号、预览返回的 `plan_id` 和 `confirm_irreversible=true`。凭据绑定探针、连接代次和芯片 UID，60 秒有效，提交时即消耗。其他型号按可信配置逐一接入。
+桌面和 Web 的脱机 OTP 页刷新后可切到写视图。展开「直接写入当前芯片」可预览并单次写入，下面的编辑器可将用户字加入脱机配方。V4.7.4 能读取 HPM6E80，缺少 ROM v1 能力时预检会说明受限操作并停止。CLI 和 MCP 的 `plan` 接受型号、Word、原值和目标值，`program` 只接受同一型号、预览返回的 `plan_id` 和 `confirm_irreversible=true`。凭据绑定探针、连接代次和芯片 UID，60 秒有效，提交时即消耗。其他型号按可信配置逐一接入。
 
 HPM5301 旧接口支持用户字 69..79、锁定组 18/19。以下为旧接口参数。
 

@@ -1632,12 +1632,12 @@ def test_superwatch_rejects_bridge_without_dump_stream_instead_of_read_ram_fallb
     assert not manager.running
     assert any(
         call.args[0].get("event") == "error"
-        and "update the probe firmware" in call.args[0].get("message", "")
+        and "SuperWatch requires MUX sampling" in call.args[0].get("message", "")
         for call in events.put.call_args_list
     )
     assert manager.get_status()["acquisition_mode"] != "read-memory"
     assert manager.get_status()["state"] == "stopped"
-    assert "update the probe firmware" in manager.get_status()["error"]
+    assert "SuperWatch requires MUX sampling" in manager.get_status()["error"]
     assert not manager._collecting.is_set()
 
 

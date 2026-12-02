@@ -43,7 +43,7 @@ class LegacyDumpSession:
                 raise DumpMemoryBusyError('DMPM requires an idle connection; existing streams were not stopped')
             capabilities = bridge._get_firmware_capabilities()
             if not {'DUMP_MEMORY=1', 'DUMP_STOP=1'} <= capabilities:
-                raise DumpMemoryUnsupported('Explicit DMPM capture requires firmware advertising DUMP_MEMORY=1 and DUMP_STOP=1; 请升级匹配的下载器固件 / upgrade the matching probe firmware')
+                raise DumpMemoryUnsupported('当前下载器未声明 DMPM 采集能力。 Explicit DMPM capture requires DUMP_MEMORY=1 and DUMP_STOP=1.')
             bridge._leave_multiplex()
             if not bridge._try_enter_stream(DeviceState.DUMP_STREAM):
                 raise DumpMemoryBusyError('DMPM requires an idle READY bridge')

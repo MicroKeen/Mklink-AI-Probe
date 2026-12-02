@@ -88,7 +88,7 @@ it('requires an explicit HARD_LOCK value and reconfirmation for permanent groups
   setLanguage('en')
   const w = panel(); await w.get('[data-testid=offline-otp-write-view]').trigger('click')
   expect(w.text()).toContain('byte-verify every image')
-  expect(w.text()).toContain('Older probe firmware requires an upgrade')
+  expect(w.text()).not.toContain('upgrade')
   await w.get('input[type=checkbox][value="18"]').setValue(true)
   expect(w.get('[data-testid=offline-otp-confirm]').attributes('disabled')).toBeDefined()
   await w.get('[aria-label="Offline OTP hard lock"]').setValue('0x00000000')

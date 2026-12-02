@@ -58,7 +58,7 @@ def integer_reply(bridge, expression, *, timeout=5):
     raw = bridge.send_command(f'print("{marker}", {expression})', timeout=timeout)
     values = re.findall(r'(?m)^\s*' + marker + r'\s+(-?\d+)\s*$', raw)
     if len(values) != 1:
-        raise ValueError('Firmware did not return a unique result; upgrade matching probe firmware. Outcome unknown; do not replay a write')
+        raise ValueError('Firmware did not return a unique result. Outcome unknown; do not replay a write')
     return int(values[0]), raw
 
 
@@ -82,7 +82,7 @@ def execute(bridge, capability, args):
         if interface == 'JTAG':
             supported, _ = integer_reply(bridge, 'hpm.jtag_presence_supported()')
             if supported != 1:
-                raise ValueError('Upgrade HPMLINK V4 firmware for live JTAG presence')
+                raise ValueError('This probe does not advertise live JTAG presence')
         code, _ = integer_reply(bridge, 'hpm.read_idcode()' if interface == 'JTAG' else 'cmd.read_swd_idcode()')
         if code < 0:
             return {'ok': False, 'interface': interface, 'code': code, 'present': None,
@@ -99,7 +99,7 @@ def execute(bridge, capability, args):
                    if index == -2 else r'MEM_HEAP total=\d+ used=\d+ peak=\d+' if index == -1 else
                    r'(MEM_STACK id=[0-9a-fA-F]+ name=\S+ size=\d+ untouched=\d+|MEM_END|MEM_ERROR (index|stack|changed))')
         if len(records) != 1 or re.fullmatch(pattern, records[0]) is None:
-            raise ValueError('No probe diagnostic record; upgrade matching firmware. This is not target RAM')
+            raise ValueError('No probe diagnostic record was returned')
         return {'ok': not any(line.startswith('MEM_ERROR') for line in records),
                 'index': index, 'records': records, 'scope': 'probe'}
     if capability == 'isp_link_probe':
@@ -108,7 +108,7 @@ def execute(bridge, capability, args):
         events = [json.loads(line[len('HPM_ISP_DIAG_RESULT '):]) for line in raw.splitlines()
                   if line.startswith('HPM_ISP_DIAG_RESULT ')]
         if len(events) != 1 or events[0].get('schema') != 1 or events[0].get('code') != code or events[0].get('operation') != 'query_only':
-            raise ValueError('Missing or inconsistent ISP diagnostic result; upgrade firmware; do not infer programming success')
+            raise ValueError('Missing or inconsistent ISP diagnostic result. Programming success is unconfirmed.')
         return {'ok': code == 0, 'code': code, 'diagnostic': events[0],
                 'meaning': 'Observed link loss and reconnect only; no flash, OTP, reset or VCC operation'}
     if capability == 'probe_control':

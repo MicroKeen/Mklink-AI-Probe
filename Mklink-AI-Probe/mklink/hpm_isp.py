@@ -137,7 +137,7 @@ OTP_JOB_CAPABILITY_COMMAND = 'print("MKLINK_HPM_ISP_OTP_JOB_API", hpm.isp_otp_jo
 
 def require_otp_job_capability(response: str) -> None:
     if re.findall(r'(?m)^\s*MKLINK_HPM_ISP_OTP_JOB_API\s+(\d+)\s*$', response) != ['1']:
-        raise ValueError('Upgrade HPMLINK V4 firmware for combined image and OTP offline jobs')
+        raise ValueError('This probe does not advertise combined image and OTP offline jobs')
 
 # hpm_isp_wire.h return codes. Keep screen text short; machine result events
 # retain the numeric code independently of the generated script's output.
@@ -151,7 +151,7 @@ ISP_ERROR_TEXT = {
 
 def require_capability(response: str) -> None:
     if not re.search(r"(?m)^\s*MKLINK_HPM_ISP_API\s+1\s*$", response):
-        raise ValueError("Upgrade to HPMLINK V4 firmware with USART ISP API v1; JTAG fallback is disabled")
+        raise ValueError("USART ISP API v1 required. JTAG fallback is disabled.")
 
 
 def generate_script(config) -> str:
@@ -204,7 +204,7 @@ def generate_script(config) -> str:
         '    isp_label = "USART ISP config:"',
         f"    rc = hpm.isp_config({', '.join(map(str, args))})",
         *(['    if rc == -1:',
-           '        print("USART ISP config: Upgrade HPMLINK firmware for configurable beep duration")'] if timed_beep else []),
+           '        print("USART ISP config: Beep duration unsupported")'] if timed_beep else []),
         *otp_lines,
         "    if rc == 0:",
         '        isp_label = "USART ISP"',
@@ -216,7 +216,7 @@ def generate_script(config) -> str:
         "        else:",
         '            print(isp_label, "Unknown ISP error")',
         "else:",
-        '    print("Upgrade HPMLINK firmware: USART ISP API v1 required")',
+        '    print("USART ISP API v1 required")',
         "",
     ])
 

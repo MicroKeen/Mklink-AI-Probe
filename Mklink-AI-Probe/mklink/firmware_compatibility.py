@@ -1,4 +1,4 @@
-"""Capability-based upgrade guidance. Status inspection performs no device I/O.
+"""Capability limits for the connected probe. Status inspection performs no device I/O.
 
 Version text identifies the model only; it is never a feature threshold.
 Missing/failed queries, target errors and unsupported hardware are not evidence
@@ -7,11 +7,13 @@ that a firmware upgrade will help.
 
 
 def upgrade_message(feature, required):
-    return (f'{feature}: 当前下载器未声明所需能力 {required}，请升级与下载器型号匹配的固件。'
-            f' Probe firmware does not advertise {required}; upgrade the matching probe firmware.')
+    """Describe a capability limit under the existing SDK function name."""
+    return (f'{feature}: 当前下载器未声明所需能力 {required}。'
+            f' The connected probe does not advertise {required}.')
 
 
 class FirmwareUpgradeRequired(RuntimeError):
+    """Compatibility error for callers that inspect the original type or code."""
     code = 'firmware_upgrade_required'
 
     def __init__(self, feature, required):
@@ -20,18 +22,19 @@ class FirmwareUpgradeRequired(RuntimeError):
 
     def to_detail(self):
         return dict(code=self.code, feature=self.feature, required=self.required,
-                    message=str(self), action='upgrade_probe_firmware')
+                    message=str(self))
 
 
 def compatibility_snapshot(bridge):
     """Report known V3/V4 compatibility limits from this connection's cache.
 
-HELLO-only features stay unknown until negotiation. V2 and unidentified models
-are excluded: upgrading those models is not known to supply these capabilities.
+HELLO-only features stay unknown until negotiation. The capability matrix covers
+V3 and V4, so V2 and unidentified models have no entry.
 """
     from mklink.capture_clock import firmware_lines, active_clock_interface, clock_options
     from mklink.uart_baud import baud_options
     from mklink.firmware_check import cached_probe_version
+    from mklink.mkp_transport import supports_mkp
     lines = firmware_lines(bridge)
     version = cached_probe_version(bridge)
     checked = version is not None and version.major in (3, 4)
@@ -42,8 +45,7 @@ are excluded: upgrading those models is not known to supply these capabilities.
 
     def missing(feature, zh, required):
         result['warnings'].append(dict(code='firmware_upgrade_required', feature=feature,
-            feature_zh=zh, required=required, message=upgrade_message(feature, required),
-            action='upgrade_probe_firmware'))
+            feature_zh=zh, required=required, message=upgrade_message(feature, required)))
 
     if 'MUX_TARGET=1' not in lines:
         missing('Shared sampling, live writes and multi-channel RTT',
@@ -70,7 +72,10 @@ are excluded: upgrading those models is not known to supply these capabilities.
                 f'{interface}_CLOCKS / {interface}_CLOCK_ACK=1')
     if baud_options(lines)['source'] != 'firmware':
         missing('Extended UART baud rates', '扩展串口波特率', 'UART_BAUD_PROFILE=1 / UART_BAUDS')
-    if interface == 'SWD':
+    # Native MKP verifies package records without the Pika BIN/HEX loaders.
+    native_job = (supports_mkp(bridge)
+                  and bridge._native_job_token == getattr(bridge, 'live_connection_token', None))
+    if interface == 'SWD' and not native_job:
         for kind in ('BIN', 'HEX'):
             flag = f'OFFLINE_{kind}_VERIFY=1'
             if flag not in lines:

@@ -21,7 +21,7 @@ def validate_hpm_clock_hz(hz: int, bridge=None) -> int:
     supported = (*V3_CLOCKS, 4_000_000) if jtag_multiclock(bridge) else PROFILES.values()
     if type(hz) is not int or hz not in supported:
         choices = ', '.join(str(value) for value in supported)
-        raise ValueError(f"HPM JTAG supports these clocks in Hz: {choices}. Read debug_speed capabilities; upgrade firmware for additional clocks. Arbitrary SWD clocks do not set JTAG TCK")
+        raise ValueError(f"HPM JTAG supports these clocks in Hz: {choices}. Select a clock listed by debug_speed.")
     return hz
 
 

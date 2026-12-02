@@ -2,6 +2,8 @@
 //! MockRuntime supplies only AppHandle; download, signature and install are real.
 use std::{env, fs, time::Duration};
 use tauri_plugin_updater::UpdaterExt;
+#[path = "../../../../gui/src-tauri/src/version_update.rs"]
+mod version_update;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = env::args().collect();
@@ -23,7 +25,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Loopback HTTP is limited to this test executable; no product configuration changes.
     assert!(args[2].starts_with("http://127.0.0.1:"));
     let app = tauri::test::mock_builder()
-        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(version_update::updater().build())
         .build(context)?;
     tauri::async_runtime::block_on(async {
         let updater = app
@@ -38,7 +40,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .build()?;
         let update = updater.check().await?;
         if args[6] == "current" {
-            assert!(update.is_none(), "Same version must not update");
+            assert!(update.is_none(), "An update requires a strictly higher version");
             println!("NO_UPDATE_PASS");
             return Ok::<(), Box<dyn std::error::Error>>(());
         }
@@ -47,6 +49,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             update.download_url.path().ends_with(&args[5]),
             "Wrong installer selected"
         );
+        if args[6] == "available" {
+            println!("NEW_VERSION_PASS");
+            return Ok(());
+        }
         let bytes = update.download(|_, _| {}, || {}).await;
         if args[6] == "bad-signature" {
             assert!(bytes.is_err(), "Invalid signature must be rejected");

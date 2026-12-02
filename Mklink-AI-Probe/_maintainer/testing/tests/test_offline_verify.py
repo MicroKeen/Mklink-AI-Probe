@@ -44,7 +44,7 @@ def test_capabilities_are_exact_format_specific_and_not_version_based(formats):
     require_verify_capabilities(config, 'V2.0.0\r\n' + '\r\n'.join(required))
     for response in ['V99.99.99', '\n'.join(c.replace('=1', '=0') for c in required),
                      '\n'.join('prefix ' + c for c in required), '\n'.join(required[:-1])]:
-        with pytest.raises(OfflineDownloadError, match='Upgrade downloader firmware'):
+        with pytest.raises(OfflineDownloadError, match='Required probe capabilities'):
             require_verify_capabilities(config, response)
 
 

@@ -35,12 +35,12 @@ def test_cached_identity_requires_unambiguous_family(version, product, family):
     assert (result[0] if result else None) == family
 
 
-def test_unrecognized_recommends_upgrade_without_cloud_and_disconnect_clears_it():
+def test_unrecognized_has_no_upgrade_action_and_disconnect_clears_it():
     monitor = FirmwareNotice()
     candidate = state()
     candidate['device']._bridge._firmware_capabilities |= {'V4.7.1'}
     assert monitor.snapshot(candidate) == dict(status='unrecognized', probe_id='COM9',
-        device_generation=1, action='upgrade_probe_firmware')
+        device_generation=1)
     candidate['connection_recovery'] = {'state': 'waiting'}
     assert monitor.snapshot(candidate) is None
     candidate['connection_recovery'] = {'state': 'idle'}
@@ -133,7 +133,7 @@ def test_check_is_deferred_and_shutdown_cancels_before_network(monkeypatch):
 ])
 def test_exact_family_model_semantic_order_and_channel(monkeypatch, installed, product, expected, latest):
     calls = []
-    entries = [firmware(), firmware('V4.7.2', 'HPMLink'), firmware('V3.6.10'), firmware('V2.9.3')]
+    entries = [firmware('V4.5.0'), firmware(), firmware('V4.7.2', 'HPMLink'), firmware('V3.6.10'), firmware('V2.9.3')]
     def fetch(**kwargs):
         calls.append(kwargs)
         return entries

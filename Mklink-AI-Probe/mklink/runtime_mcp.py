@@ -402,11 +402,10 @@ def build_server():
         device_status also returns firmware_update from a delayed cloud check of the
         cached handshake version. If status is available, relay current_version and
         latest_version and offer the GUI Config > Firmware page; never auto-upgrade.
-        If status is unrecognized, recommend upgrading matching firmware without
-        claiming a known installed/cloud version or selecting an unknown model.
+        If status is unrecognized, report that the installed version could not be identified.
         Do not wait for the check before normal work or poll it in a tight loop.
-        Missing capabilities require matching probe firmware; never stop capture or
-        upgrade automatically. Version strings alone do not establish support.
+        Report missing capabilities as limits on the selected operation. An update notice
+        requires a higher cloud version. Version strings alone do not establish support.
         scope='uart' attaches without MCU/CDC initialization, including the unselected lobby.
         Use gui_call for uart_ports, serial/modbus start/status/stop, serial_send, modbus_transaction
         and modbus_probe (one read-only address probe through the existing worker).
@@ -596,7 +595,8 @@ def build_server():
         If the saved file changes, read it again and reconfirm your changes.
         Supply 0 (off) or 1201..5499 mV. From 5000 mV, require a separate
         confirm_5v=true. A successful save changes the next startup configuration.
-        boot-record reports what the firmware observed at startup.
+        read returns source="missing" if the file is missing. boot-record reports the values
+        observed at the last startup, with source="factory_default" for built-in defaults.
         """
         from mklink.runtime import request, selected_runtime
         if not expected_probe_id or expected_probe_id == 'lobby' or device_generation < 0:

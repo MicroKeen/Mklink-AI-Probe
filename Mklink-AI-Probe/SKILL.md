@@ -9,7 +9,7 @@ description: 使用 MKLink/MicroLink 调试目标 MCU，通过实板信号和事
 
 - 首次加载先读[安装与更新](references/install.md)，发起
   `ping(force_update_check=True, background_update_check=True)`，本会话一次。
-  **主动提醒 Skill 和固件更新**；先更新客户端、重载 MCP/空闲后台，再重连查固件。
+  **仅当云端版本高于当前版本时提醒更新**。Skill、桌面和固件分别比较版本号。
   检查不阻塞任务，离线继续；不为查版本额外连接，不自动安装或中断设备任务。
 - **下载后端**：除 HPM ROM 或用户指定方式外，依次选 IDE、pyOCD、脱机。
   先读[下载优先级](references/firmware-download-priority.md)，复用 Keil 配置；工程初始化可选。
@@ -38,7 +38,7 @@ description: 使用 MKLink/MicroLink 调试目标 MCU，通过实板信号和事
   128 B 分片；MUX 大块采集最多 4096 B，须协商能力。兼容 DMPM 须显式选择、
   固件支持且连接空闲，命令最多 **511 UTF-8 字节**；不自动回退。
   见[内存与符号](references/commands-memory.md)。
-- **内存通道**：读写优先 MUX；失败不改道重发。缺固件能力须提示升级。
+- **内存通道**：读写优先 MUX；失败不改道重发。缺少能力时说明受限的操作。
 - **flush**：单批总数据最多 **12 KiB**、最多 **8 个地址项**。超额时按批串行，
   每批等待提示符；不得与 dump、VOFA、RTT 或 SystemView 并发。
 - **RTT/SystemView**：地址只允许省略或传目标已知可写 RAM 内的 4 字节对齐地址，

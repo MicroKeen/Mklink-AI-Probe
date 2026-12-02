@@ -112,13 +112,14 @@ def test_startup_config_preserves_observed_binding_and_never_attaches_or_replays
     records = []
     info = {'probe_id': 'selected', 'port': 1234}
     original = {'source': 'new', 'vout_mv': 1800, 'auto_scan': False, 'revision': 'a' * 64}
-    absent = {'source': 'absent', 'vout_mv': None, 'auto_scan': None, 'revision': None}
+    missing = {'source': 'missing', 'vout_mv': None, 'auto_scan': None, 'revision': None}
+    factory = {'source': 'factory_default', 'vout_mv': 3300, 'auto_scan': False}
 
     def request(endpoint, method, path, payload, *, device_generation):
         records.append((endpoint, method, path, payload, device_generation))
         if path.endswith('/save'):
             raise runtime_mcp.RuntimeErrorResponse('Response lost')
-        return original if path.endswith('/read') else {'source': 'legacy_py', 'vout_mv': None, 'auto_scan': None}
+        return original if path.endswith('/read') else factory
 
     monkeypatch.setattr('mklink.runtime.selected_runtime', lambda selector: info)
     monkeypatch.setattr('mklink.runtime.request', request)
@@ -130,6 +131,7 @@ def test_startup_config_preserves_observed_binding_and_never_attaches_or_replays
             observed = (await mcp.call_tool('probe_startup_config', dict(bound, action='read'))).data
             assert observed == original
             boot = (await mcp.call_tool('probe_startup_config', dict(bound, action='boot-record'))).data
+            assert boot == factory
             changes = dict(action='save', vout_mv=3300, auto_scan=False, confirm_user=True, expected_config=observed)
             invalid = [
                 {**changes, 'confirm_user': False}, {**changes, 'expected_probe_id': 'other'},
@@ -137,7 +139,7 @@ def test_startup_config_preserves_observed_binding_and_never_attaches_or_replays
                 {'action': 'save', 'auto_scan': False, 'vout_mv': 3300, 'confirm_user': True},
                 {'action': 'read', 'auto_scan': True}, {'action': 'boot-record', 'expected_config': observed},
                 *({**changes, 'expected_config': snapshot} for snapshot in (
-                    {}, boot, {'source': 'absent'}, {**absent, 'vout_mv': 0},
+                    {}, boot, {'source': 'missing'}, {**missing, 'vout_mv': 0},
                     {**observed, 'auto_scan': 'false'}, {**observed, 'extra': True},
                     {k: v for k, v in observed.items() if k != 'revision'}, {**observed, 'revision': 'bad'})),
             ]
@@ -146,7 +148,7 @@ def test_startup_config_preserves_observed_binding_and_never_attaches_or_replays
                 assert result.is_error, arguments
             assert len(records) == 2
             assert (await mcp.call_tool('probe_startup_config', {**bound, **changes}, raise_on_error=False)).is_error
-            high = {**bound, **changes, 'vout_mv': 5100, 'confirm_5v': True, 'expected_config': absent}
+            high = {**bound, **changes, 'vout_mv': 5100, 'confirm_5v': True, 'expected_config': missing}
             assert (await mcp.call_tool('probe_startup_config', high, raise_on_error=False)).is_error
 
     asyncio.run(scenario())
@@ -156,7 +158,7 @@ def test_startup_config_preserves_observed_binding_and_never_attaches_or_replays
                                                     'auto_scan': False, 'confirm_user': True, 'expected_config': original}, 4),
                        (info, 'POST', path+'save', {'expected_probe_id': 'selected', 'vout_mv': 5100,
                                                     'auto_scan': False, 'confirm_user': True, 'confirm_5v': True,
-                                                    'expected_config': absent}, 4)]
+                                                    'expected_config': missing}, 4)]
 
 
 def test_tools_before_connect_do_not_create_implicit_client(monkeypatch):

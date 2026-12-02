@@ -1361,7 +1361,7 @@ class MKLinkSerialBridge:
         """
         with self._cmd_lock:
             if stop_command.startswith(b'cmd.dump_memory('):
-                raise RuntimeError('Legacy dump control was removed; update the probe firmware and host together')
+                raise RuntimeError('Legacy dump control was removed')
             self._cancel_stream_arm()
             if self._transport_error is not None:
                 self._ctx.state = DeviceState.ERROR

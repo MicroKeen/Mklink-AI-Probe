@@ -168,9 +168,9 @@ class RuntimeJobs:
             try:
                 from mklink.offline_mkp import is_package_project
                 native = is_package_project(arguments)
-                allowed = {'model', 'script_name', 'programming_protocol'}
+                allowed = {'model', 'script_name', 'programming_protocol', 'task_format'}
                 if native:
-                    allowed.update(('task_format', 'package_crc'))
+                    allowed.add('package_crc')
                     checksum = arguments.get('package_crc')
                     if type(checksum) is not int or not 0 <= checksum <= 0xffffffff:
                         raise ValueError('V3 execution requires the CRC from the deployment receipt')

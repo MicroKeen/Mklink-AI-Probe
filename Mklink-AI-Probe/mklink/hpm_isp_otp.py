@@ -98,7 +98,7 @@ def read_snapshot(bridge, part_number: str) -> dict:
         raise ValueError("UART OTP reading requires HPM5301")
     response = bridge.send_command(CAPABILITY_COMMAND, timeout=5, echo=False)
     if not re.search(r"(?m)^\s*MKLINK_HPM_ISP_OTP_API\s+1\s*$", response):
-        raise ValueError("Upgrade HPMLINK V4 firmware: UART OTP read API v1 required")
+        raise ValueError("UART OTP read API v1 required")
     request_id = uuid.uuid4().hex
     # One bounded operation owns the UART throughout handshake and snapshot.
     # No reset, voltage command, SD script, or arbitrary address is accepted.
@@ -113,7 +113,7 @@ def _user_change(bridge, part_number, change, *, commit):
     response = bridge.send_command(USER_CAPABILITY_COMMAND, timeout=5, echo=False)
     versions = re.findall(r'(?m)^\s*MKLINK_HPM_ISP_OTP_USER_API\s+([12])\s*$', response)
     if len(versions) != 1 or (commit and versions[0] != '2'):
-        raise ValueError('Upgrade HPMLINK V4 firmware: UART OTP programming API v2 required')
+        raise ValueError('UART OTP programming API v2 required')
     request_id = uuid.uuid4().hex
     response = bridge.send_command(
         f'hpm.isp_otp_user("{request_id}",{change["word"]},{change["expected"]},'

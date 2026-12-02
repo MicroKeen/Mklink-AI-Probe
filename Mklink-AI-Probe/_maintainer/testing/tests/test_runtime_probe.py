@@ -132,7 +132,7 @@ def test_firmware_recheck_reuses_probe_query_only_when_disk_version_is_unavailab
     cached = transport == 'cached'
     assert response.json()['current_version'] == ('V4.5.3' if cached and not disk_version else 'V4.5.2')
     if disk_version or not cached:
-        assert response.json()['status'] == 'revision_unknown'
+        assert response.json()['status'] == 'ok'
     assert bridge.commands == ([] if disk_version or cached else ['cmd.get_version()'])
     assert not control.sessions and not state['resource_manager'].get_status()
     if disk_version:
@@ -533,3 +533,25 @@ def test_bound_power_change_rejects_ambiguous_usb_identity_before_open(probe):
                          headers={'X-MKLink-Probe': key, 'X-MKLink-Device-Generation': str(state.get('device_generation', 0))})
     assert result.status_code == 409 and 'unique USB' in result.json()['detail']
     assert not calls
+
+
+@pytest.mark.parametrize('action', ['read', 'boot-record'])
+def test_cli_startup_read_pins_the_requested_probe_and_generation(action, monkeypatch, capsys):
+    import json
+    import sys
+    from mklink import cli
+    info = {'probe_id': 'mock-physical'}
+    expected = ({'source': 'factory_default', 'vout_mv': 3300, 'auto_scan': False}
+                if action == 'boot-record' else
+                {'source': 'missing', 'vout_mv': None, 'auto_scan': None, 'revision': None})
+
+    def read(backend, method, path, body, *, device_generation):
+        assert backend is info and method == 'POST' and body == {}
+        assert path == '/api/runtime/control/startup-config/' + action and device_generation == 7
+        return expected
+
+    monkeypatch.setattr('mklink.runtime.selected_runtime', lambda key: info if key == info['probe_id'] else None)
+    monkeypatch.setattr('mklink.runtime.request', read)
+    monkeypatch.setattr(sys, 'argv', ['mklink', 'runtime', 'startup-config', action, '--probe', 'mock-physical', '--generation', '7'])
+    cli.main()
+    assert json.loads(capsys.readouterr().out) == expected

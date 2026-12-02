@@ -2198,8 +2198,8 @@ class Device:
         multiplex = self._bridge.supports_multiplex() is True if hasattr(self._bridge, 'supports_multiplex') else False
         if not multiplex and (selected != [channel] or channel > 2):
             raise DeviceError(
-                '当前固件仅支持单个 RTT 通道（0、1 或 2），请选择一个通道或更新探针固件。 '
-                'This firmware supports one RTT channel (0, 1 or 2); select one channel or update the probe firmware.'
+                '当前固件仅支持单个 RTT 通道（0、1 或 2），请选择一个通道。 '
+                'This firmware supports one RTT channel (0, 1 or 2); select one channel.'
             )
 
     @_with_ram_snapshot
@@ -2513,10 +2513,10 @@ class Device:
             source_path=self._axf,
         )
         if not self._prepare_rtt_transport():
-            raise DeviceError('SystemView requires shared MUX firmware; update the probe firmware')
+            raise DeviceError('SystemView requires shared MUX firmware')
         from mklink.mux import MuxTransport
         if not self._bridge._mux.capabilities & MuxTransport.RTT_UPDATE_CAPABILITY:
-            raise DeviceError('SystemView requires incremental RTT firmware support; update the probe firmware')
+            raise DeviceError('SystemView requires incremental RTT firmware support')
         old_systemview_session = self._systemview_session
         if old_systemview_session is not None:
             try:

@@ -259,7 +259,7 @@ def test_isp_duration_uses_optional_config_arg_and_stops_before_program(monkeypa
     assert calls[0][1][-1] == 100
     assert [call[0] for call in calls] == ['config'] + (['program'] if config_result == 0 else [])
     if config_result != 0:
-        assert 'Upgrade HPMLINK firmware for configurable beep duration' in capsys.readouterr().out
+        assert 'Beep duration unsupported' in capsys.readouterr().out
 
 
 @pytest.mark.parametrize('completion', [{}, {'beep': False, 'beep_duration_ms': 100}])
@@ -280,7 +280,7 @@ def test_isp_legacy_and_disabled_beep_keep_twelve_config_args(monkeypatch, compl
 @pytest.mark.parametrize("response", ["", "1", "MKLINK_HPM_ISP_API 0", "MKLINK_HPM_ISP_API 11",
                                       "print('MKLINK_HPM_ISP_API 1')", "NameError: isp_supported"])
 def test_capability_probe_fails_closed(response):
-    with pytest.raises(ValueError, match="Upgrade"):
+    with pytest.raises(ValueError, match="USART ISP API v1"):
         require_capability(response)
 
 
@@ -296,7 +296,7 @@ def test_deployment_requires_capability_and_checks_all_files_before_copy(tmp_pat
                               "base_address": "0x80000800", "upload_index": 1})
     sources = {"app": first, "b": second}
     config = parse_offline_config(data)
-    with pytest.raises(OfflineDownloadError, match="Upgrade"):
+    with pytest.raises(OfflineDownloadError, match="USART ISP API v1"):
         deploy_offline_bundle(config, disk, firmware_sources=sources, algorithm_sources={})
     with pytest.raises(OfflineDownloadError, match="erase sector"):
         deploy_offline_bundle(config, disk, firmware_sources=sources, algorithm_sources={},
@@ -393,5 +393,5 @@ def test_http_deploy_old_firmware_does_not_write_files(tmp_path, monkeypatch):
             data={"config_json": json.dumps(payload())},
             files={"firmware_files": ("app.bin", b"test")})
     assert response.status_code == 422
-    assert "Upgrade" in response.text
+    assert "USART ISP API v1" in response.text
     assert list(tmp_path.iterdir()) == []

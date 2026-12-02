@@ -51,7 +51,7 @@ describe('DeviceConfigurationPanel', () => {
       hasFirmware: false, changes: { DATA0: '0x5A' } } })
     await flushPromises()
     expect(wrapper.text()).toContain('0x5A')
-    expect(wrapper.get('[data-testid="configuration-plan"]').text()).toContain('写入选项字节')
+    expect(wrapper.get('[data-testid="configuration-plan"]').text()).toBe('执行顺序 · 写入选项字节')
     expect(wrapper.get('[data-testid="configuration-plan"]').text()).not.toContain('烧录固件')
     expect(wrapper.find('[aria-label="RDP"]').exists()).toBe(false)
     await wrapper.get('[aria-label="WDG_SW"]').setValue('1')

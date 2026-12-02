@@ -10,10 +10,10 @@ from test_flm_compiler import flm_fixture
 from test_native_probe_handshake import cold_probe
 
 
-@pytest.fixture
-def native(cold_probe, tmp_path, monkeypatch):
+@pytest.fixture(params=(0x383ff, 0x3827f), ids=('native-with-script-verify', 'native-only-verify'))
+def native(request, cold_probe, tmp_path, monkeypatch):
     bridge, link = cold_probe
-    link.info = b'\0' + struct.pack('<8BI3B', 1, 1, 3, 7, 2, 2, 1, 0, 0x383ff, 0, 0, 0)
+    link.info = b'\0' + struct.pack('<8BI3B', 1, 1, 3, 7, 3, 2, 1, 0, request.param, 0, 0, 0)
     assert bridge.connect(recover_stream=False)
     assert jobs.supports_mkp(bridge)
     bridge._command_usb_identity = (0x0d28, 0x0204, 'probe-a')

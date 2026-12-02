@@ -20,7 +20,7 @@ python -B -m mklink read-ram --probe $probe --addr 0xE000ED00 --size 4
 
 `axf` 可选，提供 ELF、AXF 或 IAR OUT 的符号。加载或更换符号沿用当前硬件连接。用 `mklink image-target <文件>` 查看文件标注的器件及工程依据。要限定实物型号可传 `mcu="s32k312"`；在线烧录另外校验所选目标及算法。
 
-硬件识别要求 HELLO 能力位 0x2000 和 0x4000。显式要求 S32K3 且固件缺能力时会提示升级。新会话若读不到已知系列 TARGETID，默认连接继续普通路径。芯片报错保留 `step`、`reason`、`actual`；失效的绑定需显式重连。
+硬件识别要求 HELLO 能力位 0x2000 和 0x4000。显式要求 S32K3 且缺少能力时，连接会报告缺少的能力并停止。新会话若读不到已知系列 TARGETID，默认连接继续普通路径。芯片报错保留 `step`、`reason`、`actual`；失效的绑定需显式重连。
 
 Skill 首次加载以 `ping(force_update_check=True, background_update_check=True)` 发起客户端
 版本检查，继续任务，后续用 `ping(background_update_check=True)` 取结果。发现 Skill 新版
@@ -30,9 +30,9 @@ Skill 首次加载以 `ping(force_update_check=True, background_update_check=Tru
 
 连接结果和 `gui_call('device_status')` 共用 `firmware_compatibility`：`checked` 表示已读取
 可识别型号的文本能力，`warnings` 列出已确认缺少的能力；未进行 HELLO 的能力不据此判缺失。
-Web GUI 显示同一清单，AI/CLI 客户端应转述升级提醒。操作返回 `firmware_warning` 或
-`firmware_upgrade_required` 时同样提示用户升级匹配型号的下载器固件并重新连接；提示不授权
-自动升级。采集中写入只走已协商 MUX，缺能力时保持采集，停止后仍可显式写入。
+Web GUI 显示同一清单，AI/CLI 客户端应告知用户哪些功能受限。操作返回 `firmware_warning`
+或历史错误码 `firmware_upgrade_required` 时，转述缺少的能力及受限操作。
+采集中写入只走已协商 MUX，缺能力时保持采集，停止后仍可显式写入。
 普通 RAM 地址限制、调试器占用、超时及未确认的写入结果不归因于旧固件，也不自动重放。
 
 `device_status.firmware_update` 复用连接握手缓存，在首次状态读取后延迟 3 秒后台查询云端，
@@ -42,8 +42,8 @@ Web GUI 显示同一清单，AI/CLI 客户端应转述升级提醒。操作返�
 不要等待检查再开始工作，也不要密集轮询。检查成功缓存 6 小时，断网后 15 分钟再试；
 版本相同/更新或云端不可达时不弹窗，也不把本地索引冒充云端结果。
 缺产品标识时默认 MicroLink，明确 `PROBE_PRODUCT=HPMLINK` 时使用 HPMLink 通道；
-已连接但版本无法解析（含未知或冲突标识）时返回 `status=unrecognized`，直接提醒
-升级并进入同一固件页面；不猜版本或自动选固件文件。当前版本取握手原文中的第一个
+已连接但版本无法解析（含未知或冲突标识）时返回 `status=unrecognized`，此时只能报告固件身份未确认。
+当前版本取握手原文中的第一个
 版本行，历史版本不参与判断；重连清除旧缓存，不增加串口查询。
 能力协商仍决定实际功能，升级提示不授权刷写；采集须由用户停止后再显式确认升级。
 

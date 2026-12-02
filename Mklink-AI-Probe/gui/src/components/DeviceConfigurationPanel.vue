@@ -147,7 +147,7 @@ onBeforeUnmount(cancel)
         </table>
       </div>
       </template>
-      <p v-if="configuration.kind === 'option_bytes' && configuration.read_supported" data-testid="configuration-plan">{{ tr('生成脚本的动作顺序：', 'Generated script sequence: ') }}{{ plan }}</p>
+      <p v-if="configuration.kind === 'option_bytes' && configuration.read_supported && plan" data-testid="configuration-plan">{{ tr('执行顺序', 'Operation sequence') }} · {{ plan }}</p>
     </template>
     </details>
     <slot />

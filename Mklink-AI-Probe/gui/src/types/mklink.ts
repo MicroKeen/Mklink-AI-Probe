@@ -78,7 +78,7 @@ export interface AxlStatus {
 export interface FirmwareCompatibility {
   checked: boolean
   version: string | null
-  warnings: readonly { code: string; feature: string; feature_zh: string; required: string; message: string; action: string }[]
+  warnings: readonly { code: string; feature: string; feature_zh: string; required: string; message: string }[]
 }
 
 export interface DeviceStatus {

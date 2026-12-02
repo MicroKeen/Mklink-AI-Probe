@@ -571,7 +571,7 @@ def _reset_preflight_lines(config: OfflineDownloadConfig) -> list[str]:
         return []
     return [
         "    if cmd.reset_target(0) != -1:",
-        '        print("Upgrade downloader firmware: completion reset support required")',
+        '        print("Completion reset unsupported")',
         "        abort = True",
         "        break",
     ]
@@ -628,7 +628,7 @@ def _generate_v2_script(config: OfflineDownloadConfig) -> str:
         "abort = False",
         "for i in range(1):",
         f"    if cmd.set_swd_clock({config.swd_clock_hz}) != 0:",
-        '        print("debug clock rejected; upgrade downloader firmware")',
+        '        print("debug clock rejected")',
         "        abort = True",
         "        break",
     ]
@@ -674,7 +674,7 @@ def generate_offline_script(config: OfflineDownloadConfig) -> str:
         "    if abort:",
         "        break",
         f"    if cmd.set_swd_clock({config.swd_clock_hz}) != 0:",
-        '        print("debug clock rejected; upgrade downloader firmware")',
+        '        print("debug clock rejected")',
         "        abort = True",
         "        break",
         '    print("=== Auto Download Round:", i + 1, "===")',
@@ -706,7 +706,7 @@ def generate_offline_script(config: OfflineDownloadConfig) -> str:
         insert_at = lines.index("    elapsed = 0")
         lines[insert_at:insert_at] = [
             '    if hpm.jtag_presence_supported() != 1:',
-            '        print("Upgrade HPMLink: live JTAG connection detection required")',
+            '        print("Live JTAG connection detection required")',
             '        abort = True',
             '        break',
         ]
@@ -714,7 +714,7 @@ def generate_offline_script(config: OfflineDownloadConfig) -> str:
         insert_at = lines.index("    elapsed = 0")
         lines[insert_at:insert_at] = [
             '    if hpm.program_hex() != -1:',
-            '        print("Upgrade downloader firmware: HPM HEX support required")',
+            '        print("HPM HEX support required")',
             '        abort = True',
             '        break',
         ]
@@ -729,7 +729,7 @@ def generate_offline_script(config: OfflineDownloadConfig) -> str:
         lines.extend([
             '    # Capability probe: no file/target access, signed failure required.',
             '    if hpm.program_verified() != -1:',
-            '        print("Upgrade HPMLink: verified offline programming required for OTP")',
+            '        print("Verified offline programming required for OTP")',
             '        abort = True',
             '        break',
         ])
@@ -987,7 +987,7 @@ def require_verify_capabilities(config: OfflineDownloadConfig, response: str) ->
     missing = [capability for capability in required_verify_capabilities(config) if capability not in lines]
     if missing:
         raise OfflineDownloadError(
-            "请升级下载器固件以支持所选脱机烧录配置 / Upgrade downloader firmware: " + ", ".join(missing)
+            "下载器未声明所选脱机配置要求的能力 / Required probe capabilities: " + ", ".join(missing)
         )
 
 

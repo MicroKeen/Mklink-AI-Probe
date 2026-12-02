@@ -92,6 +92,25 @@ def test_native_json_preview_accepts_mcp_local_files_and_never_enumerates_probe(
     assert result.json()['manifest']['program_bytes'] == 16
 
 
+def test_connected_v3_preview_uses_negotiated_format_without_touching_probe(project, native, tmp_path):
+    app, config, files = project
+    bridge, link, _, row = native
+    app.state.mklink_state['device'] = SimpleNamespace(connected=True, port=row['port'], _bridge=bridge)
+    previous = list(link.writes)
+    config.pop('task_format')
+    for item, (_, (name, data)) in zip([*config['firmwares'], *config['algorithms']], files):
+        source = tmp_path / name
+        source.write_bytes(data)
+        item.pop('upload_index')
+        item['source_path'] = str(source)
+    client = TestClient(app)
+    result = client.post('/api/offline-download/preview', json=config)
+    assert result.status_code == 200 and result.json()['task_format'] == 'mkp_v1'
+    explicit = client.post('/api/offline-download/preview', json={**config, 'task_format': 'script'})
+    assert explicit.status_code == 200 and explicit.json()['task_format'] == 'script'
+    assert link.writes == previous
+
+
 def test_native_deployment_and_trigger_preserve_probe_id_and_CRC(project, native, monkeypatch):
     app, config, files = project
     bridge, link, disk, row = native
@@ -148,6 +167,97 @@ def test_option_only_and_post_lock_select_separate_algorithms_and_reset_policy(p
     config.update(reset_after_download=True, reset_mode='hardware')
     rejected = preview(config, files)
     assert rejected.status_code == 422 and 'additional completion reset' in rejected.text
+
+
+@pytest.mark.parametrize('connected', [True, False])
+@pytest.mark.parametrize('shared', [True, False])
+def test_selected_native_probe_refuses_v4_or_unspecified_script_jobs(project, native, monkeypatch, connected, shared):
+    app, config, files = project
+    bridge, link, disk, row = native
+    def select(key):
+        assert key == row['probe_id']
+        return row.copy()
+    monkeypatch.setattr('mklink.probes.select_probe', select)
+    monkeypatch.setattr('mklink.probes.bound_probe', lambda: row['probe_id'])
+    monkeypatch.setattr('mklink.probe_volumes.resolve_volume', lambda key: {'root': str(disk), 'probe_id': key})
+    monkeypatch.setattr('mklink.discovery.find_microkeen_disk', lambda: str(disk))
+    if connected:
+        app.state.mklink_state['device'] = SimpleNamespace(connected=True, port=row['port'], _bridge=bridge)
+    else:
+        class ColdNative:
+            def connect(self, **kwargs):
+                self._native_job_token = bridge._native_job_token
+                return True
+            def close(self):
+                pass
+            def send_command(self, *args, **kwargs):
+                pytest.fail('Sent a legacy command to a native probe')
+        monkeypatch.setattr('mklink.bridge.MKLinkSerialBridge', lambda port: ColdNative())
+    async def record(request_id, fingerprint, run):
+        return {'job_id': 'job', 'request_id': request_id, 'state': 'succeeded', 'result': await run()}
+    if shared:
+        app.state.shared_runtime = SimpleNamespace(info=row, app=app, require_identity=lambda: None,
+                                                  jobs=SimpleNamespace(record_deployment=record))
+    monkeypatch.setattr('mklink.discovery.find_mklink_cdc_port', lambda: row['port'])
+    config.update(model='V4', task_format='script')
+    client = TestClient(app)
+    api = '/api/offline-download'
+    for result in [
+        client.post(api + '/deploy', data={'config_json': json.dumps(config), 'request_id': 'wrong-model'}, files=files),
+        client.post(api + '/trigger', json={'model': 'V4'}),
+        client.post(api + '/trigger', json={}),
+    ]:
+        assert result.status_code == 409 and 'mkp_v1' in result.text, result.text
+    assert not (disk / 'python').exists() and not (disk / 'boot.bin').exists()
+    assert not any(w.startswith(b'load.') for w in link.writes)
+
+
+def test_v3_configuration_generator_matches_mcp_and_exports_real_option_package(tmp_path, monkeypatch, capfd):
+    import asyncio
+    import fastmcp
+    import sys
+    from mklink import cli, runtime_mcp
+
+    def no_hardware(*args, **kwargs):
+        pytest.fail('Offline generation touched a probe')
+    monkeypatch.setattr('mklink.probes.select_probe', no_hardware)
+    monkeypatch.setattr('mklink.probe_volumes.resolve_volume', no_hardware)
+    path = tmp_path / 'DATA0.MKP'
+    monkeypatch.setattr(sys, 'argv', ['mklink', 'configuration', 'generate', '--model', 'V3', '--chip',
+                                      'STM32F103RE', '--set', 'DATA0=254', '--output', str(path)])
+    cli.main()
+    result = json.loads(capfd.readouterr().out)
+    manifest = inspect_package(path.read_bytes())
+    assert result['task_format'] == 'mkp_v1' and 'script' not in result
+    assert result['config']['expected_package_sha256'] == result['manifest']['sha256'] == manifest['sha256']
+    assert [r['action'] for r in manifest['records'] if r['kind'] == 'OPTION_ACTION'] == [1]
+    async def check():
+        async with fastmcp.Client(runtime_mcp.build_server()) as client:
+            args = {'part_number': 'STM32F103RE', 'changes': {'DATA0': 254}, 'model': 'V3'}
+            native_result = await client.call_tool('configuration_script', args)
+            assert native_result.data == result
+            old = await client.call_tool('configuration_script', {**args, 'task_format': 'script'})
+            assert old.data['script_name'] == 'offline_download.py' and 'load.flm(' in old.data['script']
+            assert old.data['config']['task_format'] == 'script'
+    asyncio.run(check())
+
+
+def test_cold_busy_command_port_refuses_legacy_deployment_without_writes(project, tmp_path, monkeypatch):
+    app, config, files = project
+    disk = tmp_path / 'volume'
+    disk.mkdir()
+    monkeypatch.setattr('mklink.discovery.find_microkeen_disk', lambda: str(disk))
+    monkeypatch.setattr('mklink.probes.select_probe', lambda *_: {'probe_id': 'legacy', 'port': 'fixture'})
+    monkeypatch.setattr('mklink.probe_volumes.resolve_volume', lambda *_: {'root': str(disk)})
+    attempts = []
+    def connect(*, recover_stream):
+        attempts.append(recover_stream)
+        return False
+    monkeypatch.setattr('mklink.transport_factory.create_bridge', lambda _: SimpleNamespace(connect=connect, close=lambda: None))
+    config.update(model='V4', task_format='script')
+    result = TestClient(app).post('/api/offline-download/deploy', data={'config_json': json.dumps(config)}, files=files)
+    assert result.status_code == 409 and 'busy' in result.text
+    assert attempts == [False] and not list(disk.iterdir())
 
 def test_shared_journal_reopens_and_reuses_native_offline_jobs(project, runtime, native, tmp_path, monkeypatch):
     import time
@@ -278,7 +388,7 @@ def test_stdio_mcp_lobby_previews_only_host_local_mkp(project, tmp_path, monkeyp
         async def calls():
             command = StdioServerParameters(command=sys.executable, args=['-B', '-m', 'mklink', 'mcp'],
                         cwd=str(Path(__file__).resolve().parents[3]), env=os.environ.copy())
-            async with stdio_client(command) as (reader, writer), ClientSession(reader, writer) as client:
+            async with stdio_client(command, errlog=sys.stderr) as (reader, writer), ClientSession(reader, writer) as client:
                 await client.initialize()
                 selected = await client.call_tool('gui_open', {'runtime_id':runtime_id, 'open_browser':False})
                 assert not selected.isError, selected

@@ -101,7 +101,7 @@ def test_unsupported_probe_stops_before_target_or_image_access(monkeypatch, supp
     events, output, aborted = execute(monkeypatch, [], supported=supported)
     assert aborted
     assert not any(e[0] in ('presence', 'image', 'beep_on', 'config') for e in events)
-    assert any('Upgrade HPMLink' in line for line in output)
+    assert 'Live JTAG connection detection required' in output
 
 
 def test_failed_image_does_not_beep_or_wait_for_replacement(monkeypatch):

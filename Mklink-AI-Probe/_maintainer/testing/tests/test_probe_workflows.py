@@ -28,7 +28,7 @@ def test_offline_accepts_all_advertised_clocks_but_checks_firmware_before_copy(h
         config = parse_offline_config({**payload, 'swd_clock_hz': hz})
         require_verify_capabilities(config, response)
         if hz < 100000 or hpm and hz not in (10000000, 20000000, 30000000):
-            with pytest.raises(OfflineDownloadError, match='Upgrade'):
+            with pytest.raises(OfflineDownloadError, match='Required probe capabilities'):
                 require_verify_capabilities(config, 'V4.6.9')
     if hpm:
         with pytest.raises(OfflineDownloadError, match='JTAG'):

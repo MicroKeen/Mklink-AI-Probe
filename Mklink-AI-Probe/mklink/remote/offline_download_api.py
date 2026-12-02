@@ -585,12 +585,8 @@ def _resolve_sources(config, firmware_files, flm_files, temp, disk_root, paths, 
 
 def export_local_project(project, output):
     """Compile explicitly selected local files without probing USB or reading any probe volume."""
-    import os
     from mklink.mkp import inspect_package
     project = Path(project).expanduser().resolve(strict=True)
-    output = Path(output).expanduser().resolve()
-    if output.suffix.casefold() != '.mkp':
-        raise OfflineDownloadError('Output file must have a .MKP extension')
     payload = json.loads(project.read_text(encoding='utf-8-sig'))
     if not isinstance(payload, dict) or not is_package_project(payload):
         raise OfflineDownloadError('Select model V3 and task_format mkp_v1')
@@ -601,6 +597,15 @@ def export_local_project(project, output):
             row['source_path'] = str((project.parent / row['source_path']).resolve())
     package = local_package(payload)
     manifest = inspect_package(package)
+    write_local_package(output, package)
+    return manifest
+
+
+def write_local_package(output, package):
+    import os
+    output = Path(output).expanduser().resolve()
+    if output.suffix.casefold() != '.mkp':
+        raise OfflineDownloadError('Output file must have a .MKP extension')
     with tempfile.NamedTemporaryFile(dir=output.parent, prefix='.' + output.name + '-', delete=False) as stream:
         temporary = Path(stream.name)
         try:
@@ -611,7 +616,6 @@ def export_local_project(project, output):
             temporary.replace(output)
         finally:
             temporary.unlink(missing_ok=True)
-    return manifest
 
 
 def local_package(payload, *, for_use=True):
@@ -742,6 +746,11 @@ def create_offline_download_router(
             return None
         return getattr(device, "_bridge", None)
 
+    def require_script_bridge(bridge):
+        from mklink.mkp_transport import supports_mkp
+        if supports_mkp(bridge):
+            raise HTTPException(409, 'This V3 uses MKP. Preview and deploy task_format=mkp_v1, then trigger with the package_crc from the deployment.')
+
     def _send_trigger(
         command: str,
         active_bridge: Optional[object],
@@ -751,19 +760,11 @@ def create_offline_download_router(
     ) -> str:
         from mklink.bridge import MKLinkSerialBridge
 
-        if active_bridge is not None:
-            if on_output is None:
-                return active_bridge.send_command(command, timeout=timeout, echo=True)
-            return active_bridge.send_command(
-                command,
-                timeout=timeout,
-                echo=False,
-                on_output=on_output,
-            )
-        bridge = MKLinkSerialBridge(resolved_port)
+        bridge = active_bridge if active_bridge is not None else MKLinkSerialBridge(resolved_port)
         try:
-            if not bridge.connect():
+            if active_bridge is None and not bridge.connect():
                 raise ConnectionError("Unable to connect to MKLink CDC port")
+            require_script_bridge(bridge)
             if on_output is None:
                 return bridge.send_command(command, timeout=timeout, echo=True)
             return bridge.send_command(
@@ -773,7 +774,8 @@ def create_offline_download_router(
                 on_output=on_output,
             )
         finally:
-            bridge.close()
+            if active_bridge is None:
+                bridge.close()
 
     async def _check_isp_capability(port=None, *, otp=False):
         from mklink.discovery import find_mklink_cdc_port
@@ -800,22 +802,23 @@ def create_offline_download_router(
         finally:
             resource_manager.release(owner)
 
-    async def _check_verify_capability(config, runtime, disk_root):
-        if not required_verify_capabilities(config):
-            return None
-        from mklink.probes import select_probe
+    async def _check_script_capability(config, runtime, disk_root):
+        from mklink.firmware_check import read_bridge_version_response
+        from mklink.probes import bound_probe, select_probe
         from mklink.probe_volumes import resolve_volume
         from mklink.remote.resource_manager import ResourceError
+        from mklink.transport_factory import create_bridge
+        requirements = required_verify_capabilities(config)
+        bound_id = runtime.info.get('probe_id') if runtime else bound_probe()
         owner = f"user:offline-download:verify-capability:{uuid.uuid4().hex}"
         try:
             if runtime is not None:
                 await asyncio.to_thread(runtime.require_identity)
-            selected = await asyncio.to_thread(select_probe, runtime.info['probe_id'] if runtime else None)
+            selected = await asyncio.to_thread(select_probe, bound_id)
             volume = await asyncio.to_thread(resolve_volume, selected['probe_id'])
             if Path(volume['root']).resolve() != disk_root.resolve():
                 raise OfflineDownloadError("Capability probe does not match the deployment disk")
             resource_manager.acquire_many(_resources(), owner, preempt=False)
-            from mklink.firmware_check import read_bridge_version_response, read_device_version_response
             bridge = _connected_bridge(selected['port'])
             if runtime is not None:
                 recovery = runtime.app.state.mklink_state.get('connection_recovery') or {}
@@ -823,12 +826,20 @@ def create_offline_download_router(
                     raise OfflineDownloadError('Wait for probe connection recovery before deployment')
             if bridge is None and callable(device_provider) and device_provider() is not None:
                 raise OfflineDownloadError('Selected probe connection changed before capability verification')
-            if bridge is None:
-                response = await asyncio.to_thread(read_device_version_response, selected['port'])
-            else:
-                response = await asyncio.to_thread(read_bridge_version_response, bridge)
-            require_verify_capabilities(config, response)
-            return response
+            def verify():
+                connection = bridge if bridge is not None else create_bridge(selected['port'])
+                try:
+                    if bridge is None and not connection.connect(recover_stream=False):
+                        raise HTTPException(409, 'Selected probe is busy or unavailable')
+                    require_script_bridge(connection)
+                    if requirements:
+                        response = read_bridge_version_response(connection)
+                        require_verify_capabilities(config, response)
+                        return response
+                finally:
+                    if bridge is None:
+                        connection.close()
+            return await asyncio.to_thread(verify)
         except ResourceError as error:
             raise HTTPException(409, str(error)) from error
         except (ValueError, OSError, ConnectionError, RuntimeError) as error:
@@ -1133,6 +1144,10 @@ def create_offline_download_router(
         try:
             if request is not None and request.url.path.endswith('/preview-host-package') and not is_host_package_preview(payload):
                 raise OfflineDownloadError('A host-only MKP preview requires local firmware files and local FLM or Pack sources')
+            if payload.get('model') == 'V3' and 'task_format' not in payload:
+                from mklink.mkp_transport import supports_mkp
+                if supports_mkp(_connected_bridge(None)):
+                    payload = {**payload, 'task_format': 'mkp_v1'}
             if is_package_project(payload):
                 return await package_preview(request, payload)
             config = parse_offline_config(payload)
@@ -1143,6 +1158,7 @@ def create_offline_download_router(
             )
             return {
                 "model": config.model,
+                "task_format": "script",
                 "script_name": config.script_name,
                 "script": generate_offline_script(config),
                 "required_capabilities": required_verify_capabilities(config),
@@ -1195,13 +1211,8 @@ def create_offline_download_router(
                             return {**receipt, 'model': 'V3', 'task_format': 'mkp_v1', 'status': 'deployed',
                                     'script_name': receipt['filename'], 'files': [receipt['filename']]}
                         return await asyncio.to_thread(native_operation, runtime, install)
-                    if config.model == 'V3' and runtime is not None:
-                        def allow_legacy(_bridge, _probe_id, supported):
-                            if supported:
-                                raise HTTPException(409, 'This V3 uses MKP. Set task_format=mkp_v1, preview the project via /package or offline_preview, then confirm and deploy the new preview.')
-                        await asyncio.to_thread(native_operation, runtime, allow_legacy)
                     try:
-                        firmware_capability = await _check_verify_capability(config, runtime, disk_root)
+                        firmware_capability = await _check_script_capability(config, runtime, disk_root)
                     except OfflineDownloadError as error:
                         # No destination has been written: retain a failed receipt,
                         # not an unknown write that would prevent correcting settings.
@@ -1282,22 +1293,8 @@ def create_offline_download_router(
             except (ValueError, ConnectionError, RuntimeError) as error:
                 raise HTTPException(503, str(error)) from error
             return {**receipt, 'lines': [str(receipt)], 'status': 'completed'}
-        model_hint = str(values.get('model', '')).upper()
-        if runtime and not model_hint:
-            from mklink.probe_volumes import resolve_volume
-            from mklink.firmware_check import read_microkeen_version
-            try:
-                root = (await asyncio.to_thread(resolve_volume, selected['probe_id']))['root']
-                version = await asyncio.to_thread(read_microkeen_version, Path(root))
-                if version:
-                    model_hint = f'V{version.major}'
-            except (RuntimeError, OSError) as error:
-                raise HTTPException(409, 'Unable to identify the selected probe for an unqualified trigger') from error
-        if runtime and model_hint == 'V3':
-            def require_script(_bridge, _probe_id, supported):
-                if supported:
-                    raise HTTPException(409, 'This V3 uses MKP. Preview and deploy task_format=mkp_v1, then trigger with the package_crc from that deployment.')
-            await asyncio.to_thread(native_operation, runtime, require_script)
+        active_bridge = _connected_bridge(port)
+        require_script_bridge(active_bridge)
         try:
             if values:
                 model = str(values.get("model") or "").upper()
@@ -1310,7 +1307,6 @@ def create_offline_download_router(
         except OfflineDownloadError as error:
             raise HTTPException(status_code=422, detail=str(error))
 
-        active_bridge = _connected_bridge(port)
         resolved_port = port or (
             None if active_bridge is not None else await asyncio.to_thread(find_mklink_cdc_port)
         )
@@ -1359,6 +1355,8 @@ def create_offline_download_router(
                 active_bridge,
                 resolved_port,
             )
+        except HTTPException:
+            raise
         except Exception as error:
             from mklink.remote.resource_manager import ResourceError
             unknown = request.url.path.endswith('/trigger-job') and not isinstance(error, ResourceError)

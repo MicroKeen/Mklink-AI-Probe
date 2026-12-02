@@ -1475,9 +1475,18 @@ def test_trigger_stream_keeps_resources_until_the_serial_thread_finishes(monkeyp
     asyncio.run(exercise_disconnect())
 
 
+def _legacy_probe_disk(monkeypatch, disk, port="fixture"):
+    from types import SimpleNamespace
+    monkeypatch.setattr("mklink.probes.select_probe", lambda *_: {"port": port, "probe_id": "legacy"})
+    monkeypatch.setattr("mklink.probe_volumes.resolve_volume", lambda *_: {"root": str(disk)})
+    monkeypatch.setattr("mklink.bridge.MKLinkSerialBridge", lambda _: SimpleNamespace(
+        connect=lambda *, recover_stream: True, close=lambda: None))
+
+
 def test_deploy_api_writes_uploaded_bundle_to_microkeen_disk(tmp_path, monkeypatch):
     disk = tmp_path / "MICROKEEN"
     disk.mkdir()
+    _legacy_probe_disk(monkeypatch, disk)
     payload = _config()
     payload["target_part"] = "DEVICE_A"
     app = create_app(auth_token=None, project_root=".")
@@ -1538,6 +1547,7 @@ def test_deploy_rejects_uploaded_bin_outside_target_flash(tmp_path, monkeypatch)
 def test_deploy_api_reads_current_local_firmware_paths(tmp_path, monkeypatch, recovery_failure):
     disk = tmp_path / "MICROKEEN"
     disk.mkdir()
+    _legacy_probe_disk(monkeypatch, disk)
     payload = _config()
     payload["target_part"] = "DEVICE_A"
     for index, firmware in enumerate(payload["firmwares"]):

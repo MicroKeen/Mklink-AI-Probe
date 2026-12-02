@@ -6,7 +6,7 @@ import argparse
 import hashlib
 import json
 import os
-import re
+import runpy
 import shutil
 import socket
 import subprocess
@@ -54,12 +54,8 @@ def utc_now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
 
 
-def version_key(value: str) -> tuple[int, int, int, int]:
-    match = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?", value.strip())
-    if not match:
-        raise ValueError(f"unsupported version: {value}")
-    major, minor, patch = (int(match.group(index)) for index in range(1, 4))
-    return major, minor, patch, 0 if match.group(4) else 1
+# Load the adjacent pure-Python comparator even before the Skill environment is installed.
+version_key = runpy.run_path(str(Path(__file__).resolve().parents[1] / 'mklink' / 'release_version.py'))['version_key']
 
 
 def current_version(root: Path) -> str:
@@ -166,14 +162,18 @@ def check_for_update(
         cached = _read_cache(cache, max_age_hours, urls)
         if cached is not None:
             manifest, url = cached
-            return update_result(root=root, manifest=manifest, manifest_url=url, cached=True)
+            try:
+                return update_result(root=root, manifest=manifest, manifest_url=url, cached=True)
+            except ValueError:
+                pass
     try:
         manifest, url = fetch_manifest(urls)
+        result = update_result(root=root, manifest=manifest, manifest_url=url, cached=False)
         try:
             _write_cache(cache, manifest, url, urls)
         except OSError:
             pass  # Version advice remains useful when this account cannot cache it.
-        return update_result(root=root, manifest=manifest, manifest_url=url, cached=False)
+        return result
     except (RuntimeError, ValueError) as error:
         return {
             "status": "unavailable",

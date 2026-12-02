@@ -1114,7 +1114,7 @@ def test_hpm_online_legacy_clock_rejection_closes_connection():
     device = SimpleNamespace(_bridge=SimpleNamespace(_firmware_capabilities=set()), close=Mock())
     backend = HpmRomBackend(device_factory=lambda **kwargs: device,
                             port_resolver=lambda probe: 'probe-port')
-    with pytest.raises(FlashError, match='upgrade firmware'):
+    with pytest.raises(FlashError, match='HPM JTAG supports these clocks'):
         backend.connect('probe', 'HPM5301', 500000, board='hpm5301evklite')
     device.close.assert_called_once()
     assert backend._device is None
