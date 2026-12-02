@@ -10,10 +10,10 @@ class ProbeDiagnosticBusy(ConnectionError):
     """The console cannot be used without interrupting another operation."""
 
 
-def _native_record(bridge, command, pattern):
+def _native_record(bridge, command, pattern, *, renewing_profile=False):
     from mklink.probe_info import PIKA_FREE, native_control_token
     token = native_control_token(bridge, PIKA_FREE)
-    with bridge.idle_probe_console(command), bridge._native_lifetime_lock:
+    with bridge.idle_probe_console(command, renewing_profile=renewing_profile), bridge._native_lifetime_lock:
         if bridge._native_closing or token is None or bridge.live_connection_token != token:
             raise ConnectionError('Native probe control requires the original live V3 connection')
         raw = bridge.send_command(command)
@@ -32,6 +32,15 @@ def native_switch(bridge, setting, enabled):
     if int(receipt[1]) != int(enabled):
         raise ValueError(f'{setting}: probe acknowledged a different setting; do not replay')
     return 0 if setting == 'beep' else int(enabled)
+
+
+def native_swd_presence(bridge, *, renewing_profile=False):
+    record = _native_record(bridge, 'probe presence', r'PROBE_PRESENCE rc=(-?\d+) idcode=0x([0-9a-fA-F]{8})',
+                            renewing_profile=renewing_profile)
+    status, dpidr = int(record[1]), int(record[2], 16)
+    if status > 0 or (status == 0 and dpidr == 0xffffffff):
+        raise ValueError('Invalid native SWD presence result')
+    return status if status < 0 else dpidr
 
 
 def validate(capability, args):
@@ -121,11 +130,7 @@ def execute(bridge, capability, args):
         if pika_free(bridge):
             if interface != 'SWD':
                 raise ValueError('This V3 supports the SWD presence query only')
-            record = _native_record(bridge, 'probe presence', r'PROBE_PRESENCE rc=(-?\d+) idcode=0x([0-9a-fA-F]{8})')
-            status, dpidr = int(record[1]), int(record[2], 16)
-            if status > 0 or (status == 0 and dpidr == 0xffffffff):
-                raise ValueError('Invalid native SWD presence result')
-            code = status if status < 0 else dpidr
+            code = native_swd_presence(bridge)
         else:
             if interface == 'JTAG':
                 supported, _ = integer_reply(bridge, 'hpm.jtag_presence_supported()')

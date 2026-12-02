@@ -946,6 +946,7 @@ class MKLinkSerialBridge:
                 self._mux._check()
                 self._mux.close()
                 self._mux = None
+                self._native_text_sync = self._native_probe_info_verified
                 self._mux_marker.unlink(missing_ok=True)
             self._mux_selected_profile = None
             self._profile_renewal_required = True
@@ -955,7 +956,8 @@ class MKLinkSerialBridge:
         """Use a fresh claim on the same CDC and pin the original target before sharing it."""
         import struct
         from dataclasses import replace
-        from mklink.mux import HARDWARE_ID_CAPABILITY, PROFILE_ATTACH_CAPABILITY, SWD_IDENTITY_COMMAND
+        from mklink.mux import HARDWARE_ID_CAPABILITY, PROFILE_ATTACH_CAPABILITY, SWD_IDENTITY_COMMAND, MuxTargetError
+        from mklink.probe_info import pika_free
         from mklink.profiles import TargetProfileError
         from mklink.s32k3 import MIDR1_ADDRESS, MIDR1_MODEL_MASK
 
@@ -968,7 +970,24 @@ class MKLinkSerialBridge:
                 required = HARDWARE_ID_CAPABILITY | PROFILE_ATTACH_CAPABILITY
                 if mux.capabilities & required != required:
                     raise ConnectionError('SWD hardware identification requires MUX HELLO 0x2000 + 0x4000')
-                identity = mux.request(SWD_IDENTITY_COMMAND)
+                try:
+                    identity = mux.request(SWD_IDENTITY_COMMAND)
+                except MuxTargetError as error:
+                    if error.status != 1 or not pika_free(self) or hardware['profile'] != 'S32K344':
+                        raise
+                    # After target power loss the probe can have no selected SWD
+                    # interface. Only the explicit read-only identity was rejected.
+                    # Never retry a profile write, or displace a live debugger/stream.
+                    from mklink.probe_commands import native_swd_presence
+                    self.release_profile_claim()
+                    observed = native_swd_presence(self, renewing_profile=True)
+                    if observed != hardware['dpidr']:
+                        raise TargetProfileError('hardware_model_mismatch',
+                                                 f'SWD presence did not confirm the previous DPIDR ({observed})') from error
+                    mux = self.enable_multiplex(identity_only=True)
+                    if mux is None or mux.capabilities & required != required:
+                        raise ConnectionError('Cannot confirm profile discovery after SWD presence')
+                    identity = mux.request(SWD_IDENTITY_COMMAND)
                 if identity != struct.pack('<II', hardware['dpidr'], hardware['target_id']):
                     raise TargetProfileError('hardware_model_mismatch', 'SWD identity changed; target binding refused')
                 signature = previous.steps[-1]
@@ -981,7 +1000,8 @@ class MKLinkSerialBridge:
                 self._profile_renewal_required = False
                 return pinned
             except BaseException:
-                mux.invalidate_target_binding()
+                if self._mux is not None:
+                    self._mux.invalidate_target_binding()
                 raise
 
     def _finish_read_only_probe(self):
@@ -1098,7 +1118,7 @@ class MKLinkSerialBridge:
             self._mux_marker.unlink(missing_ok=True)
 
     @contextmanager
-    def idle_probe_console(self, operation='Probe diagnostics', *, allow_idle_sleep=False):
+    def idle_probe_console(self, operation='Probe diagnostics', *, allow_idle_sleep=False, renewing_profile=False):
         """Hold admission from the idle-state check through the complete text reply."""
         from mklink.probe_commands import ProbeDiagnosticBusy
 
@@ -1110,7 +1130,8 @@ class MKLinkSerialBridge:
             if self.live_connection_token is None or not self.transport_healthy:
                 raise ConnectionError(f'{operation} requires a live command connection')
             mux = self._mux
-            if (self._profile_renewal_required or self._mux_selected_profile is not None or
+            renewal_presence = renewing_profile and operation == 'probe presence' and mux is None
+            if ((self._profile_renewal_required and not renewal_presence) or self._mux_selected_profile is not None or
                     (mux is not None and (mux.sampling or (mux.sleep_access and not allow_idle_sleep)
                                           or mux.attach_profile is not None or mux._profile_failed))):
                 raise ProbeDiagnosticBusy(f'{operation} would interrupt capture or a target profile')
