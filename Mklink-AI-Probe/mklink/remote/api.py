@@ -2685,12 +2685,17 @@ def create_app(
 
     @app.post("/api/device/reboot")
     async def reboot_probe():
+        from mklink.probe_commands import ProbeDiagnosticBusy
         device = None
         stopped: list[str] = []
         try:
             async with _exclusive_probe_control("reboot-probe") as (device, stopped):
                 remember_device_connection(_state, device)
                 await run_in_threadpool(device.reboot)
+        except ProbeDiagnosticBusy as error:
+            raise HTTPException(409, str(error)) from error
+        except ConnectionError as error:
+            raise HTTPException(503, str(error)) from error
         finally:
             if device is not None and not device.connected:
                 _state['symbol_device'] = device

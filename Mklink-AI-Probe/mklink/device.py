@@ -269,7 +269,8 @@ def initialize_target(
     from mklink.project_config import load_config
 
     from mklink.capture_clock import supports_native_swd_clock
-    if supports_native_swd_clock(bridge):
+    from mklink.probe_info import pika_free
+    if supports_native_swd_clock(bridge) or pika_free(bridge):
         # Hardware discovery on this connection already read DPIDR or target STATUS.
         # Zero means unconfirmed: keep probe-only configuration available.
         idcode = bridge.idcode
@@ -1609,7 +1610,7 @@ class Device:
         Older firmware retains its no-prompt request and immediate disconnect.
         """
         self._require_connected()
-        from mklink.probe_info import NATIVE_BOOTLOADER, native_control_token
+        from mklink.probe_info import NATIVE_BOOTLOADER, native_control_token, pika_free
         bridge = self._bridge
         if native_control_token(bridge, NATIVE_BOOTLOADER) is not None:
             try:
@@ -1617,6 +1618,8 @@ class Device:
             finally:
                 if bridge.state is DeviceState.DISCONNECTED:
                     self.close()
+        if pika_free(bridge):
+            raise ValueError('This V3 does not advertise NATIVE_BOOTLOADER_V1')
         self._stop_active_probe_streams()
         try:
             bridge.send_command_nowait("cmd.enter_bootloader()")

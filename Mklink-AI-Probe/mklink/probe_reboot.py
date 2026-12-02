@@ -21,6 +21,7 @@ def reboot_native(bridge, *, timeout=20):
                     or not identity or not identity[2] or _ports(identity) != [token[2]]):
                 raise ConnectionError('Cannot confirm the selected V3 application command interface')
             bridge._leave_multiplex()
+            recovery = bridge.auto_recovery
             bridge.auto_recovery = False
             bridge._native_closing = True
             attempted = True
@@ -34,8 +35,12 @@ def reboot_native(bridge, *, timeout=20):
             absent = False
             while time.monotonic() < deadline:
                 with bridge._buffer_lock:
-                    if 'Error: probe busy' in ''.join(bridge._response_buffer).splitlines():
+                    lines = ''.join(bridge._response_buffer).splitlines()
+                    if any(line.removeprefix('>>> ').strip() == 'Error: probe busy' for line in lines):
                         from mklink.probe_commands import ProbeDiagnosticBusy
+                        attempted = False
+                        bridge._native_closing = False
+                        bridge.auto_recovery = recovery
                         raise ProbeDiagnosticBusy('Probe rejected the reboot as busy')
                 try:
                     ports = _ports(identity)

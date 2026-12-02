@@ -23,6 +23,16 @@ def supports_mkp(bridge) -> bool:
     return isinstance(token, tuple) and len(token) == 3
 
 
+def use_mkp_for_flash(bridge) -> bool:
+    """Resolve the programming route before staging any files on the probe."""
+    from mklink.probe_info import pika_free
+    if supports_mkp(bridge):
+        return True
+    if pika_free(bridge):
+        raise ValueError('This V3 requires NATIVE_JOB_V1 for flash operations')
+    return False
+
+
 def slot_name(slot):
     if type(slot) is not int or slot not in (0, 1):
         raise ValueError('Unknown native job slot')

@@ -19,7 +19,7 @@ def target(tmp_path):
     bridge = MKLinkSerialBridge('TEST_MEMORY_MUX')
     bridge._ctx.state = DeviceState.READY
     bridge._mux_marker = tmp_path / 'mux'
-    bridge.send_command = Mock(return_value='V4\nMUX_TARGET=1\n')
+    bridge.send_command = Mock(return_value='V4.7.4\nMUX_TARGET=1\n')
     memory = bytearray(range(256)) * 16
     frames = []
     failures = {}
@@ -77,7 +77,7 @@ def test_first_operation_claims_once_and_reuses_native_frames(target, first):
 
 def test_explicitly_unsupported_uses_legacy_and_caches_capabilities(target):
     device, bridge, _, frames, _ = target
-    bridge.send_command.side_effect = ['V4\nDUMP_WRITE=1\n', '20000000 01 02 03 04\n', '']
+    bridge.send_command.side_effect = ['V4.7.4\nDUMP_WRITE=1\n', '20000000 01 02 03 04\n', '']
     assert device.read_memory(0x20000000, 4) == bytes([1, 2, 3, 4])
     device.write_memory(0x20000000, b'1234')
     commands = [call.args[0] for call in bridge.send_command.call_args_list]

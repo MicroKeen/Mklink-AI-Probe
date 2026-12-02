@@ -772,7 +772,7 @@ class MKLinkSerialBridge:
 
     def enter_bootloader(self, *, volumes=None, timeout=20.0):
         """Send exactly once. Native entry returns its verified, re-enumerated UF2 root."""
-        from mklink.probe_info import NATIVE_BOOTLOADER, native_control_token
+        from mklink.probe_info import NATIVE_BOOTLOADER, native_control_token, pika_free
         token = native_control_token(self, NATIVE_BOOTLOADER)
         if token is not None:
             from mklink.firmware_check import _wait_for_bootloader_drive
@@ -805,6 +805,8 @@ class MKLinkSerialBridge:
             if root is None:
                 raise ConnectionError('UF2 re-enumeration of the selected V3 was not confirmed; do not replay') from write_error
             return root
+        if pika_free(self):
+            raise ValueError('This V3 does not advertise NATIVE_BOOTLOADER_V1')
         if self._ctx.state not in (DeviceState.READY, DeviceState.BUSY):
             raise ConnectionError("设备未就绪，请先连接命令端口")
         try:
@@ -864,7 +866,8 @@ class MKLinkSerialBridge:
             raise RuntimeError('Hardware discovery requires a fresh command connection')
         required = HARDWARE_ID_CAPABILITY | PROFILE_ATTACH_CAPABILITY
         profile = None
-        native_v3 = self._native_swd_clock_token is not None
+        from mklink.probe_info import pika_free
+        native_v3 = self._native_swd_clock_token is not None or pika_free(self)
         snapshot_needed = False
         transport = None
         if native_v3:
@@ -1123,7 +1126,9 @@ class MKLinkSerialBridge:
         return value if status[15] == 1 and value & 1 and value != 0xffffffff else 0
 
     def read_native_swd_idcode(self):
-        return self._claimed_probe_request(0x10, b'', self._native_swd_clock_token, self._swd_status_idcode)
+        from mklink.probe_info import PIKA_FREE, native_control_token
+        token = self._native_swd_clock_token or native_control_token(self, PIKA_FREE)
+        return self._claimed_probe_request(0x10, b'', token, self._swd_status_idcode)
 
     def apply_native_swd_clock(self, hz):
         from mklink.capture_clock import acknowledge_clock, active_clock_interface, invalidate_clock
@@ -1163,7 +1168,10 @@ class MKLinkSerialBridge:
                 r'(?:probe (?:presence|(?:beep|scan) [01])|diag (?:heap|reset|startup|stack (?:[0-9]|[12][0-9]|3[01])))',
                 command) is not None
             if command.startswith('swd clock ') and self._native_swd_clock_token == token:
-                permitted = re.fullmatch(r'swd clock [0-9]+', command) is not None
+                from mklink.debug_speed import validate_clock_hz
+                permitted = re.fullmatch(r'swd clock [0-9]{1,8}', command) is not None
+                if permitted:
+                    validate_clock_hz(int(command.split()[-1]))
         if not permitted:
             raise ValueError('This V3 firmware has no Python console. Use its native probe controls, MUX or MKP.')
 

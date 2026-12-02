@@ -88,6 +88,7 @@ def test_f103_debug_memory_and_breakpoints_share_one_mux_claim(cold_probe, tmp_p
     from mklink.dump_memory import DumpMemoryUnsupported
     device, bridge, wire = connect(cold_probe, tmp_path, FEATURE, retained=True)
     memory = {}
+    steps = []
     def put(addr, data):
         memory.update((addr + i, b) for i, b in enumerate(data))
     put(debug_control.FP_CTRL, (0x20).to_bytes(4, 'little'))
@@ -106,7 +107,10 @@ def test_f103_debug_memory_and_breakpoints_share_one_mux_claim(cold_probe, tmp_p
         elif addr == debug_control.FP_CTRL:
             put(addr, bytes([0x20 | (body[12] & 1), 0, 0, 0]))
         elif addr == debug_control.DHCSR:
-            status = debug_control.DHCSR_S_REGRDY | (debug_control.DHCSR_S_HALT if body[12] & 2 else 0)
+            control = body[12]
+            if control & 4 and not control & 2:
+                steps.append(control)
+            status = debug_control.DHCSR_S_REGRDY | (debug_control.DHCSR_S_HALT if control & 6 else 0)
             put(addr, status.to_bytes(4, 'little'))
         else:
             put(addr, body[12:])
@@ -125,7 +129,8 @@ def test_f103_debug_memory_and_breakpoints_share_one_mux_claim(cold_probe, tmp_p
     slot = device.set_breakpoint(0x08001234)
     device.clear_breakpoint(slot)
     assert device.read_core_registers()['pc'] == 0
-    device.step()
+    assert device.step().halted
+    assert steps == [debug_control.DHCSR_C_DEBUGEN | debug_control.DHCSR_C_STEP]
     assert not device.resume().halted
     assert all(raw.startswith(b'MLX1') for raw in wire.writes[before:])
     assert [op for op, _, _ in wire.frames].count(4) == 1
@@ -135,7 +140,7 @@ def test_f103_debug_memory_and_breakpoints_share_one_mux_claim(cold_probe, tmp_p
     assert len(wire.writes) == before
 
 
-@pytest.mark.parametrize('scenario', ['confirmed', 'never_left', 'never_returned', 'ambiguous', 'wrong_start', 'capture'])
+@pytest.mark.parametrize('scenario', ['confirmed', 'never_left', 'never_returned', 'ambiguous', 'wrong_start', 'capture', 'busy'])
 def test_normal_reboot_requires_application_usb_cycle(cold_probe, tmp_path, monkeypatch, scenario):
     from mklink import probe_reboot
     device, bridge, wire = connect(cold_probe, tmp_path, FEATURE, retained=True)
@@ -145,20 +150,50 @@ def test_normal_reboot_requires_application_usb_cycle(cold_probe, tmp_path, monk
     samples = {
         'confirmed': [[port], [], ['new-app-port']], 'never_left': [[port]],
         'never_returned': [[port], []], 'ambiguous': [[port], [], [port, 'other']],
-        'wrong_start': [['other']], 'capture': [],
+        'wrong_start': [['other']], 'capture': [], 'busy': [[port]],
     }[scenario]
     def ports(identity):
         assert identity == bridge._command_usb_identity and samples
         return samples.pop(0) if len(samples) > 1 else samples[0]
     monkeypatch.setattr(probe_reboot, '_ports', ports)
-    wire.console_replies[b'probe reboot\n'] = b''
+    wire.console_replies[b'probe reboot\n'] = b'Error: probe busy' if scenario == 'busy' else b''
     if scenario == 'confirmed':
         device.reboot()
         assert not device.connected
+    elif scenario == 'busy':
+        with pytest.raises(ProbeDiagnosticBusy, match='reboot as busy'):
+            probe_reboot.reboot_native(bridge, timeout=.25)
+        assert bridge.transport_healthy and not bridge._native_closing
     else:
         with pytest.raises(ConnectionError):
             probe_reboot.reboot_native(bridge, timeout=.075)
     sent = scenario not in ('wrong_start', 'capture')
     assert wire.writes.count(b'probe reboot\n') == int(sent)
     assert b'reboot()\n' not in wire.writes and b'probe bootloader\n' not in wire.writes
-    assert device.connected == (not sent)
+    assert device.connected == (not sent or scenario == 'busy')
+
+
+def test_missing_native_capabilities_preserve_disk_and_capture(cold_probe, tmp_path, monkeypatch):
+    from mklink.flash import MKLinkFlash
+    device, bridge, wire = connect(cold_probe, tmp_path, FEATURE, retained=True)
+    mux = bridge.enable_multiplex()
+    mux.watch_running = True
+    before = list(wire.writes)
+    flash = MKLinkFlash(bridge)
+    monkeypatch.setattr(flash, '_copy_to_microkeen', lambda *args: pytest.fail('Unexpected disk write'))
+    with pytest.raises(ValueError, match='NATIVE_JOB_V1'):
+        flash.burn_bin('input.bin', '0x08000000')
+    with pytest.raises(ValueError, match='NATIVE_JOB_V1'):
+        flash.burn_hex('input.hex')
+    with pytest.raises(ValueError, match='NATIVE_BOOTLOADER_V1'):
+        device.enter_bootloader()
+    assert device.connected and mux.watch_running and wire.writes == before
+
+
+@pytest.mark.parametrize('enabled', [True, False])
+def test_vref_hardware_policy_has_no_independent_switch(cold_probe, tmp_path, enabled):
+    _, bridge, wire = connect(cold_probe, tmp_path, FEATURE, retained=True)
+    before = list(wire.writes)
+    with pytest.raises(ValueError, match='不支持单独切换 VREF'):
+        execute(bridge, 'probe_control', dict(setting='auto_follow_vref', enabled=enabled, confirm_user=True))
+    assert wire.writes == before

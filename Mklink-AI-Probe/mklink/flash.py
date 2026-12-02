@@ -20,7 +20,8 @@ from mklink.hpm_config import HPM_BOARD_FLASH_CFG, default_hpm_board, is_hpm_tar
 from mklink.profiles import load_mcu_profiles
 from mklink.utils import parse_download_progress, parse_load_result
 from mklink._types import FLM_LOAD_TIMEOUT
-from mklink.mkp_transport import supports_mkp
+from mklink.mkp_transport import use_mkp_for_flash
+from mklink.probe_info import pika_free
 from mklink.file_content import is_metadata_file
 from mklink.transport_factory import file_transfer_hook
 
@@ -131,7 +132,7 @@ class MKLinkFlash:
             IDCODEError: 获取失败
         """
         from mklink.capture_clock import supports_native_swd_clock
-        if supports_native_swd_clock(self._bridge):
+        if supports_native_swd_clock(self._bridge) or pika_free(self._bridge):
             value = self._bridge.read_native_swd_idcode()
             if not value:
                 raise IDCODEError('No cached SWD target ID on the selected probe')
@@ -239,7 +240,7 @@ class MKLinkFlash:
         Returns:
             True 成功，False 文件加载失败。原生 V3 的具体原因保存在 last_flm_error。
         """
-        if supports_mkp(self._bridge):
+        if use_mkp_for_flash(self._bridge):
             from mklink.mkp_sdk import prepare_flm
             self.last_flm_error = ''
             try:
@@ -273,7 +274,7 @@ class MKLinkFlash:
         Returns:
             True 成功，False 失败
         """
-        if supports_mkp(self._bridge):
+        if use_mkp_for_flash(self._bridge):
             from mklink.mkp_sdk import execute
             return execute(self._bridge, 'erase_chip', address=flash_base, expected_flm=self._selected_flm)['success']
         resp = self._bridge.send_command(f"cmd.erase_chip_flash({flash_base})", echo=True)
@@ -292,7 +293,7 @@ class MKLinkFlash:
         Returns:
             True 成功，False 失败
         """
-        if supports_mkp(self._bridge):
+        if use_mkp_for_flash(self._bridge):
             from mklink.mkp_sdk import execute
             return execute(self._bridge, 'erase_sector', address=addr, expected_flm=self._selected_flm)['success']
         resp = self._bridge.send_command(f"cmd.erase_sector_flash({addr})", echo=True)
@@ -320,7 +321,7 @@ class MKLinkFlash:
         Raises:
             FlashError: 烧录失败
         """
-        if supports_mkp(self._bridge):
+        if use_mkp_for_flash(self._bridge):
             from mklink.mkp_sdk import program_image
             return program_image(self._bridge, hex_path, 'hex',
                                  retain_name=microkeen_filename, progress=progress_callback, verify=verify,
@@ -380,7 +381,7 @@ class MKLinkFlash:
         Returns:
             烧录结果 dict
         """
-        if supports_mkp(self._bridge):
+        if use_mkp_for_flash(self._bridge):
             from mklink.mkp_sdk import program_image
             result = program_image(self._bridge, bin_path, 'bin', address=addr,
                                    retain_name=microkeen_filename, progress=progress_callback, verify=verify,
@@ -574,7 +575,6 @@ class MKLinkFlash:
 
     def beep(self) -> None:
         """发送提示音。"""
-        from mklink.probe_info import pika_free
         if pika_free(self._bridge):
             from mklink.probe_commands import native_switch
             with self._bridge.idle_probe_console('Probe beep'):
@@ -743,7 +743,7 @@ def burn_hex_file(
                 )
                 catalog_algorithm = catalog_selections[0].algorithm
                 if len(catalog_selections) == 1:
-                    catalog_path = (catalog_algorithm if supports_mkp(getattr(flash, '_bridge', None))
+                    catalog_path = (catalog_algorithm if use_mkp_for_flash(getattr(flash, '_bridge', None))
                                     else deploy_algorithm_to_probe(catalog_algorithm))
                     flash_base = f"0x{catalog_algorithm.flash_start:08X}"
                     selected_ram = catalog_algorithm.ram_start or int(
@@ -773,7 +773,7 @@ def burn_hex_file(
 
             print(f"[*] 使用 FLM: {flm_path} (RAM={ram_base})")
 
-            geometry = {'target_profile': mcu, 'target_part': target_part} if supports_mkp(getattr(flash, '_bridge', None)) else {}
+            geometry = {'target_profile': mcu, 'target_part': target_part} if use_mkp_for_flash(getattr(flash, '_bridge', None)) else {}
             if not flash.load_flm(flm_path, flash_base, ram_base, **geometry):
                 raise FLMLoadError(getattr(flash, 'last_flm_error', '') or f"FLM 加载失败: {flm_path}")
 
@@ -789,7 +789,7 @@ def burn_hex_file(
             with tempfile.TemporaryDirectory(prefix="mklink-flash-regions-") as raw_temp:
                 for index, selection in enumerate(catalog_selections):
                     algorithm = selection.algorithm
-                    path = algorithm if supports_mkp(getattr(flash, '_bridge', None)) else deploy_algorithm_to_probe(algorithm)
+                    path = algorithm if use_mkp_for_flash(getattr(flash, '_bridge', None)) else deploy_algorithm_to_probe(algorithm)
                     selected_ram = algorithm.ram_start or int(
                         str(project_info.get("ram_base") or mcu.get("ram_base") or "0x20000000"), 0
                     )
