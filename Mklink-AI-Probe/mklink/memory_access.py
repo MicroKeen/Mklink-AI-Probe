@@ -120,10 +120,14 @@ def read_memory(
             matching during SWD DP init.
     """
     from mklink.bridge import MKLinkSerialBridge
-
+    from mklink.probe_info import pika_free
     addr_s = f"0x{address:08X}" if isinstance(address, int) else address
 
     if bridge is not None:
+        if pika_free(bridge):
+            if save:
+                raise ValueError('Device-side RAM dump files require the legacy interpreter. Save the returned bytes on the host.')
+            return bridge.enable_multiplex().read_memory(int(addr_s, 0), size), ''
         if save:
             cmd = f'cmd.read_ram({addr_s}, {size}, "{save}")'
         else:
@@ -142,13 +146,8 @@ def read_memory(
     # callers that read it get a real value. Tolerant (no target → idcode 0).
     from mklink.flash import MKLinkFlash
     from mklink.device import initialize_target
-    initialize_target(bridge, MKLinkFlash(bridge), project_root=project_root)
     try:
-        if save:
-            cmd = f'cmd.read_ram({addr_s}, {size}, "{save}")'
-        else:
-            cmd = f"cmd.read_ram({addr_s}, {size})"
-        raw = bridge.send_command(cmd, timeout=timeout)
-        return parse_read_ram_response(raw), raw
+        initialize_target(bridge, MKLinkFlash(bridge), project_root=project_root)
+        return read_memory(port, address, size, save=save, timeout=timeout, bridge=bridge)
     finally:
         bridge.close()

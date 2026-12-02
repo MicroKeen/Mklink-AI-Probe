@@ -7,12 +7,17 @@ from mklink.mux import MuxError
 _HEADER = struct.Struct('<8BI')
 NATIVE_BOOTLOADER = 'NATIVE_BOOTLOADER_V1=1'
 NATIVE_TARGET_RESET = 'NATIVE_TARGET_RESET_V1=1'
+PIKA_FREE = 'PIKA_FREE_V1=1'
 
 
 def native_control_token(bridge, feature):
     """Only binary INFO on this CDC handle may authorize native controls."""
     tokens = getattr(bridge, '_native_control_tokens', None)
     return tokens.get(feature) if isinstance(tokens, dict) else None
+
+
+def pika_free(bridge):
+    return native_control_token(bridge, PIKA_FREE) is not None
 
 
 _FEATURES = (
@@ -49,6 +54,8 @@ def decode_probe_info(payload: bytes) -> str:
         lines.append(NATIVE_BOOTLOADER)
     if product == 1 and features & (1 << 20):
         lines.append(NATIVE_TARGET_RESET)
+    if product == 1 and features & (1 << 21):
+        lines.append(PIKA_FREE)
     for name, value in [('WATCH_TIMING', watch), ('UART_BAUD_PROFILE', uart), ('RS485_BAUD_PROFILE', rs485)]:
         if value:
             lines.append(f'{name}={value}')

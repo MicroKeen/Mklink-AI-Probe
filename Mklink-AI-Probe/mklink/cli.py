@@ -2136,7 +2136,7 @@ def main():
     rtt_parser.add_argument("path", help=".map 或 .elf 文件路径")
 
     # autostart 子命令
-    auto_parser = subparsers.add_parser("autostart", help="生成上电自动启动 RTT 配置")
+    auto_parser = subparsers.add_parser("autostart", help="生成供旧固件使用的 RTT 启动脚本文本。无 Pika 的 V3 通过 MUX 启动 RTT。")
     auto_parser.add_argument("--addr", required=True)
     auto_parser.add_argument("--size", type=int, default=1024)
     auto_parser.add_argument("--channel", type=int, default=0)

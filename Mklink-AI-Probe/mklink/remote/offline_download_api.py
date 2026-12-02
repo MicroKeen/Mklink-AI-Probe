@@ -748,7 +748,8 @@ def create_offline_download_router(
 
     def require_script_bridge(bridge):
         from mklink.mkp_transport import supports_mkp
-        if supports_mkp(bridge):
+        from mklink.probe_info import pika_free
+        if supports_mkp(bridge) or pika_free(bridge):
             raise HTTPException(409, 'This V3 uses MKP. Preview and deploy task_format=mkp_v1, then trigger with the package_crc from the deployment.')
 
     def _send_trigger(

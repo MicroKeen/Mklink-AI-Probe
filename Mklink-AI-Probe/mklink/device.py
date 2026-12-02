@@ -1585,6 +1585,16 @@ class Device:
         after the probe enumerates again.
         """
         self._require_connected()
+        from mklink.probe_info import pika_free
+        if pika_free(self._bridge):
+            from mklink.probe_reboot import reboot_native
+            bridge = self._bridge
+            try:
+                reboot_native(bridge)
+            finally:
+                if bridge.state is DeviceState.DISCONNECTED:
+                    self.close()
+            return
         self._stop_active_probe_streams()
         bridge = self._bridge
         try:

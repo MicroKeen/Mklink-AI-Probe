@@ -39,6 +39,9 @@ class LegacyDumpSession:
     def start(self):
         bridge = self.bridge
         with bridge._cmd_lock:
+            from mklink.probe_info import pika_free
+            if pika_free(bridge):
+                raise DumpMemoryUnsupported('This V3 supports MUX sampling. Select protocol=mux for memory capture.')
             if bridge.state is not DeviceState.READY or getattr(getattr(bridge, '_mux', None), 'sampling', False):
                 raise DumpMemoryBusyError('DMPM requires an idle connection; existing streams were not stopped')
             capabilities = bridge._get_firmware_capabilities()

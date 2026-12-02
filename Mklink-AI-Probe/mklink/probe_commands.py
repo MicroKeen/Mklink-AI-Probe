@@ -10,6 +10,30 @@ class ProbeDiagnosticBusy(ConnectionError):
     """The console cannot be used without interrupting another operation."""
 
 
+def _native_record(bridge, command, pattern):
+    from mklink.probe_info import PIKA_FREE, native_control_token
+    token = native_control_token(bridge, PIKA_FREE)
+    with bridge.idle_probe_console(command), bridge._native_lifetime_lock:
+        if bridge._native_closing or token is None or bridge.live_connection_token != token:
+            raise ConnectionError('Native probe control requires the original live V3 connection')
+        raw = bridge.send_command(command)
+    lines = [line.strip() for line in raw.splitlines() if line.strip() and line.strip() != command]
+    if lines == ['Error: probe busy']:
+        raise ProbeDiagnosticBusy('Probe is busy')
+    match = re.fullmatch(pattern, lines[0]) if len(lines) == 1 else None
+    if match is None:
+        raise ValueError(f'{command}: invalid native response; outcome unconfirmed: {raw.strip()[:256]}')
+    return match
+
+
+def native_switch(bridge, setting, enabled):
+    command, marker = {'beep': ('beep', 'PROBE_BEEP'), 'auto_scan': ('scan', 'PROBE_SCAN')}[setting]
+    receipt = _native_record(bridge, f'probe {command} {int(enabled)}', marker + r'=([01])')
+    if int(receipt[1]) != int(enabled):
+        raise ValueError(f'{setting}: probe acknowledged a different setting; do not replay')
+    return 0 if setting == 'beep' else int(enabled)
+
+
 def validate(capability, args):
     args = dict(args)
     fields = {
@@ -35,7 +59,7 @@ def validate(capability, args):
         if args['setting'] == 'auto_follow_vref' and args['enabled']:
             # Following an external reference can change the supplied voltage.
             # A boolean setter has no reference-voltage readback contract yet.
-            raise ValueError('Enabling automatic Vref following requires a firmware voltage/readback contract; no VCC change sent. Use explicit confirmed set_power_on instead')
+            raise ValueError('Enabling automatic Vref following requires a firmware voltage/readback contract; no VCC change sent. 无 Pika 的 V3 不支持单独切换 VREF 跟随。')
         if 'voltage_mv' in args:
             raise ValueError('voltage_mv belongs to set_power_on, not a probe boolean setting')
     elif capability in ('set_power_on', 'set_power_off'):
@@ -88,16 +112,26 @@ def require_model_operation(bridge, operation):
 
 
 def execute(bridge, capability, args):
+    from mklink.probe_info import pika_free
     args = validate(capability, args)
     if capability in ('probe_control', 'set_power_on', 'set_power_off'):
         require_model_operation(bridge, capability)
     if capability == 'probe_presence':
         interface = args['interface']
-        if interface == 'JTAG':
-            supported, _ = integer_reply(bridge, 'hpm.jtag_presence_supported()')
-            if supported != 1:
-                raise ValueError('This probe does not advertise live JTAG presence')
-        code, _ = integer_reply(bridge, 'hpm.read_idcode()' if interface == 'JTAG' else 'cmd.read_swd_idcode()')
+        if pika_free(bridge):
+            if interface != 'SWD':
+                raise ValueError('This V3 supports the SWD presence query only')
+            record = _native_record(bridge, 'probe presence', r'PROBE_PRESENCE rc=(-?\d+) idcode=0x([0-9a-fA-F]{8})')
+            status, dpidr = int(record[1]), int(record[2], 16)
+            if status > 0 or (status == 0 and dpidr == 0xffffffff):
+                raise ValueError('Invalid native SWD presence result')
+            code = status if status < 0 else dpidr
+        else:
+            if interface == 'JTAG':
+                supported, _ = integer_reply(bridge, 'hpm.jtag_presence_supported()')
+                if supported != 1:
+                    raise ValueError('This probe does not advertise live JTAG presence')
+            code, _ = integer_reply(bridge, 'hpm.read_idcode()' if interface == 'JTAG' else 'cmd.read_swd_idcode()')
         if code < 0:
             return {'ok': False, 'interface': interface, 'code': code, 'present': None,
                     'message': {-2: 'Probe busy', -3: 'Another debug interface is selected',
@@ -133,10 +167,15 @@ def execute(bridge, capability, args):
                 'meaning': 'Observed link loss and reconnect only; no flash, OTP, reset or VCC operation'}
     if capability == 'probe_control':
         setting, enabled = args['setting'], args['enabled']
-        expression = (f'cmd.set_beep_{"on" if enabled else "off"}()' if setting == 'beep' else
-                      f'cmd.set_{setting}({enabled})')
         expected = 0 if setting == 'beep' else int(enabled)
-        code, _ = integer_reply(bridge, expression)
+        if pika_free(bridge):
+            if setting == 'auto_follow_vref':
+                raise ValueError('此 V3 不支持单独切换 VREF 跟随。This V3 controls Vref following in hardware.')
+            code = native_switch(bridge, setting, enabled)
+        else:
+            expression = (f'cmd.set_beep_{"on" if enabled else "off"}()' if setting == 'beep' else
+                          f'cmd.set_{setting}({enabled})')
+            code, _ = integer_reply(bridge, expression)
     else:
         from mklink.power import set_output
         code = set_output(bridge, args.get('voltage_mv', 0), require_receipt=True)

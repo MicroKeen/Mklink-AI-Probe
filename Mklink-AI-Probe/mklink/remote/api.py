@@ -2631,8 +2631,11 @@ def create_app(
         from mklink.power import supports_native_power
 
         async with _dashboard_start_lock(_state):
-            native_power = operation == 'set-power' and supports_native_power(getattr(_state["device"], '_bridge', None))
-            if (native_power or (_state.get("shared_runtime") and operation != 'reboot-probe')
+            from mklink.probe_info import pika_free
+            command_bridge = getattr(_state["device"], '_bridge', None)
+            native_power = operation == 'set-power' and supports_native_power(command_bridge)
+            native_reboot = operation == 'reboot-probe' and pika_free(command_bridge)
+            if (native_power or native_reboot or (_state.get("shared_runtime") and operation != 'reboot-probe')
                     or operation in ('debug-speed', 'config-clock', 'sleep-debug')):
                 active = [name for name in BRIDGE_DASHBOARD_TYPES
                           if _dashboard_worker_alive(get_managers().get(name))]

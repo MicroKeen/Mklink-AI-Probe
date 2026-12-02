@@ -527,7 +527,7 @@ class MKLinkSerialBridge:
 
     def _read_native_probe_info(self, recovered=None) -> None:
         from mklink.mux import MuxError, PROBE_INFO_CAPABILITY, PROBE_INFO_COMMAND
-        from mklink.probe_info import NATIVE_BOOTLOADER, NATIVE_TARGET_RESET, decode_probe_info
+        from mklink.probe_info import NATIVE_BOOTLOADER, NATIVE_TARGET_RESET, PIKA_FREE, decode_probe_info
 
         with self._cmd_lock:
             transport = recovered if recovered is not None else self._enter_mux_transport()
@@ -553,7 +553,7 @@ class MKLinkSerialBridge:
                     self._native_probe_info_verified = True
                     token = (self._diagnostic_id, id(self._serial), self._port.casefold())
                     self._native_control_tokens = {
-                        name: token for name in (NATIVE_BOOTLOADER, NATIVE_TARGET_RESET)
+                        name: token for name in (NATIVE_BOOTLOADER, NATIVE_TARGET_RESET, PIKA_FREE)
                         if name in self._firmware_capabilities
                     }
                     self._native_closing = False
@@ -1148,6 +1148,25 @@ class MKLinkSerialBridge:
         except ProbeDiagnosticBusy as error:
             raise ValueError(str(error)) from error
 
+    def _check_console_command(self, command, *, nowait=False):
+        from mklink.probe_info import PIKA_FREE, native_control_token
+        token = native_control_token(self, PIKA_FREE)
+        if token is None:
+            return
+        if self.live_connection_token != token or not self.transport_healthy:
+            raise ConnectionError('Native console requires the original live V3 connection')
+        if nowait:
+            permitted = (command == 'probe reboot' or
+                         (command == 'probe bootloader' and 'NATIVE_BOOTLOADER_V1=1' in self._native_control_tokens))
+        else:
+            permitted = re.fullmatch(
+                r'(?:probe (?:presence|(?:beep|scan) [01])|diag (?:heap|reset|startup|stack (?:[0-9]|[12][0-9]|3[01])))',
+                command) is not None
+            if command.startswith('swd clock ') and self._native_swd_clock_token == token:
+                permitted = re.fullmatch(r'swd clock [0-9]+', command) is not None
+        if not permitted:
+            raise ValueError('This V3 firmware has no Python console. Use its native probe controls, MUX or MKP.')
+
     def send_command(
         self,
         cmd: str,
@@ -1160,6 +1179,7 @@ class MKLinkSerialBridge:
         """发送 PikaScript 命令，等待 >>> 提示符后返回完整响应。"""
         timeout = max(timeout, self.command_timeout_floor)
         with self._cmd_lock:
+            self._check_console_command(cmd)
             self._leave_multiplex()
             if self._transport_error is not None:
                 self._ctx.state = DeviceState.ERROR
@@ -1248,6 +1268,7 @@ class MKLinkSerialBridge:
         immediately close the bridge and release its process/HIL locks.
         """
         with self._cmd_lock:
+            self._check_console_command(cmd, nowait=True)
             self._leave_multiplex()
             if self._ctx.state not in (DeviceState.READY, DeviceState.BUSY):
                 raise ConnectionError(
@@ -1265,6 +1286,9 @@ class MKLinkSerialBridge:
 
     def send_script(self, commands: list[str]) -> list[str]:
         """批量发送命令序列，每条等待完成。"""
+        from mklink.probe_info import pika_free
+        if pika_free(self):
+            raise ValueError('This V3 cannot execute Python scripts; use a native MKP job')
         results = []
         for cmd in commands:
             results.append(self.send_command(cmd))
@@ -1517,6 +1541,9 @@ class MKLinkSerialBridge:
         earlier stop reply before this method reports READY.
         """
         with self._cmd_lock:
+            from mklink.probe_info import pika_free
+            if pika_free(self):
+                raise RuntimeError('Legacy stream recovery is unavailable on a Pika-free V3')
             if stop_command.startswith(b'cmd.dump_memory('):
                 raise RuntimeError('Legacy dump control was removed')
             self._cancel_stream_arm()
@@ -1643,6 +1670,9 @@ class MKLinkSerialBridge:
 
     def _write_raw(self, data: bytes) -> None:
         """直接写入串口（用于 RTT DownBuffer 等场景）。"""
+        from mklink.probe_info import pika_free
+        if pika_free(self):
+            raise RuntimeError('This V3 requires framed MUX for binary stream traffic')
         if self._mux is not None:
             raise RuntimeError('Raw writes are forbidden in multiplex mode')
         if self._transport_error is not None:

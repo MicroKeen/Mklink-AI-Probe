@@ -17,7 +17,7 @@ def generate_autostart_config(
     *,
     mode: int = 0,
 ) -> str:
-    """生成 default_config.py 内容（保留已有配置）。
+    """为可运行 Pika 的旧固件生成 default_config.py 文本。此函数仅在主机上生成内容。
 
     非破坏性：如果已有 RTTView.start 行则替换，否则追加。
 

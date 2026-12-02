@@ -574,6 +574,14 @@ class MKLinkFlash:
 
     def beep(self) -> None:
         """发送提示音。"""
+        from mklink.probe_info import pika_free
+        if pika_free(self._bridge):
+            from mklink.probe_commands import native_switch
+            with self._bridge.idle_probe_console('Probe beep'):
+                native_switch(self._bridge, 'beep', True)
+                time.sleep(0.1)
+                native_switch(self._bridge, 'beep', False)
+            return
         # 设备端不一定实现蜂鸣器命令，失败时静默跳过，避免污染烧录结果。
         try:
             self._bridge.send_command("cmd.set_beep_on()", timeout=1.0)
@@ -842,7 +850,10 @@ def burn_hex_file(
         if result["success"]:
             from mklink.online_files import cleanup_firmware
             result['temporary_files'] = cleanup_firmware(flash, result)
-            flash.beep()
+            try:
+                flash.beep()
+            except (ConnectionError, TimeoutError, ValueError) as error:
+                result['beep_warning'] = str(error)
 
         return result
 

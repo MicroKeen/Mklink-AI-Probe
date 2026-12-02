@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 from mklink.bridge import MKLinkSerialBridge
 from mklink.memory_access import parse_read_ram_response
 from mklink.profiles import MuxAttachProfile
+from mklink.probe_info import pika_free
 
 
 # --- Cortex-M Debug Registers (PPB) ---
@@ -54,7 +55,7 @@ class DebugState:
 
 
 def _read_u32(bridge: MKLinkSerialBridge, addr: int) -> int:
-    if isinstance(getattr(bridge, "attach_profile", None), MuxAttachProfile):
+    if pika_free(bridge) or isinstance(getattr(bridge, "attach_profile", None), MuxAttachProfile):
         data = bridge.enable_multiplex().read_memory(addr, 4)
     else:
         resp = bridge.send_command(f"cmd.read_ram(0x{addr:08X}, 4)", timeout=5.0)
@@ -66,7 +67,7 @@ def _read_u32(bridge: MKLinkSerialBridge, addr: int) -> int:
 
 def _write_u32(bridge: MKLinkSerialBridge, addr: int, value: int) -> None:
     b = struct.pack("<I", value)
-    if isinstance(getattr(bridge, "attach_profile", None), MuxAttachProfile):
+    if pika_free(bridge) or isinstance(getattr(bridge, "attach_profile", None), MuxAttachProfile):
         bridge.enable_multiplex().write_memory(addr, b)
         return
     cmd = f"cmd.write_ram(0x{addr:08X}, 0x{b[0]:02X}, 0x{b[1]:02X}, 0x{b[2]:02X}, 0x{b[3]:02X})"
