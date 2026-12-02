@@ -59,4 +59,6 @@
 
 - 软件回归覆盖 837 项 Python 测试和 83 项 GUI 测试。逐次记录普通 SDK 连接与重新识别的文本调用，命名档、自定义 Hz、空闲退出与下一次认领、占用、超时、无目标、回执错误及其他产品的兼容性均通过。真实 Edge 加载生产资源和模拟后台，验证输入 1,234,567 Hz 后显式提交一次，10,000,001 Hz 被阻止。
 - 固件台架的首轮主机为 `40ab064a`。实板 1,234,567 Hz 和 30 MHz 收到 `applied`，IDE 占用时 20 MHz 收到 `configured`，前后读取的 DPIDR 均为 `0x1BA01477`。本轮还发现普通 SDK 连接会尝试 `cmd.get_idcode()`。记录为 `v3-native-clock-lazy-20261202/bench/sdk-clock1.json`。
-- `8a4232b4` 已修正这次隐式文本查询，并以模拟串口验证实际发送点。该修订的实板结果由固件台架单独记录。
+- 固件台架用 `8a4232b4` 复测普通 SDK 连接、自定义频率、高速档、IDE 占用和恢复。命令口依次只发送了五条 `swd clock`，请求值为 10 MHz、1,234,567 Hz、30 MHz、20 MHz、10 MHz。自定义频率和 30 MHz 均收到 `applied`。IDE 占用时 20 MHz 收到 `configured`，前后 DPIDR 均为 `0x1BA01477`。恢复 10 MHz 后收到 `applied`。Watch 采集中尝试调速返回忙，文本发送数为零，请求前后分别取得 199 和 200 行。最终 `diag startup` 显示 `vm=0`。记录见 `v3-native-clock-lazy-20261202/bench/sdk-final.json` 和 `diag-final-native-end.json`。
+
+Windows 本机源码候选位于构建根目录下的 `artifacts/v3-native-clock-host-20261202/host-candidate-8a4232b4`。双击 `Open-Desktop.cmd` 启动 WebView2 桌面窗口，或双击 `Open-Web.cmd` 使用默认浏览器。两者运行独立的本地后台，首次启动进入设备选择页。已在未绑定下载器时实际打开两种入口、进入连接配置页，核对版本 0.5.3、后端源码 `8a4232b4` 和来自 `17b69920` 的 Web 资源，并验证两个测试后台退出。启动记录为候选目录旁的 `entrypoints.json`。
