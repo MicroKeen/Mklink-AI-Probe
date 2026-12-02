@@ -42,13 +42,17 @@ function bootSource(source: string) {
   const names: Record<string, string> = {
     pending: tr('启动记录尚未就绪', 'Startup record pending'),
     new: tr('已使用 MKLINK.CFG', 'Used MKLINK.CFG'),
+    factory_default: tr('已使用固件出厂默认设置', 'Used firmware factory defaults'),
     legacy_py: tr('已执行旧版启动脚本', 'Ran the legacy startup script'),
     legacy_default: tr('已使用旧版缺省设置', 'Used legacy defaults'),
-    invalid: tr('MKLINK.CFG 损坏，已采用故障安全设置', 'Invalid MKLINK.CFG; used fail-safe settings'),
-    io_error: tr('MKLINK.CFG 读取失败，已采用故障安全设置', 'Could not read MKLINK.CFG; used fail-safe settings'),
+    invalid: tr('MKLINK.CFG 损坏，已关闭供电和自动扫描', 'Invalid MKLINK.CFG. Power output and auto scan disabled'),
+    io_error: tr('MKLINK.CFG 读取失败，已关闭供电和自动扫描', 'Could not read MKLINK.CFG. Power output and auto scan disabled'),
     legacy_vm_unavailable: tr('旧版启动脚本解释器不可用', 'Legacy startup script interpreter unavailable'),
   }
   return Object.hasOwn(names, source) ? names[source] : tr(`未知启动来源（${source}）`, `Unknown startup source (${source})`)
+}
+function isMissingFile(source: string) {
+  return source === 'missing' || source === 'absent'
 }
 function parseRecord(record: RecordData, savedFile: boolean) {
   if (typeof record?.source !== 'string' || !record.source ||
@@ -56,7 +60,7 @@ function parseRecord(record: RecordData, savedFile: boolean) {
       (record.auto_scan !== null && typeof record.auto_scan !== 'boolean')) throw new Error(tr('启动配置响应无效', 'Invalid startup configuration response'))
   if (savedFile && !(record.source === 'new' && record.vout_mv !== null && record.auto_scan !== null
     && typeof record.revision === 'string' && /^[0-9a-f]{64}$/.test(record.revision)
-    || record.source === 'absent' && record.vout_mv === null && record.auto_scan === null && record.revision === null)) {
+    || isMissingFile(record.source) && record.vout_mv === null && record.auto_scan === null && record.revision === null)) {
     throw new Error(tr('无法确认已保存的启动配置', 'Could not verify the saved startup configuration'))
   }
   return record
@@ -128,7 +132,7 @@ const summary = computed(() => tr(
       <button type="button" class="btn btn-sm" data-testid="startup-read" :disabled="!ready" @click="run('read')">{{ tr('读取已保存配置', 'Read saved configuration') }}</button>
     </div>
     <div v-if="saved" class="editor">
-      <p v-if="saved.source === 'absent'">{{ tr('下载器上尚无 MKLINK.CFG。保存将创建该文件。', 'MKLINK.CFG is absent. Saving creates the file.') }}</p>
+      <p v-if="isMissingFile(saved.source)" data-testid="startup-absent">{{ tr('下载器上尚无 MKLINK.CFG。保存将创建该文件。', 'MKLINK.CFG is absent. Saving creates the file.') }}</p>
       <p v-else>{{ tr('已保存的启动供电', 'Saved startup power') }} · {{ voltageText(saved.vout_mv) }} · {{ tr('自动扫描', 'Auto scan') }} {{ scanText(saved.auto_scan) }}</p>
       <div class="actions">
         <label>{{ tr('启动电压（mV）', 'Startup voltage (mV)') }}

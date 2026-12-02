@@ -14,7 +14,7 @@ from mklink.probe_volumes import resolve_volume
 _FILENAME = 'MKLINK.CFG'
 _MAX_BYTES = 2048
 _MAX_DEPTH = 8
-_ABSENT = {'source': 'absent', 'vout_mv': None, 'auto_scan': None, 'revision': None}
+_MISSING = {'source': 'missing', 'vout_mv': None, 'auto_scan': None, 'revision': None}
 _WS = ' \t\r\n'
 
 
@@ -79,14 +79,18 @@ def decode_config(data):
 
 
 def validate_expected_config(record):
-    if not isinstance(record, dict) or record.keys() != _ABSENT.keys():
+    """Return the saved-file snapshot with the current spelling for a missing file."""
+    if not isinstance(record, dict) or record.keys() != _MISSING.keys():
         raise ValueError('Pass the complete saved configuration snapshot, including revision')
-    if record == _ABSENT:
-        return
+    if record['source'] == 'absent':
+        record = {**record, 'source': 'missing'}
+    if record == _MISSING:
+        return record
     revision = record['revision']
     if record['source'] != 'new' or not isinstance(revision, str) or not re.fullmatch(r'[a-f0-9]{64}', revision):
         raise ValueError('Expected the saved JSON file revision from a previous read')
     validate_settings(record['vout_mv'], record['auto_scan'])
+    return record
 
 
 def _member_spans(text, start):
@@ -164,14 +168,13 @@ def access_config(probe_id, check_binding, settings=None, *, expected_config=Non
 
     try:
         original = _read_file(path)
-        observed = dict(_ABSENT) if original is None else decode_config(original)
+        observed = dict(_MISSING) if original is None else decode_config(original)
     except (ValueError, OSError) as error:
         raise RuntimeError(f'Cannot read existing MKLINK.CFG: {error}') from error
     if settings is None:
         verify_root()
         return observed
-    validate_expected_config(expected_config)
-    if expected_config != observed:
+    if validate_expected_config(expected_config) != observed:
         raise RuntimeError('MKLINK.CFG changed since it was read. Read it again and confirm the new settings.')
     data = encode_config(*settings, original=original)
     verify_root()

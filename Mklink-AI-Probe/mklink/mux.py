@@ -50,7 +50,7 @@ def decode_startup_record(payload: bytes) -> dict:
         raise MuxError('Invalid startup record length')
     schema, source, auto_scan, reserved, voltage = struct.unpack('<BBBBH', payload)
     sources = ('pending', 'new', 'legacy_py', 'legacy_default', 'invalid', 'io_error',
-               'legacy_vm_unavailable')
+               'legacy_vm_unavailable', 'factory_default')
     if (schema != 1 or source >= len(sources) or reserved != 0 or auto_scan not in (0, 1, 0xff)
             or voltage not in (0, 0xffff) and not 1201 <= voltage <= 5499):
         raise MuxError('Invalid startup record')
@@ -223,7 +223,7 @@ class MuxProfileError(MuxTargetError):
         if mismatch:
             self.detail['model_mismatch'] = mismatch
         if status == 1:
-            self.detail.update(code='firmware_upgrade_required', action='upgrade_probe_firmware',
+            self.detail.update(code='firmware_upgrade_required',
                                feature='Profile-based SWD attach', required='MUX command 0x18')
 
     def record_selection_sources(self, sources):
@@ -802,7 +802,7 @@ class MuxTransport:
     def software_reset(self):
         """Reset once in the existing session; event queues remain readable."""
         if not self.supports_software_reset:
-            raise RuntimeError('Probe firmware does not support in-stream software reset; update the probe firmware')
+            raise RuntimeError('Probe firmware does not support in-stream software reset')
         answer = self.request(self.SOFTWARE_RESET_COMMAND)
         if answer:
             self.fail('Invalid software reset response; outcome unknown, do not replay')

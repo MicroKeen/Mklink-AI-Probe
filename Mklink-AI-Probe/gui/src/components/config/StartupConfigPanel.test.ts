@@ -128,7 +128,8 @@ it('blocks other power changes during file I/O and discards delayed reads after 
 
 it.each([
   ['pending', '启动记录尚未就绪'], ['new', '已使用 MKLINK.CFG'], ['legacy_py', '已执行旧版启动脚本'],
-  ['legacy_default', '已使用旧版缺省设置'], ['invalid', '故障安全设置'], ['io_error', '故障安全设置'],
+  ['legacy_default', '已使用旧版缺省设置'], ['invalid', 'MKLINK.CFG 损坏，已关闭供电和自动扫描'],
+  ['io_error', 'MKLINK.CFG 读取失败，已关闭供电和自动扫描'],
   ['legacy_vm_unavailable', '旧版启动脚本解释器不可用'],
 ])('renders boot source %s for a Chinese operator', async (source, label) => {
   setLanguage('zh')
@@ -137,6 +138,26 @@ it.each([
   await wrapper.get(id('boot-read')).trigger('click'); await flushPromises()
   expect(wrapper.get(id('boot-result')).text()).toContain(label)
   expect(wrapper.get(id('boot-result')).text()).toContain('未报告')
+})
+
+it.each([
+  ['zh', '已使用固件出厂默认设置', '自动扫描 关闭', '保存将创建该文件'],
+  ['en', 'Used firmware factory defaults', 'Auto scan Off', 'Saving creates the file'],
+] as const)('shows the reported factory settings separately from the absent file in %s', async (language, source, scan, absentText) => {
+  setLanguage(language)
+  const fetch = vi.fn().mockResolvedValueOnce(reply({ ...absent, source: 'missing' }))
+    .mockResolvedValueOnce(reply({ source: 'factory_default', vout_mv: 3300, auto_scan: false }))
+  vi.stubGlobal('fetch', fetch)
+  const wrapper = await connected()
+  await wrapper.get(id('startup-read')).trigger('click'); await flushPromises()
+  expect(wrapper.get(id('startup-absent')).text()).toContain(absentText)
+  expect(wrapper.get(id('startup-absent')).text()).not.toMatch(/\.py|script|factory|脚本|出厂/i)
+  expect(wrapper.find(id('boot-result')).exists()).toBe(false)
+  await wrapper.get(id('boot-read')).trigger('click'); await flushPromises()
+  expect(wrapper.get(id('boot-result')).text()).toBe(`${source} · 3300 mV · ${scan}`)
+  expect(wrapper.get<HTMLInputElement>(id('startup-voltage')).element.value).toBe('')
+  expect(wrapper.get(id('startup-save')).attributes('disabled')).toBeDefined()
+  expect(fetch).toHaveBeenCalledTimes(2)
 })
 
 it('requires a new read and confirmation after another client replaces the saved configuration', async () => {

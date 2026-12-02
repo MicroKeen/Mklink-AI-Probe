@@ -11,7 +11,7 @@ from mklink.startup_config import access_config, decode_config, encode_config, v
 from test_runtime_probe import probe
 
 
-ABSENT = dict(source='absent', vout_mv=None, auto_scan=None, revision=None)
+MISSING = dict(source='missing', vout_mv=None, auto_scan=None, revision=None)
 
 
 @pytest.mark.parametrize('voltage', [0, 1201, 3300, 3333, 5000, 5499])
@@ -76,7 +76,7 @@ def test_corruption_disables_save(tmp_path, monkeypatch, bad_text):
     original = bad_text.encode()
     path.write_bytes(original)
     with pytest.raises(RuntimeError, match='existing'):
-        access_config('probe', lambda: None, (0, False), expected_config=ABSENT)
+        access_config('probe', lambda: None, (0, False), expected_config=MISSING)
     assert path.read_bytes() == original and list(tmp_path.iterdir()) == [path]
 
 
@@ -109,7 +109,7 @@ def settings(probe, tmp_path, monkeypatch):
     def post(action, body=None, **overrides):
         return client.post('/api/runtime/control/startup-config/' + action, json=body or {}, headers={**headers, **overrides})
     save = dict(expected_probe_id=probe_id, vout_mv=3333, auto_scan=True, confirm_user=True,
-                expected_config=ABSENT)
+                expected_config=MISSING)
     return post, state, bridge, calls, disk, save
 
 
@@ -119,7 +119,7 @@ def test_unpowered_target_settings_only_operate_on_bound_application_file(settin
     legacy.write_bytes(b'original')
     assert post('identity').json() == dict(product='V3', firmware_version='V3.7.2', startup=True, startup_record=True,
                                           power_control=True, power_read=True)
-    assert post('read').json() == ABSENT
+    assert post('read').json() == MISSING
     assert post('save', save).json() == post('read').json() == decode_config(encode_config(3333, True))
     bridge.read_startup_record = lambda: dict(source='legacy_py', vout_mv=None, auto_scan=None)
     assert post('boot-record').json() == dict(source='legacy_py', vout_mv=None, auto_scan=None)
@@ -136,6 +136,30 @@ def test_connected_disk_operation_uses_existing_cache_without_serial_access(sett
     bridge.transport_healthy = False
     assert post('save', {**save, 'vout_mv': 0}).status_code == 409
     assert decode_config((disk / 'MKLINK.CFG').read_bytes())['vout_mv'] == 3333
+
+
+def test_factory_boot_record_is_independent_of_missing_or_saved_file(settings):
+    post, _, bridge, _, disk, save = settings
+    factory = dict(source='factory_default', vout_mv=3300, auto_scan=False)
+    bridge.read_startup_record = lambda: factory
+    assert post('read').json() == MISSING
+    assert post('boot-record').json() == factory
+    assert not list(disk.iterdir())
+    assert post('save', {**save, 'expected_config': factory}).status_code == 422
+    assert post('save', save).json() == decode_config(encode_config(3333, True))
+    assert post('boot-record').json() == factory
+
+
+def test_previous_missing_file_snapshot_is_accepted_only_for_an_empty_slot(settings):
+    post, _, _, _, disk, save = settings
+    legacy = {**MISSING, 'source': 'absent'}
+    assert post('read').json() == MISSING
+    for invalid in ({'source': 'absent'}, {**legacy, 'revision': '0' * 64},
+                    {**legacy, 'vout_mv': 0}, {**legacy, 'auto_scan': False}):
+        assert post('save', {**save, 'expected_config': invalid}).status_code == 422
+    assert not list(disk.iterdir())
+    assert post('save', {**save, 'expected_config': legacy}).status_code == 200
+    assert post('save', {**save, 'expected_config': legacy}).status_code == 409
 
 
 def test_settings_require_native_feature_and_exact_confirmed_identity(settings):
