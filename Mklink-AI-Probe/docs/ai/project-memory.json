@@ -5,16 +5,16 @@
     "url": "https://github.com/MicroKeen/Mklink-AI-Probe",
     "project_root": "Mklink-AI-Probe",
     "branch": "codex/v3-native-flash-jobs",
-    "head": "bc966ae9",
-    "remote_head": "bc966ae9",
-    "working_tree": "0.5.3 候选源码 bc966ae9。交接文档单独提交。"
+    "head": "17b69920",
+    "remote_head": "17b69920",
+    "working_tree": "0.5.3 运行时 8a4232b4，生产 Web 资源 17b69920。"
   },
   "mission": {
     "product": "维护 MKLink 烧录、调试、桌面/Web、Skill/CLI/MCP。"
   },
   "current_session": {
     "status": "线上 0.5.2，0.5.3 候选按版本号提示升级。新版 V3 使用 MKP 和原生出厂启动设置。",
-    "current_task": "V3 空闲文本诊断，见[探针工作流](../../references/probe-workflows.md)。"
+    "current_task": "[V3 原生 SWD 调速与目标身份](../verification/v053-v3-native-flash-jobs.md)。"
   },
   "milestones": [
     {
@@ -57,7 +57,7 @@
     },
     {
       "area": "固件能力提醒与采集中写入",
-      "result": "Windows Tauri 更新 12/12，零下载。GUI 1534/1534。V3.7.3 实测开机记录来源 7/4/1；见[版本判断](../verification/v053-desktop-update-close.md)与[V3 验收](../verification/v053-v3-native-flash-jobs.md)。 同一V4/STM32F103RC实测V4.7.3与V4.7.4写入前后最大采样间隔0.195/0.208/0.192ms；RTT并行为1.562ms，各轮10次写入成功且无序号/读错。真实Web写入保持约15.9kHz，三端警告一致，状态检查无设备I/O，见[能力报告](../verification/v050-firmware-capabilities.md)。V2.9.4与云端V2.9.3不误报降级；版本缓存/提醒/跳转验收见[提醒报告](../verification/v050-firmware-update-notice.md)。客户端先行、MCP重载与重启失败互斥恢复见[更新顺序](../verification/v050-update-order.md)。V3/V4拔插恢复既有实物证据见[恢复报告](../verification/v050-superwatch-swclk.md)。 V3 文本诊断 315 项软件回归通过；配固件 70330c5a 实板四次查询通过，RTT/Watch 并发时返回忙，采样零丢失。"
+      "result": "Windows Tauri 更新 12/12，零下载。GUI 1534/1534。V3.7.3 实测开机记录来源 7/4/1；见[版本判断](../verification/v053-desktop-update-close.md)与[V3 验收](../verification/v053-v3-native-flash-jobs.md)。 同一V4/STM32F103RC实测V4.7.3与V4.7.4写入前后最大采样间隔0.195/0.208/0.192ms；RTT并行为1.562ms，各轮10次写入成功且无序号/读错。真实Web写入保持约15.9kHz，三端警告一致，状态检查无设备I/O，见[能力报告](../verification/v050-firmware-capabilities.md)。V2.9.4与云端V2.9.3不误报降级；版本缓存/提醒/跳转验收见[提醒报告](../verification/v050-firmware-update-notice.md)。客户端先行、MCP重载与重启失败互斥恢复见[更新顺序](../verification/v050-update-order.md)。V3/V4拔插恢复既有实物证据见[恢复报告](../verification/v050-superwatch-swclk.md)。 V3 文本诊断实板通过。原生调速 837 项 Python、83 项 GUI 通过，首轮实板见 V3 验收。"
     },
     {
       "area": "macOS 兼容性与跨平台回归",
