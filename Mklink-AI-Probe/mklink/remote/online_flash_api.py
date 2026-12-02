@@ -1238,10 +1238,9 @@ def _start_job_with_configuration(
                 "reset_voltage_mv is only valid for power-cycle reset"
             )
         hpm_target = is_hpm_target(target.part_number)
-        from mklink.s32k3 import MODELS
+        from mklink.s32k3 import MODELS, permits_flash_prepare_reset
         algorithm_erase = body.algorithm_erase_range
-        if body.flash_prepare_reset and (target.part_number not in MODELS or "erase" not in body.actions or
-                                         body.reset_mode not in ("default", "software", "system", "hardware")):
+        if body.flash_prepare_reset and not permits_flash_prepare_reset(target.part_number, body.actions, body.reset_mode):
             raise FlashError(FlashErrorCode.TARGET_NOT_SUPPORTED, "烧录准备复位需要 S32K3 擦写作业和受支持的复位方式。")
         if algorithm_erase is not None:
             if (target.part_number not in MODELS or

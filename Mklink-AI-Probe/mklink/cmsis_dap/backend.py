@@ -2714,8 +2714,20 @@ class PyOcdBackend:
         if self._flash_profile is not None and self._flash_profile.flash_prepare == "halt":
             algorithms = tuple(self._profile_flash_algorithms(target, spans, program=program))
             self._prepare_profile_flash(target, destructive=True)
-            for flash in algorithms:
-                self._check_profile_workspace(target, flash)
+            try:
+                for flash in algorithms:
+                    self._check_profile_workspace(target, flash)
+            except FlashError as exc:
+                details = exc.details or {}
+                if (self._flash_profile.name != "S32K344" or details.get("reason") != "dcache"
+                        or not self._flash_prepare_reset_allowed or self._algorithm_reset_done):
+                    raise
+                # Only preflight is repeated. No ECC initialization, FLM upload or erase
+                # has been submitted. Recheck every allocation against the new MPU state.
+                self._catch_profile_flash_reset(details)
+                self._prepare_profile_flash(target)
+                for flash in algorithms:
+                    self._check_profile_workspace(target, flash)
             if self._flash_profile.name == "S32K344":
                 from .s32k344_workspace import prepare_workspace
                 for flash in algorithms:
@@ -2755,7 +2767,7 @@ class PyOcdBackend:
 
     def _prepare_profile_flash(self, target: Any, *, destructive=False) -> None:
         """Confirm the live profile core without changing debug grants or MPU/cache settings."""
-        from .flash_thread import acquire_flash_thread, catch_flash_reset
+        from .flash_thread import acquire_flash_thread
 
         allow_resume = self._profile_started_running
         self._profile_started_running = False
@@ -2776,15 +2788,7 @@ class PyOcdBackend:
                 valid_context = (ipsr in (0, 11, 14, 15) or 16 <= ipsr <= 255) and (
                     details["xpsr"] & (1 << 24) and not details["control"] & ~7)
                 if valid_context and self._flash_prepare_reset_allowed and not self._algorithm_reset_done:
-                    self._flash_prepare_reset_allowed = False
-                    try:
-                        catch_flash_reset(self._session, profile, self._reset_mode, {**evidence, **details})
-                    except Exception:
-                        from .profile_reset import close_reset_transport
-                        failed_session, self._session = self._session, None
-                        self._profile_core = None
-                        close_reset_transport(failed_session.probe)
-                        raise
+                    self._catch_profile_flash_reset({**evidence, **details})
                     return
                 if valid_context:
                     raise FlashError(exc.code, f"{profile.name}: IPSR={ipsr}, CONTROL=0x{details['control']:X}. "
@@ -2794,6 +2798,19 @@ class PyOcdBackend:
         except Exception as exc:
             raise FlashError(FlashErrorCode.CONNECT_FAIL,
                              f"Could not confirm the halted profile core before Flash execution: {exc}", evidence) from exc
+
+    def _catch_profile_flash_reset(self, evidence):
+        from .flash_thread import catch_flash_reset
+        from .profile_reset import close_reset_transport
+
+        self._flash_prepare_reset_allowed = False
+        try:
+            catch_flash_reset(self._session, self._flash_profile, self._reset_mode, evidence)
+        except Exception:
+            failed_session, self._session = self._session, None
+            self._profile_core = None
+            close_reset_transport(failed_session.probe)
+            raise
 
     def _flash_core_name(self, target):
         if self._flash_profile is not None and self._flash_profile.flash_prepare == "halt":

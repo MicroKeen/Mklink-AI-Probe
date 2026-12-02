@@ -419,10 +419,10 @@ class OnlineFlashJobManager:
                                     connect_options["reset_voltage_mv"] = (
                                         job.request.reset_voltage_mv
                                     )
-                                from mklink.s32k3 import MODELS
-                                if (job.request.target_part in MODELS and ("reset" in job.request.actions or job.request.flash_prepare_reset)
-                                        and "erase" in job.request.actions
-                                        and job.request.reset_mode in ("default", "software", "system", "hardware")):
+                                from mklink.s32k3 import permits_flash_prepare_reset
+                                if (("reset" in job.request.actions or job.request.flash_prepare_reset)
+                                        and permits_flash_prepare_reset(job.request.target_part, job.request.actions,
+                                                                        job.request.reset_mode)):
                                     connect_options["allow_flash_prepare_reset"] = True
                                 if job.request.security_family is not None:
                                     connect_options.update(
