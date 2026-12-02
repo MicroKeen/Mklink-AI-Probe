@@ -62,3 +62,17 @@
 - 固件台架用 `8a4232b4` 复测普通 SDK 连接、自定义频率、高速档、IDE 占用和恢复。命令口依次只发送了五条 `swd clock`，请求值为 10 MHz、1,234,567 Hz、30 MHz、20 MHz、10 MHz。自定义频率和 30 MHz 均收到 `applied`。IDE 占用时 20 MHz 收到 `configured`，前后 DPIDR 均为 `0x1BA01477`。恢复 10 MHz 后收到 `applied`。Watch 采集中尝试调速返回忙，文本发送数为零，请求前后分别取得 199 和 200 行。最终 `diag startup` 显示 `vm=0`。记录见 `v3-native-clock-lazy-20261202/bench/sdk-final.json` 和 `diag-final-native-end.json`。
 
 Windows 本机源码候选位于构建根目录下的 `artifacts/v3-native-clock-host-20261202/host-candidate-8a4232b4`。双击 `Open-Desktop.cmd` 启动 WebView2 桌面窗口，或双击 `Open-Web.cmd` 使用默认浏览器。两者运行独立的本地后台，首次启动进入设备选择页。已在未绑定下载器时实际打开两种入口、进入连接配置页，核对版本 0.5.3、后端源码 `8a4232b4` 和来自 `17b69920` 的 Web 资源，并验证两个测试后台退出。启动记录为候选目录旁的 `entrypoints.json`。
+
+## V3 原生 UF2 入口、目标复位与旧固件冷连接
+
+2026-12-02，上位机源码 `7ad433f0`。进入 UF2 和复位目标分别根据本次 USB 命令连接的原生 INFO 位 19 和位 20 决定。新 V3 的 UF2 命令为 `probe bootloader` 加换行。命令不等待文本提示符，只有原下载器的升级卷重新枚举才确认进入。复制前再次核对卷身份。普通 ARM SWD 软件复位使用现有 CLAIM 的 MUX `0x15`，同时需要 HELLO 软件复位能力。收到忙、断连或结果不明均不跨协议重发。采集中的复位保留原会话，S32K3 仍使用已验证的目标复位策略。
+
+| 固件台架使用的固件 | 命令口与目标实测 |
+| --- | --- |
+| 已发布 V3.7.1 | 从 UF2 刷回后的首个命令连接识别为 V3.7.1，两个能力位均未声明。ADC 为 3342 mV，STM32F103 ID 为 `0x10036414`。SDK 复位只发一次旧 `cmd.reset_target(1)`，进入 UF2 只发一次旧 `cmd.enter_bootloader()`。 |
+| 同版本号、未声明两个新能力的 V3.7.3 | 正确识别 V3.7.3，复位与进入 UF2 仍使用原文本命令。 |
+| 声明两个新能力的 V3.7.3 | `Device.enter_bootloader()` 只发一次原生文本并返回匹配 USB 物理端口的 UF2 卷。空闲复位、并行 RTT/Watch 采集中的复位各发一次 `0x15`。采集会话延续，事件缺口和 RTT 丢字节均为零。 |
+
+台架在从新固件切回 V3.7.1 时发现启动提示符可先于发现命令回显到达。该修订在一次版本请求中处理迟到、分片和同包提示符。只有含完整版本行的回复才进入版本和能力缓存。现场往返后已恢复目标和下载器用户盘。原始记录位于 `v3-native-reset-20261202/bench`，其中 `compat-release-cold.json`、`reset-new-stream-fixed.json`、`install-new-to-cold-release.json` 和 `install-cold-release-to-final.json` 对应冷连接、采集内复位及两次升级方向。
+
+软件回归通过 958 项 Python 用例和 92 项 GUI 用例，覆盖独立能力位四种组合、发布机与无 INFO 设备、普通 V4 和 HPMLink、HELLO 不支持复位、占用、坏回执、超时、错卷与复制前换盘，以及直接 SDK、共享 HTTP、CLI、MCP 和桌面/Web 的固件选择。V4、HPMLink 和 POSIX 卷匹配本轮使用软件模型。Windows 桌面与 Web 均在未选设备状态启动并打开连接配置页，实际后端源码为 `7ad433f0`，Web 资源为 `17b69920`。本机启动入口位于构建根目录的 `artifacts/v3-native-controls-7ad433f0/host-candidate-7ad433f0`，双击 `Open-Desktop.cmd` 或 `Open-Web.cmd`。启动回执为候选目录旁的 `entrypoints.json`。
