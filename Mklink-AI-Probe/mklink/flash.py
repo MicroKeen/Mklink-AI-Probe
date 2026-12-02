@@ -86,6 +86,7 @@ class MKLinkFlash:
         self._bridge = bridge
         self._online_files: dict = {}
         self._selected_flm = None
+        self.last_flm_error = ''
 
     @classmethod
     def connect(cls, port: str | None = None, baudrate: int = 115200) -> "MKLinkFlash":
@@ -223,17 +224,24 @@ class MKLinkFlash:
         """加载 Flash 算法文件。
 
         Args:
-            flm_path: FLM 文件路径（设备端路径，如 /FLM/N32G43x.FLM）
+            flm_path: FLM 路径，如 /FLM/N32G43x.FLM。原生 V3 也接受本机 FLM 文件路径。
             flash_base: Flash 基地址（如 0x08000000）
             ram_base: RAM 基地址（如 0x20000000）
         Returns:
-            True 成功，False 失败
+            True 成功，False 文件加载失败。原生 V3 的具体原因保存在 last_flm_error。
         """
         if supports_mkp(self._bridge):
             from mklink.mkp_sdk import prepare_flm
-            self._selected_flm = prepare_flm(self._bridge, flm_path, flash_base, ram_base,
-                                             ram_size=ram_size, flash_size=flash_size, profile=target_profile,
-                                             target_part=target_part, connect_under_reset=connect_under_reset)
+            self.last_flm_error = ''
+            try:
+                self._selected_flm = prepare_flm(self._bridge, flm_path, flash_base, ram_base,
+                                                 ram_size=ram_size, flash_size=flash_size, profile=target_profile,
+                                                 target_part=target_part, connect_under_reset=connect_under_reset)
+            except ConnectionError:
+                raise
+            except (ValueError, OSError) as error:
+                self.last_flm_error = str(error)
+                return False
             return True
         resp = self._bridge.send_command(
             f"load.flm({quote_probe_string(flm_path)},{flash_base},{ram_base})",
@@ -730,7 +738,7 @@ def burn_hex_file(
                         f"{catalog_algorithm.file_name} (RAM={ram_base})"
                     )
                     if not flash.load_flm(catalog_path, flash_base, ram_base):
-                        raise FLMLoadError(f"FLM 加载失败: {catalog_algorithm.file_name}")
+                        raise FLMLoadError(getattr(flash, 'last_flm_error', '') or f"FLM 加载失败: {catalog_algorithm.file_name}")
                     print("[OK] 内置/Pack FLM 加载成功")
         if catalog_required and catalog_algorithm is None:
             raise FlashError(
@@ -750,7 +758,7 @@ def burn_hex_file(
 
             geometry = {'target_profile': mcu, 'target_part': target_part} if supports_mkp(getattr(flash, '_bridge', None)) else {}
             if not flash.load_flm(flm_path, flash_base, ram_base, **geometry):
-                raise FLMLoadError(f"FLM 加载失败: {flm_path}")
+                raise FLMLoadError(getattr(flash, 'last_flm_error', '') or f"FLM 加载失败: {flm_path}")
 
             print(f"[OK] FLM 加载成功")
         elif catalog_algorithm is None:
@@ -773,7 +781,7 @@ def burn_hex_file(
                         f"0x{algorithm.flash_start:08X}",
                         f"0x{selected_ram:08X}",
                     ):
-                        raise FLMLoadError(f"FLM 加载失败: {algorithm.file_name}")
+                        raise FLMLoadError(getattr(flash, 'last_flm_error', '') or f"FLM 加载失败: {algorithm.file_name}")
                     image = IntelHex()
                     for start, end in selection.ranges:
                         image.puts(

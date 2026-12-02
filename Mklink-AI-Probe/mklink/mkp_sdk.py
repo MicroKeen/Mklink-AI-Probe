@@ -84,14 +84,14 @@ def prepare_flm(bridge, source, flash_base, ram_base, *, ram_size=None, flash_si
                 target_part=None, connect_under_reset=False):
     from mklink.cmsis_dap.algorithm_catalog import FlashAlgorithm, extract_algorithm
     from mklink.flm_compiler import compile_flm
-    from mklink.mux import NATIVE_JOB_COMMAND
+    from mklink.mux import MuxError, NATIVE_JOB_COMMAND
 
     with bridge._native_command_slot(NATIVE_JOB_COMMAND):
         bridge._prepared_flm = None
         bridge._ctx.flm_loaded = False
         token = bridge.live_connection_token
         if token is None or bridge._native_job_token != token:
-            raise ValueError('Native FLM selection requires the original live V3 connection')
+            raise MuxError('Native FLM selection requires the original live V3 connection')
         flash, ram = _address(flash_base), _address(ram_base)
         ram_limit = _window(profile, 'ram', ram)
         flash_limit = _window(profile, 'flash', flash)
@@ -141,8 +141,10 @@ def prepare_flm(bridge, source, flash_base, ram_base, *, ram_size=None, flash_si
             from mklink.mkp_target import resolve_job_checks
             checks = tuple(resolve_job_checks(target_part, (compiled,)))
             cm7 = uses_cm7_flash(target_part)
+            if cm7 and 'OFFLINE_H7_DUALCORE=1' not in bridge._firmware_capabilities:
+                raise ValueError('Probe firmware does not advertise the STM32H7 dual-core flash guard')
         if token != bridge.live_connection_token:
-            raise ValueError('Native FLM connection changed while preparing the algorithm')
+            raise MuxError('Native FLM connection changed while preparing the algorithm')
         selected = _Selection(compiled, checks, cm7, connect_under_reset)
         bridge._prepared_flm = selected
         bridge._ctx.flm_loaded = True

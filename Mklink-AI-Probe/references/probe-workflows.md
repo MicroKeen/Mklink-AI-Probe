@@ -44,10 +44,22 @@ ISP link probe 仅观察连接丢失/恢复；成功不等于烧录成功。不�
 ## 离线下载与 ROM UART ISP
 
 按 `offline_download(action="status")` → `preview` → `deploy` → `trigger` 执行。
-预览不写下载器；部署写绑定探针的磁盘，不烧目标；触发才运行已部署脚本。
+预览列出作业内容和擦除范围。部署把作业写入所选下载器，触发或按键启动才会对目标执行作业。
 部署/触发各保存不同的唯一 `request_id`，明确授权后传 `confirm=true`。
 触发返回后台 job，使用 `job_status(job_id=...)` 查终态。响应丢失先按 request_id 查
 保留任务；未知或已不在最近 64 项中都不允许盲目重放。
+
+支持原生烧录包的 V3 在本次握手的 INFO 中报告 `NATIVE_JOB_V1=1`。在桌面或 Web 的「离线下载」中选原生包和准确目标料号，选择实际 FLM 及 BIN 或 HEX。BIN 要填写基址，HEX 使用文件记录地址。核对预览中的完整物理擦除扇区，尤其是启动区、校准区与应用共用扇区的情况。全擦、选项字节和保护动作分别核对。缺少算法 Verify 入口时，启用校验会使用独立读回。
+
+无下载器时也可在主机上导出同一个包：
+
+```text
+python -m mklink offline-package project.json --output MKLINK.MKP
+```
+
+工程使用 UTF-8 JSON，设置 `model` 为 `V3`、`task_format` 为 `mkp_v1`，并提供 `target_part`。本地 `source_path` 相对于工程文件，`firmwares[].algorithm_id` 对应 `algorithms[].id`。板数是单次生产运行的换板次数。密钥绑定、加密、持久配额和自动序列号尚未开放。
+
+可部署的按键作业位于设备根目录 `MKLINK.MKP`。在线 SDK 使用独立的 `MKLJOB.MKP`。每次原生触发都核对目标下载器和包 CRC；收到结果未知时，先查询原作业记录。
 
 HPM JTAG 预览/部署的 `config` 示例（替换为实际工程）：
 

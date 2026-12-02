@@ -116,6 +116,7 @@ class MKLinkSerialBridge:
         self._native_probe_info_verified = False
         self._native_power_token = None
         self._native_job_token = None
+        self._command_usb_identity = None
         self._prepared_flm = None
         self._native_lifetime_lock = threading.RLock()
         self._native_closing = False
@@ -234,6 +235,7 @@ class MKLinkSerialBridge:
         self._native_power_token = None
         self._native_unclaimed = False
         self._native_job_token = self._prepared_flm = None
+        self._command_usb_identity = None
         self._native_text_sync = False
         self._first_reply_prefix = None
         self._sleep_debug_previous_clock = None
@@ -679,10 +681,11 @@ class MKLinkSerialBridge:
             for info in list_ports.comports():
                 if str(getattr(info, "device", "")).casefold() != self._port.casefold():
                     continue
-                return (
-                    is_mklink_usb_port(info)
-                    and usb_interface_number(info) == MKLINK_COMMAND_INTERFACE
-                )
+                known = is_mklink_usb_port(info) and usb_interface_number(info) == MKLINK_COMMAND_INTERFACE
+                if known and self._command_usb_identity is None:
+                    serial_number = (getattr(info, 'serial_number', '') or '').strip().casefold()
+                    self._command_usb_identity = (info.vid, info.pid, serial_number)
+                return known
         except Exception:
             pass
         return False
@@ -1165,11 +1168,14 @@ class MKLinkSerialBridge:
                 return True
             if not mcu_profile:
                 raise ValueError('Select an MCU profile before loading the native FLM')
-            from mklink.mkp_sdk import prepare_flm
-            prepare_flm(self, mcu_profile['flm_path'], mcu_profile.get('flash_base', '0x08000000'),
-                        mcu_profile.get('ram_base', '0x20000000'), profile=mcu_profile,
-                        ram_size=mcu_profile.get('ram_size'), target_part=mcu_profile.get('target_part'),
-                        connect_under_reset=mcu_profile.get('connect_under_reset', False))
+            from mklink.flash import MKLinkFlash
+            flash = MKLinkFlash(self)
+            if not flash.load_flm(mcu_profile['flm_path'], mcu_profile.get('flash_base', '0x08000000'),
+                                  mcu_profile.get('ram_base', '0x20000000'), target_profile=mcu_profile,
+                                  ram_size=mcu_profile.get('ram_size'), target_part=mcu_profile.get('target_part'),
+                                  connect_under_reset=mcu_profile.get('connect_under_reset', False)):
+                print(f'[FAIL] FLM 加载失败: {flash.last_flm_error}')
+                return False
             self._ctx.current_mcu = mcu_profile.get('name', '')
             return True
         if self._ctx.flm_loaded:

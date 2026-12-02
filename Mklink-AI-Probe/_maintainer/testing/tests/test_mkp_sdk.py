@@ -16,10 +16,12 @@ def native(cold_probe, tmp_path, monkeypatch):
     link.info = b'\0' + struct.pack('<8BI3B', 1, 1, 3, 7, 2, 2, 1, 0, 0x383ff, 0, 0, 0)
     assert bridge.connect(recover_stream=False)
     assert jobs.supports_mkp(bridge)
+    bridge._command_usb_identity = (0x0d28, 0x0204, 'probe-a')
     disk = tmp_path / 'volume'
     (disk / 'FLM').mkdir(parents=True)
     (disk / 'FLM' / 'chip.FLM').write_bytes(flm_fixture())
-    row = {'probe_id': 'usb-id', 'port': bridge._port, 'identity_stable': True}
+    row = {'probe_id': 'usb-id', 'port': bridge._port, 'identity_stable': True,
+           'vid': 0x0d28, 'pid': 0x0204, 'serial_number': 'probe-a'}
     monkeypatch.setattr(jobs, 'select_probe', lambda port: row.copy())
     monkeypatch.setattr(jobs, 'bound_probe', lambda: None)
     monkeypatch.setattr(jobs, 'resolve_volume', lambda key: {'root': str(disk), 'probe_id': key, 'verified': True})
@@ -35,12 +37,13 @@ def test_legacy_path_compiled_on_host_only_and_sdk_bin_preserves_offline_slot(na
     assert link.frames == before
     assert bridge.flm_loaded and not (disk / 'MKLJOB.MKP').exists()
     source = tmp_path / 'fw.bin'
-    source.write_bytes(b'firmware')
+    page = bytes(range(128))
+    source.write_bytes(page)
     progress = []
-    result = flash.burn_bin(str(source), '0x08000004', progress_callback=progress.append)
+    result = flash.burn_bin(str(source), '0x08000000', progress_callback=progress.append)
     assert result['success'] and result['receipt']['record_index'] is None
     package = (disk / 'MKLJOB.MKP').read_bytes()
-    assert inspect_package(package)['program_bytes'] == 8
+    assert inspect_package(package)['program_bytes'] == len(page)
     assert (disk / 'MKLINK.MKP').read_bytes() == b'existing active task'
     assert not (disk / 'fw.bin').exists()
     assert progress == [100]
@@ -69,8 +72,12 @@ def test_wrong_identity_failed_load_and_wrong_address_never_trigger(native):
         flash.erase_sector('0x08000000')
     assert not (disk / 'MKLJOB.MKP').exists()
     row['identity_stable'] = True
-    with pytest.raises(FileNotFoundError):
-        flash.load_flm('FLM/missing.FLM', '0x8000000', '0x20000000', ram_size=8192)
+    row['serial_number'] = 'different-probe-on-same-port'
+    with pytest.raises(MuxError, match='identity'):
+        flash.erase_sector('0x08000000')
+    row['serial_number'] = 'probe-a'
+    assert not flash.load_flm('FLM/missing.FLM', '0x8000000', '0x20000000', ram_size=8192)
+    assert 'missing.FLM' in flash.last_flm_error
     assert not bridge.flm_loaded
     with pytest.raises(ValueError, match='Select a native FLM'):
         flash.erase_chip()
@@ -171,8 +178,8 @@ def test_large_raw_flm_clipped_to_profile_and_selected_catalog_ram_rejects_reloc
                              custom_sha256=hashlib.sha256(data).hexdigest())
     for flash_start, ram_start, size in [(0x08000800,0x20000000,None),
                                          (0x08000000,0x20001000,None), (0x08000000,0x20000000,8192)]:
-        with pytest.raises(ValueError, match='addresses|RAM size'):
-            flash.load_flm(catalog, flash_start, ram_start, ram_size=size)
+        assert not flash.load_flm(catalog, flash_start, ram_start, ram_size=size)
+        assert ('addresses' in flash.last_flm_error or 'RAM size' in flash.last_flm_error)
         assert not bridge.flm_loaded
     assert not (disk / 'MKLJOB.MKP').exists() and not any(f[0] == 0x1c for f in link.frames)
 
@@ -186,7 +193,8 @@ def test_multi_board_wire_deadline_honors_both_target_waits_and_only_one_request
     flash = MKLinkFlash(bridge)
     assert flash.load_flm('FLM/chip.FLM', '0x08000000', '0x20000000', ram_size=8192)
     policy = (9999, 600000, 1000, 0, 0)
-    pkg = build_offline_job(bridge._prepared_flm.algorithm, ((0x08000000, b'xx'),), policy=policy, reset_run=False)
+    pkg = build_offline_job(bridge._prepared_flm.algorithm, ((0x08000000, bytes(range(128))),),
+                            policy=policy, reset_run=False)
     args = []
     original = MuxTransport._send
     def trace(self, op, *a, **kw):

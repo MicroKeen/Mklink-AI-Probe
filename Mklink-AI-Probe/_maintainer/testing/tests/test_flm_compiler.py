@@ -202,6 +202,8 @@ def test_real_pack_geometry_and_optional_entries(family, name, flash_size, secto
     assert algo.flash_size == flash_size
     if name == 'STM32F10x_512':
         assert algo.min_program_unit == 2 and algo.flags & 0x1f00 == 0x0200
+    if name in ('STM32G4xx_512', 'STM32G4xx_512_Dual'):
+        assert algo.min_program_unit == 8
     if name.endswith('OPT'):
         assert algo.min_program_unit is None
     assert algo.sectors == ((0, sector),)
@@ -218,3 +220,19 @@ def test_real_pack_geometry_and_optional_entries(family, name, flash_size, secto
     for entry, pc in reference.symbols.items():
         if entry in algo.entries:
             assert algo.entries[entry] == algo.image_addr + 32 + pc
+
+
+@pytest.mark.parametrize(('digest', 'unit'), [
+    ('942bb1fe2b437b9aa0e58a7e9306b052bbd6450509345ad29bbeac1df33445f0', 8),
+    ('c8d2f112c594eda8c85d07c605eb1c7f56dd0e765d4bcffd9dbac0497422a18c', 4),
+    ('6635c2eeb8696362533ebcc238346c3afb127c84f435c3959c9c15a7a0a2bbce', 128),
+])
+def test_catalog_main_granules_and_buffer_alignment(digest, unit):
+    root = os.environ.get('MKLINK_BUILTIN_FLM_ROOT')
+    if not root:
+        pytest.skip('Set MKLINK_BUILTIN_FLM_ROOT to verify linked vendor ProgramPage profiles')
+    payload = (Path(root) / 'blobs' / digest[:2] / (digest + '.flm')).read_bytes()
+    algo = compile_flm(payload, **RAM)
+    assert decode_mkla(algo.to_mkla()).min_program_unit == unit
+    assert algo.program_buffer % unit == algo.program_buffer_size % unit == 0
+    assert algo.flash_base % unit == algo.page_size % unit == 0

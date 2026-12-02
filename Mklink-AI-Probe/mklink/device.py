@@ -1244,7 +1244,7 @@ class Device:
                             algorithm_flash_base,
                             _fmt_hex(selected_ram),
                         ):
-                            raise DeviceError(f"FLM load failed: {flm_path}")
+                            raise DeviceError(getattr(self._flash, 'last_flm_error', '') or f"FLM load failed: {flm_path}")
                 elif not (
                     mcu_profile
                     and resolved_key not in (None, "custom")
@@ -1294,7 +1294,7 @@ class Device:
             )
             geometry = {'target_profile': mcu_profile, 'target_part': resolved_target} if supports_mkp(self._bridge) else {}
             if not self._flash.load_flm(flm_path, legacy_flash_base, ram_base, **geometry):
-                raise DeviceError(f"FLM load failed: {flm_path}")
+                raise DeviceError(getattr(self._flash, 'last_flm_error', '') or f"FLM load failed: {flm_path}")
         elif catalog_algorithm is None and (
             mcu_profile
             and resolved_key != "custom"
@@ -1336,7 +1336,7 @@ class Device:
                         _fmt_hex(algorithm.flash_start),
                         _fmt_hex(selected_ram),
                     ):
-                        raise DeviceError(f"FLM load failed: {flm_path}")
+                        raise DeviceError(getattr(self._flash, 'last_flm_error', '') or f"FLM load failed: {flm_path}")
                     region_image = IntelHex()
                     for start, end in selection.ranges:
                         region_image.puts(

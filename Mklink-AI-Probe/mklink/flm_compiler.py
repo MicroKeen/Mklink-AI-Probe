@@ -27,11 +27,24 @@ _ENTRY_NAMES = ('Init', 'UnInit', 'EraseChip', 'EraseSector', 'ProgramPage', 'Ve
 _REQUIRED = {'Init', 'UnInit', 'EraseSector', 'ProgramPage'}
 _END32 = 1 << 32
 _UNIT_MASK = 0x1f00
-# Keil STM32F1xx_DFP 2.4.1 Flash/STM32F10x/FlashPrg.c rounds the main
-# ProgramPage length to a halfword and uses M16. The linked algorithm's
-# ProgramPage also contains LDRH/STRH. An unreviewed algorithm has no unit.
+# Each digest identifies the entire linked main-flash algorithm. Check the
+# supplier ProgramPage's rounding, memory accesses and loop stride when adding
+# an entry. Option algorithms and unreviewed revisions have no declared unit.
 _PROGRAM_UNITS = {
-    '8e8038770f1f8452dea489e1a36acdacaba446b2f02cc2d7be058163bfb5ab49': 2,
+    # Keil STM32F1xx_DFP 2.4.1, Flash/STM32F10x/FlashPrg.c: 16-bit stores.
+    '57dec16c9a51511b974f73b939ead7baf1351cac7f80c18cd92f3913632f1516': 2,  # 16
+    '27642ba08e5dc56c7c90573f808ece013efabc68776cb8057ebafdfa60a59648': 2,  # 128
+    '8e8038770f1f8452dea489e1a36acdacaba446b2f02cc2d7be058163bfb5ab49': 2,  # 512
+    '93e72490741b33f02c70ddd87b27341d3bbe7f60be976238908d791d5ed7b704': 2,  # 1024
+    '2becd4c616ca858e1456692c9109008aa240bd77342ecd2a00b9bc3b395a51a8': 2,  # CL
+    # Keil STM32G4xx_DFP 1.6.0, STM32G4xx_Flash/FlashPrg.c: doubleword.
+    '942bb1fe2b437b9aa0e58a7e9306b052bbd6450509345ad29bbeac1df33445f0': 8,  # G47x-8x
+    '3a7fa44869622c2608b2aae5d6efb80d1f6ed12fc8cbdd712a32ccc31f1f4514': 8,  # G4 dual
+    'e495fc83196ab43f797420dd928d9bab9c06ef97c84bb691fab50212107564d5': 8,  # G4 single
+    # GigaDevice GD32F30x_DFP 2.2.1 HD: aligned 32-bit loads/stores.
+    'c8d2f112c594eda8c85d07c605eb1c7f56dd0e765d4bcffd9dbac0497422a18c': 4,
+    # Catalog PY061xx_64 for PY32F030x8: one page of 32 word stores.
+    '6635c2eeb8696362533ebcc238346c3afb127c84f435c3959c9c15a7a0a2bbce': 128,
 }
 _MAX_SECTOR_GROUPS = 16  # ML_ALGO_SECTOR_GROUPS, V3 ABI
 # The same Thumb BKPT/CRC stub that V3 uses for calls into a target algorithm.
@@ -315,7 +328,9 @@ def _compile_sections(elf, payload, ram_start, ram_size, ram_end, verify_returns
             static_base = image_base + start
         end = stop
     image_end = _align(image_base + end, 4)
-    program_buffer = _align(image_end, 8)
+    digest = hashlib.sha256(payload).hexdigest()
+    unit = _PROGRAM_UNITS.get(digest)
+    program_buffer = _align(image_end, max(8, unit or 1))
     stack_floor = _align(program_buffer + page_size, 8)
     stack_pointer = stack_floor + 1024
     if stack_pointer > ram_end or stack_pointer >= _END32:
@@ -328,8 +343,6 @@ def _compile_sections(elf, payload, ram_start, ram_size, ram_end, verify_returns
     for start, stop, section in ranges:
         if section['sh_type'] == 'SHT_PROGBITS':
             blob[len(_STUB) + start:len(_STUB) + stop] = section.data()
-    digest = hashlib.sha256(payload).hexdigest()
-    unit = _PROGRAM_UNITS.get(digest)
     flags = int(bool(entries['Verify']) and verify_returns_address) | (int(single_init) << 1)
     if unit is not None:
         flags |= unit.bit_length() << 8

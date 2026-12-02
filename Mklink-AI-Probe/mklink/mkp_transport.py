@@ -43,7 +43,10 @@ def bound_disk(bridge, expected_id=None):
     token = _connection(bridge)
     selected = select_probe(token[2])
     key = selected['probe_id']
+    enumerated = (selected.get('vid'), selected.get('pid'),
+                  (selected.get('serial_number') or '').strip().casefold())
     if (not key or not selected.get('identity_stable') or not selected.get('local_usb', True)
+            or not enumerated[2] or enumerated != bridge._command_usb_identity
             or selected['port'].casefold() != token[2] or bound_probe() not in (None, key)
             or expected_id not in (None, key)):
         raise MuxError('Native job requires the selected command port and its unique USB identity')

@@ -1,11 +1,13 @@
 """The USB cold probe uses only the idle command port and read-only control frames."""
 import struct
 import threading
+from types import SimpleNamespace
 
 import pytest
 
 from mklink._types import DeviceState
 from mklink.bridge import MKLinkSerialBridge
+from mklink.usb_interfaces import MKLINK_USB_VID_PID
 from mklink.mux import (MuxError, MuxTargetError, POWER_GET_COMMAND, POWER_SET_COMMAND,
                         decode_native_power, decode_startup_record, packet)
 
@@ -17,6 +19,23 @@ INFO = struct.pack('<8BI3B', 1, 1, 3, 7, 2, 2, 1, 0, 0x83ff, 0, 0, 0)
 BOOT = struct.pack('<BBBBH', 1, 1, 0, 0, 5000)
 POWER_INFO = struct.pack('<8BI3B', 1, 1, 3, 7, 2, 2, 1, 0, 0x183ff, 0, 0, 0)
 POWER = struct.pack('<BBHIIII', 1, 7, 0, 51, 3333, 2000, 6666)
+
+
+@pytest.mark.parametrize('interface,correct_vendor,expected', [('MI_04', True, True), ('MI_02', True, False),
+                                                                ('MI_04', False, False)])
+def test_command_interface_pins_real_enumeration_identity(monkeypatch, interface, correct_vendor, expected):
+    from serial.tools import list_ports
+    vid, pid = MKLINK_USB_VID_PID
+    target = SimpleNamespace(device='COM93', vid=vid if correct_vendor else 0, pid=pid,
+                             hwid='USB&' + interface, serial_number=' Probe-A ')
+    monkeypatch.setattr(list_ports, 'comports', lambda: [SimpleNamespace(device='COM91'), target])
+    bridge = MKLinkSerialBridge('com93')
+    assert bridge._is_known_command_port() is expected
+    assert bridge._command_usb_identity == ((vid, pid, 'probe-a') if expected else None)
+    if expected:
+        target.serial_number = 'other'
+        assert bridge._is_known_command_port()
+        assert bridge._command_usb_identity == (vid, pid, 'probe-a')
 
 
 class ProbeSerial:
