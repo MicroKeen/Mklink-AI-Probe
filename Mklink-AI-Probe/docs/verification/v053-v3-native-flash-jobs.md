@@ -41,3 +41,12 @@
 后台设置分别显示盘上配置和设备本次开机记录。盘上没有 `MKLINK.CFG` 时，读取返回 `source=missing` 和空值。设备返回 `0x06` 来源 7 时显示固件采用的出厂默认值。固件组在 V3 提交 `192f1837` 与固定的上位机源码上实测：缺文件且旧脚本仍在盘上时返回 `01 07 00 00 e4 0c`，即请求 3300 mV、自动扫描关闭，板载 ADC 为 3260 mV。损坏文件返回来源 4、关闭供电；恢复原文件后来源 1、3333 mV、自动扫描开启。原始记录在台架目录的 `bench-four/boot-contract-verified.json`。I/O 错误的来源 5 由模拟设备回归覆盖。
 
 独立本机候选目录名为 `host-candidate-b3c7ece6`。`Open-Web.cmd`、`Open-Desktop.cmd` 使用同版前端，`mklink.cmd`、`sdk.cmd`、`mcp.cmd` 使用同一提交导出的源码。开机记录的 CLI 和 MCP 用法见[共享后台设置](../../references/commands-remote-gui.md)。
+
+## V3.7.3 USB 命令口诊断
+
+2026-12-02，固件台架使用上位机源码 `bc966ae9` 和 V3 固件 `70330c5a`。Debug UF2 的 SHA-256 为 `16bf497135254c224a556118b667a982cd8bf7fe2ec4c5186b257274d06a7971`。
+
+- 下载器空闲时，通过 `probe_commands.execute` 依次请求堆、复位报告、线程栈索引 0 和 31。命令口依次发送 `diag heap`、`diag reset`、`diag stack 0`、`diag stack 31`，分别收到 `MEM_HEAP`、`RESET`、`MEM_STACK`、`MEM_END`。同一连接随后的第一条 `cmd.get_version()` 完整返回 V3.7.3 及能力列表。直接访问旧的 `cmd.get_memory` 得到 `NameError`。
+- RTT 和 SuperWatch 同时采集时，堆诊断返回忙，未发送文本命令。请求前后分别取得 251 和 252 行采样，复用了同一 MUX 会话。RTT 各通道及 Watch 的丢字节计数、事件序号缺口均为 0。
+
+实板记录为 `v3-one-console-20261202/bench/host-diag.json` 和 `diag-busy.json`，构建摘要见同目录树的 `ses/qualified/receipt.json`。此前的 315 项软件回归覆盖模拟串口、HTTP、共享 SDK 和 MCP 入口。
