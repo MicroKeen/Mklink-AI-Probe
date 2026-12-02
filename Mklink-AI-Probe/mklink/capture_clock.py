@@ -21,6 +21,11 @@ def firmware_lines(bridge):
     return lines if isinstance(lines, (set, frozenset)) else frozenset()
 
 
+def supports_native_swd_clock(bridge):
+    """Only a validated native V3 INFO can set this per-connection token."""
+    return isinstance(getattr(bridge, '_native_swd_clock_token', None), tuple)
+
+
 def prepare_clock_capabilities(bridge):
     """Negotiate once on the command bridge before a first clock write.
 
@@ -59,6 +64,8 @@ def active_clock_interface(bridge):
         return 'JTAG'
     if type(identity) is int and identity & 0xFFF == 0x477:
         return 'SWD'
+    if supports_native_swd_clock(bridge):
+        return 'SWD'
     return 'unknown'
 
 
@@ -77,6 +84,8 @@ def clock_options(bridge, *, hpm=False, interface=None):
     choices = V3_CLOCKS if modern_jtag or modern else HPM_CLOCKS if hpm else LEGACY_SWD_CLOCKS
     mode = 'JTAG' if hpm else 'SWD'
     if (modern_jtag or modern) and f'{mode}_CLOCKS_EXTRA=4000000' in lines:
+        choices = CONFIGURATION_CLOCKS
+    if not hpm and supports_native_swd_clock(bridge):
         choices = CONFIGURATION_CLOCKS
     return {'interface': 'JTAG' if hpm else 'SWD',
             'clocks_hz': list(choices),
@@ -140,18 +149,21 @@ def _clock_reply(response):
             state.group(2) if state else None)
 
 
-def acknowledge_clock(bridge, hz, response):
+def acknowledge_clock(bridge, hz, response, *, native_swd=False):
     """Confirm interface-specific state only when its firmware contract exists.
 
     SWD_CLOCK_ACK describes SWD support globally, including on JTAG-capable
     probes. Legacy JTAG profiles have no state and may defer to an IDE.
     """
     setting, profile, reported_state = _clock_reply(response)
+    if native_swd and (setting != hz or reported_state is None or profile and profile[0] != 'SWD'
+                       or re.search(r'(?im)^\s*-\d+\s*$|\b(?:busy|rejected)\b', response)):
+        raise ValueError('Probe did not acknowledge the requested native SWD clock and state')
     context = bridge._ctx
     expected = ('JTAG' if getattr(bridge, 'idcode', None) == 0x1000563D
                 else getattr(context, 'clock_interface', 'unknown'))
     interface = profile[0] if profile else expected
-    modern_swd = 'SWD_CLOCK_ACK=1' in firmware_lines(bridge)
+    modern_swd = native_swd or 'SWD_CLOCK_ACK=1' in firmware_lines(bridge)
     modern_jtag = 'JTAG_CLOCK_ACK=1' in firmware_lines(bridge)
     if (setting is not None and setting != hz) or (profile and profile[1] != hz):
         raise ValueError('Probe did not acknowledge the requested clock setting')

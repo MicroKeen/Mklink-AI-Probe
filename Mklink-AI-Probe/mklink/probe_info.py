@@ -33,6 +33,8 @@ def decode_probe_info(payload: bytes) -> str:
         lines.append('NATIVE_POWER_V1=1')
     if product == 1 and features & (1 << 17):
         lines.append('NATIVE_JOB_V1=1')
+    if product == 1 and features & (1 << 18):
+        lines.append('NATIVE_SWD_CLOCK_V1=1')
     for name, value in [('WATCH_TIMING', watch), ('UART_BAUD_PROFILE', uart), ('RS485_BAUD_PROFILE', rs485)]:
         if value:
             lines.append(f'{name}={value}')

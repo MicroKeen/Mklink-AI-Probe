@@ -382,7 +382,7 @@ class Device:
     # ------------------------------------------------------------------
     # Connection
     # ------------------------------------------------------------------
-    def _connect(self) -> None:
+    def _connect(self, *, load_symbols=True, apply_configured_clock=True) -> None:
         from mklink.discovery import find_mklink_cdc_port
         from mklink.flash import MKLinkFlash, FlashError
         from mklink.mux import MuxProfileError
@@ -443,7 +443,7 @@ class Device:
             self.clock_warning = None
             if self._attach_profile is not None:
                 # Legacy identity/clock commands would leave the verified MUX binding.
-                if self._axf:
+                if self._axf and load_symbols:
                     self._load_dwarf_info()
                 return
         except BaseException as error:
@@ -477,7 +477,7 @@ class Device:
         # connections. Previously it was only consumed by flash(), so a new
         # connection silently inherited whatever clock the probe last used.
         split_clocks = config.get('clock_interface') in ('SWD', 'JTAG')
-        if not split_clocks and (config.get("swd_clock") or config.get("debug_speed")):
+        if apply_configured_clock and not split_clocks and (config.get("swd_clock") or config.get("debug_speed")):
             try:
                 from mklink.debug_speed import profile_clock
                 clock = config.get("swd_clock") or profile_clock(config["debug_speed"])
@@ -498,7 +498,8 @@ class Device:
         # this does not initialize or switch the target's debug transport.
         # Missing identity keeps USB connected without applying either clock.
         detected_idcode = 0
-        if self._initialize_target_now or split_clocks:
+        from mklink.capture_clock import supports_native_swd_clock
+        if self._initialize_target_now or (split_clocks and not supports_native_swd_clock(bridge)):
             detected_idcode = initialize_target(
                 self._bridge,
                 self._flash,
@@ -506,12 +507,12 @@ class Device:
                 project_root=self._project_root,
             )
 
-        if self._axf:
+        if self._axf and load_symbols:
             self._load_dwarf_info()
 
         # A new connection uses the configuration page's default 10 MHz for
         # both ARM and HPM, rather than inheriting the probe's previous clock.
-        if split_clocks or not (config.get("swd_clock") or config.get("debug_speed")):
+        if apply_configured_clock and (split_clocks or not (config.get("swd_clock") or config.get("debug_speed"))):
             try:
                 if split_clocks:
                     from mklink.capture_clock import active_clock_interface, requested_clock
@@ -563,7 +564,7 @@ class Device:
         New V3 firmware distinguishes saved application timing from applied
         timing. Neither acknowledgement promises electrical calibration.
         """
-        from mklink.capture_clock import active_clock_interface, clock_options, clock_snapshot, prepare_clock_capabilities
+        from mklink.capture_clock import active_clock_interface, clock_options, clock_snapshot, prepare_clock_capabilities, supports_native_swd_clock
         from mklink.debug_speed import validate_clock_hz
         from mklink.flash import FlashError
         self._require_connected()
@@ -576,7 +577,8 @@ class Device:
             raise ValueError('Stop acquisition before changing the shared clock; no stream was stopped')
         prepare_clock_capabilities(self._bridge)
         options = clock_options(self._bridge, hpm=str(self._mcu_hint or '').upper().startswith('HPM'), interface=interface)
-        if options['clock_source'] != 'legacy' and clock_hz not in options['clocks_hz']:
+        custom_swd = options['interface'] == 'SWD' and supports_native_swd_clock(self._bridge)
+        if not custom_swd and options['clock_source'] != 'legacy' and clock_hz not in options['clocks_hz']:
             raise ValueError('Unsupported acquisition clock for this probe/interface; choose an advertised clock')
         try:
             self._flash.set_swd_clock(clock_hz)

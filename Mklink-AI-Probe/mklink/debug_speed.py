@@ -43,7 +43,7 @@ def apply_bridge_profile(bridge, profile: str) -> dict:
 def apply_bridge_clock(bridge, hz: int, *, profile: str | None = None) -> dict:
     """Apply an explicit clock through the same ACK and idle-state guards."""
     from mklink._types import DeviceState
-    from mklink.capture_clock import acknowledge_clock, invalidate_clock, firmware_lines, _clock_reply, prepare_clock_capabilities
+    from mklink.capture_clock import prepare_clock_capabilities, supports_native_swd_clock
 
     validate_clock_hz(hz)
     if bridge.state != DeviceState.READY:
@@ -52,6 +52,21 @@ def apply_bridge_clock(bridge, hz: int, *, profile: str | None = None) -> dict:
     if (getattr(bridge, 'idcode', None) == 0x1000563D
             or getattr(bridge._ctx, 'clock_interface', None) == 'JTAG'):
         validate_hpm_clock_hz(hz, bridge)
+    if supports_native_swd_clock(bridge):
+        result = bridge.apply_native_swd_clock(hz)
+    else:
+        result = _apply_legacy_clock(bridge, hz)
+    qualification = (f"{result['interface']} profile confirmed; exact target and board stability not identified by IDCODE"
+                     if result['profile_confirmed'] else 'Probe accepted clock setting; target timing not verified')
+    if result['interface'] == 'JTAG' and result['apply_state'] == 'acknowledged':
+        qualification += '; application timing and IDE clock are not confirmed'
+    elif result['interface'] == 'JTAG':
+        qualification += '; IDE clock is independent; requested timing is not measured TCK'
+    return {**result, "profile": profile, "qualification": qualification}
+
+
+def _apply_legacy_clock(bridge, hz):
+    from mklink.capture_clock import acknowledge_clock, invalidate_clock, firmware_lines, _clock_reply
     # Clock configuration belongs to the probe, not the attached MCU. V3 may
     # omit the optional profile line while its target scanner has no IDCODE.
     # Accept its exact setting acknowledgement for every supported clock;
@@ -88,11 +103,4 @@ def apply_bridge_clock(bridge, hz: int, *, profile: str | None = None) -> dict:
             invalidate_clock(bridge)
             raise ValueError(f"Probe firmware did not confirm {interface} profile or fallback clock") from error
         raise ClockProfileUnavailable(f"Probe firmware does not confirm this {interface} profile; restored {fallback_hz // 1_000_000} MHz")
-    qualification = (f"{result['interface']} profile confirmed; exact target and board stability not identified by IDCODE"
-                     if result['profile_confirmed'] else 'Probe accepted clock setting; target timing not verified')
-    if result['interface'] == 'JTAG' and result['apply_state'] == 'acknowledged':
-        qualification += '; application timing and IDE clock are not confirmed'
-    elif result['interface'] == 'JTAG':
-        qualification += '; IDE clock is independent; requested timing is not measured TCK'
-    return {**result, "profile": profile,
-            "qualification": qualification}
+    return result

@@ -453,6 +453,158 @@ def test_first_power_read_after_record_exit_requires_real_telemetry(cold_probe, 
     assert link.writes.count(b'cmd.get_power()\n') == 1
 
 
+@pytest.fixture
+def clock_probe(cold_probe):
+    bridge, link = cold_probe
+    link.info = b'\0' + struct.pack('<8BI3B', 1, 1, 3, 7, 3, 2, 1, 0, (1 << 18) | (1 << 4), 0, 0, 0)
+    return bridge, link
+
+
+@pytest.mark.parametrize('entry,hz,state', [
+    ('profile', 4_000_000, 'configured'), ('profile', 30_000_000, 'applied'),
+    ('flash', 1, 'configured'), ('flash', 10_000_000, 'applied'), ('flash', 20_000_000, 'applied'),
+    ('sdk', 1_234_567, 'configured'),
+])
+def test_v3_native_clock_one_text_line_and_truthful_state(clock_probe, entry, hz, state):
+    from mklink.debug_speed import apply_bridge_profile
+    from mklink.device import Device
+    from mklink.flash import MKLinkFlash
+    bridge, link = clock_probe
+    assert bridge.connect_for_target()
+    assert [op for op, _, _ in link.frames] == [1, 5]
+    command = f'swd clock {hz}\n'.encode()
+    link.console_replies[command] = f'\r\n>>> set clock {hz}\r\nSWD clock_state={state}'.encode()
+    if entry == 'flash':
+        MKLinkFlash(bridge).set_swd_clock(hz)
+    elif entry == 'profile':
+        result = apply_bridge_profile(bridge, 'low' if hz == 4_000_000 else 'ultra')
+        assert result['apply_state'] == state and result['profile_confirmed'] is False
+    else:
+        device = Device(initialize_target_now=False)
+        device._connected, device._bridge, device._flash = True, bridge, MKLinkFlash(bridge)
+        device.set_debug_clock(hz, interface='SWD')
+    assert bridge._ctx.swd_clock_hz == hz
+    assert bridge._ctx.applied_clock_hz == (hz if state == 'applied' else 0)
+    assert bridge._ctx.clock_apply_state == state
+    assert [op for op, _, _ in link.frames] == [1, 5, 3]
+    assert link.writes[-1] == command and link.writes.count(command) == 1
+    assert not any(w.startswith(b'cmd.') for w in link.writes)
+
+
+@pytest.mark.parametrize('reply', [
+    b'-1', b'SWD profile=0', b'SWD clock_state=applied', b'set clock 4000000',
+    b'set clock 1\nSWD clock_state=applied', b'set clock 4000000\nJTAG profile=4000000\nJTAG clock_state=applied',
+    b'BUSY\nset clock 4000000\nSWD clock_state=applied',
+    b'set clock 4000000\nSWD clock_state=configured\nSWD clock_state=applied',
+])
+def test_native_clock_refusal_never_replays_or_falls_back(clock_probe, reply):
+    from mklink.debug_speed import apply_bridge_profile
+    bridge, link = clock_probe
+    assert bridge.connect(recover_stream=False)
+    start = len(link.writes)
+    link.console_replies[b'swd clock 4000000\n'] = reply
+    with pytest.raises(ValueError):
+        apply_bridge_profile(bridge, 'low')
+    assert link.writes[start:] == [b'swd clock 4000000\n']
+    assert not bridge._ctx.swd_clock_hz and not bridge._ctx.applied_clock_hz
+
+
+def test_native_clock_mux_admission_and_reentry(clock_probe):
+    from mklink.debug_speed import apply_bridge_clock
+    bridge, link = clock_probe
+    assert bridge.connect_for_target()
+    mux = bridge.enable_multiplex(identity_only=True)
+    start = len(link.writes)
+    for member in ('watch_running', 'rtt_mask', 'bulk_running', '_profile_failed', 'attach_profile'):
+        setattr(mux, member, True)
+        with pytest.raises(ValueError):
+            apply_bridge_clock(bridge, 3333)
+        setattr(mux, member, None if member == 'attach_profile' else False)
+    assert bridge._mux is mux and len(link.writes) == start
+    link.console_replies[b'swd clock 3333\n'] = b'SWD profile=3333\r\nset clock 3333\r\nSWD clock_state=applied'
+    assert apply_bridge_clock(bridge, 3333)['profile_confirmed']
+    assert bridge._mux is None and [op for op, _, _ in link.frames][-1:] == [3]
+    next_mux = bridge.enable_multiplex(identity_only=True)
+    assert next_mux is not mux and next_mux.ready
+    assert [op for op, _, _ in link.frames].count(5) == 1
+    assert not any(w.startswith(b'cmd.') for w in link.writes)
+
+
+def test_native_clock_unknown_outcome_disables_automatic_restore(clock_probe, monkeypatch):
+    from mklink.flash import MKLinkFlash
+    bridge, link = clock_probe
+    assert bridge.connect(recover_stream=False)
+    sent = []
+    def timeout(command, **kwargs):
+        sent.append(command)
+        raise TimeoutError('No reply after submission')
+    monkeypatch.setattr(bridge, 'send_command', timeout)
+    with pytest.raises(TimeoutError):
+        MKLinkFlash(bridge).set_swd_clock(77)
+    assert sent == ['swd clock 77'] and bridge.auto_recovery is False
+    assert bridge._ctx.swd_clock_hz == bridge._ctx.applied_clock_hz == 0
+
+
+@pytest.mark.parametrize('hz', [True, 1.9, 0, 10_000_001, 20_000_001])
+def test_invalid_native_flash_clock_never_leaves_retained_mux(clock_probe, hz):
+    from mklink.flash import FlashError, MKLinkFlash
+    bridge, link = clock_probe
+    assert bridge.connect_for_target()
+    start = len(link.writes)
+    with pytest.raises(FlashError):
+        MKLinkFlash(bridge).set_swd_clock(hz)
+    assert len(link.writes) == start and bridge._native_unclaimed
+
+
+@pytest.mark.parametrize('product,major,features', [(1, 3, 0), (2, 4, 1 << 18), (3, 4, 1 << 18)])
+def test_other_products_and_old_v3_use_existing_clock(clock_probe, product, major, features):
+    from mklink.flash import MKLinkFlash
+    bridge, link = clock_probe
+    link.info = b'\0' + struct.pack('<8BI3B', 1, product, major, 7, 3, 2, 1, 0, features, 0, 0, 0)
+    assert bridge.connect(recover_stream=False)
+    bridge._cache_firmware_version(f'V{major}.7.3\nNATIVE_SWD_CLOCK_V1=1')
+    MKLinkFlash(bridge).set_swd_clock(10_000_000)
+    assert link.writes[-1] == b'cmd.set_swd_clock(10000000)\n'
+
+
+def test_deferred_split_swd_connection_uses_native_clock_without_pika(clock_probe, monkeypatch):
+    from mklink.device import Device
+    bridge, link = clock_probe
+    link.hello = struct.pack('<IHH', 0xe103, 256, 1)
+    device = Device(port=bridge._port, initialize_target_now=False)
+    link.console_replies[b'swd clock 1234567\n'] = b'set clock 1234567\r\nSWD clock_state=configured'
+    monkeypatch.setattr('mklink.project_config.load_config', lambda _: {'clock_interface': 'SWD', 'swd_clock': '1234567'})
+    monkeypatch.setattr('mklink.transport_factory.create_bridge', lambda _: bridge)
+    monkeypatch.setattr(device, '_hold_hil_lock', lambda *_: None)
+    try:
+        device._connect()
+        assert device.connected and device.clock_warning is None and device.clock_hz == 1234567
+        assert link.writes.count(b'swd clock 1234567\n') == 1
+        assert not any(w.startswith(b'cmd.') for w in link.writes)
+    finally:
+        device.close()
+
+
+def test_native_reconnect_keeps_symbols_and_skips_project_clock(clock_probe, monkeypatch):
+    from mklink.device import Device
+    bridge, link = clock_probe
+    device = Device(port=bridge._port, initialize_target_now=False)
+    device._axf = 'previously-parsed.axf'
+    link.hello = struct.pack('<IHH', 0xe103, 256, 1)
+    monkeypatch.setattr('mklink.project_config.load_config', lambda _: {'swd_clock': '30000000'})
+    monkeypatch.setattr('mklink.transport_factory.create_bridge', lambda _: bridge)
+    monkeypatch.setattr(device, '_hold_hil_lock', lambda *_: None)
+    monkeypatch.setattr(device, '_load_dwarf_info', lambda: pytest.fail('Recovery reparsed symbols'))
+    try:
+        device._connect(load_symbols=False, apply_configured_clock=False)
+        assert device.connected and not any(w.startswith((b'cmd.', b'swd clock')) for w in link.writes)
+        link.console_replies[b'swd clock 1234567\n'] = b'set clock 1234567\r\nSWD clock_state=applied'
+        device._flash.set_swd_clock(1234567)
+        assert [w for w in link.writes if w.startswith(b'swd clock')] == [b'swd clock 1234567\n']
+    finally:
+        device.close()
+
+
 def test_empty_clock_status_does_not_publish_or_replay_clock(cold_probe):
     from mklink.flash import FlashError, MKLinkFlash
     bridge, link = cold_probe

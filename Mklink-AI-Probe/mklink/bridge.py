@@ -115,6 +115,7 @@ class MKLinkSerialBridge:
         self._firmware_version_response: str | None = None
         self._native_probe_info_verified = False
         self._native_power_token = None
+        self._native_swd_clock_token = None
         self._native_job_token = None
         self._command_usb_identity = None
         self._prepared_flm = None
@@ -233,6 +234,7 @@ class MKLinkSerialBridge:
         self._firmware_version_response = None
         self._native_probe_info_verified = False
         self._native_power_token = None
+        self._native_swd_clock_token = None
         self._native_unclaimed = False
         self._native_job_token = self._prepared_flm = None
         self._command_usb_identity = None
@@ -542,6 +544,9 @@ class MKLinkSerialBridge:
                 if response is not None:
                     self._cache_firmware_version(response)
                     self._native_probe_info_verified = True
+                    if 'NATIVE_SWD_CLOCK_V1=1' in self._firmware_capabilities:
+                        self._native_swd_clock_token = (self._diagnostic_id, id(self._serial), self._port.casefold())
+                        self._native_closing = False
                     if 'NATIVE_JOB_V1=1' in self._firmware_capabilities:
                         self._native_job_token = (self._diagnostic_id, id(self._serial), self._port.casefold())
                         self._native_closing = False
@@ -728,6 +733,7 @@ class MKLinkSerialBridge:
         self._firmware_version_response = None
         self._native_probe_info_verified = False
         self._native_power_token = None
+        self._native_swd_clock_token = None
         self._native_job_token = self._prepared_flm = None
         self._native_unclaimed = False
         self._native_text_sync = False
@@ -1000,24 +1006,48 @@ class MKLinkSerialBridge:
             self._mux_marker.unlink(missing_ok=True)
 
     @contextmanager
-    def idle_probe_console(self):
-        """Hold command admission across diagnostic identity selection and the text reply."""
+    def idle_probe_console(self, operation='Probe diagnostics', *, allow_idle_sleep=False):
+        """Hold admission from the idle-state check through the complete text reply."""
         from mklink.probe_commands import ProbeDiagnosticBusy
 
         if not self._cmd_lock.acquire(blocking=False):
             raise ProbeDiagnosticBusy('Probe command port is in use')
         try:
             if self.state is not DeviceState.READY:
-                raise ProbeDiagnosticBusy('Probe diagnostics require an idle command port')
+                raise ProbeDiagnosticBusy(f'{operation} requires an idle command port')
             if self.live_connection_token is None or not self.transport_healthy:
-                raise ConnectionError('Probe diagnostics require a live command connection')
+                raise ConnectionError(f'{operation} requires a live command connection')
             mux = self._mux
-            if mux is not None and (mux.sampling or mux.sleep_access or mux.attach_profile is not None
-                                    or mux._profile_failed or self._mux_selected_profile is not None):
-                raise ProbeDiagnosticBusy('Probe diagnostics would interrupt capture or a target profile')
+            if (self._profile_renewal_required or self._mux_selected_profile is not None or
+                    (mux is not None and (mux.sampling or (mux.sleep_access and not allow_idle_sleep)
+                                          or mux.attach_profile is not None or mux._profile_failed))):
+                raise ProbeDiagnosticBusy(f'{operation} would interrupt capture or a target profile')
             yield
         finally:
             self._cmd_lock.release()
+
+    def apply_native_swd_clock(self, hz):
+        from mklink.capture_clock import acknowledge_clock, active_clock_interface, invalidate_clock
+        from mklink.debug_speed import validate_clock_hz
+        from mklink.probe_commands import ProbeDiagnosticBusy
+
+        validate_clock_hz(hz)
+        try:
+            with self.idle_probe_console('SWD clock change', allow_idle_sleep=True), self._native_lifetime_lock:
+                if self._native_closing or not self._native_swd_clock_token or self.live_connection_token != self._native_swd_clock_token:
+                    raise ConnectionError('Native SWD clock requires the original live V3 connection')
+                if active_clock_interface(self) == 'JTAG':
+                    raise ValueError('Native SWD clock cannot configure JTAG')
+                invalidate_clock(self)
+                try:
+                    reply = self.send_command(f'swd clock {hz}')
+                except (OSError, TimeoutError):
+                    # A write/EXIT may have reached USB. Require an explicit new connection.
+                    self.auto_recovery = False
+                    raise
+                return acknowledge_clock(self, hz, reply, native_swd=True)
+        except ProbeDiagnosticBusy as error:
+            raise ValueError(str(error)) from error
 
     def send_command(
         self,

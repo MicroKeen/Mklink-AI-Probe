@@ -201,13 +201,25 @@ class TransportRecovery:
                     if self.expire_if_due():
                         return
                     device._port = current['port']
-                    await asyncio.to_thread(device._connect, load_symbols=False)
+                    await asyncio.to_thread(device._connect, load_symbols=False, apply_configured_clock=False)
+                    from mklink.capture_clock import supports_native_swd_clock
                     from mklink.device import initialize_target
-                    actual_id = device.idcode if getattr(device, '_initialize_target_now', False) else await asyncio.to_thread(
-                        initialize_target, device._bridge, device._flash,
-                        mcu_hint=device._mcu_hint, project_root=device._project_root)
+                    native_clock = supports_native_swd_clock(device._bridge)
+                    actual_id = device.idcode
+                    if not getattr(device, '_initialize_target_now', False) and (self.idcode or not native_clock):
+                        actual_id = await asyncio.to_thread(initialize_target, device._bridge, device._flash,
+                                                            mcu_hint=device._mcu_hint, project_root=device._project_root)
                     if self.clock_hz:
-                        await asyncio.to_thread(device._flash.set_swd_clock, self.clock_hz)
+                        try:
+                            await asyncio.to_thread(device._flash.set_swd_clock, self.clock_hz)
+                        except Exception as error:
+                            if not native_clock:
+                                raise
+                            self.expired = True
+                            self.plan.clear()
+                            self.publish('failed', error=f'SWD clock restoration unconfirmed: {error}')
+                            await asyncio.to_thread(device.close)
+                            return
                     if self.expire_if_due():
                         await asyncio.to_thread(device.close)
                         return

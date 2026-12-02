@@ -181,14 +181,17 @@ class MKLinkFlash:
             clock_hz: 时钟频率（Hz），如 10000000 表示 10MHz
         """
         try:
-            parsed_clock = int(clock_hz, 0) if isinstance(clock_hz, str) else int(clock_hz)
+            parsed_clock = int(clock_hz, 0) if isinstance(clock_hz, str) else clock_hz
         except (TypeError, ValueError):
             raise FlashError("SWD 时钟必须是 1Hz 到 10MHz 之间的整数")
         from mklink.debug_speed import validate_clock_hz, apply_bridge_profile, PROFILES
-        from mklink.capture_clock import prepare_clock_capabilities
+        from mklink.capture_clock import prepare_clock_capabilities, supports_native_swd_clock
         try:
             validate_clock_hz(parsed_clock)
             prepare_clock_capabilities(self._bridge)
+            if supports_native_swd_clock(self._bridge):
+                self._bridge.apply_native_swd_clock(parsed_clock)
+                return
         except ValueError as error:
             raise FlashError(str(error)) from error
         if (getattr(self._bridge, 'idcode', None) == 0x1000563D
