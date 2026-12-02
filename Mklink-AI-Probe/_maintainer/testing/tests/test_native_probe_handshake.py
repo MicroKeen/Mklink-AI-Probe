@@ -266,6 +266,36 @@ def test_legacy_prompt_uses_same_window_and_preserves_version_order(cold_probe, 
     assert link.writes == [QUERY, b'cmd.get_version()\n']
 
 
+@pytest.mark.parametrize('fragment', [1, 256])
+@pytest.mark.parametrize('late', [b'>>> #MKLINK-MUX?\r\n\r\n>>> ', b'INK-MUX?\r\n>>> >>> '])
+def test_released_v3_boot_prompt_then_delayed_discovery_echo(cold_probe, fragment, late):
+    from mklink.firmware_check import cached_probe_version
+    bridge, link = cold_probe
+    link.slice = fragment
+    link.response = b'>>> '  # Boot prompt arrives before the probe finishes echoing the comment.
+    assert bridge.connect(recover_stream=False)
+    link.version = late + b'cmd.get_version()\r\nWATCH_TIMING=2\r\nV3.7.1\r\nV3.7.0\r\n'
+    raw = bridge.read_probe_version_response()
+    assert raw.splitlines() == ['cmd.get_version()', 'WATCH_TIMING=2', 'V3.7.1', 'V3.7.0']
+    assert str(cached_probe_version(bridge)) == 'V3.7.1'
+    assert bridge.read_probe_version_response() == raw
+    assert link.writes == [QUERY, b'cmd.get_version()\n']
+
+
+def test_complete_invalid_version_never_poison_caches_on_live_handle(cold_probe):
+    bridge, link = cold_probe
+    link.response = b'>>> '
+    assert bridge.connect(recover_stream=False)
+    link.version = b'cmd.get_version()\r\nWATCH_TIMING=2\r\nV3.7\r\n'
+    with pytest.raises(ConnectionError, match='complete firmware version'):
+        bridge._get_firmware_capabilities()
+    assert bridge.live_connection_token and bridge._firmware_capabilities is None
+    assert bridge._firmware_version_response is None
+    link.version = b'V3.7.1\r\n'
+    assert bridge.read_probe_version_response() == 'V3.7.1'
+    assert link.writes == [QUERY, b'cmd.get_version()\n', b'cmd.get_version()\n']
+
+
 @pytest.mark.parametrize('answer', [
     b'MUX BUSY\r\n>>>', b'other ' + ACK, ACK + b'garbage', b'#MKLINK-MUX!2\n>>>',
     b'RTT payload >>> here\n', b' \t#MKLINK-MUX!1\n', b'MLX1\x00\x80\n',

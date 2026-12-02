@@ -27,6 +27,7 @@ from mklink._types import (
     DEFAULT_BAUDRATE,
     FLM_LOAD_TIMEOUT,
     PROMPT,
+    PROBE_VERSION_LINE,
     DeviceContext,
     DeviceState,
     MKLINK_IDENTITY_COMMAND,
@@ -125,6 +126,7 @@ class MKLinkSerialBridge:
         self._native_unclaimed = False
         self._native_text_sync = False
         self._first_reply_prefix = None
+        self._version_reply = None
         self._echo_enabled = False
         self._echo_prefix = "[SERIAL] "
         self._echo_offset = 0
@@ -160,6 +162,8 @@ class MKLinkSerialBridge:
 
     def _cache_firmware_version(self, response: str) -> None:
         # The first version is installed; any later versions are changelog entries.
+        if not PROBE_VERSION_LINE.search(response):
+            raise ConnectionError('Probe version response has no complete firmware version line')
         self._firmware_version_response = response
         self._firmware_capabilities = frozenset(line.strip() for line in response.splitlines())
 
@@ -242,6 +246,7 @@ class MKLinkSerialBridge:
         self._command_usb_identity = None
         self._native_text_sync = False
         self._first_reply_prefix = None
+        self._version_reply = None
         self._sleep_debug_previous_clock = None
         self._sleep_debug_atomic = False
         # 进程级互斥：获取文件锁
@@ -747,6 +752,7 @@ class MKLinkSerialBridge:
         self._native_unclaimed = False
         self._native_text_sync = False
         self._first_reply_prefix = None
+        self._version_reply = None
         self._firmware_capabilities = None
         self._mux_capabilities = None
         self._mux_supported = None
@@ -1167,10 +1173,15 @@ class MKLinkSerialBridge:
 
             if stream_state is not None:
                 self._arm_stream(stream_state)
-            self._prompt_event.clear()
+            version_query = cmd.strip() == 'cmd.get_version()'
             with self._buffer_lock:
+                self._prompt_event.clear()
                 self._response_buffer.clear()
-                if self._native_text_sync and cmd.strip():
+                self._version_reply = bytearray() if version_query else None
+                if version_query:
+                    self._first_reply_prefix = None
+                    self._native_text_sync = False
+                elif self._native_text_sync and cmd.strip():
                     self._first_reply_prefix = b''
                     self._native_text_sync = False
             self._echo_enabled = echo
@@ -1195,7 +1206,10 @@ class MKLinkSerialBridge:
             deadline = time.monotonic() + timeout
             while True:
                 if self._prompt_event.wait(timeout=0.005):
-                    break
+                    with self._buffer_lock:
+                        if not version_query or self._version_reply is None or self.state is DeviceState.ERROR or not self._running:
+                            break
+                        self._prompt_event.clear()
                 if stream_output:
                     self._flush_echo_buffer()
                 if time.monotonic() >= deadline:
@@ -1223,7 +1237,7 @@ class MKLinkSerialBridge:
                 response = "".join(self._response_buffer)
             self._echo_enabled = False
             self._echo_callback = None
-            return response
+            return response.rstrip() if version_query else response
 
     def send_command_nowait(self, cmd: str) -> None:
         """Send one REPL command without waiting for the next prompt.
@@ -1660,6 +1674,24 @@ class MKLinkSerialBridge:
             self._first_reply_prefix = None
             return data
 
+    def _consume_version_reply(self, data: bytes) -> None:
+        # Called under _buffer_lock. The first prompt can be the boot banner
+        # or the delayed discovery comment. Keep bytes after each such prompt.
+        pending = self._version_reply
+        start = max(0, len(pending) - 2)
+        pending.extend(data)
+        while (end := pending.find(b'>>>', start)) >= 0:
+            response = bytes(pending[:end]).strip()
+            debris = response.lstrip(b'> \t\r\n')
+            if not debris or _NATIVE_DISCOVERY_QUERY.rstrip().endswith(debris):
+                del pending[:end + 3]
+                start = 0
+                continue
+            self._response_buffer[:] = [response.decode('utf-8', errors='replace')]
+            self._version_reply = None
+            self._prompt_event.set()
+            return
+
     def _reader_loop(self):
         """后台读线程：持续从串口读取，检测 >>> 提示符。"""
         line_buf = ""
@@ -1696,6 +1728,12 @@ class MKLinkSerialBridge:
             if not data:
                 continue
 
+            if self._version_reply is not None:
+                with self._buffer_lock:
+                    if self._version_reply is not None:
+                        self._consume_version_reply(data)
+                        line_buf = ''
+                        continue
             if self._first_reply_prefix is not None:
                 data = self._skip_precommand_prompts(data)
                 if not data:

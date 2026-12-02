@@ -9,6 +9,7 @@ from mklink.probe_commands import ProbeDiagnosticBusy
 from mklink.probe_info import NATIVE_BOOTLOADER, NATIVE_TARGET_RESET, native_control_token
 from mklink.probe_volumes import FirmwareVolumes
 from test_native_probe_handshake import cold_probe
+from test_runtime_probe import probe
 
 
 OLD_RESET = b"print('MKLINK_RESET_RC=' + str(cmd.reset_target(1)))\n"
@@ -135,3 +136,58 @@ def test_native_upgrade_volume_follows_usb_port_and_rechecks_before_copy(monkeyp
     assert volumes.find(bootloader=True) == chosen['root']
     rows.append(chosen.copy())
     assert volumes.find(bootloader=True) is None
+
+
+@pytest.mark.parametrize('entry', ['direct_sdk', 'http_connected', 'http_selected'])
+@pytest.mark.parametrize('swapped', [False, True])
+def test_firmware_update_rechecks_native_volume_at_copy(cold_probe, probe, tmp_path, monkeypatch, entry, swapped):
+    from mklink import firmware_check as fc, probe_volumes
+    from test_firmware_revision import readme, uf2
+    client, _, state, _, _, _, selected = probe
+    device, bridge, wire = connect(cold_probe, tmp_path, 1 << 19)
+    selected.update(vid=IDENTITY[0], pid=IDENTITY[1], serial_number=IDENTITY[2], port=bridge._port)
+    device._port = bridge._port
+    if entry == 'http_connected':
+        state['device'] = device
+    if entry == 'http_selected':
+        monkeypatch.setattr('mklink.transport_factory.create_bridge', lambda port: bridge)
+        monkeypatch.setattr(bridge, 'connect', lambda **kw: True)
+    app = tmp_path / 'app'
+    boot = tmp_path / 'boot'
+    app.mkdir()
+    boot.mkdir()
+    readme(app, version='V3.7.1')
+    image = tmp_path / 'MicroLink_V3.7.3.uf2'
+    image.write_bytes(uf2())
+    info = fc.parse_firmware_filename(image)
+    info.build_id = '2026-10-24T23:23:05'
+    info.size = image.stat().st_size
+    monkeypatch.setattr(fc, 'latest_firmware', lambda model, *args, **kw: info if model == 'V3' else None)
+    monkeypatch.setattr(probe_volumes, 'validated_volume_root', lambda row: row['root'])
+    monkeypatch.setattr(FirmwareVolumes, '_location', staticmethod(lambda row: row['location']))
+    observations = 0
+    def inventory(**kwargs):
+        nonlocal observations
+        app_row = {'usb_identity': IDENTITY, 'label': 'MICROKEEN', 'root': str(app), 'location': 'usb-1/3'}
+        if (boot / image.name).is_file():
+            readme(app, version='V3.7.3')
+            return [app_row]
+        if b'probe bootloader\n' not in wire.writes:
+            return [app_row]
+        observations += 1
+        port = 'usb-1/9' if swapped and observations > 1 else 'usb-1/3'
+        return [{'usb_identity': (1, 2, 'loader'), 'label': 'CHERRYUF2', 'root': str(boot), 'location': port}]
+    monkeypatch.setattr(probe_volumes, 'volume_inventory', inventory)
+    if entry == 'direct_sdk':
+        result = fc.upgrade_probe_firmware(device, tmp_path, confirm=True, bootloader_timeout=.25, verify_timeout=.25)
+    else:
+        response = client.post('/api/probe/firmware-upgrade', json=True)
+        assert response.status_code == 200, response.text
+        result = response.json()
+    assert result['status'] == ('manual_required' if swapped else 'updated'), result
+    assert wire.writes.count(b'probe bootloader\n') == 1
+    assert b'cmd.enter_bootloader()\n' not in wire.writes
+    assert observations == 2
+    assert (boot / image.name).exists() == (not swapped)
+    if not swapped:
+        assert (boot / image.name).read_bytes() == image.read_bytes()

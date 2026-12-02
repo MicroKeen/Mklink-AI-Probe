@@ -818,8 +818,7 @@ def _resolve_port(port: str | None) -> str:
 
 import re as _re
 
-# 匹配 "  V4.3.1" 形式的版本号（行首允许空白，版本号严格 V\d+.\d+.\d+）
-_VERSION_LINE_RE = _re.compile(r"^\s*(V\d+\.\d+\.\d+)\s*$", _re.MULTILINE)
+from mklink._types import PROBE_VERSION_LINE
 
 
 def _parse_version_response(text: str) -> tuple[str | None, list[str]]:
@@ -833,7 +832,7 @@ def _parse_version_response(text: str) -> tuple[str | None, list[str]]:
         current_version 为 None 表示未找到版本号。
         history_versions 按时间倒序排列（最新在前）。
     """
-    matches = _VERSION_LINE_RE.findall(text)
+    matches = PROBE_VERSION_LINE.findall(text)
     if not matches:
         return None, []
     current, *history = matches
