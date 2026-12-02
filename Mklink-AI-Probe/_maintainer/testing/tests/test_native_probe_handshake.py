@@ -77,6 +77,9 @@ class ProbeSerial:
     def reset_output_buffer(self):
         pass
 
+    def flush(self):
+        pass
+
     def close(self):
         self.is_open = False
 
@@ -95,6 +98,8 @@ class ProbeSerial:
         elif data == b'\n':
             reply = self.sync
         elif data == ENTRY:
+            reply = b''
+        elif data in (b'probe bootloader\n', b'cmd.enter_bootloader()\n'):
             reply = b''
         elif data == b'cmd.get_version()\n':
             reply = self.version + b'>>> '
@@ -121,7 +126,8 @@ class ProbeSerial:
                        4: b'\0' + data[16:16 + size], 0x25: b'\0',
                        POWER_GET_COMMAND: self.power_get, POWER_SET_COMMAND: self.power_set,
                        0x1c: getattr(self, 'job_result', b'\0' + struct.pack('<III', 0xffffffff, 0, 0)),
-                       0x10: self.target_status, 0x19: self.dp_identity}[op]
+                       0x10: self.target_status, 0x13: b'\0', 0x15: getattr(self, 'reset_reply', b'\0'),
+                       0x19: self.dp_identity}[op]
             reply = packet(op | 0x80, self.epoch, rid, payload)
             if op == self.silent_op:
                 reply = b''

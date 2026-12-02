@@ -5,6 +5,16 @@ from mklink.mux import MuxError
 
 
 _HEADER = struct.Struct('<8BI')
+NATIVE_BOOTLOADER = 'NATIVE_BOOTLOADER_V1=1'
+NATIVE_TARGET_RESET = 'NATIVE_TARGET_RESET_V1=1'
+
+
+def native_control_token(bridge, feature):
+    """Only binary INFO on this CDC handle may authorize native controls."""
+    tokens = getattr(bridge, '_native_control_tokens', None)
+    return tokens.get(feature) if isinstance(tokens, dict) else None
+
+
 _FEATURES = (
     'DUMP_WRITE', 'DUMP_MEMORY', 'DUMP_STOP', 'MUX_FRAME', 'MUX_TARGET',
     'MUX_ATOMIC_SLEEP', 'SWD_CLOCK_ACK', 'OFFLINE_BIN_VERIFY', 'OFFLINE_HEX_VERIFY',
@@ -35,6 +45,10 @@ def decode_probe_info(payload: bytes) -> str:
         lines.append('NATIVE_JOB_V1=1')
     if product == 1 and features & (1 << 18):
         lines.append('NATIVE_SWD_CLOCK_V1=1')
+    if product == 1 and features & (1 << 19):
+        lines.append(NATIVE_BOOTLOADER)
+    if product == 1 and features & (1 << 20):
+        lines.append(NATIVE_TARGET_RESET)
     for name, value in [('WATCH_TIMING', watch), ('UART_BAUD_PROFILE', uart), ('RS485_BAUD_PROFILE', rs485)]:
         if value:
             lines.append(f'{name}={value}')

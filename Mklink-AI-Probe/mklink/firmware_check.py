@@ -547,7 +547,10 @@ def _wait_for_bootloader_drive(previous: str | None, timeout: float, finder=None
     deadline = time.monotonic() + timeout
     disappeared = False
     while time.monotonic() < deadline:
-        current = (finder or _find_bootloader_disk)()
+        try:
+            current = (finder or _find_bootloader_disk)()
+        except (OSError, RuntimeError):
+            current = None  # A volume can disappear between USB and mount inventory.
         if finder is not None and current and Path(current).is_dir():
             # The shared finder has already checked the dedicated UF2 label,
             # mount and candidate uniqueness. Legacy CHERRYUF2 may omit markers.
@@ -581,6 +584,16 @@ def upgrade_probe_firmware(
 
 def _upgrade_confirmed(device, firmware_root, bootloader_timeout, verify_timeout,
                        disk_reader, bootloader_finder):
+    from mklink.probe_info import NATIVE_BOOTLOADER, native_control_token
+    bridge = getattr(device, '_bridge', device)
+    native_volumes = None
+    if native_control_token(bridge, NATIVE_BOOTLOADER) is not None:
+        try:
+            native_volumes = bridge.native_bootloader_volumes()
+        except (RuntimeError, OSError) as error:
+            return {'status': 'manual_required', 'message': str(error)}
+        disk_reader = native_volumes.find
+        bootloader_finder = lambda: native_volumes.find(bootloader=True)
     disk_reader = disk_reader or _probe_disk
     try:
         disk = disk_reader()
@@ -645,11 +658,14 @@ def _upgrade_confirmed(device, firmware_root, bootloader_timeout, verify_timeout
         }
     try:
         try:
-            enter()
-        except Exception:
-            return {'status': 'manual_required', 'message': '此下载器暂不能自动进入升级模式，请下载固件后按键进入 Bootloader。', **manual_details}
+            boot_disk = (enter(volumes=native_volumes, timeout=bootloader_timeout)
+                         if native_volumes is not None else enter())
+        except Exception as error:
+            return {'status': 'manual_required', 'message': f'自动进入升级模式未确认，请检查所选下载器的升级盘：{error}',
+                    **manual_details}
         try:
-            boot_disk = _wait_for_bootloader_drive(disk, bootloader_timeout, bootloader_finder)
+            if not isinstance(boot_disk, str) or bootloader_finder is None:
+                boot_disk = _wait_for_bootloader_drive(disk, bootloader_timeout, bootloader_finder)
         except (OSError, RuntimeError):
             boot_disk = None
         if not boot_disk:

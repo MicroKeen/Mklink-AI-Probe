@@ -1472,6 +1472,11 @@ class Device:
         from mklink.mux import MuxTransport, SLEEP_COMMAND_TIMEOUT
         from mklink.sleep_debug import advertised_atomic_sleep, slow_control
         from mklink.capture_clock import active_clock_interface
+        from mklink.probe_info import NATIVE_TARGET_RESET, native_control_token
+        if (native_control_token(self._bridge, NATIVE_TARGET_RESET) is not None
+                and active_clock_interface(self._bridge) != 'JTAG'):
+            self._bridge.native_target_reset()
+            return
         mux = getattr(self._bridge, '_mux', None)
         if getattr(self._bridge, '_sleep_debug_atomic', False) is True:
             mux = memory_transport(self)
@@ -1587,17 +1592,22 @@ class Device:
         finally:
             self.close()
 
-    def enter_bootloader(self) -> None:
+    def enter_bootloader(self, *, volumes=None, timeout=20.0):
         """Ask the probe to enumerate its UF2 bootloader drive.
 
-        The command intentionally has no trailing prompt: entering UF2 mode
-        tears down the CDC connection.  Close the bridge immediately so the
-        caller can observe the drive re-enumeration without holding the serial
-        resource lock.
+        A V3 advertising native entry returns its verified UF2 volume path.
+        Older firmware retains its no-prompt request and immediate disconnect.
         """
         self._require_connected()
-        self._stop_active_probe_streams()
+        from mklink.probe_info import NATIVE_BOOTLOADER, native_control_token
         bridge = self._bridge
+        if native_control_token(bridge, NATIVE_BOOTLOADER) is not None:
+            try:
+                return bridge.enter_bootloader(volumes=volumes, timeout=timeout)
+            finally:
+                if bridge.state is DeviceState.DISCONNECTED:
+                    self.close()
+        self._stop_active_probe_streams()
         try:
             bridge.send_command_nowait("cmd.enter_bootloader()")
         finally:

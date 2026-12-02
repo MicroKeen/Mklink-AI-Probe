@@ -39,7 +39,7 @@ def validate_mount(row):
     return signature is not None and signature == row.get('mount_signature')
 
 
-def macos_media_identities(tree, *, require_serial=True):
+def macos_media_identities(tree, *, require_serial=True, with_location=False):
     """Associate IOMedia BSD names with the nearest USB device, not a label."""
     from mklink.usb_platform import macos_usb_device, macos_identity_conflicts
     found = {}
@@ -55,6 +55,8 @@ def macos_media_identities(tree, *, require_serial=True):
             serial = str(device.get('USB Serial Number') or '').strip().casefold()
             if serial or not require_serial:
                 identity = (device['idVendor'], device['idProduct'], serial)
+                if with_location:
+                    identity = (identity, device.get('locationID'))
         name = node.get('BSD Name')
         if isinstance(name, str) and re.fullmatch(r'disk\d+(?:s\d+)*', name):
             found.setdefault(name, set()).add(identity)
@@ -92,7 +94,7 @@ def macos_volume_inventory(*, firmware=False):
             and validate_mount(row)]
 
 
-def linux_usb_identity(major_minor, *, sysfs=Path('/sys/dev/block'), require_serial=True):
+def linux_usb_identity(major_minor, *, sysfs=Path('/sys/dev/block'), require_serial=True, location_for=None):
     if not re.fullmatch(r'\d+:\d+', major_minor):
         return None
     try:
@@ -105,10 +107,27 @@ def linux_usb_identity(major_minor, *, sysfs=Path('/sys/dev/block'), require_ser
                     serial = ''
                 if not serial and require_serial:
                     return None
-                return (int((parent / 'idVendor').read_text().strip(), 16),
-                        int((parent / 'idProduct').read_text().strip(), 16), serial)
+                identity = (int((parent / 'idVendor').read_text().strip(), 16),
+                            int((parent / 'idProduct').read_text().strip(), 16), serial)
+                if location_for is not None:
+                    return str(parent) if identity == location_for else None
+                return identity
     except (OSError, ValueError, RuntimeError):
         pass
+    return None
+
+
+def firmware_usb_location(row):
+    """Physical USB port of this exact mounted block device."""
+    if row['platform'] == 'linux':
+        signature = row['mount_signature'][0]
+        return linux_usb_identity(f'{os.major(signature)}:{os.minor(signature)}',
+                                  require_serial=False, location_for=row['usb_identity'])
+    from mklink.usb_platform import macos_registry
+    entries = macos_media_identities(macos_registry(), require_serial=False, with_location=True)
+    entry = entries.get(Path(row['device_node']).name)
+    if entry and entry[0] == row['usb_identity'] and type(entry[1]) is int and entry[1] > 0:
+        return entry[1]
     return None
 
 

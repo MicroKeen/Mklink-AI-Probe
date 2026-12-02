@@ -66,7 +66,7 @@ def test_shared_firmware_upgrade_routes_bound_volumes_and_manual_fallback(probe,
     result = client.post('/api/probe/firmware-upgrade', json=True)
     assert result.status_code == 200, result.text
     assert result.json()['status'] == ('updated' if supported else 'manual_required')
-    assert calls == ['snapshot', ('open', 'COM9'), ('connect', {'recover_stream': False}), 'enter']
+    assert calls == [('open', 'COM9'), ('connect', {'recover_stream': False}), 'snapshot', 'enter']
     assert bridge.closed and not control.sessions and not state['resource_manager'].get_status()
 
 

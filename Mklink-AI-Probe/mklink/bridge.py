@@ -116,6 +116,7 @@ class MKLinkSerialBridge:
         self._native_probe_info_verified = False
         self._native_power_token = None
         self._native_swd_clock_token = None
+        self._native_control_tokens = {}
         self._native_job_token = None
         self._command_usb_identity = None
         self._prepared_flm = None
@@ -235,6 +236,7 @@ class MKLinkSerialBridge:
         self._native_probe_info_verified = False
         self._native_power_token = None
         self._native_swd_clock_token = None
+        self._native_control_tokens = {}
         self._native_unclaimed = False
         self._native_job_token = self._prepared_flm = None
         self._command_usb_identity = None
@@ -520,7 +522,7 @@ class MKLinkSerialBridge:
 
     def _read_native_probe_info(self, recovered=None) -> None:
         from mklink.mux import MuxError, PROBE_INFO_CAPABILITY, PROBE_INFO_COMMAND
-        from mklink.probe_info import decode_probe_info
+        from mklink.probe_info import NATIVE_BOOTLOADER, NATIVE_TARGET_RESET, decode_probe_info
 
         with self._cmd_lock:
             transport = recovered if recovered is not None else self._enter_mux_transport()
@@ -544,6 +546,12 @@ class MKLinkSerialBridge:
                 if response is not None:
                     self._cache_firmware_version(response)
                     self._native_probe_info_verified = True
+                    token = (self._diagnostic_id, id(self._serial), self._port.casefold())
+                    self._native_control_tokens = {
+                        name: token for name in (NATIVE_BOOTLOADER, NATIVE_TARGET_RESET)
+                        if name in self._firmware_capabilities
+                    }
+                    self._native_closing = False
                     if 'NATIVE_SWD_CLOCK_V1=1' in self._firmware_capabilities:
                         self._native_swd_clock_token = (self._diagnostic_id, id(self._serial), self._port.casefold())
                         self._native_closing = False
@@ -734,6 +742,7 @@ class MKLinkSerialBridge:
         self._native_probe_info_verified = False
         self._native_power_token = None
         self._native_swd_clock_token = None
+        self._native_control_tokens = {}
         self._native_job_token = self._prepared_flm = None
         self._native_unclaimed = False
         self._native_text_sync = False
@@ -747,14 +756,72 @@ class MKLinkSerialBridge:
         if was_open:
             event('connection.closed', connection=self._diagnostic_id, port=self._port)
 
-    def enter_bootloader(self) -> None:
-        """Ask the probe to switch to its UF2 bootloader and close CDC."""
+    def native_bootloader_volumes(self):
+        from mklink.probe_volumes import FirmwareVolumes
+        from mklink.probes import select_probe
+        volumes = FirmwareVolumes(select_probe(self._port))
+        if volumes.identity is None or volumes.identity != self._command_usb_identity:
+            raise ConnectionError('Cannot match the original command port to its application volume')
+        return volumes
+
+    def enter_bootloader(self, *, volumes=None, timeout=20.0):
+        """Send exactly once. Native entry returns its verified, re-enumerated UF2 root."""
+        from mklink.probe_info import NATIVE_BOOTLOADER, native_control_token
+        token = native_control_token(self, NATIVE_BOOTLOADER)
+        if token is not None:
+            from mklink.firmware_check import _wait_for_bootloader_drive
+            attempted = False
+            write_error = None
+            try:
+                with self.idle_probe_console('UF2 entry'), self._native_lifetime_lock:
+                    if self._native_closing or self.live_connection_token != token:
+                        raise ConnectionError('Native UF2 entry requires the original V3 connection')
+                    if volumes is None:
+                        volumes = self.native_bootloader_volumes()
+                    if not self._command_usb_identity or volumes.identity != self._command_usb_identity:
+                        raise ConnectionError('Selected volume identity differs from the connected V3')
+                    volumes.begin_native_update()
+                    self._leave_multiplex()
+                    self.auto_recovery = False
+                    self._native_closing = True
+                    attempted = True
+                    try:
+                        self.send_command_nowait('probe bootloader')
+                    except OSError as error:
+                        # PPOR can remove CDC before flush returns. Observe MSC once.
+                        write_error = error
+                    finally:
+                        self._ctx.state = DeviceState.DISCONNECTED
+            finally:
+                if attempted:
+                    self.close()
+            root = _wait_for_bootloader_drive(None, timeout, lambda: volumes.find(bootloader=True))
+            if root is None:
+                raise ConnectionError('UF2 re-enumeration of the selected V3 was not confirmed; do not replay') from write_error
+            return root
         if self._ctx.state not in (DeviceState.READY, DeviceState.BUSY):
             raise ConnectionError("设备未就绪，请先连接命令端口")
         try:
             self.send_command_nowait("cmd.enter_bootloader()")
         finally:
             self.close()
+
+    def native_target_reset(self):
+        from mklink.mux import MuxError, MuxTargetError, MuxTransport
+        from mklink.probe_info import NATIVE_TARGET_RESET, native_control_token
+        command = MuxTransport.SOFTWARE_RESET_COMMAND
+        with self._native_command_slot(command):
+            token = native_control_token(self, NATIVE_TARGET_RESET)
+            if token is None or token != self.live_connection_token or not self.transport_healthy:
+                raise MuxError('Native target reset requires the original live V3 connection')
+            if not (self._mux_capabilities or 0) & MuxTransport.SOFTWARE_RESET_CAPABILITY:
+                raise MuxError('Native target reset requires software reset support in MUX HELLO')
+            if self.state is not DeviceState.READY and not (self._mux and self._mux.ready):
+                raise MuxTargetError(6, command)
+            transport = self.enable_multiplex()
+            if transport is None or not transport.ready:
+                raise MuxError('Native target reset requires a confirmed MUX claim')
+            transport.software_reset()
 
     # ------------------------------------------------------------------
     # 命令发送
