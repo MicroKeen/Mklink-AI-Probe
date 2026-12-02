@@ -101,3 +101,5 @@ Windows 本机源码候选位于构建根目录下的 `artifacts/v3-native-clock
 | 读取探针诊断，再次显式重连 | 诊断读到 DPIDR `0x6BA02477`。随后重连通过 SIUL2.MIDR1 确认 S32K344 并重新选择 AP4。SuperWatch 的 `fixture_state.counter` 从 39781 增至 39927，RTT CH0 收到序号 165 至 312 的新数据。 |
 
 第一次重连为何未取得目标身份仍待排查。此次记录能确定诊断读取和第二次重连的先后顺序，尚不能判断诊断读取是否为恢复所必需。台架原始记录位于 `runs/v3-s32k344-acceptance-20261202150454` 的 `cold-connect.json`、`after-cycle-stop.json`、`power-recovery.json`、`post-cycle-probe_idcode.json`、`explicit-reconnect-after-idcode.json` 和 `after-reconnect-streams.json`。
+
+后续候选 `86f9f202` 在同一后台与 SDK 会话恢复了独立断电后的两路采集，见[原连接恢复实测](v052-s32k344-online-flash.md#目标独立断电后的原连接恢复)。
