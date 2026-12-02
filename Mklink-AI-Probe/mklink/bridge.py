@@ -791,16 +791,24 @@ class MKLinkSerialBridge:
             raise RuntimeError('Hardware discovery requires a fresh command connection')
         required = HARDWARE_ID_CAPABILITY | PROFILE_ATTACH_CAPABILITY
         profile = None
+        native_v3 = self._native_swd_clock_token is not None
+        snapshot_needed = False
+        transport = None
+        if native_v3:
+            self._ctx.idcode = 0
         try:
             transport = self.enable_multiplex(identity_only=True)
             if transport is None or transport.capabilities & required != required:
                 if expected:
                     raise FirmwareUpgradeRequired('SWD hardware identification', 'MUX HELLO 0x2000 + 0x4000')
+                snapshot_needed = True
             else:
                 data = transport.request(SWD_IDENTITY_COMMAND)
                 if len(data) != 8:
                     raise MuxError('Invalid SWD identity reply')
                 dpidr, target_id = struct.unpack('<II', data)
+                if native_v3 and dpidr & 1 and dpidr != 0xffffffff:
+                    self._ctx.idcode = dpidr
                 if (dpidr >> 12) & 0xf == 2 and dpidr & 1:
                     profile = hardware_profile(target_id)
         except FirmwareUpgradeRequired:
@@ -810,10 +818,18 @@ class MKLinkSerialBridge:
             # must still support the normal USB configuration and serial tools.
             if expected:
                 raise
+            snapshot_needed = isinstance(error, MuxTargetError) and error.status in (1, 6)
             logging.getLogger(__name__).debug('Optional SWD identification unavailable: %s', error)
         if profile is None:
             if expected:
                 raise TargetProfileError('swd_identity_unconfirmed', f'No documented S32K3 TARGETID for {expected}')
+            if native_v3 and snapshot_needed and transport is not None and transport.ready:
+                # Under IDE ownership, read the probe's cached DP ID on this claim.
+                # STATUS neither takes the target lock nor attaches or selects an AP.
+                try:
+                    self._ctx.idcode = self._swd_status_idcode(transport.request(0x10))
+                except MuxTargetError:
+                    pass  # An unavailable target can still use probe configuration.
             self._finish_read_only_probe()
             return None
 
@@ -1025,6 +1041,16 @@ class MKLinkSerialBridge:
             yield
         finally:
             self._cmd_lock.release()
+
+    @staticmethod
+    def _swd_status_idcode(status):
+        if len(status) != 16:
+            raise ConnectionError('Malformed native target status')
+        value = int.from_bytes(status[:4], 'little')
+        return value if status[15] == 1 and value & 1 and value != 0xffffffff else 0
+
+    def read_native_swd_idcode(self):
+        return self._claimed_probe_request(0x10, b'', self._native_swd_clock_token, self._swd_status_idcode)
 
     def apply_native_swd_clock(self, hz):
         from mklink.capture_clock import acknowledge_clock, active_clock_interface, invalidate_clock

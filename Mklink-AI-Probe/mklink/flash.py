@@ -130,6 +130,12 @@ class MKLinkFlash:
         Raises:
             IDCODEError: 获取失败
         """
+        from mklink.capture_clock import supports_native_swd_clock
+        if supports_native_swd_clock(self._bridge):
+            value = self._bridge.read_native_swd_idcode()
+            if not value:
+                raise IDCODEError('No cached SWD target ID on the selected probe')
+            return value
         start = time.time()
         while time.time() - start < timeout:
             remaining = max(0.1, timeout - (time.time() - start))

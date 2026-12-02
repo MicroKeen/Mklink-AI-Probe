@@ -268,11 +268,19 @@ def initialize_target(
     from mklink.profiles import load_mcu_profiles, match_mcu_by_idcode
     from mklink.project_config import load_config
 
-    try:
-        idcode = flash.get_idcode(timeout=timeout)
-    except Exception:
-        # No target / broken SWD / timeout / mock bridge: stay connected, idcode 0.
-        return 0
+    from mklink.capture_clock import supports_native_swd_clock
+    if supports_native_swd_clock(bridge):
+        # Hardware discovery on this connection already read DPIDR or target STATUS.
+        # Zero means unconfirmed: keep probe-only configuration available.
+        idcode = bridge.idcode
+        if not idcode:
+            return 0
+    else:
+        try:
+            idcode = flash.get_idcode(timeout=timeout)
+        except Exception:
+            # No target / broken SWD / timeout / mock bridge: stay connected, idcode 0.
+            return 0
 
     bridge._ctx.idcode = idcode
 

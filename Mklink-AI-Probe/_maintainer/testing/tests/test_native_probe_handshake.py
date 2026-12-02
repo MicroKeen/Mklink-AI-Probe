@@ -57,6 +57,8 @@ class ProbeSerial:
         self.repl_delivery = 'coalesced'
         self.clock_result = b'SWD profile=10000000\r\nset clock 10000000\r\nSWD clock_state=applied\r\n'
         self.console_replies = {}
+        self.dp_identity = b'\0' + struct.pack('<II', 0x1ba01477, 0)
+        self.target_status = b'\0' * 16 + b'\x02'  # JTAG for profile mismatch tests.
         self.writes = []
         self.frames = []
         self.is_open = True
@@ -119,8 +121,7 @@ class ProbeSerial:
                        4: b'\0' + data[16:16 + size], 0x25: b'\0',
                        POWER_GET_COMMAND: self.power_get, POWER_SET_COMMAND: self.power_set,
                        0x1c: getattr(self, 'job_result', b'\0' + struct.pack('<III', 0xffffffff, 0, 0)),
-                       0x10: b'\0' * 16 + b'\x02',  # JTAG target for profile mismatch coverage.
-                       0x19: b'\0' + struct.pack('<II', 0x1ba01477, 0)}[op]
+                       0x10: self.target_status, 0x19: self.dp_identity}[op]
             reply = packet(op | 0x80, self.epoch, rid, payload)
             if op == self.silent_op:
                 reply = b''
@@ -601,6 +602,40 @@ def test_native_reconnect_keeps_symbols_and_skips_project_clock(clock_probe, mon
         link.console_replies[b'swd clock 1234567\n'] = b'set clock 1234567\r\nSWD clock_state=applied'
         device._flash.set_swd_clock(1234567)
         assert [w for w in link.writes if w.startswith(b'swd clock')] == [b'swd clock 1234567\n']
+    finally:
+        device.close()
+
+
+@pytest.mark.parametrize('reply,expected_id,snapshot', [
+    (b'\0' + struct.pack('<II', 0x1ba01477, 0), 0x1ba01477, False),
+    (b'\x06', 0x2ba01477, True),  # IDE owns SWD; STATUS reads only the probe cache.
+    (b'\x05', 0, False),          # No readable target: do not revive a stale cached ID.
+])
+def test_normal_sdk_and_recovery_identity_never_call_legacy_text(clock_probe, monkeypatch, reply, expected_id, snapshot):
+    from mklink.device import Device, initialize_target
+    from unittest.mock import Mock
+    bridge, link = clock_probe
+    link.hello = struct.pack('<IHH', 0xe103, 256, 1)
+    link.dp_identity = reply
+    link.target_status = b'\0' + struct.pack('<III4B', 0x2ba01477, 1, 0, 0, 0, 0, 1)
+    link.console_replies[b'swd clock 10000000\n'] = b'set clock 10000000\r\nSWD clock_state=applied'
+    device = Device(port=bridge._port, mcu='STM32F103RE')
+    send = Mock(wraps=bridge.send_command)
+    monkeypatch.setattr(bridge, 'send_command', send)
+    monkeypatch.setattr('mklink.transport_factory.create_bridge', lambda _: bridge)
+    monkeypatch.setattr('mklink.project_config.load_config', lambda _: {})
+    monkeypatch.setattr(device, '_hold_hil_lock', lambda *_: None)
+    try:
+        device._connect()
+        assert device.connected and device.idcode == expected_id and device.clock_warning is None
+        frames = list(link.frames)
+        assert sum(op == 0x10 for op, _, _ in frames) == int(snapshot)
+        assert sum(op == 0x19 for op, _, _ in frames) == 1
+        assert initialize_target(bridge, device._flash, mcu_hint='STM32F103RE') == expected_id
+        assert link.frames == frames
+        assert [call.args[0] for call in send.call_args_list] == ['swd clock 10000000']
+        assert device._flash.get_idcode() == 0x2ba01477  # Explicit refresh reads STATUS.
+        assert send.call_count == 1
     finally:
         device.close()
 
