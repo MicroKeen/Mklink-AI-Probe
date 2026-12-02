@@ -89,3 +89,15 @@ Windows 本机源码候选位于构建根目录下的 `artifacts/v3-native-clock
 | 现场恢复 | 固件组回读并核对了 512 KiB 主 Flash、选项和卷上原有五个文件，恢复 10 MHz 及开机 3333 mV 配置。记录位于 `v3-pika-free-20261202/bench` 的 `sdk-shipped.json`、`sdk-reboot-shipped.json`、`sdk-ship-{release,prior,return}.json`、`ship-target.json`。 |
 | 软件回归 | 最终源码的 Python 测试首轮 2831 项通过，1 项需要 Keil STM32G4xx_DFP 1.6.0。指定本机 Pack 后该项通过，共 2832 项。GUI 全套 143 个文件、1535 项通过。复核日志为 `reports/run-20261202-214400-879a36a5.log`、`reports/run-20261202-214644-8f0c54b5.log` 和 `reports/run-20261202-213359-9ff0f39d.log`。 |
 | 验证范围 | V4、HPMLink 使用软件兼容测试。本轮桌面实测为 Windows。Linux/macOS 的 USB 重枚举及该版本实体设备组合待实测。 |
+
+## S32K344 独立断电后的采集恢复
+
+台架使用 ROX R11、S32K344、V3.7.3 和上位机候选 `baafebc9`。首次冷连接用时 263 ms，通过 SIUL2.MIDR1 识别 S32K344，选择 MEM-AP 4。在线写入 A、B 两个镜像，每个镜像均读回并比对 1,048,576 字节。GUI 发起 FunctionalReset 后，RTT 与 SuperWatch 均采到新数据。
+
+| 目标独立断电再上电后的操作 | 台架观察 |
+| --- | --- |
+| 查看原连接，停止后重新启动采集 | 下载器仍显示已连接，`target_binding_lost=true`。两路 Stop 返回 `stopped`。固件组观察到两路 Start 均返回 HTTP 409；原始记录保留了 SuperWatch 的 `target_binding_unavailable`、MUX `0x19`、status 1。 |
+| 第一次显式重连 | API 返回 `connected`，但 MCU 名称为空、IDCODE 为 0、`target_initializing=true`，尚无 `target_attach`。 |
+| 读取探针诊断，再次显式重连 | 诊断读到 DPIDR `0x6BA02477`。随后重连通过 SIUL2.MIDR1 确认 S32K344 并重新选择 AP4。SuperWatch 的 `fixture_state.counter` 从 39781 增至 39927，RTT CH0 收到序号 165 至 312 的新数据。 |
+
+第一次重连为何未取得目标身份仍待排查。此次记录能确定诊断读取和第二次重连的先后顺序，尚不能判断诊断读取是否为恢复所必需。台架原始记录位于 `runs/v3-s32k344-acceptance-20261202150454` 的 `cold-connect.json`、`after-cycle-stop.json`、`power-recovery.json`、`post-cycle-probe_idcode.json`、`explicit-reconnect-after-idcode.json` 和 `after-reconnect-streams.json`。
