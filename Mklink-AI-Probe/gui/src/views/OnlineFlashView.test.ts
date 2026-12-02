@@ -1119,7 +1119,9 @@ describe('online flash task workspace behavior', () => {
     vi.restoreAllMocks()
   })
 
-  it.each([true, false])('persists and restores the original job (terminal snapshot: %s)', async withSnapshot => {
+  it.each([
+    ['succeeded', true], ['succeeded', false], ['failed', true], ['failed', false],
+  ] as const)('persists and restores the original job (%s, terminal snapshot: %s)', async (terminal, withSnapshot) => {
     const fallback = viewFetch()
     let requestId = ''
     let finished = false
@@ -1130,8 +1132,9 @@ describe('online flash task workspace behavior', () => {
         expect(localStorage.getItem(`mklink.onlineFlash.pending.mklink-1.${requestId}`)).toBe(requestId)
       }
       if (url.endsWith('/api/runtime/jobs/')) return new Response(JSON.stringify({ jobs: [{
-        request_id: requestId, action: 'online_flash', state: finished ? 'succeeded' : 'running',
-        online_job_id: 'job-1', result: finished && withSnapshot ? { job: { job_id: 'job-1', state: 'succeeded', total_progress: 1 } } : null,
+        request_id: requestId, action: 'online_flash', state: finished ? terminal : 'running',
+        online_job_id: 'job-1', result: finished && withSnapshot ? { job: { job_id: 'job-1', state: terminal, total_progress: 1 } } : null,
+        error: finished && terminal === 'failed' ? 'FLM workspace rejected' : null,
       }] }))
       if (url.endsWith('/jobs/job-1')) return new Response(JSON.stringify({ job_id: 'job-1', state: 'programming', total_progress: .5 }))
       return fallback(input, options)
@@ -1147,7 +1150,10 @@ describe('online flash task workspace behavior', () => {
     finished = true
     await vi.waitFor(() => expect(localStorage.getItem(`mklink.onlineFlash.pending.mklink-1.${requestId}`)).toBeNull(), { timeout: 2000 })
     expect(localStorage.getItem(`mklink.onlineFlash.pending.mklink-1.${requestId}`)).toBeNull()
-    expect(restored.get('[data-testid="job-state"]').text()).toContain('烧录完成')
+    if (terminal === 'succeeded') expect(restored.get('[data-testid="job-state"]').text()).toContain('烧录完成')
+    else expect(restored.get('[data-zone="logs"]').text()).toContain('FLM workspace rejected')
+    expect(restored.get('[data-zone="logs"]').text()).toContain(`[JOB] job-1: ${terminal}`)
+    expect(restored.get('[data-zone="logs"]').text()).not.toContain(`[JOB] ${requestId}:`)
     restored.unmount()
   })
 
@@ -2871,6 +2877,38 @@ describe('online flash explicit algorithm mapping', () => {
     const job = fetch.mock.calls.find(([url, options]) => String(url).endsWith('/jobs') && options?.method === 'POST')!
     expect(JSON.parse(String(job[1]!.body)).algorithm_ids).toEqual(['pack-1', 'external-1'])
     wrapper.unmount()
+  })
+
+  it.each(['range', 'selected', 'program'])('carries the selected preparation reset into the S32K344 %s job', async kind => {
+    const fetch = viewFetch([{ ...installedTarget, part_number: 'S32K344' }])
+    vi.stubGlobal('fetch', fetch)
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    const wrapper = mount(await onlineFlashView())
+    try {
+      await vi.waitFor(() => expect(wrapper.find('[data-testid="target-S32K344"]').exists()).toBe(true))
+      await wrapper.get('[data-testid="target-S32K344"]').trigger('click')
+      await vi.waitFor(() => expect(wrapper.find('[data-testid="flash-algorithm-pack-1"] input').exists()).toBe(true))
+      await wrapper.get('[data-testid="flash-algorithm-pack-1"] input').setValue(true)
+      await chooseFirmware(wrapper)
+      await wrapper.get('[data-testid="bin-base"]').setValue('0x80000000')
+      await wrapper.get('[data-testid="reset-mode"]').setValue('software')
+      await vi.waitFor(() => expect(wrapper.get('[data-testid="range-erase"]').attributes('disabled')).toBeUndefined())
+      if (kind === 'range') await wrapper.get('[data-testid="range-erase"]').trigger('click')
+      if (kind === 'selected') {
+        await wrapper.get('.sector-row input').setValue(true)
+        await wrapper.findAll('button').find(button => button.text() === '擦除所选')!.trigger('click')
+      }
+      if (kind === 'program') await wrapper.get('[data-testid="start-job"]').trigger('click')
+      await vi.waitFor(() => expect(fetch.mock.calls.some(([url, opt]) => String(url).endsWith('/jobs') && opt?.method === 'POST')).toBe(true))
+      const submitted = fetch.mock.calls.find(([url, opt]) => String(url).endsWith('/jobs') && opt?.method === 'POST')!
+      const body = JSON.parse(String(submitted[1]!.body))
+      expect(body).toMatchObject({ flash_prepare_reset: true, reset_mode: 'software' })
+      if (kind !== 'program') {
+        expect(window.confirm).toHaveBeenCalledWith(expect.stringContaining('复位'))
+        expect(body.actions).toEqual(['connect', 'erase', 'disconnect'])
+        expect(body.sector_addresses.length).toBeGreaterThan(0)
+      }
+    } finally { wrapper.unmount() }
   })
 
   it('confirms the selected S32K3 algorithm interval for a standalone sector erase', async () => {
