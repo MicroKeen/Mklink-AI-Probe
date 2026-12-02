@@ -4,17 +4,18 @@
 
 ## 当前断点
 
-- 更新时间：`2026-12-01`
-- 分支：`codex/v0.5.3-fixes`
-- HEAD：`a4cd7186`
-- 远端 HEAD：`a4cd7186`
-- 工作树：候选 a4cd7186，本机桌面/Skill 为 7786f76b。
-- 当前任务：[后台设置](../verification/v053-json-backend-settings.md)、[升级与关闭](../verification/v053-desktop-update-close.md)、[即时供电](../verification/v053-native-power.md)。
-- 状态：`线上 0.5.2。0.5.3 三平台关窗退出当前实例，V3 实板已验证启动设置和即时供电。`
+- 更新时间：`2026-12-02`
+- 分支：`codex/v3-native-flash-jobs`
+- HEAD：`333150d1`
+- 远端 HEAD：`333150d1`
+- 工作树：0.5.3 原生烧录包候选 333150d1，基于 f8ea4770。分支交接文档在运行时代码之后单列提交。
+- 当前任务：[V3 原生烧录包、测试与用法](../verification/v053-v3-native-flash-jobs.md)。既有[后台设置](../verification/v053-json-backend-settings.md)、[升级与关闭](../verification/v053-desktop-update-close.md)、[即时供电](../verification/v053-native-power.md)。
+- 状态：`线上 0.5.2。0.5.3 候选支持三平台关窗退出当前实例。V3.7.3 固件已移除 FLM 解析器，PC 生成单一烧录包。`
 
 ## 里程碑
 
-- **MKLink 0.5.0** — `正式`。2026-11-15 双渠道正式发布；[PR #79](https://github.com/MicroKeen/Mklink-AI-Probe/pull/79) 与 v0.5.0 为1097f98e；Windows/Skill/Site Agent、MicroLink V2.9.4/V3.7.0/V4.7.4、HPMLink V4.7.4 首发。Mac ARM/Intel、Linux x64 补发源8d532019，支持签名更新。随后PR #84 main ed5d55aa的Windows/Skill修订r20261115与V2.9.5已双渠道上线。2026-11-16 PR #86 main a38557b9 的慢下载保存/按需UAC修订已替换腾讯云Windows与Skill，并新增GitHub备用附件，release 5539a7b5。已有0.5.0用户手动覆盖；先更新客户端、重载MCP，再更新对应固件。原标签和其他原件保留。
+- **V3 原生烧录包** — `0.5.3 开发候选`。上位机 333150d1；配套 V3 固件 9c8fcb9。F103RE 的 BOOT+APP、两算法、稀疏 HEX、普通选项与擦除通过台架验证。 [上位机草稿 PR #102](https://github.com/MicroKeen/Mklink-AI-Probe/pull/102)。
+- **MKLink 0.5.0** — `正式`。[PR #79](https://github.com/MicroKeen/Mklink-AI-Probe/pull/79) 与 v0.5.0 为 1097f98e。后续 PR #84 与 PR #86 更新 Windows 和完整 Skill；最终双渠道记录见慢下载验收。
 - **0.5.0 上位机开发基线** — `已合入 main`。[PR #78](https://github.com/MicroKeen/Mklink-AI-Probe/pull/78) 以2861d7a6合入，新增显式重载AXF/ELF；[PR #76](https://github.com/MicroKeen/Mklink-AI-Probe/pull/76) 以cf034fe1合入，修复普通用户jobs.json权限导致连接失败。[Issue #77](https://github.com/MicroKeen/Mklink-AI-Probe/issues/77)、[Issue #75](https://github.com/MicroKeen/Mklink-AI-Probe/issues/75) 均已Completed。
 - **MKLink 0.4.3** — `正式`。`v0.4.3` 指向 `3905a68b`。Windows 上位机、完整 Skill、Site Agent、MicroLink V3.6.9、MicroLink V4.7.3 和 HPMLink V4.7.3 已发布。MicroLink V2 沿用 V2.9.3。
 
@@ -46,7 +47,7 @@
 
 - **操作前**：上板前重新核对下载器、型号、目标与占用；固件、VCC、OTP 编程依各自授权执行。
 - **普通 V4**：沿用V4.7.4 / STM32F103RC及此前IRQ锁/CH2 8KiB目标；本轮没有刷写、供电或应用变更。ba3a334b安装版SWD10MHz，四变量1ms+RTT CH0/1+Trace CH2，645064事件/9任务且无解析/目标/主机丢弃。RTT没有文本载荷，UART/RS485未接；采集停止、断开、测试窗口关闭，下次重新核对占用。
-- **普通 V3**：固件会话已回读 V3.6.10 / 2026-11-10T14:14:14，原 STM32F103 的一次 SWCLK 拔插恢复通过；测试结束时后台退出、设备释放。下次仍需重新核对占用。
+- **普通 V3**：V3.7.3 / STM32F103RE 512 KiB。原生烧录包按键槽经 MUX 触发完成；现场原始主 Flash 与选项均已回读比对。实体按键单列。
 - **普通 V2**：固件V2.9.5 / 2026-11-15T21:39:19，测试源码56f5fdf5、合并main866fc5ff，未重编。固件会话备用V2+STM32F103RE完成47/49命令、34档UART189回环及复位/烧录/采集/Keil联测，原512KiB恢复一致。YMODEM对端、Modbus从站、USB12Mbps、H7双核、深度低功耗和SWD拔插未完整验收；原故障V2取消恢复。11月16日上位机用当前V2+STM32F103拍公众号：匹配AXF后四路1kHz记录10135组、Excel与回放通过；未刷写，设备已释放，GUI留在回放。
 - **HPMLink V4**：HPM6E80、V4.7.5（11月19日15:00:56）。OTP 30 MHz，ROM 返回0x10206141，Word 72 熔丝/影子均0且未锁，授权已用，暂停永久写入。11月20日授权烧录 hello_world，RTT 10 MHz、0x012841D0，75秒150条三端一致，MCP退出后GUI继续。
 - **STM32F103 UART5**：本轮 HPMLink V4.7.5：COM62 命令，COM61 TTL，PC12 TX、PD2 RX。目标工程 12 MHz HSE、PLL×6，应用始于 0x08005000、独立校验 118272 字节，Bootloader 保留。RS485 未接。
