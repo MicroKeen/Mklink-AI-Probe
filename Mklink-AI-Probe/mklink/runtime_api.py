@@ -35,9 +35,10 @@ LOCAL_IMAGE_INSPECTION_PATHS = frozenset({
     '/api/online-flash/images/inspect-path',
     '/api/offline-download/preview-host-package',
 })
-# Closed recording conversion only reads host files. It must not reserve or
-# stop a probe when the next acquisition is already running.
-LOCAL_RECORDING_EXPORT_PATHS = frozenset({
+# The folder chooser and closed recording exports operate on the host.
+# Waiting for a human must leave shared hardware admission available.
+LOCAL_RECORDING_PATHS = frozenset({
+    '/api/recording/choose-directory',
     '/api/dash/superwatch/recording/export',
     '/api/dash/rtt/traffic-recording/export',
 })
@@ -648,7 +649,7 @@ class RuntimeGate:
             or path in {"/api/device/core-registers", "/api/device/hardfault", "/api/device/hardfault-detail",
                         "/api/dash/superwatch/inspect", "/api/probe/firmware-check"}
         ) and not path.startswith(("/api/browser-session/", "/api/runtime/"))
-        if not hardware or (method == 'POST' and path in LOCAL_IMAGE_INSPECTION_PATHS | LOCAL_RECORDING_EXPORT_PATHS):
+        if not hardware or (method == 'POST' and path in LOCAL_IMAGE_INSPECTION_PATHS | LOCAL_RECORDING_PATHS):
             stream = GUI_STREAM_PATHS.get(path)
             if stream and (origin or headers.get(b'cookie') or headers.get(b'x-mklink-view-owner')):
                 window = QueryParams(scope.get('query_string', b'')).get('view', '')

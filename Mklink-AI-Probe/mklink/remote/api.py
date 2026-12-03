@@ -1479,6 +1479,32 @@ def create_app(
     async def get_project_root():
         return {"project_root": _state["project_root"]}
 
+    recording_picker_lock = asyncio.Lock()
+
+    @app.post('/api/recording/choose-directory')
+    async def recording_choose_directory(request: Request, directory: str = Body('', max_length=4096),
+                                         language: str = Body('zh', max_length=8)):
+        # A local browser and its backend share a desktop. A remote window
+        # keeps browsing directories on its recording host inside the page.
+        from ipaddress import ip_address
+        from mklink.recording_directory import choose_directory
+        try:
+            local_peer = request.client is not None and ip_address(request.client.host).is_loopback
+        except ValueError:
+            local_peer = False
+        origin = request.headers.get('origin')
+        if (not local_peer or request.url.hostname not in {'127.0.0.1', 'localhost', '::1'}
+                or origin != f'{request.url.scheme}://{request.url.netloc}'
+                or any(key in request.headers for key in ('forwarded', 'x-forwarded-for', 'x-forwarded-host'))):
+            return {'status': 'unavailable'}
+        if recording_picker_lock.locked():
+            raise HTTPException(409, '日志目录选择窗口已打开 / A log folder picker is already open')
+        async with recording_picker_lock:
+            try:
+                return await choose_directory(directory, language, request.is_disconnected)
+            except ValueError as exc:
+                raise HTTPException(422, str(exc)) from exc
+
     @app.get("/api/project-root/browse")
     async def browse_project_root(path: str = "", recording: str = ""):
         import os

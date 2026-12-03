@@ -1,5 +1,5 @@
 <template>
-  <button class="panel-btn" data-testid="sw-record-toggle" :data-gui-directory-picker="!status.active && isTauri() ? '' : undefined" :class="{ active: status.active }" :disabled="busy || (disabled && !status.active)" @click="status.active ? stop() : showPicker()">{{ status.active ? tr('停止记录', 'Stop recording') : tr('开始记录', 'Start recording') }}</button>
+  <button class="panel-btn" data-testid="sw-record-toggle" :data-gui-directory-picker="!status.active && canPickLocalDirectory() ? '' : undefined" :class="{ active: status.active }" :disabled="busy || (disabled && !status.active)" @click="status.active ? stop() : showPicker()">{{ status.active ? tr('停止记录', 'Stop recording') : tr('开始记录', 'Start recording') }}</button>
   <span v-if="status.path" class="record-result" :title="status.path">{{ status.active ? (status.samples ? tr('记录中', 'Recording') : tr('等待数据', 'Waiting for data')) : status.state === 'failed' ? tr('保存失败', 'Save failed') : tr('已保存', 'Saved') }} · {{ status.samples || 0 }} {{ tr('条', 'samples') }}</span>
   <button v-if="name !== 'Serial' && status.path" class="panel-btn" data-testid="record-convert" :disabled="busy || status.active || status.export_state === 'generating' || status.export_state === 'completed'" @click="convert">{{ status.export_state === 'failed' ? tr('重新转换', 'Retry export') : name === 'SuperWatch' ? tr('转换为 Excel', 'Convert to Excel') : tr('转换为 TXT', 'Convert to TXT') }}</button>
   <span v-if="status.export_state && status.export_state !== 'pending'" class="record-result" data-testid="record-export-status" :title="status.export_path">{{ status.export_state === 'completed' ? tr('转换完成', 'Export ready') : status.export_state === 'failed' ? tr('转换失败', 'Export failed') : tr('转换中', 'Converting') }}{{ status.export_parts ? ` · ${status.export_parts} ${tr('段', 'parts')}` : '' }}</span>
@@ -35,6 +35,7 @@ import { ref, onMounted, onUnmounted } from 'vue'
 import { isTauri } from '@tauri-apps/api/core'
 import { API_BASE, IS_REMOTE } from '../../lib/runtimeEndpoint'
 import { pickDirectory } from '../../lib/filePicker'
+import { takeGuiDirectory } from '../../lib/guiFileSelection'
 import { language } from '../../composables/useLanguage'
 import { domainAction, requireDomain, type DomainArgs } from '../../lib/domainActions'
 const props = withDefaults(defineProps<{ endpoint?: string; name?: string; channel?: number; disabled?: boolean }>(), {
@@ -91,24 +92,51 @@ async function browse(path: string, initial = false) {
     error.value = ''
   } catch (caught) { error.value = String(caught) }
 }
+function canPickLocalDirectory() {
+  return !IS_REMOTE && (isTauri() || ['127.0.0.1', 'localhost', '[::1]'].includes(window.location.hostname))
+}
+
+let pickerRequest: AbortController | undefined
+async function chooseInLocalBrowser(): Promise<string | null> {
+  pickerRequest = new AbortController()
+  const response = await fetch(`${API_BASE}/api/recording/choose-directory`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: pickerRequest.signal,
+    body: JSON.stringify({ directory: directory.value, language: language.value }),
+  })
+  // Older backends and headless hosts retain the in-page directory browser.
+  if (response.status !== 404 && response.status !== 405) {
+    const result = await response.json()
+    if (!response.ok) throw new Error(requestError(result.detail, response.status, props.name))
+    if (result.status === 'cancelled') return null
+    if (result.status === 'selected' && typeof result.path === 'string' && result.path) return result.path
+    if (result.status !== 'unavailable') throw new Error(tr('目录选择结果无效', 'Invalid folder picker result'))
+  }
+  if (!disposed) dialog.value?.showModal()
+  return null
+}
+
 async function showPicker() {
   if (busy.value) return
   error.value = ''
-  if (!isTauri() || IS_REMOTE) {
-    // A browser/remote window cannot give the backend a local OS path.
+  if (!canPickLocalDirectory()) {
     dialog.value?.showModal()
     void browse('', true)
     return
   }
+  // A semantic GUI action supplies its path only during this click.
+  const supplied = takeGuiDirectory()
   busy.value = true
   try {
     await browse('', true)
-    const selected = await pickDirectory(tr('选择日志保存文件夹', 'Choose a log folder'), directory.value)
+    if (disposed) return
+    const selected = supplied || (isTauri()
+      ? await pickDirectory(tr('选择日志保存文件夹', 'Choose a log folder'), directory.value)
+      : await chooseInLocalBrowser())
     if (!selected || disposed) return
     directory.value = selected
     await start()
-  } catch (caught) { error.value = String(caught) }
-  finally { busy.value = false }
+  } catch (caught) { if (!disposed) error.value = String(caught) }
+  finally { busy.value = false; pickerRequest = undefined }
 }
 async function start(strict: unknown = false, context?: SemanticExecutionContext) {
   statusGeneration++
@@ -135,7 +163,7 @@ async function convert() {
   finally { busy.value = false }
 }
 onMounted(poll)
-onUnmounted(() => { disposed = true; clearTimeout(timer) })
+onUnmounted(() => { disposed = true; pickerRequest?.abort(); clearTimeout(timer) })
 function catalog() {
   return [
     domainAction('recording.refresh', 'Read backend recording progress'),
