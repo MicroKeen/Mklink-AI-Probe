@@ -7,7 +7,7 @@
     "branch": "codex/v3-native-flash-jobs",
     "head": "4f3f632d",
     "remote_head": "4f3f632d",
-    "working_tree": "0.5.3 V4 与 HPMLink 原生供电、调速、MKP 和 HPMJOB1 候选 4f3f632d。"
+    "working_tree": "4f3f632d 已验 HPMLink/F103 实板；脱机仅模型，普通 V4 仅构建。"
   },
   "mission": {
     "product": "维护 MKLink 烧录、调试、桌面/Web、Skill/CLI/MCP。"
