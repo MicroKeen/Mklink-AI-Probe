@@ -432,6 +432,8 @@ class Device:
             if not opened:
                 reason = getattr(bridge, 'last_connect_error', None) or 'Command-port handshake failed'
                 raise DeviceNotConnectedError(f'Failed to connect to selected MKLink port {candidate}: {reason}; no fallback attempted')
+            from mklink.connection_diagnostics import connection_phase
+            connection_phase('probe_ready', candidate)
             if hardware_discovery:
                 expected = self._attach_profile.name if self._attach_profile else None
                 self._hardware_target = identify(bridge, expected)
@@ -844,10 +846,15 @@ class Device:
         """Parse new symbols without changing the active target layout."""
         return self._prepare_axf_catalog()[-1]
 
-    def reparse_axf_atomically(self, axf_path: str | None = None, elf_backend: str | None = None):
-        candidate, requested, effective, info, catalog = self._prepare_axf_catalog(axf_path, elf_backend)
+    def prepare_symbol_source(self, axf_path=None, elf_backend=None):
         from mklink.image_target import resolve_image_target
-        identity = resolve_image_target(candidate)
+        prepared = self._prepare_axf_catalog(axf_path, elf_backend)
+        return (*prepared, resolve_image_target(prepared[0]))
+
+    def activate_symbol_source(self, prepared, *, check_fresh=False):
+        candidate, requested, effective, info, catalog, identity = prepared
+        if check_fresh and catalog.is_stale():
+            raise DeviceError('AXF changed during background loading; reload symbols.')
         with self._symbol_lock:
             self._image_target = identity
             self._axf = candidate
@@ -857,6 +864,9 @@ class Device:
             self._elf_backend = effective
             self._axf_error = None
         return catalog
+
+    def reparse_axf_atomically(self, axf_path: str | None = None, elf_backend: str | None = None):
+        return self.activate_symbol_source(self.prepare_symbol_source(axf_path, elf_backend))
 
     @staticmethod
     def _catalog_with_c_definition(

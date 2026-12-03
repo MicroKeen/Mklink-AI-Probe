@@ -244,19 +244,37 @@ export function useMklinkApi(context?: SemanticExecutionContext) {
   }
 
   async function connectDevice(req: ConnectRequest): Promise<DeviceStatus> {
+    // Hardware readiness and target preparation have different completion
+    // times. Poll only while the connect request is pending, without overlap.
+    let pending = true
+    let timer: ReturnType<typeof setTimeout>
+    const poll = async () => {
+      const status = await readStatus(true)
+      if (pending && !status.probe_connected) timer = setTimeout(poll, 100)
+    }
+    timer = setTimeout(poll, 50)
+    const stopWatching = () => {
+      pending = false
+      clearTimeout(timer)
+    }
+    try {
+      return await selectAndConnect(req, stopWatching)
+    } catch (error) {
+      stopWatching()
+      await refreshStatus()
+      throw error
+    } finally {
+      stopWatching()
+    }
+  }
+
+  async function selectAndConnect(req: ConnectRequest, stopWatching: () => void): Promise<DeviceStatus> {
     const { probe, ...settings } = req
-    const connection = sharedRuntime.value ? { ...settings, reuse_connected: true } : settings
+    const connection = { ...settings, defer_symbols: true, ...(sharedRuntime.value ? { reuse_connected: true } : {}) }
     if (sharedRuntime.value) {
-      let selection: { switched?: boolean; joined_owner?: boolean; owner_url?: string; desktop_view?: string; desktop_instance?: string; connection?: DeviceStatus }
-      try {
-        selection = await api('/api/runtime/select', {
-          method: 'POST', body: JSON.stringify({ probe, port: req.port, connect: connection }),
-        })
-      } catch (error) {
-        // Also clear the old target after a switch whose new connection failed.
-        await refreshStatus()
-        throw error
-      }
+      const selection = await api<{ switched?: boolean; joined_owner?: boolean; owner_url?: string; desktop_view?: string; desktop_instance?: string; connection?: DeviceStatus }>('/api/runtime/select', {
+        method: 'POST', body: JSON.stringify({ probe, port: req.port, connect: connection }),
+      })
       if (selection.joined_owner) {
         if (selection.desktop_view && selection.desktop_instance) {
           const target = new URL(window.location.href)
@@ -269,6 +287,7 @@ export function useMklinkApi(context?: SemanticExecutionContext) {
         return deviceStatus.value
       }
       if (selection.switched) {
+        stopWatching()
         await refreshStatus()
         return selection.connection || deviceStatus.value
       }
@@ -279,6 +298,7 @@ export function useMklinkApi(context?: SemanticExecutionContext) {
       // not send a stale COM number back after a USB re-enumeration.
       body: JSON.stringify(sharedRuntime.value && probe ? { ...connection, port: undefined } : connection),
     })
+    stopWatching()
     await refreshStatus()
     return result
   }
@@ -292,10 +312,14 @@ export function useMklinkApi(context?: SemanticExecutionContext) {
     return api('/api/device/debug-speed', { method: 'POST', body: JSON.stringify({ profile }) })
   }
 
-  async function refreshStatus(): Promise<DeviceStatus> {
+  function refreshStatus(): Promise<DeviceStatus> {
+    return readStatus(false)
+  }
+
+  async function readStatus(waitForProbe: boolean): Promise<DeviceStatus> {
     const request = ++statusRequest
     try {
-      const s = await api<DeviceStatus>('/api/device/status')
+      const s = await api<DeviceStatus>(waitForProbe ? '/api/device/status?wait_probe=true' : '/api/device/status')
       if (request === statusRequest) {
         recordStatusRestored()
         if (s.device_generation !== deviceStatus.value.device_generation) resetDeviceSymbolCatalog()

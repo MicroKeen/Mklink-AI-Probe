@@ -57,6 +57,7 @@ export interface ConfigStatus {
 }
 
 export interface AxlStatus {
+  loading?: boolean
   image_target?: { status: 'identified' | 'unknown' | 'conflict'; device: string | null; hardware_model?: string; matches_hardware?: boolean }
   loaded: boolean
   axf_path?: string | null
@@ -82,6 +83,8 @@ export interface FirmwareCompatibility {
 }
 
 export interface DeviceStatus {
+  probe_connected?: boolean
+  connecting?: { phase: 'opening' | 'probe_ready'; port: string | null }
   target_binding_lost?: boolean
   disconnect_generation?: number
   probe_id?: string | null

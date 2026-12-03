@@ -32,16 +32,16 @@
           <button
             type="button"
             class="device-quick-action"
-            :class="{ connected: deviceStatus.connected }"
+            :class="{ connected: deviceStatus.connected || deviceStatus.probe_connected }"
             :disabled="IS_REMOTE || connecting || disconnecting"
             :title="deviceStatus.connected ? tr('断开 MKLink 设备', 'Disconnect MKLink device') : tr('使用上次成功配置连接', 'Connect with the last successful settings')"
             data-testid="device-quick-action"
             @click="deviceStatus.connected ? quickDisconnect() : quickConnect()"
           >
-            <LoaderCircle v-if="connecting || disconnecting" class="spinning" :size="14" aria-hidden="true" />
+            <LoaderCircle v-if="(connecting && !deviceStatus.probe_connected && !deviceStatus.connected) || disconnecting" class="spinning" :size="14" aria-hidden="true" />
             <Unplug v-else-if="deviceStatus.connected" :size="14" aria-hidden="true" />
             <Usb v-else :size="14" aria-hidden="true" />
-            <span>{{ connecting ? tr('连接中', 'Connecting') : disconnecting ? tr('断开中', 'Disconnecting') : deviceStatus.connected ? tr('断开', 'Disconnect') : tr('连接设备', 'Connect Device') }}</span>
+            <span>{{ deviceStatus.probe_connected || (connecting && deviceStatus.connected) ? tr('已连接', 'Connected') : connecting ? tr('连接中', 'Connecting') : disconnecting ? tr('断开中', 'Disconnecting') : deviceStatus.connected ? tr('断开', 'Disconnect') : tr('连接设备', 'Connect Device') }}</span>
           </button>
           <button
             type="button"

@@ -46,6 +46,8 @@ def require_runtime_port(port):
     if selected['port'].casefold() != port.casefold():
         raise ConnectionError('Command port does not match the bound probe; reconnect explicitly')
 
+    return selected
+
 
 def inventory() -> list[dict]:
     from mklink.discovery import discover_mklink_command_ports

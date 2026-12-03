@@ -13,7 +13,7 @@ import {
 } from '../lib/desktopSettings'
 import { rememberSymbolPath } from '../lib/symbolPathHistory'
 import { pickSymbolFile } from '../lib/filePicker'
-import { refreshRttAddressForSymbol } from '../lib/rttSymbolAddress'
+import { onConnectionSymbolsReady, refreshRttAddressForSymbol } from '../lib/rttSymbolAddress'
 import type { AxlStatus } from '../types/mklink'
 
 const connecting = ref(false)
@@ -75,13 +75,7 @@ export function useDashboardSetup() {
         restore_last: true,
         ...(isSymbolFilePath(path) ? { axf: path } : {}),
       })
-      if (
-        isSymbolFilePath(path)
-        && api.deviceStatus.value.axf?.loaded
-        && isSameFileSourcePath(path, api.deviceStatus.value.axf.axf_path)
-      ) {
-        await refreshRttForSymbols(path)
-      }
+      await onConnectionSymbolsReady(api.deviceStatus, path, refreshRttForSymbols)
       toast.success(tr('设备已连接', 'Device connected'))
       return true
     } catch (cause) {

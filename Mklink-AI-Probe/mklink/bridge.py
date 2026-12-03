@@ -273,7 +273,7 @@ class MKLinkSerialBridge:
                 self._serial.write_timeout = 3
             # Opening the Windows worker/serial handle can take time. Recheck
             # before clearing buffers, starting a reader or sending sync/stop.
-            require_runtime_port(self._port)
+            selected = require_runtime_port(self._port)
         except SerialCleanupPending as e:
             self._serial = e.transport
             raise
@@ -291,9 +291,19 @@ class MKLinkSerialBridge:
             return False
         # A closed IDE can leave the probe's logical DAP session reserved.
         # OS-exclusive ownership, never idle time, permits HostStatus cleanup.
+        # The post-open runtime selection already verified this handle's command
+        # interface. Reuse that one inventory result only within this open.
+        selected_usb = isinstance(selected, dict) and selected.get('local_usb') is True
+        if selected_usb:
+            identity = (selected['vid'], selected['pid'], selected['serial_number'].strip().casefold())
+            self._command_usb_identity = identity
         if recover_stream:
             from .dap_recovery import reconcile_dap_owner
-            recovery = reconcile_dap_owner(self._port)
+            if selected_usb:
+                recovery = (reconcile_dap_owner(self._port, usb_identity=identity)
+                            if selected['identity_stable'] else 'unverified')
+            else:
+                recovery = reconcile_dap_owner(self._port)
             logging.getLogger(__name__).info('DAP ownership reconciliation on %s: %s',
                                              self._port, recovery)
         self._ctx.state = DeviceState.CONNECTING
@@ -303,7 +313,7 @@ class MKLinkSerialBridge:
         # the comment probe. A durable framed session follows its own recovery.
         discover = False
         marker = self._mux_marker.exists()
-        known_command_port = self._is_known_command_port()
+        known_command_port = selected_usb or self._is_known_command_port()
         pending = self._serial.in_waiting if known_command_port else None
         can_discover = isinstance(pending, int) and pending >= 0
         if can_discover and not marker and pending <= 64:

@@ -340,15 +340,17 @@ def remember_device_connection(
     device,
     *,
     mcu: str | None = None,
+    axf_status: dict | None = None,
 ) -> dict[str, Any] | None:
     """Remember the successful inputs used by an explicit quick reconnect."""
     if device is None or not getattr(device, "connected", False):
         return None
 
-    try:
-        axf_status = dict(getattr(device, "axf_status", {}) or {})
-    except Exception:
-        axf_status = {}
+    if axf_status is None:
+        try:
+            axf_status = dict(getattr(device, "axf_status", {}) or {})
+        except Exception:
+            axf_status = {}
     device_state = getattr(device, "__dict__", {})
     details = {
         "port": getattr(device, "port", None),
@@ -991,7 +993,9 @@ def create_app(
     app.state.watch_profile = watch_profile
 
     async def activate_watch_profile(device):
-        path = (getattr(device, 'axf_status', {}) or {}).get('axf_path') or getattr(device, '_axf', None)
+        from mklink.device import Device
+        path = (device.axf_path if isinstance(device, Device) else
+                (getattr(device, 'axf_status', {}) or {}).get('axf_path') or getattr(device, '_axf', None))
         await run_in_threadpool(watch_profile.activate, path, get_managers()['superwatch'])
         if path and watch_profile.path:
             from mklink.symbol_sources import remember_source
@@ -1069,6 +1073,9 @@ def create_app(
 
     def active_symbol_status(device):
         status = device.axf_status if device else {"loaded": False}
+        restore = _state.get('restoring_symbols')
+        if restore and restore['device'] is device and not status.get('loaded'):
+            status = {**status, 'loading': True}
         path, name = symbol_display_source
         if name and status.get("loaded") and _same_file_source_path(path, status.get("axf_path")):
             return {**status, "display_name": name}
@@ -1102,6 +1109,7 @@ def create_app(
                         await run_in_threadpool(stop_dashboard_manager, _state, name, manager)
                         if _dashboard_worker_alive(manager):
                             raise DashboardStopPending(name)
+                _state.pop('restoring_symbols', None)
                 result = await _reparse_active_symbols(axf, elf_backend, error_status=error_status)
                 path = result.get("axf_path")
                 if display_name and path:
@@ -1110,6 +1118,40 @@ def create_app(
                 elif not _same_file_source_path(path, symbol_display_source[0]):
                     symbol_display_source = (None, None)
                 return result
+
+    async def restore_connection_symbols(restore):
+        from mklink.connection_diagnostics import event
+        device = restore['device']
+        event('connection.symbols_loading', port=device.port)
+
+        def still_current():
+            return (_state.get('restoring_symbols') is restore and _state.get('device') is device
+                    and device.symbol_catalog is None and device.connected)
+        try:
+            # Parsing may take seconds. It reads host files and holds no target,
+            # dashboard or runtime operation lock.
+            prepared = await run_in_threadpool(device.prepare_symbol_source, restore['path'])
+            if not still_current():
+                return
+            async with _dashboard_start_lock(_state):
+                async with _async_target_lock():
+                    if not still_current():
+                        return
+                    from mklink.remote.dashboards import BRIDGE_DASHBOARD_TYPES
+                    managers = get_managers()
+                    if any(_dashboard_worker_alive(managers[name]) for name in BRIDGE_DASHBOARD_TYPES):
+                        raise ValueError('采集已开始，请停止采集后重新加载符号。 Capture is active; reload symbols after stopping.')
+                    await run_in_threadpool(device.activate_symbol_source, prepared, check_fresh=True)
+                    await run_in_threadpool(managers['superwatch'].prepare, device)
+                    await activate_watch_profile(device)
+                    event('connection.symbols_ready', port=device.port)
+        except Exception as exc:
+            if _state.get('restoring_symbols') is restore and _state.get('device') is device:
+                device._axf_error = str(exc)
+                event('connection.symbols_failed', port=device.port, reason=type(exc).__name__)
+        finally:
+            if _state.get('restoring_symbols') is restore:
+                _state.pop('restoring_symbols', None)
 
     online_flash = online_flash_api.create_default_online_flash_services(
         _state["resource_manager"],
@@ -1894,10 +1936,11 @@ def create_app(
                 result = None
                 if 'connect' in body:
                     options = {k: v for k, v in body['connect'].items()
-                               if k in {'axf', 'mcu', 'elf_backend', 'restore_last'}}
+                               if k in {'axf', 'mcu', 'elf_backend', 'restore_last', 'defer_symbols'}}
                     result = await connect_device(port=selected['port'], axf=options.get('axf'),
                         mcu=options.get('mcu'), elf_backend=options.get('elf_backend'),
-                        restore_last=options.get('restore_last', False), reuse_connected=False)
+                        restore_last=options.get('restore_last', False), reuse_connected=False,
+                        defer_symbols=options.get('defer_symbols') is True)
                 return {'same_runtime': True, 'switched': True, 'connection': result,
                         'probe_id': selected['probe_id'], 'device_generation': _state['device_generation']}
             return await runtime.run_lifecycle('/api/runtime/select', switch, session_id=body.get('session_id'))
@@ -2030,6 +2073,7 @@ def create_app(
                 if device:
                     remember_device_connection(_state, device)
                     await run_in_threadpool(device.close)
+                    _state.pop('restoring_symbols', None)
                     _state['symbol_device'] = device
                     _state["device"] = None
                     _state["dispatcher"] = None
@@ -2086,6 +2130,10 @@ def create_app(
                 raise HTTPException(409, {"code": "target_binding_unavailable",
                     "message": f"目标未确认，请检查目标供电后重新开始采集。{error}"}) from error
 
+    # A GUI can wait for the physical handshake independently of the POST
+    # that owns target preparation. The event belongs to this backend only.
+    probe_handshake = asyncio.Event()
+
     @app.post("/api/device/connect")
     async def connect_device(
         port: str | None = Body(default=None),
@@ -2094,6 +2142,7 @@ def create_app(
         elf_backend: str | None = Body(default=None),
         restore_last: bool = Body(default=False),
         reuse_connected: bool = Body(default=False),
+        defer_symbols: bool = Body(default=False),
     ):
         from mklink.device import target_attach_status
         runtime = getattr(app.state, "shared_runtime", None)
@@ -2171,15 +2220,16 @@ def create_app(
             elif manager._device is not dev:
                 await run_in_threadpool(manager.prepare, dev)
                 await activate_watch_profile(dev)
-            remember_device_connection(_state, dev, mcu=mcu)
+            axf_details = dev.axf_status
+            remember_device_connection(_state, dev, mcu=mcu, axf_status=axf_details)
             return {
                 "status": "already_connected",
                 "mcu": dev.mcu_name,
                 "idcode": hex(dev.idcode) if dev.idcode else "0x0",
                 "port": dev.port,
                 "axf_loaded": bool(getattr(dev, "_dwarf_info", None)),
-                "elf_backend": dev.axf_status.get("elf_backend"),
-                "axf": dev.axf_status,
+                "elf_backend": axf_details.get("elf_backend"),
+                "axf": axf_details,
                 "target_attach": target_attach_status(dev),
             }
 
@@ -2189,21 +2239,35 @@ def create_app(
         # profile must complete before this connection is shared with clients.
         loop = asyncio.get_event_loop()
 
+        progress = {"phase": "opening", "port": port}
+
         def _connect():
-            return mklink.connect(
-                port=port,
-                preferred_port=preferred_port,
-                axf=axf,
-                mcu=mcu,
-                project_root=_state["project_root"],
-                elf_backend=elf_backend,
-                initialize_target_now=False,
-            )
+            from mklink.connection_diagnostics import observe_connection
+
+            def phase_changed(phase, actual_port):
+                progress.update(phase=phase, port=actual_port)
+                if phase == 'probe_ready':
+                    loop.call_soon_threadsafe(probe_handshake.set)
+
+            with observe_connection(phase_changed):
+                return mklink.connect(
+                    port=port,
+                    preferred_port=preferred_port,
+                    axf=None if defer_symbols is True else axf,
+                    mcu=mcu,
+                    project_root=_state["project_root"],
+                    elf_backend=elf_backend,
+                    initialize_target_now=False,
+                )
 
         async with async_target_debug_lease(_state, "connect"):
             device = None
+            probe_handshake.clear()
+            _state["connecting"] = progress
             try:
                 device = await loop.run_in_executor(None, _connect)
+                from mklink.connection_diagnostics import event
+                event('connection.transport_configured', port=device.port)
                 await run_in_threadpool(get_managers()["superwatch"].prepare, device)
                 await activate_watch_profile(device)
                 if getattr(device, "_attach_profile", None) and not device.connected:
@@ -2236,11 +2300,20 @@ def create_app(
                     status_code=status_code,
                     detail=detail,
                 ) from exc
-            # Publish only a fully prepared command session. A catalog/symbol
-            # failure must not leave an apparently connected 0x0 probe behind.
+            finally:
+                _state.pop("connecting", None)
+                probe_handshake.set()
+            # Publish target operations only after clock/profile preparation.
+            # The GUI can use this session before its local symbols finish.
             _state["device"] = device
             _state["dispatcher"] = dispatcher
-            remember_device_connection(_state, device, mcu=mcu)
+            if defer_symbols is True and axf:
+                device._axf = axf
+                restore = {'device': device, 'path': axf}
+                _state['restoring_symbols'] = restore
+                restore['task'] = asyncio.create_task(restore_connection_symbols(restore))
+            axf_details = device.axf_status
+            remember_device_connection(_state, device, mcu=mcu, axf_status=axf_details)
             target_attach = target_attach_status(device)
 
         async def _initialize_target_later():
@@ -2271,7 +2344,7 @@ def create_app(
             "idcode": hex(device.idcode) if device.idcode else "0x0",
             "port": device.port,
             "axf_loaded": bool(getattr(device, "_dwarf_info", None)),
-            "elf_backend": device.axf_status.get("elf_backend"),
+            "elf_backend": axf_details.get("elf_backend"),
             "target_initializing": target_attach is None,
             "target_attach": target_attach,
             "clock_warning": getattr(device, "clock_warning", None),
@@ -2302,10 +2375,27 @@ def create_app(
         return {**result, 'device_generation': _state['device_generation']}
 
     @app.get("/api/device/status")
-    async def device_status():
+    async def device_status(wait_probe: bool = False):
+        if wait_probe and not _state["device"]:
+            progress = _state.get("connecting")
+            if not progress or progress["phase"] == "opening":
+                if not progress:
+                    probe_handshake.clear()
+                try:
+                    await asyncio.wait_for(probe_handshake.wait(), timeout=1)
+                except asyncio.TimeoutError:
+                    pass
         from mklink.device import probe_session_connected, target_attach_status
         from mklink.firmware_compatibility import compatibility_snapshot
         if not _state["device"]:
+            progress = _state.get('connecting')
+            if progress is not None:
+                # Avoid hashing the previous AXF on every progress update.
+                return {"connected": False, "probe_connected": progress["phase"] != "opening",
+                        "state": "connecting", "connecting": dict(progress),
+                        "probe_id": _state.get('shared_probe_id'), "axf": {"loaded": False},
+                        "disconnect_generation": _state.get('disconnect_generation', 0),
+                        "device_generation": _state.get('device_generation', 0)}
             symbols = _state.get('symbol_device')
             return {"connected": False, "probe_product": "MKLink", "state": "disconnected", "axf": active_symbol_status(symbols),
                     "probe_id": _state.get('shared_probe_id'),

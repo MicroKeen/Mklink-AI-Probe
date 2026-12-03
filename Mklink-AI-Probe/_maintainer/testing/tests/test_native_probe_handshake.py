@@ -158,6 +158,26 @@ def cold_probe(monkeypatch, tmp_path):
         bridge.close()
 
 
+@pytest.mark.parametrize('stable', [True, False])
+def test_bound_open_reuses_only_the_post_open_inventory(cold_probe, monkeypatch, stable):
+    from unittest.mock import Mock
+    bridge, serial_link = cold_probe
+    vid, pid = MKLINK_USB_VID_PID
+    record = dict(local_usb=True, identity_stable=stable, vid=vid, pid=pid, serial_number='ABC')
+    inventory = Mock(side_effect=[None, record])
+    monkeypatch.setattr('mklink.probes.require_runtime_port', inventory)
+    monkeypatch.setattr(bridge, '_is_known_command_port', lambda: pytest.fail('redundant CDC scan'))
+    dap = Mock()
+    monkeypatch.setattr('mklink.dap_recovery.reconcile_dap_owner', dap)
+    assert bridge.connect()
+    assert inventory.call_count == 2
+    assert bridge._command_usb_identity == (vid, pid, 'abc')
+    if stable:
+        dap.assert_called_once_with(bridge._port, usb_identity=(vid, pid, 'abc'))
+    else:
+        dap.assert_not_called()
+
+
 @pytest.mark.parametrize('percent', [0, 37, 100])
 def test_led_is_a_single_probe_command_with_no_target_access(cold_probe, percent):
     bridge, link = cold_probe

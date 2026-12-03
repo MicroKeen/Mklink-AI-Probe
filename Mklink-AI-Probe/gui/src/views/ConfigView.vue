@@ -21,7 +21,7 @@ import {
 } from '../lib/desktopSettings'
 import { pickSymbolFile, type PickedFile } from '../lib/filePicker'
 import { saveBlobFile } from '../lib/downloadTextFile'
-import { refreshRttAddressForSymbol } from '../lib/rttSymbolAddress'
+import { onConnectionSymbolsReady, refreshRttAddressForSymbol } from '../lib/rttSymbolAddress'
 import { IS_TAURI } from '../lib/runtimeEndpoint'
 import { rememberSymbolPath } from '../lib/symbolPathHistory'
 import { sharedRuntime } from '../composables/useBackendHealth'
@@ -88,6 +88,8 @@ let portRefreshGeneration = 0
 const savingLocal = ref(false)
 const savingClock = ref(false)
 const connecting = ref(false)
+const probeOnline = computed(() => deviceStatus.value.connected || deviceStatus.value.probe_connected)
+const connectedPort = computed(() => deviceStatus.value.connecting?.port || deviceStatus.value.port)
 const disconnecting = ref(false)
 const connectionOwners = ref<string[] | null>(null)
 const occupiedProbe = ref('')
@@ -219,13 +221,7 @@ async function connectLocal() {
       selectedProbeId.value = deviceStatus.value.probe_id || selectedProbe.value?.probe_id || ''
     }
     const symbolPath = settings.value.symbolPath.trim()
-    if (
-      isSymbolFilePath(symbolPath)
-      && deviceStatus.value.axf?.loaded
-      && isSameFileSourcePath(symbolPath, deviceStatus.value.axf.axf_path)
-    ) {
-      await refreshRttForSymbols(symbolPath)
-    }
+    await onConnectionSymbolsReady(deviceStatus, symbolPath, refreshRttForSymbols)
   } catch (error: any) {
     // A failed explicit selection must stay selected for the next attempt.
     if (!localPortExplicit.value) {
@@ -568,12 +564,12 @@ onUnmounted(() => {
       >
         <header class="panel-header">
           <h2 :id="guiId('local-device-title')">{{ tr('本地设备', 'Local Device') }}</h2>
-          <span :class="['badge', deviceStatus.connected ? 'badge-ok' : 'badge-err']">
-            {{ deviceStatus.connected ? tr('已连接', 'Connected') : tr('未连接', 'Disconnected') }}
+          <span :class="['badge', probeOnline ? 'badge-ok' : 'badge-err']">
+            {{ probeOnline ? tr('已连接', 'Connected') : tr('未连接', 'Disconnected') }}
           </span>
         </header>
-        <div v-if="deviceStatus.connected && deviceStatus.port" class="connection-detail" data-testid="connected-port">
-          {{ tr('当前串口：', 'Connected port: ') }}{{ deviceStatus.port }}
+        <div v-if="probeOnline && connectedPort" class="connection-detail" data-testid="connected-port">
+          {{ tr('当前串口：', 'Connected port: ') }}{{ connectedPort }}
         </div>
         <div v-if="deviceStatus.connected && deviceStatus.mcu" class="connection-detail" data-testid="connected-mcu">
           {{ tr('当前目标：', 'Connected target: ') }}{{ deviceStatus.mcu }}
@@ -621,7 +617,7 @@ onUnmounted(() => {
             @click="connectLocal"
           >
             <Usb :size="15" aria-hidden="true" />
-            {{ connecting ? tr('连接中...', 'Connecting...') : switchingProbe && deviceStatus.connected ? tr('切换下载器', 'Switch Probe') : tr('连接设备', 'Connect Device') }}
+            {{ deviceStatus.probe_connected || (connecting && deviceStatus.connected && !switchingProbe) ? tr('已连接', 'Connected') : connecting ? tr('连接中...', 'Connecting...') : switchingProbe && deviceStatus.connected ? tr('切换下载器', 'Switch Probe') : tr('连接设备', 'Connect Device') }}
           </button>
           <button v-if="occupiedProbe" class="btn" type="button" data-testid="open-existing-probe"
             :disabled="openingExisting || connecting" @click="openOccupiedProbe">

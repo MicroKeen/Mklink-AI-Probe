@@ -59,7 +59,7 @@ const parserBackend = computed(() => {
           data-testid="symbol-source-state"
           :class="['badge', symbolStatus.loaded && !sourcePending ? 'badge-ok' : 'badge-warn']"
         >
-          {{ sourcePending ? tr('待解析', 'Pending') : symbolStatus.loaded ? tr('符号已加载', 'Symbols loaded') : tr('符号未加载', 'Symbols not loaded') }}
+          {{ symbolStatus.loading ? tr('后台加载中', 'Loading in background') : sourcePending ? tr('待解析', 'Pending') : symbolStatus.loaded ? tr('符号已加载', 'Symbols loaded') : tr('符号未加载', 'Symbols not loaded') }}
         </span>
       </div>
       <span v-if="symbolStatus.loaded" class="symbol-counts">

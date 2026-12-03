@@ -166,6 +166,7 @@ describe('useDashboardSetup', () => {
       rttAddress: '0x20000010',
     })
     mocks.connectDevice.mockImplementationOnce(async () => {
+      mocks.deviceStatus.value.connected = true
       mocks.deviceStatus.value.axf = {
         loaded: true,
         axf_path: 'C:\\firmware\\app.axf',
@@ -189,6 +190,7 @@ describe('useDashboardSetup', () => {
       rttAddress: '0x20000010',
     })
     mocks.connectDevice.mockImplementationOnce(async () => {
+      mocks.deviceStatus.value.connected = true
       mocks.deviceStatus.value.axf = {
         loaded: true,
         axf_path: 'C:\\firmware\\app.axf',
