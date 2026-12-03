@@ -5,16 +5,16 @@
     "url": "https://github.com/MicroKeen/Mklink-AI-Probe",
     "project_root": "Mklink-AI-Probe",
     "branch": "codex/v3-native-flash-jobs",
-    "head": "5274db76",
-    "remote_head": "5274db76",
-    "working_tree": "0.5.3 采集连续性与本机 Web 日志目录弹窗候选。"
+    "head": "b416c21b",
+    "remote_head": "b416c21b",
+    "working_tree": "0.5.3 V4/HPMLink 启动配置候选。"
   },
   "mission": {
     "product": "维护 MKLink 烧录、调试、桌面/Web、Skill/CLI/MCP。"
   },
   "current_session": {
     "status": "线上 0.5.2，0.5.3 按版本号提示升级。V3 使用 MKP 和原生出厂设置。",
-    "current_task": "[手动解析、Web 日志弹窗与读回](../verification/v053-watch-symbol-reload.md)。"
+    "current_task": "[V4/HPMLink 启动设置](../verification/v053-v4-startup-config.md)。"
   },
   "milestones": [
     {
@@ -65,7 +65,7 @@
     },
     {
       "area": "SuperWatch 配置与手动日志转换",
-      "result": "Excel 1,114,032组/4,456,128值、RTT 505行，对照[转换](../verification/v050-manual-recording-export.md)、[配置](../verification/v050-superwatch-profile.md)及[TXT](../verification/v050-rtt-txt-readable.md)。0.5.1 导出与分组见[Windows验收](../verification/v051-superwatch-export-profile.md)。 Windows 及串口见[验收](../verification/v051-f103-desktop-uart.md)。 0.5.2 回放：832 万值、RTT/串口各 2.4 万条，Edge 跳转及启停分文件通过。 0.5.3 手动解析、外设分组、Windows Web 三类日志原生选目录及读回见当前任务。"
+      "result": "Excel 1,114,032组/4,456,128值、RTT 505行，对照[转换](../verification/v050-manual-recording-export.md)、[配置](../verification/v050-superwatch-profile.md)及[TXT](../verification/v050-rtt-txt-readable.md)。0.5.1 导出与分组见[Windows验收](../verification/v051-superwatch-export-profile.md)。 Windows 及串口见[验收](../verification/v051-f103-desktop-uart.md)。 0.5.2 回放：832 万值、RTT/串口各 2.4 万条，Edge 跳转及启停分文件通过。 手动解析、外设及 Windows 三类 Web 日志见[验收](../verification/v053-watch-symbol-reload.md)。"
     },
     {
       "area": "V0.5.0 发布、安装与升级",
