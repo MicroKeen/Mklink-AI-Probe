@@ -672,7 +672,7 @@ def test_invalid_native_flash_clock_never_leaves_retained_mux(clock_probe, hz):
     assert len(link.writes) == start and bridge._native_unclaimed
 
 
-@pytest.mark.parametrize('product,major,features', [(1, 3, 0), (2, 4, 1 << 18), (3, 4, 1 << 18)])
+@pytest.mark.parametrize('product,major,features', [(1, 3, 1 << 23), (2, 4, 0), (3, 4, 0)])
 def test_other_products_and_old_v3_use_existing_clock(clock_probe, product, major, features):
     from mklink.flash import MKLinkFlash
     bridge, link = clock_probe
@@ -1060,3 +1060,67 @@ def test_legacy_v4_version_uses_text_without_enabling_startup_operations(cold_pr
     with pytest.raises(MuxError, match='unavailable'):
         bridge.read_startup_record()
     assert link.writes.count(b'cmd.get_version()\n') == 1 and not link.frames
+
+
+@pytest.mark.parametrize('product', [2, 3])
+@pytest.mark.parametrize('bits,mode,native', [
+    (1 << 18, 'SWD', True), (1 << 23, 'SWD', False),
+    (1 << 18, 'JTAG', False), (1 << 23, 'JTAG', True),
+    ((1 << 18) | (1 << 23), 'JTAG', True), ((1 << 18) | (1 << 23), 'SWD', True),
+])
+def test_v4_clock_routing_respects_debug_port_and_independent_bits(cold_probe, product, bits, mode, native):
+    from mklink.flash import MKLinkFlash
+    from mklink.capture_clock import active_clock_interface, uses_v3_native_identity
+    from mklink.probe_settings import cached_settings
+    from mklink.probe_info import pika_free
+
+    bridge, link = cold_probe
+    link.info = b'\0' + struct.pack('<8BI3B', 1, product, 4, 7, 6, 2, 1, 1, 0x3fff | bits, 0, 0, 0)
+    link.target_status = bytes(16) + bytes([1 if mode == 'SWD' else 2])
+    assert bridge.connect_for_target()
+    assert cached_settings(bridge)['product'] == ('V4' if product == 2 else 'HPMLink')
+    assert not pika_free(bridge) and not uses_v3_native_identity(bridge)
+    assert active_clock_interface(bridge) == 'unknown'
+    command = (mode.lower() + ' clock 10000000\n').encode() if native else b'cmd.set_swd_clock(10000000)\n'
+    link.console_replies[command] = f'set clock 10000000\r\n{mode} profile=10000000\r\n{mode} clock_state=configured'.encode()
+    MKLinkFlash(bridge).set_swd_clock(10000000)
+    assert [w for w in link.writes if b'clock' in w] == [command]
+    assert sum(op == 0x10 for op, _, _ in link.frames) == 1
+    assert not any(op in (0x13, 0x18) for op, _, _ in link.frames)
+    assert bridge._ctx.clock_interface == mode and bridge._ctx.clock_apply_state == 'configured'
+    assert bridge._ctx.applied_clock_hz == 0
+
+
+@pytest.mark.parametrize('reply', [b'BUSY', b'Error: interface mismatch', b'set clock 4000000',
+    b'set clock 4000000\r\nSWD profile=4000000\r\nSWD clock_state=applied'])
+def test_v4_jtag_write_refusal_does_not_replay_or_fall_back(cold_probe, reply):
+    from mklink.debug_speed import apply_bridge_profile
+    bridge, link = cold_probe
+    link.info = b'\0' + struct.pack('<8BI3B', 1, 3, 4, 7, 6, 2, 1, 1, 0x3fff | 1 << 23, 0, 0, 0)
+    assert bridge.connect_for_target()
+    bridge._ctx.clock_interface = 'JTAG'
+    command = b'jtag clock 4000000\n'
+    link.console_replies[command] = reply
+    with pytest.raises(ValueError):
+        apply_bridge_profile(bridge, 'low')
+    assert [w for w in link.writes if b'clock' in w] == [command]
+    assert bridge._ctx.applied_clock_hz == 0
+
+
+@pytest.mark.parametrize('product', [2, 3])
+def test_v4_power_current_age_and_single_write_preserve_legacy_vref_and_target_id(cold_probe, product):
+    from mklink.power import read_power, set_output
+    from mklink.flash import MKLinkFlash
+    bridge, link = cold_probe
+    link.info = b'\0' + struct.pack('<8BI3B', 1, product, 4, 7, 6, 2, 1, 1, 0x53fff, 0, 0, 0)
+    assert bridge.connect_for_target()
+    telemetry = read_power(bridge)
+    assert telemetry['current_supported'] and telemetry['current_ma'] == 2.0 and telemetry['sample_age_ms'] == 51
+    set_output(bridge, 3300, require_receipt=True)
+    assert [op for op, _, _ in link.frames if op in (0x1a, 0x1b)] == [0x1a, 0x1b]
+    assert not any(w.startswith(b'cmd.') for w in link.writes)
+    # V4 keeps its Pika cached target identity, including HPM JTAG.
+    cmd = b'cmd.get_idcode()\n'
+    link.console_replies[cmd] = b'0x1000563d'
+    assert MKLinkFlash(bridge).get_idcode(timeout=.35) == 0x1000563d
+    assert link.writes.count(cmd) == 1

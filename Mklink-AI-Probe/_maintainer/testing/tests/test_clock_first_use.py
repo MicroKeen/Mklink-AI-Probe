@@ -42,7 +42,7 @@ def test_first_clock_queries_capabilities_before_validation_or_write_and_reuses_
 @pytest.mark.parametrize('reply',['','cmd.get_version()\n0\n>>>','Error: busy'])
 def test_unrecognized_capability_reply_never_becomes_legacy_permission_to_write(reply):
     b = fresh_bridge(reply)
-    with pytest.raises(ValueError,match='firmware version'): apply_bridge_clock(b,10000000)
+    with pytest.raises(ConnectionError,match='firmware version'): apply_bridge_clock(b,10000000)
     assert [c.args[0] for c in b.send_command.call_args_list] == ['cmd.get_version()']
     assert b._firmware_capabilities is None
 

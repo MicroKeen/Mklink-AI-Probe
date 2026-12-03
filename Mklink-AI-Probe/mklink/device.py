@@ -268,9 +268,8 @@ def initialize_target(
     from mklink.profiles import load_mcu_profiles, match_mcu_by_idcode
     from mklink.project_config import load_config
 
-    from mklink.capture_clock import supports_native_swd_clock
-    from mklink.probe_info import pika_free
-    if supports_native_swd_clock(bridge) or pika_free(bridge):
+    from mklink.capture_clock import uses_v3_native_identity
+    if uses_v3_native_identity(bridge):
         # Hardware discovery on this connection already read DPIDR or target STATUS.
         # Zero means unconfirmed: keep probe-only configuration available.
         idcode = bridge.idcode
@@ -509,8 +508,8 @@ class Device:
         # this does not initialize or switch the target's debug transport.
         # Missing identity keeps USB connected without applying either clock.
         detected_idcode = 0
-        from mklink.capture_clock import supports_native_swd_clock
-        if self._initialize_target_now or (split_clocks and not supports_native_swd_clock(bridge)):
+        from mklink.capture_clock import uses_v3_native_identity
+        if self._initialize_target_now or (split_clocks and not uses_v3_native_identity(bridge)):
             detected_idcode = initialize_target(
                 self._bridge,
                 self._flash,
@@ -526,8 +525,8 @@ class Device:
         if apply_configured_clock and (split_clocks or not (config.get("swd_clock") or config.get("debug_speed"))):
             try:
                 if split_clocks:
-                    from mklink.capture_clock import active_clock_interface, requested_clock
-                    interface = active_clock_interface(bridge)
+                    from mklink.capture_clock import resolve_clock_interface, requested_clock
+                    interface = resolve_clock_interface(bridge)
                     if interface == 'unknown':
                         raise ValueError('下载器接口尚未确认，已保留 SWD/JTAG 时钟配置；连接目标后重新应用。')
                     self.set_debug_clock(requested_clock(config, interface), interface=interface)
@@ -572,21 +571,20 @@ class Device:
     def set_debug_clock(self, clock_hz: int, *, interface: str | None = None) -> dict:
         """Configure the shared acquisition clock while captures are stopped.
 
-        New V3 firmware distinguishes saved application timing from applied
+        Native SWD and JTAG distinguish configured application timing from applied
         timing. Neither acknowledgement promises electrical calibration.
         """
-        from mklink.capture_clock import active_clock_interface, clock_options, clock_snapshot, prepare_clock_capabilities, supports_native_swd_clock
+        from mklink.capture_clock import resolve_clock_interface, clock_options, clock_snapshot, prepare_clock_capabilities, supports_native_swd_clock
         from mklink.debug_speed import validate_clock_hz
         from mklink.flash import FlashError
         self._require_connected()
-        if interface is not None:
-            active = active_clock_interface(self._bridge)
-            if interface not in ('SWD', 'JTAG') or interface != active:
-                raise ValueError(f'当前下载器接口为 {active}，不能应用 {interface} 时钟；请连接匹配的目标后重新应用。')
         validate_clock_hz(clock_hz)
         if self._bridge.state != DeviceState.READY:
             raise ValueError('Stop acquisition before changing the shared clock; no stream was stopped')
         prepare_clock_capabilities(self._bridge)
+        active = resolve_clock_interface(self._bridge)
+        if interface is not None and (interface not in ('SWD', 'JTAG') or interface != active):
+            raise ValueError(f'当前下载器接口为 {active}，不能应用 {interface} 时钟；请连接匹配的目标后重新应用。')
         options = clock_options(self._bridge, hpm=str(self._mcu_hint or '').upper().startswith('HPM'), interface=interface)
         custom_swd = options['interface'] == 'SWD' and supports_native_swd_clock(self._bridge)
         if not custom_swd and options['clock_source'] != 'legacy' and clock_hz not in options['clocks_hz']:

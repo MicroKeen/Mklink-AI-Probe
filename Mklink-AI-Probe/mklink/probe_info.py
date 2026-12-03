@@ -5,6 +5,7 @@ from mklink.mux import MuxError
 
 
 _HEADER = struct.Struct('<8BI')
+NATIVE_JTAG_CLOCK = 'NATIVE_JTAG_CLOCK_V1=1'
 NATIVE_BOOTLOADER = 'NATIVE_BOOTLOADER_V1=1'
 NATIVE_TARGET_RESET = 'NATIVE_TARGET_RESET_V1=1'
 PIKA_FREE = 'PIKA_FREE_V1=1'
@@ -54,7 +55,7 @@ def decode_probe_info(payload: bytes) -> str:
         lines.append('NATIVE_POWER_V1=1')
     if product == 1 and features & (1 << 17):
         lines.append('NATIVE_JOB_V1=1')
-    if product == 1 and features & (1 << 18):
+    if features & (1 << 18):
         lines.append('NATIVE_SWD_CLOCK_V1=1')
     if product == 1 and features & (1 << 19):
         lines.append(NATIVE_BOOTLOADER)
@@ -64,6 +65,8 @@ def decode_probe_info(payload: bytes) -> str:
         lines.append(PIKA_FREE)
     if product == 1 and features & (1 << 22):
         lines.append(NATIVE_LED_BRIGHTNESS)
+    if product in (2, 3) and features & (1 << 23):
+        lines.append(NATIVE_JTAG_CLOCK)
     for name, value in [('WATCH_TIMING', watch), ('UART_BAUD_PROFILE', uart), ('RS485_BAUD_PROFILE', rs485)]:
         if value:
             lines.append(f'{name}={value}')

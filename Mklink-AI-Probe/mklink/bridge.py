@@ -537,7 +537,7 @@ class MKLinkSerialBridge:
 
     def _read_native_probe_info(self, recovered=None) -> None:
         from mklink.mux import MuxError, PROBE_INFO_CAPABILITY, PROBE_INFO_COMMAND
-        from mklink.probe_info import NATIVE_BOOTLOADER, NATIVE_LED_BRIGHTNESS, NATIVE_TARGET_RESET, PIKA_FREE, decode_probe_info
+        from mklink.probe_info import NATIVE_BOOTLOADER, NATIVE_JTAG_CLOCK, NATIVE_LED_BRIGHTNESS, NATIVE_TARGET_RESET, PIKA_FREE, decode_probe_info
 
         with self._cmd_lock:
             transport = recovered if recovered is not None else self._enter_mux_transport()
@@ -563,7 +563,7 @@ class MKLinkSerialBridge:
                     self._native_probe_info_verified = True
                     token = (self._diagnostic_id, id(self._serial), self._port.casefold())
                     self._native_control_tokens = {
-                        name: token for name in (NATIVE_BOOTLOADER, NATIVE_TARGET_RESET, PIKA_FREE, NATIVE_LED_BRIGHTNESS)
+                        name: token for name in (NATIVE_BOOTLOADER, NATIVE_TARGET_RESET, PIKA_FREE, NATIVE_LED_BRIGHTNESS, NATIVE_JTAG_CLOCK)
                         if name in self._firmware_capabilities
                     }
                     self._native_closing = False
@@ -897,8 +897,8 @@ class MKLinkSerialBridge:
             raise RuntimeError('Hardware discovery requires a fresh command connection')
         required = HARDWARE_ID_CAPABILITY | PROFILE_ATTACH_CAPABILITY
         profile = None
-        from mklink.probe_info import pika_free
-        native_v3 = self._native_swd_clock_token is not None or pika_free(self)
+        from mklink.capture_clock import uses_v3_native_identity
+        native_v3 = uses_v3_native_identity(self)
         snapshot_needed = False
         transport = None
         if native_v3:
@@ -1182,26 +1182,53 @@ class MKLinkSerialBridge:
         token = self._native_swd_clock_token or native_control_token(self, PIKA_FREE)
         return self._claimed_probe_request(0x10, b'', token, self._swd_status_idcode)
 
-    def apply_native_swd_clock(self, hz):
-        from mklink.capture_clock import acknowledge_clock, active_clock_interface, invalidate_clock
-        from mklink.debug_speed import validate_clock_hz
-        from mklink.probe_commands import ProbeDiagnosticBusy
+    def read_native_clock_interface(self):
+        from mklink.probe_info import NATIVE_JTAG_CLOCK, native_control_token
+        token = self._native_swd_clock_token or native_control_token(self, NATIVE_JTAG_CLOCK)
 
-        validate_clock_hz(hz)
+        def decode(status):
+            if len(status) != 16:
+                raise ConnectionError('Malformed MUX target status')
+            return {1: 'SWD', 2: 'JTAG'}.get(status[15], 'unknown')
+
+        with self.idle_probe_console('Debug clock interface', allow_idle_sleep=True):
+            mode = self._claimed_probe_request(0x10, b'', token, decode)
+            if mode == 'unknown':
+                raise ValueError('Current probe debug interface is unknown; clock was not changed')
+            self._ctx.clock_interface = mode
+            return mode
+
+    def apply_native_swd_clock(self, hz):
+        return self.apply_native_clock(hz, 'SWD')
+
+    def apply_native_clock(self, hz, interface):
+        from mklink.capture_clock import acknowledge_clock, invalidate_clock, resolve_clock_interface
+        from mklink.debug_speed import validate_clock_hz, validate_hpm_clock_hz
+        from mklink.probe_commands import ProbeDiagnosticBusy
+        from mklink.probe_info import NATIVE_JTAG_CLOCK, native_control_token
+
+        if interface == 'JTAG':
+            validate_hpm_clock_hz(hz, self)
+            token = native_control_token(self, NATIVE_JTAG_CLOCK)
+        elif interface == 'SWD':
+            validate_clock_hz(hz)
+            token = self._native_swd_clock_token
+        else:
+            raise ValueError('Unknown debug interface')
         try:
-            with self.idle_probe_console('SWD clock change', allow_idle_sleep=True), self._native_lifetime_lock:
-                if self._native_closing or not self._native_swd_clock_token or self.live_connection_token != self._native_swd_clock_token:
-                    raise ConnectionError('Native SWD clock requires the original live V3 connection')
-                if active_clock_interface(self) == 'JTAG':
-                    raise ValueError('Native SWD clock cannot configure JTAG')
+            with self.idle_probe_console(f'{interface} clock change', allow_idle_sleep=True), self._native_lifetime_lock:
+                if self._native_closing or token is None or self.live_connection_token != token:
+                    raise ConnectionError(f'Native {interface} clock requires the original live connection')
+                if resolve_clock_interface(self) != interface:
+                    raise ValueError(f'Current probe interface does not match {interface}')
                 invalidate_clock(self)
                 try:
-                    reply = self.send_command(f'swd clock {hz}')
+                    reply = self.send_command(f'{interface.lower()} clock {hz}')
                 except (OSError, TimeoutError):
                     # A write/EXIT may have reached USB. Require an explicit new connection.
                     self.auto_recovery = False
                     raise
-                return acknowledge_clock(self, hz, reply, native_swd=True)
+                return acknowledge_clock(self, hz, reply, native_interface=interface)
         except ProbeDiagnosticBusy as error:
             raise ValueError(str(error)) from error
 

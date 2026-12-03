@@ -40,21 +40,30 @@ def apply_bridge_profile(bridge, profile: str) -> dict:
     return apply_bridge_clock(bridge, profile_clock(profile), profile=profile)
 
 
+def apply_native_clock_if_supported(bridge, hz):
+    from mklink.capture_clock import resolve_clock_interface, supports_native_jtag_clock, supports_native_swd_clock
+    if supports_native_swd_clock(bridge) or supports_native_jtag_clock(bridge):
+        mode = resolve_clock_interface(bridge)
+        if mode == 'SWD' and supports_native_swd_clock(bridge):
+            return bridge.apply_native_swd_clock(hz)
+        if mode == 'JTAG' and supports_native_jtag_clock(bridge):
+            return bridge.apply_native_clock(hz, mode)
+    return None
+
+
 def apply_bridge_clock(bridge, hz: int, *, profile: str | None = None) -> dict:
     """Apply an explicit clock through the same ACK and idle-state guards."""
     from mklink._types import DeviceState
-    from mklink.capture_clock import prepare_clock_capabilities, supports_native_swd_clock
+    from mklink.capture_clock import prepare_clock_capabilities, resolve_clock_interface
 
     validate_clock_hz(hz)
     if bridge.state != DeviceState.READY:
         raise ValueError("Stop the active stream before changing debug speed")
     prepare_clock_capabilities(bridge)
-    if (getattr(bridge, 'idcode', None) == 0x1000563D
-            or getattr(bridge._ctx, 'clock_interface', None) == 'JTAG'):
+    if resolve_clock_interface(bridge) == 'JTAG':
         validate_hpm_clock_hz(hz, bridge)
-    if supports_native_swd_clock(bridge):
-        result = bridge.apply_native_swd_clock(hz)
-    else:
+    result = apply_native_clock_if_supported(bridge, hz)
+    if result is None:
         result = _apply_legacy_clock(bridge, hz)
     qualification = (f"{result['interface']} profile confirmed; exact target and board stability not identified by IDCODE"
                      if result['profile_confirmed'] else 'Probe accepted clock setting; target timing not verified')

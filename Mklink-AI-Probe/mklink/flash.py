@@ -131,8 +131,8 @@ class MKLinkFlash:
         Raises:
             IDCODEError: 获取失败
         """
-        from mklink.capture_clock import supports_native_swd_clock
-        if supports_native_swd_clock(self._bridge) or pika_free(self._bridge):
+        from mklink.capture_clock import uses_v3_native_identity
+        if uses_v3_native_identity(self._bridge):
             value = self._bridge.read_native_swd_idcode()
             if not value:
                 raise IDCODEError('No cached SWD target ID on the selected probe')
@@ -192,12 +192,12 @@ class MKLinkFlash:
         except (TypeError, ValueError):
             raise FlashError("SWD 时钟必须是 1Hz 到 10MHz 之间的整数")
         from mklink.debug_speed import validate_clock_hz, apply_bridge_profile, PROFILES
-        from mklink.capture_clock import prepare_clock_capabilities, supports_native_swd_clock
+        from mklink.capture_clock import prepare_clock_capabilities
         try:
             validate_clock_hz(parsed_clock)
             prepare_clock_capabilities(self._bridge)
-            if supports_native_swd_clock(self._bridge):
-                self._bridge.apply_native_swd_clock(parsed_clock)
+            from mklink.debug_speed import apply_native_clock_if_supported
+            if apply_native_clock_if_supported(self._bridge, parsed_clock) is not None:
                 return
         except ValueError as error:
             raise FlashError(str(error)) from error

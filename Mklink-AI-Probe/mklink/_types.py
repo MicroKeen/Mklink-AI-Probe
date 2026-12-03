@@ -15,7 +15,7 @@ import re
 # 常量
 # ---------------------------------------------------------------------------
 PROMPT = ">>>"
-PROBE_VERSION_LINE = re.compile(r"^\s*(V\d+\.\d+\.\d+)\s*$", re.MULTILINE)
+PROBE_VERSION_LINE = re.compile(r"^[ \t]*(?:MicroLink[ \t]+)?(V\d+\.\d+\.\d+)[ \t]*\r?$", re.MULTILINE)
 KNOWN_MKLINK_VID_PIDS: list[tuple[int, int]] = []  # 已知 VID/PID
 SYNC_RETRIES = 3
 IDCODE_RETRY_INTERVAL_MS = 500

@@ -202,11 +202,11 @@ class TransportRecovery:
                         return
                     device._port = current['port']
                     await asyncio.to_thread(device._connect, load_symbols=False, apply_configured_clock=False)
-                    from mklink.capture_clock import supports_native_swd_clock
+                    from mklink.capture_clock import supports_native_jtag_clock, supports_native_swd_clock, uses_v3_native_identity
                     from mklink.device import initialize_target
-                    native_clock = supports_native_swd_clock(device._bridge)
+                    native_clock = supports_native_swd_clock(device._bridge) or supports_native_jtag_clock(device._bridge)
                     actual_id = device.idcode
-                    if not getattr(device, '_initialize_target_now', False) and (self.idcode or not native_clock):
+                    if not getattr(device, '_initialize_target_now', False) and (self.idcode or not uses_v3_native_identity(device._bridge)):
                         actual_id = await asyncio.to_thread(initialize_target, device._bridge, device._flash,
                                                             mcu_hint=device._mcu_hint, project_root=device._project_root)
                     if self.clock_hz:
@@ -217,7 +217,7 @@ class TransportRecovery:
                                 raise
                             self.expired = True
                             self.plan.clear()
-                            self.publish('failed', error=f'SWD clock restoration unconfirmed: {error}')
+                            self.publish('failed', error=f'Debug clock restoration unconfirmed: {error}')
                             await asyncio.to_thread(device.close)
                             return
                     if self.expire_if_due():
