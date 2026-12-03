@@ -68,7 +68,7 @@ def validate(capability, args):
         if args['setting'] == 'auto_follow_vref' and args['enabled']:
             # Following an external reference can change the supplied voltage.
             # A boolean setter has no reference-voltage readback contract yet.
-            raise ValueError('Enabling automatic Vref following requires a firmware voltage/readback contract; no VCC change sent. 当前即时接口不支持开启 VREF 跟随。')
+            raise ValueError('Enabling automatic Vref following requires a firmware voltage/readback contract; no VCC change sent. 当前即时接口不支持单独切换 VREF 跟随至开启状态。')
         if 'voltage_mv' in args:
             raise ValueError('voltage_mv belongs to set_power_on, not a probe boolean setting')
     elif capability in ('set_power_on', 'set_power_off'):
