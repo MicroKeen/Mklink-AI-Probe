@@ -1499,9 +1499,15 @@ def create_app(
             return {'status': 'unavailable'}
         if recording_picker_lock.locked():
             raise HTTPException(409, '日志目录选择窗口已打开 / A log folder picker is already open')
+        async def wait_for_disconnect():
+            # FastAPI has consumed the request body. Await the remaining ASGI
+            # event so a closed tab can dismiss its chooser through middleware.
+            while (await request.receive())['type'] != 'http.disconnect':
+                continue
+
         async with recording_picker_lock:
             try:
-                return await choose_directory(directory, language, request.is_disconnected)
+                return await choose_directory(directory, language, wait_for_disconnect)
             except ValueError as exc:
                 raise HTTPException(422, str(exc)) from exc
 

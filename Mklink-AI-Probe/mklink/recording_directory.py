@@ -61,7 +61,7 @@ def _dialog_command(directory, title):
     return None
 
 
-async def choose_directory(directory, language, disconnected):
+async def choose_directory(directory, language, wait_for_disconnect):
     title = 'Choose a log folder' if language == 'en' else '选择日志保存文件夹'
     command = await asyncio.to_thread(_dialog_command, directory, title)
     if command is None:
@@ -74,15 +74,17 @@ async def choose_directory(directory, language, disconnected):
         return {'status': 'unavailable'}
 
     done = asyncio.create_task(asyncio.to_thread(process.communicate))
+    closed = asyncio.create_task(wait_for_disconnect())
     try:
-        while not done.done():
-            await asyncio.wait({done}, timeout=0.25)
-            if not done.done() and await disconnected():
-                return {'status': 'cancelled'}
+        await asyncio.wait({done, closed}, return_when=asyncio.FIRST_COMPLETED)
+        if closed.done():
+            return {'status': 'cancelled'}
         stdout, stderr = done.result()
     finally:
         if process.poll() is None:
             process.kill()
+        closed.cancel()
+        await asyncio.gather(closed, return_exceptions=True)
         await asyncio.shield(done)
 
     if process.returncode == 1 and Path(args[0]).name in {'zenity', 'kdialog'}:
