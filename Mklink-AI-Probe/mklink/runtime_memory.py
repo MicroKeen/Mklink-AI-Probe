@@ -121,7 +121,7 @@ async def refresh_memory_identity(control):
     Expired/missing observations still force normal synchronous admission.
     """
     from mklink.probes import inventory
-    key = control._memory_identity_key()
+    key = control._connection_identity_key()
     if key is None:
         return
     revision = getattr(control, '_presence_revision', 0)
@@ -132,7 +132,7 @@ async def refresh_memory_identity(control):
         if revision == getattr(control, '_presence_revision', 0):
             control._memory_identity_cache = None
         return
-    if (key != control._memory_identity_key()
+    if (key != control._connection_identity_key()
             or revision != getattr(control, '_presence_revision', 0)):
         return
     presence = control._record_presence(probes)

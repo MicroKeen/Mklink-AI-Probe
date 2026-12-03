@@ -80,8 +80,10 @@ def _parse_startup(data):
     return startup
 
 
-def decode_config(data, *, check_led=False):
+def decode_config(data, *, check_led=False, check_vref=False):
     startup = _parse_startup(data)
+    if check_vref and 'auto_follow_vref' in startup and type(startup['auto_follow_vref']) is not bool:
+        raise ValueError('auto_follow_vref must be a boolean')
     if check_led:
         validate_led_brightness(startup.get('led_brightness_pct', 100))
     return {'source': 'new', 'vout_mv': startup['vout_mv'], 'auto_scan': startup['auto_scan'],
@@ -165,9 +167,9 @@ def _read_file(path):
     return data
 
 
-def access_config(probe_id, check_binding, settings=None, *, expected_config=None, check_led=False):
+def access_config(probe_id, check_binding, settings=None, *, expected_config=None, check_led=False, check_vref=False):
     def snapshot(data):
-        return dict(_MISSING) if data is None else decode_config(data, check_led=check_led)
+        return dict(_MISSING) if data is None else decode_config(data, check_led=check_led, check_vref=check_vref)
 
     def edit(original, observed):
         if validate_expected_config(expected_config) != observed:

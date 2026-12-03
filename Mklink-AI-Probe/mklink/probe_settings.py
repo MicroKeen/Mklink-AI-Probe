@@ -5,11 +5,20 @@ import re
 from fastapi import HTTPException, Request
 
 from mklink.capture_clock import firmware_lines
+from mklink.device import probe_session_connected
 from mklink.firmware_check import Version
 from mklink.firmware_notice import cached_bridge_identity
 from mklink.probe_info import NATIVE_LED_BRIGHTNESS, validate_led_brightness
 from mklink.remote.resource_manager import ResourceError, ResourceGroup
 from mklink.startup_config import access_config, access_led_config, validate_expected_config, validate_settings
+
+
+def matches_settings_probe(bridge, selected, *, require_handle=False):
+    handle = getattr(bridge, '_command_usb_identity', None)
+    if handle is None:
+        return not require_handle
+    serial = (selected.get('serial_number') or '').strip().casefold()
+    return handle == (selected.get('vid'), selected.get('pid'), serial) and (bool(serial) or not require_handle)
 
 
 def cached_settings(bridge):
@@ -104,8 +113,7 @@ def register_probe_settings(api, control):
 
             check()
             device = state.get('device')
-            connected = device is None or (getattr(device, 'probe_connected', device.connected) if led else device.connected)
-            if device is not None and (not connected or device.port.casefold() != selected['port'].casefold()):
+            if device is not None and (not probe_session_connected(device) or device.port.casefold() != selected['port'].casefold()):
                 raise HTTPException(409, 'Release the stale connection before accessing settings')
             manager = state['resource_manager']
             owner = 'user:api:probe-settings'
@@ -129,6 +137,9 @@ def register_probe_settings(api, control):
                     read_bridge_version_response(bridge)
                 capabilities = cached_settings(bridge)
                 check()
+                v4 = capabilities.get('product') in ('V4', 'HPMLink')
+                if not matches_settings_probe(bridge, selected, require_handle=bool(v4 and disk and capabilities.get('startup'))):
+                    raise HTTPException(409, 'Probe command connection and selected USB identity differ')
                 if action == 'identity':
                     return capabilities
                 if led:
@@ -152,7 +163,7 @@ def register_probe_settings(api, control):
                 if capabilities.get('startup') is not True:
                     raise HTTPException(409, 'Connected firmware has not advertised JSON startup configuration')
                 return access_config(key, check, settings, expected_config=body.get('expected_config'),
-                                     check_led=capabilities.get('led_brightness') is True)
+                                     check_led=capabilities.get('led_brightness') is True, check_vref=v4)
             finally:
                 try:
                     if device is None and bridge is not None:

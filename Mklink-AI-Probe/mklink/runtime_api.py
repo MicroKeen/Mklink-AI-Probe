@@ -217,11 +217,13 @@ class RuntimeControl:
             self._memory_identity_cache = None
         return {'status': status, 'probe': selected, 'probes': probes}
 
-    def _memory_identity_key(self):
+    def _connection_identity_key(self, *, require_target=True):
         state = self.app.state.mklink_state
         device = state.get('device')
         recovery = state.get('connection_recovery') or {}
-        if device is None or not device.connected or recovery.get('state') not in (None, 'idle'):
+        if device is None or recovery.get('state') not in (None, 'idle'):
+            return None
+        if not (device.connected if require_target else probe_session_connected(device)):
             return None
         bridge = getattr(device, '_bridge', None)
         token = getattr(bridge, 'live_connection_token', None)
@@ -232,7 +234,7 @@ class RuntimeControl:
     def require_identity(self, *, reconnect=False, memory_snapshot=False, probes=None, observed_at=None):
         if not self.info.get('probe_id'):  # isolated API fixtures
             return
-        key = self._memory_identity_key() if memory_snapshot and not reconnect else None
+        key = self._connection_identity_key() if memory_snapshot and not reconnect else None
         cached = getattr(self, '_memory_identity_cache', None)
         if probes is None and key is not None and cached and cached[0] == key and time.monotonic() < cached[1]:
             return
@@ -240,7 +242,7 @@ class RuntimeControl:
         presence = self.presence() if probes is None else self._record_presence(probes)
         if presence['status'] != 'present' and not (reconnect and presence['status'] == 'port_changed'):
             raise HTTPException(409, {'reason': presence['status'], 'message': 'Bound probe unavailable or port changed; release the old connection and reconnect this same identity explicitly'})
-        if key is not None and key == self._memory_identity_key():
+        if key is not None and key == self._connection_identity_key():
             # A short cache is scoped to the unchanged, continuously owned CDC
             # handle. Lifecycle/probe operations always perform full discovery.
             self._memory_identity_cache = (key, (time.monotonic() if observed_at is None else observed_at) + 0.25)
@@ -251,13 +253,13 @@ class RuntimeControl:
         device = state.get('device')
         return (self.info.get('probe_id'), state.get('device_generation', 0), id(device),
                 getattr(device, 'port', None), getattr(device, 'connected', False),
-                self._memory_identity_key())
+                self._connection_identity_key(require_target=False))
 
     async def require_identity_async(self, *, reconnect=False, memory_snapshot=False):
         """Keep OS enumeration off the event loop; recheck the connection on return."""
         if not self.info.get('probe_id'):
             return
-        key = self._memory_identity_key() if memory_snapshot and not reconnect else None
+        key = self._connection_identity_key() if memory_snapshot and not reconnect else None
         cached = getattr(self, '_memory_identity_cache', None)
         if key is not None and cached and cached[0] == key and time.monotonic() < cached[1]:
             return

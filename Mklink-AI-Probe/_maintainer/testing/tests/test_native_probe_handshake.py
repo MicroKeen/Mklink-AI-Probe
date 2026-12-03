@@ -1022,3 +1022,41 @@ def test_valid_zero_and_unavailable_readings_are_distinct(flags, expected):
     info = decode_native_power(struct.pack('<BBHIIII', 1, flags, 0, 0xffffffff, 0, 0, 0))
     assert info['sample_age_ms'] == 0xffffffff
     assert tuple(info[name] for name in ('current_supported', 'voltage_mv', 'current_ua', 'power_uw')) == expected
+
+
+@pytest.mark.parametrize('product,product_name', [(2, 'V4'), (3, 'HPMLink')])
+@pytest.mark.parametrize('bits', [0, 1 << 14, 1 << 15, 3 << 14])
+def test_v4_native_startup_capabilities_and_factory_record(cold_probe, product, product_name, bits):
+    from mklink.probe_settings import cached_settings
+    bridge, link = cold_probe
+    link.info = b'\0' + struct.pack('<8BI3B', 1, product, 4, 7, 5, 2, 1, 1, 0x3fff | bits, 0, 0, 0)
+    link.startup = b'\0' + struct.pack('<BBBBH', 1, 7, 0, 0, 3300)
+    assert bridge.connect(recover_stream=False)
+    capabilities = cached_settings(bridge)
+    assert capabilities['product'] == product_name
+    assert capabilities['startup_record'] == bool(bits)
+    assert capabilities['startup'] == bool(bits & 1 << 15)
+    if bits:
+        assert bridge.read_startup_record() == {'source':'factory_default', 'auto_scan':False, 'vout_mv':3300}
+    else:
+        with pytest.raises(MuxError, match='unavailable'):
+            bridge.read_startup_record()
+    assert sum(op == 6 for op, _, _ in link.frames) == int(bool(bits))
+    assert not any(op == 2 for op, _, _ in link.frames)  # no target CLAIM
+    assert b'cmd.get_version()\n' not in link.writes
+
+
+@pytest.mark.parametrize('marker,product_name', [(b'MKLINK', 'V4'), (b'HPMLINK', 'HPMLink')])
+def test_legacy_v4_version_uses_text_without_enabling_startup_operations(cold_probe, marker, product_name):
+    from mklink.probe_settings import cached_settings
+    bridge, link = cold_probe
+    link.response = b'>>> '
+    link.version = b'V4.7.5\r\nPROBE_PRODUCT=' + marker + b'\r\nSTARTUP_CONFIG_JSON_V1=1\r\n'
+    assert bridge.connect(recover_stream=False)
+    assert 'V4.7.5' in bridge.read_probe_version_response()
+    settings = cached_settings(bridge)
+    assert settings['product'] == product_name
+    assert not settings['startup'] and not settings['startup_record']
+    with pytest.raises(MuxError, match='unavailable'):
+        bridge.read_startup_record()
+    assert link.writes.count(b'cmd.get_version()\n') == 1 and not link.frames

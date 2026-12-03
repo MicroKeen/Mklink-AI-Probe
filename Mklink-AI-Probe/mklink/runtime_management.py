@@ -45,7 +45,7 @@ def install_management(app, control):
         if active:
             raise HTTPException(409, {'reason': 'capture_active', 'streams': active})
 
-    from mklink.probe_settings import cached_settings, register_probe_settings
+    from mklink.probe_settings import cached_settings, matches_settings_probe, register_probe_settings
     register_probe_settings(api, control)
 
     @api.get('/status')
@@ -55,8 +55,10 @@ def install_management(app, control):
         state = control.app.state.mklink_state
         result['probe_settings'] = {}
         if (result.get('status') == 'present' and stamp == control.identity_stamp()
-                and control._memory_identity_key() is not None):
-            result['probe_settings'] = cached_settings(state['device']._bridge)
+                and control._connection_identity_key(require_target=False) is not None):
+            bridge = state['device']._bridge
+            if matches_settings_probe(bridge, result['probe']):
+                result['probe_settings'] = cached_settings(bridge)
         return result
 
     @api.get('/volume')

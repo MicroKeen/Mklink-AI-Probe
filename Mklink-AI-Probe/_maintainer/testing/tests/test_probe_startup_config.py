@@ -310,3 +310,54 @@ def test_ambiguous_usb_probe_cannot_touch_a_volume(settings, probe):
     selected['identity_stable'] = False
     assert post('read').status_code == post('save', save).status_code == 409
     assert not calls and not list(disk.iterdir())
+
+
+@pytest.mark.parametrize('product,product_name', [(2, 'V4'), (3, 'HPMLink')])
+def test_v4_startup_saves_only_host_fields_on_the_bound_probe(settings, probe, product, product_name):
+    import struct
+    from mklink.probe_info import decode_probe_info
+
+    post, state, bridge, calls, disk, save = settings
+    client, control, *_, selected = probe
+    selected.update(vid=0x0d28, pid=0x0202, serial_number='Match-Me')
+    bridge._command_usb_identity = (selected['vid'], selected['pid'], 'match-me')
+    bridge._firmware_version_response = decode_probe_info(
+        struct.pack('<8BI3B', 1, product, 4, 7, 5, 2, 1, 1, 0xffff, 0, 0, 0))
+    bridge._firmware_capabilities = frozenset(bridge._firmware_version_response.splitlines())
+    state['device'] = SimpleNamespace(connected=False, probe_connected=True, port='COM9', _bridge=bridge)
+    assert post('identity').json()['product'] == product_name
+    assert client.get('/api/runtime/control/status').json()['probe_settings']['product'] == product_name
+    assert control._connection_identity_key() is None
+
+    assert post('read').json() == MISSING
+    assert post('save', save).status_code == 200
+    path = disk / 'MKLINK.CFG'
+    assert 'auto_follow_vref' not in json.loads(path.read_bytes())['startup']
+    raw = codecs.BOM_UTF8 + (b'{\r\n "format_version":1,"startup":{"vout_mv":3300,"auto_scan":false,'
+                             b'"auto_follow_vref":true,"future":[1e99]}}\r\n')
+    path.write_bytes(raw)
+    snapshot = post('read').json()
+    edited = raw.replace(b'vref":true', b'vref":false')
+    path.write_bytes(edited)
+    assert post('save', {**save, 'expected_config': snapshot}).status_code == 409
+    assert path.read_bytes() == edited
+    for initial in (raw, edited):
+        path.write_bytes(initial)
+        snapshot = post('read').json()
+        assert post('save', {**save, 'expected_config': snapshot}).status_code == 200
+        assert path.read_bytes() == initial.replace(b'3300', b'3333').replace(b'scan":false', b'scan":true')
+
+    for invalid in (b'0', b'1', b'"true"', b'null'):
+        bad = raw.replace(b'vref":true', b'vref":' + invalid)
+        path.write_bytes(bad)
+        assert post('read').status_code == post('save', save).status_code == 409
+        assert path.read_bytes() == bad
+    path.write_bytes(raw)
+    observed = post('read').json()
+    for usb in (None, (selected['vid'], selected['pid'], 'another')):
+        bridge._command_usb_identity = usb
+        assert post('read').status_code == post('save', {**save, 'expected_config': observed}).status_code == 409
+        assert path.read_bytes() == raw
+        if usb:
+            assert client.get('/api/runtime/control/status').json()['probe_settings'] == {}
+    assert not calls and not bridge.commands
