@@ -1,13 +1,15 @@
 """Probe settings on the selected local runtime, independently of target attachment."""
 import asyncio
+import re
 
 from fastapi import HTTPException, Request
 
 from mklink.capture_clock import firmware_lines
 from mklink.firmware_check import Version
 from mklink.firmware_notice import cached_bridge_identity
+from mklink.probe_info import NATIVE_LED_BRIGHTNESS, validate_led_brightness
 from mklink.remote.resource_manager import ResourceError, ResourceGroup
-from mklink.startup_config import access_config, validate_expected_config, validate_settings
+from mklink.startup_config import access_config, access_led_config, validate_expected_config, validate_settings
 
 
 def cached_settings(bridge):
@@ -23,6 +25,8 @@ def cached_settings(bridge):
     json_config = 'STARTUP_CONFIG_JSON_V1=1' in features
     result = {'product': 'HPMLink' if family == 'hpmlink' else model, 'firmware_version': str(version),
               'startup': json_config, 'startup_record': json_config or 'STARTUP_CONFIG_V1=1' in features}
+    if model == 'V3' and NATIVE_LED_BRIGHTNESS in features:
+        result['led_brightness'] = True
     if model == 'V2':
         result.update(power_control=False, power_read=False, buzzer=False)
     elif 'NATIVE_POWER_V1=1' in features:
@@ -35,10 +39,21 @@ def cached_settings(bridge):
 
 
 def register_probe_settings(api, control):
+    @api.post('/led-brightness/{action}')
+    async def led_brightness(action: str, request: Request, body: dict):
+        if action not in ('read', 'apply', 'read-saved', 'save'):
+            raise HTTPException(404, 'Unknown indicator brightness action')
+        return await operate(action, request, body, led=True)
+
     @api.post('/startup-config/{action}')
     async def configure(action: str, request: Request, body: dict):
         if action not in ('identity', 'read', 'save', 'boot-record'):
             raise HTTPException(404, 'Unknown probe setting')
+        return await operate(action, request, body, led=False)
+
+    async def operate(action, request, body, *, led):
+        disk = action in (('read-saved', 'save') if led else ('read', 'save'))
+        route = 'led-brightness' if led else 'startup-config'
         key = request.headers.get('x-mklink-probe')
         generation = request.headers.get('x-mklink-device-generation')
         state = control.app.state.mklink_state
@@ -51,7 +66,22 @@ def register_probe_settings(api, control):
                 raise HTTPException(409, 'Selected probe connection changed; select it again')
         check()
         settings = None
-        if action == 'save':
+        if led and action in ('apply', 'save'):
+            if body.get('expected_probe_id') != key:
+                raise HTTPException(409, 'Brightness change requires the selected probe identity')
+            fields = {'expected_probe_id', 'led_brightness_pct'}
+            if action == 'save':
+                fields.add('expected_revision')
+                revision = body.get('expected_revision')
+                if revision is not None and (not isinstance(revision, str) or not re.fullmatch(r'[0-9a-f]{64}', revision)):
+                    raise HTTPException(422, 'Supply the whole-file revision from read-saved')
+            if body.keys() != fields:
+                raise HTTPException(422, 'Unexpected or missing brightness field')
+            try:
+                validate_led_brightness(body['led_brightness_pct'])
+            except ValueError as error:
+                raise HTTPException(422, str(error)) from error
+        elif action == 'save':
             if body.get('expected_probe_id') != key:
                 raise HTTPException(409, 'Save requires the selected probe identity')
             if body.keys() - {'expected_probe_id', 'vout_mv', 'auto_scan', 'confirm_user', 'confirm_5v', 'expected_config'}:
@@ -74,15 +104,19 @@ def register_probe_settings(api, control):
 
             check()
             device = state.get('device')
-            if device is not None and (not device.connected or device.port.casefold() != selected['port'].casefold()):
+            connected = device is None or (getattr(device, 'probe_connected', device.connected) if led else device.connected)
+            if device is not None and (not connected or device.port.casefold() != selected['port'].casefold()):
                 raise HTTPException(409, 'Release the stale connection before accessing settings')
             manager = state['resource_manager']
             owner = 'user:api:probe-settings'
             # Disk-only I/O on a continuously owned bridge needs no CDC traffic.
-            cached_disk_op = device is not None and action in ('read', 'save')
+            cached_disk_op = device is not None and disk
             if not cached_disk_op:
-                manager.acquire_many((ResourceGroup.MKLINK_BRIDGE, ResourceGroup.TARGET_DEBUG, ResourceGroup.MUX_RTT,
-                                      ResourceGroup.MUX_WATCH, ResourceGroup.MUX_SYSTEMVIEW), owner, preempt=False)
+                resources = [ResourceGroup.MKLINK_BRIDGE, ResourceGroup.MUX_RTT, ResourceGroup.MUX_WATCH,
+                             ResourceGroup.MUX_SYSTEMVIEW]
+                if not led:
+                    resources.append(ResourceGroup.TARGET_DEBUG)
+                manager.acquire_many(resources, owner, preempt=False)
             bridge = None
             try:
                 if device is None:
@@ -97,6 +131,18 @@ def register_probe_settings(api, control):
                 check()
                 if action == 'identity':
                     return capabilities
+                if led:
+                    if capabilities.get('led_brightness') is not True:
+                        raise HTTPException(409, 'Probe firmware does not advertise four-LED brightness')
+                    if not disk:
+                        value = (bridge.read_led_brightness() if action == 'read' else
+                                 bridge.set_led_brightness(body['led_brightness_pct']))
+                        check()
+                        return {'led_brightness_pct': value}
+                    if capabilities.get('startup') is not True:
+                        raise HTTPException(409, 'Connected firmware has not advertised JSON startup configuration')
+                    return access_led_config(key, check, body.get('led_brightness_pct'),
+                                             expected_revision=body.get('expected_revision'))
                 if action == 'boot-record':
                     if capabilities.get('startup_record') is not True:
                         raise HTTPException(409, 'Connected firmware has not advertised a startup record')
@@ -105,7 +151,8 @@ def register_probe_settings(api, control):
                     return result
                 if capabilities.get('startup') is not True:
                     raise HTTPException(409, 'Connected firmware has not advertised JSON startup configuration')
-                return access_config(key, check, settings, expected_config=body.get('expected_config'))
+                return access_config(key, check, settings, expected_config=body.get('expected_config'),
+                                     check_led=capabilities.get('led_brightness') is True)
             finally:
                 try:
                     if device is None and bridge is not None:
@@ -120,11 +167,11 @@ def register_probe_settings(api, control):
             selected = presence.get('probe') if presence else None
             if not selected or selected.get('local_usb', True) is not True or selected.get('probe_id') != key:
                 raise HTTPException(409, 'Select a local USB probe before accessing its settings')
-            if action in ('read', 'save') and selected.get('identity_stable') is not True:
-                raise HTTPException(409, 'JSON configuration requires a unique USB probe identity')
+            if (disk or (led and action == 'apply')) and selected.get('identity_stable') is not True:
+                raise HTTPException(409, 'This setting requires a unique USB probe identity')
             try:
                 return await asyncio.to_thread(apply, selected)
             except (ResourceError, RuntimeError, OSError, ValueError) as error:
                 raise HTTPException(409, str(error)) from error
-        return await control.run_operation('/api/runtime/control/startup-config/' + action, admitted,
+        return await control.run_operation('/api/runtime/control/' + route + '/' + action, admitted,
                                            session_id=request.headers.get('x-mklink-session'))

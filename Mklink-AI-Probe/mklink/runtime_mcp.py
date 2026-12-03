@@ -585,6 +585,22 @@ def build_server():
         return control_runtime(probe=runtime_selector(probe))
 
     @server.tool()
+    def probe_led_brightness(action: Literal['read', 'apply', 'read-saved', 'save'], expected_probe_id: str,
+                             device_generation: StrictInt, led_brightness_pct: StrictInt | None = None,
+                             expected_revision: str | None = None) -> dict:
+        """Read or apply V3 indicator brightness now, or read/save its next-start value (0..100%).
+
+        Select probe ID and generation from runtime_status. Save uses the whole-file revision from
+        read-saved and only edits the LED field. Apply changes the physical indicators immediately.
+        """
+        from mklink.runtime import probe_led_brightness as operate
+        with lock:
+            current = holder.get('client')
+            info = current.info if current else None
+        return operate(action, expected_probe_id=expected_probe_id, device_generation=device_generation,
+                       led_brightness_pct=led_brightness_pct, expected_revision=expected_revision, runtime_info=info)
+
+    @server.tool()
     def probe_startup_config(action: Literal['read', 'save', 'boot-record'], expected_probe_id: str,
                              device_generation: StrictInt, vout_mv: StrictInt | None = None,
                              auto_scan: StrictBool | None = None, confirm_user: StrictBool = False,

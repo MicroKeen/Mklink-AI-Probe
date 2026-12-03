@@ -113,6 +113,71 @@ def settings(probe, tmp_path, monkeypatch):
     return post, state, bridge, calls, disk, save
 
 
+def test_led_new_file_race_preserves_external_config(tmp_path, monkeypatch):
+    import mklink.startup_config as cfg
+    path = tmp_path / 'MKLINK.CFG'
+    external = encode_config(5000, True)
+    monkeypatch.setattr(cfg, 'resolve_volume', lambda key: dict(probe_id=key, verified=True, root=tmp_path))
+    publish = cfg._install_new_file
+    def competing_writer(staged, destination):
+        path.write_bytes(external)
+        publish(staged, destination)
+    monkeypatch.setattr(cfg, '_install_new_file', competing_writer)
+    with pytest.raises(RuntimeError, match='changed'):
+        cfg.access_led_config('probe', lambda: None, 72, expected_revision=None)
+    assert path.read_bytes() == external and list(tmp_path.iterdir()) == [path]
+
+
+def test_led_live_and_file_operations_are_independent_on_a_targetless_probe(probe, settings):
+    client, _, state, bridge, _, _, selected = probe
+    startup, _, _, _, disk, _ = settings
+    key = selected['probe_id']
+    headers = {'X-MKLink-Probe': key, 'X-MKLink-Device-Generation': str(state.get('device_generation', 0))}
+    def post(action, body=None, **extra):
+        return client.post('/api/runtime/control/led-brightness/' + action, json=body or {}, headers={**headers, **extra})
+    apply = {'expected_probe_id': key, 'led_brightness_pct': 17}
+    assert post('apply', apply).status_code == 409
+    bridge._firmware_version_response += '\nNATIVE_LED_BRIGHTNESS_V1=1'
+    bridge._firmware_capabilities = frozenset(bridge._firmware_version_response.splitlines())
+    assert startup('identity').json()['led_brightness'] is True
+    commands = []
+    bridge.read_led_brightness = lambda: commands.append('read') or 100
+    bridge.set_led_brightness = lambda value: commands.append(value) or value
+    assert post('read').json() == {'led_brightness_pct': 100}
+    assert post('apply', apply).json() == {'led_brightness_pct': 17}
+    assert not list(disk.iterdir())
+    assert post('read-saved').json() == {'source': 'missing', 'led_brightness_pct': 100, 'revision': None}
+    path = disk / 'MKLINK.CFG'
+    assert post('save', {**apply, 'expected_revision': None}).json()['led_brightness_pct'] == 17
+    assert json.loads(path.read_bytes())['startup'] == {'auto_scan': False, 'vout_mv': 3300, 'led_brightness_pct': 17}
+    assert post('save', {**apply, 'expected_revision': None}).status_code == 409
+    original = codecs.BOM_UTF8 + b'{\r\n "format_version":1,"startup":{"auto_scan":true, "vout_mv":3333,"x":1e+9}}\r\n'
+    path.write_bytes(original)
+    assert post('apply', {**apply, 'led_brightness_pct': True}).status_code == 422
+    assert post('apply', {**apply, 'vout_mv': 5000}).status_code == 422
+    assert post('apply', {**apply, 'expected_probe_id': 'other'}).status_code == 409
+    assert post('apply', apply, **{'X-MKLink-Device-Generation': '888'}).status_code == 409
+    first = post('read-saved').json()
+    assert first['led_brightness_pct'] == 100
+    edit = {**apply, 'expected_revision': first['revision']}
+    external = original.replace(b'1e+9', b'2e+9')
+    path.write_bytes(external)
+    assert post('save', edit).status_code == 409
+    assert path.read_bytes() == external
+    edit['expected_revision'] = post('read-saved').json()['revision']
+    saved = post('save', edit).json()
+    assert saved['led_brightness_pct'] == 17 and saved['revision'] != edit['expected_revision']
+    assert path.read_bytes() == external.replace(b'2e+9', b'2e+9, "led_brightness_pct": 17')
+    edit.update(expected_revision=saved['revision'], led_brightness_pct=0)
+    assert post('save', edit).json()['led_brightness_pct'] == 0
+    assert commands == ['read', 17]
+    wrong = path.read_bytes().replace(b'_pct": 0', b'_pct": true')
+    path.write_bytes(wrong)
+    assert post('read-saved').status_code == startup('read').status_code == 409
+    assert post('save', edit).status_code == 409
+    assert path.read_bytes() == wrong
+
+
 def test_unpowered_target_settings_only_operate_on_bound_application_file(settings):
     post, state, bridge, calls, disk, save = settings
     legacy = disk / 'default_config.py'
