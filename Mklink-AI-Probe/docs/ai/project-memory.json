@@ -5,16 +5,16 @@
     "url": "https://github.com/MicroKeen/Mklink-AI-Probe",
     "project_root": "Mklink-AI-Probe",
     "branch": "codex/v3-native-flash-jobs",
-    "head": "b416c21b",
-    "remote_head": "b416c21b",
-    "working_tree": "0.5.3 启动设置已验 HPMLink V4.7.6 读盘、开机记录与旧 revision 拒写。"
+    "head": "4f3f632d",
+    "remote_head": "4f3f632d",
+    "working_tree": "0.5.3 V4 与 HPMLink 原生供电、调速、MKP 和 HPMJOB1 候选 4f3f632d。"
   },
   "mission": {
     "product": "维护 MKLink 烧录、调试、桌面/Web、Skill/CLI/MCP。"
   },
   "current_session": {
     "status": "线上 0.5.2，0.5.3 按版本号提示升级。V3 使用 MKP 和原生出厂设置。",
-    "current_task": "[V4/HPMLink 启动设置](../verification/v053-v4-startup-config.md)。"
+    "current_task": "[V4/HPMLink 原生控制与脱机烧录](../verification/v053-v4-native-controls.md)。"
   },
   "milestones": [
     {
