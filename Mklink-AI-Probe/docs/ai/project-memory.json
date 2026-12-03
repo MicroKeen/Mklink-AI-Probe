@@ -5,9 +5,9 @@
     "url": "https://github.com/MicroKeen/Mklink-AI-Probe",
     "project_root": "Mklink-AI-Probe",
     "branch": "codex/v3-native-flash-jobs",
-    "head": "00eea659",
-    "remote_head": "00eea659",
-    "working_tree": "0.5.3，Web e16aaf3f。"
+    "head": "ab9f76fc",
+    "remote_head": "ab9f76fc",
+    "working_tree": "0.5.3，Web ab9f76fc。"
   },
   "mission": {
     "product": "维护 MKLink 烧录、调试、桌面/Web、Skill/CLI/MCP。"
