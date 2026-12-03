@@ -5,16 +5,16 @@
     "url": "https://github.com/MicroKeen/Mklink-AI-Probe",
     "project_root": "Mklink-AI-Probe",
     "branch": "codex/v3-native-flash-jobs",
-    "head": "ba7a8098",
-    "remote_head": "ba7a8098",
-    "working_tree": "0.5.3，下载器握手即提示已连接，后台恢复已选符号。"
+    "head": "8856dd39",
+    "remote_head": "8856dd39",
+    "working_tree": "0.5.3 手动重载、采集连续性及 Web GUI 展示候选。"
   },
   "mission": {
     "product": "维护 MKLink 烧录、调试、桌面/Web、Skill/CLI/MCP。"
   },
   "current_session": {
     "status": "线上 0.5.2，0.5.3 按版本号提示升级。V3 使用 MKP 和原生出厂设置。",
-    "current_task": "[连接与后台符号验收](../verification/v053-connect-handshake.md)。"
+    "current_task": "[采集中手动解析与日志验收](../verification/v053-watch-symbol-reload.md)。"
   },
   "milestones": [
     {
@@ -65,7 +65,7 @@
     },
     {
       "area": "SuperWatch 配置与手动日志转换",
-      "result": "Excel 1,114,032组/4,456,128值、RTT 505行，对照[转换](../verification/v050-manual-recording-export.md)、[配置](../verification/v050-superwatch-profile.md)及[TXT](../verification/v050-rtt-txt-readable.md)。0.5.1修复导出，仪表盘可打开AXF，分组勾选控制采集；波形或日志有助判断时Skill主动展示，见[Windows验收](../verification/v051-superwatch-export-profile.md)。 Windows 安装、桌面/Web/CLI/MCP、终端查找、TTL 双向及 Modbus 见[验收](../verification/v051-f103-desktop-uart.md)。 0.5.2 回放：832 万值、RTT/串口各 2.4 万条，Edge 跳转及启停分文件通过。"
+      "result": "Excel 1,114,032组/4,456,128值、RTT 505行，对照[转换](../verification/v050-manual-recording-export.md)、[配置](../verification/v050-superwatch-profile.md)及[TXT](../verification/v050-rtt-txt-readable.md)。0.5.1 导出与分组见[Windows验收](../verification/v051-superwatch-export-profile.md)。 Windows 及串口见[验收](../verification/v051-f103-desktop-uart.md)。 0.5.2 回放：832 万值、RTT/串口各 2.4 万条，Edge 跳转及启停分文件通过。 0.5.3 采集中手动解析、外设分组及实际 Web 录制见当前任务。"
     },
     {
       "area": "V0.5.0 发布、安装与升级",
