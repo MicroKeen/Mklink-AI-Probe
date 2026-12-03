@@ -1,20 +1,20 @@
 {
   "schema_version": 1,
-  "updated_at": "2026-12-02",
+  "updated_at": "2026-12-03",
   "repository": {
     "url": "https://github.com/MicroKeen/Mklink-AI-Probe",
     "project_root": "Mklink-AI-Probe",
     "branch": "codex/v3-native-flash-jobs",
-    "head": "46ec88b1",
-    "remote_head": "46ec88b1",
-    "working_tree": "0.5.3 候选 86f9f202，生产 Web 46ec88b1。"
+    "head": "00eea659",
+    "remote_head": "00eea659",
+    "working_tree": "0.5.3，Web e16aaf3f。"
   },
   "mission": {
     "product": "维护 MKLink 烧录、调试、桌面/Web、Skill/CLI/MCP。"
   },
   "current_session": {
-    "status": "线上 0.5.2，0.5.3 候选按版本号提示升级。新版 V3 使用 MKP 和原生出厂启动设置。",
-    "current_task": "[S32K344 连续擦写及掉电恢复](../verification/v052-s32k344-online-flash.md)。"
+    "status": "线上 0.5.2，0.5.3 按版本号提示升级。V3 使用 MKP 和原生出厂设置。",
+    "current_task": "[V3 四灯亮度](../verification/v053-native-probe-settings.md)、[S32K344 连续擦写](../verification/v052-s32k344-online-flash.md)。"
   },
   "milestones": [
     {

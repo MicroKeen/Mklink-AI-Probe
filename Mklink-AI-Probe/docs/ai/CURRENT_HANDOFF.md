@@ -4,13 +4,13 @@
 
 ## 当前断点
 
-- 更新时间：`2026-12-02`
+- 更新时间：`2026-12-03`
 - 分支：`codex/v3-native-flash-jobs`
-- HEAD：`46ec88b1`
-- 远端 HEAD：`46ec88b1`
-- 工作树：0.5.3 候选 86f9f202，生产 Web 46ec88b1。
-- 当前任务：[S32K344 连续擦写及掉电恢复](../verification/v052-s32k344-online-flash.md)。
-- 状态：`线上 0.5.2，0.5.3 候选按版本号提示升级。新版 V3 使用 MKP 和原生出厂启动设置。`
+- HEAD：`00eea659`
+- 远端 HEAD：`00eea659`
+- 工作树：0.5.3，Web e16aaf3f。
+- 当前任务：[V3 四灯亮度](../verification/v053-native-probe-settings.md)、[S32K344 连续擦写](../verification/v052-s32k344-online-flash.md)。
+- 状态：`线上 0.5.2，0.5.3 按版本号提示升级。V3 使用 MKP 和原生出厂设置。`
 
 ## 里程碑
 

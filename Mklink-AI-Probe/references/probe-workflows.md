@@ -20,6 +20,21 @@
 
 保存操作配置下次启动。要立即改变供电，使用下表的电源命令。若其他窗口已改动配置或保存响应丢失，先重新读取同一下载器的配置，核对当前值。仍需修改时，用本次读回的快照重新确认。
 
+## V3 四灯亮度
+
+支持 `NATIVE_LED_BRIGHTNESS_V1` 的 V3 可以在 **配置 → 后台设置 → 四灯亮度** 调整全部四个指示灯。0% 熄灭，100% 使用原灯效亮度。页面显示当前值和启动值。拖动滑块选择百分比，点“立即应用”修改当前值，点“保存启动亮度”修改下次上电的值。
+
+共享 Python SDK 的 `mklink.runtime.probe_led_brightness` 和同名 MCP 工具接收所选设备的 `expected_probe_id` 与 `device_generation`。
+
+| action | 参数与结果 |
+|---|---|
+| `read` | 从设备读取当前 `led_brightness_pct`。 |
+| `apply` | 传入整数 `led_brightness_pct`，返回设备确认的当前值。 |
+| `read-saved` | 读取身份绑定卷上的百分比和整份文件的 `revision`。文件缺失时返回 `source=missing`、亮度 100、修订值 `null`。 |
+| `save` | 传入百分比和上次读取的 `expected_revision`。缺文件时显式传 `null`（Python 为 `None`），新文件沿用出厂启动供电 3300 mV 和自动扫描关闭。文件已被他人修改时，重新读取后再决定是否保存。 |
+
+持有原生命令连接的 Python 客户端可调用 `read_led_brightness()` 和 `set_led_brightness(percent)`。这两个方法只访问即时亮度。
+
 ## 探针诊断与配置
 
 | 工具 | 参数和结果 |
