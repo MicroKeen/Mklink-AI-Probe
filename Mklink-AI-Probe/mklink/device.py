@@ -268,8 +268,8 @@ def initialize_target(
     from mklink.profiles import load_mcu_profiles, match_mcu_by_idcode
     from mklink.project_config import load_config
 
-    from mklink.capture_clock import uses_v3_native_identity
-    if uses_v3_native_identity(bridge):
+    from mklink.capture_clock import uses_native_target_identity
+    if uses_native_target_identity(bridge):
         # Hardware discovery on this connection already read DPIDR or target STATUS.
         # Zero means unconfirmed: keep probe-only configuration available.
         idcode = bridge.idcode
@@ -508,8 +508,8 @@ class Device:
         # this does not initialize or switch the target's debug transport.
         # Missing identity keeps USB connected without applying either clock.
         detected_idcode = 0
-        from mklink.capture_clock import uses_v3_native_identity
-        if self._initialize_target_now or (split_clocks and not uses_v3_native_identity(bridge)):
+        from mklink.capture_clock import uses_native_target_identity
+        if self._initialize_target_now or (split_clocks and not uses_native_target_identity(bridge)):
             detected_idcode = initialize_target(
                 self._bridge,
                 self._flash,
@@ -1481,9 +1481,9 @@ class Device:
         from mklink.mux import MuxTransport, SLEEP_COMMAND_TIMEOUT
         from mklink.sleep_debug import advertised_atomic_sleep, slow_control
         from mklink.capture_clock import active_clock_interface
-        from mklink.probe_info import NATIVE_TARGET_RESET, native_control_token
+        from mklink.probe_info import NATIVE_TARGET_RESET, native_control_token, pika_free
         if (native_control_token(self._bridge, NATIVE_TARGET_RESET) is not None
-                and active_clock_interface(self._bridge) != 'JTAG'):
+                and (active_clock_interface(self._bridge) != 'JTAG' or pika_free(self._bridge))):
             self._bridge.native_target_reset()
             return
         mux = getattr(self._bridge, '_mux', None)
@@ -1626,7 +1626,7 @@ class Device:
     def enter_bootloader(self, *, volumes=None, timeout=20.0):
         """Ask the probe to enumerate its UF2 bootloader drive.
 
-        A V3 advertising native entry returns its verified UF2 volume path.
+        A probe advertising native entry returns its verified UF2 volume path.
         Older firmware retains its no-prompt request and immediate disconnect.
         """
         self._require_connected()
@@ -1639,7 +1639,7 @@ class Device:
                 if bridge.state is DeviceState.DISCONNECTED:
                     self.close()
         if pika_free(bridge):
-            raise ValueError('This V3 does not advertise NATIVE_BOOTLOADER_V1')
+            raise ValueError('This probe does not advertise NATIVE_BOOTLOADER_V1')
         self._stop_active_probe_streams()
         try:
             bridge.send_command_nowait("cmd.enter_bootloader()")

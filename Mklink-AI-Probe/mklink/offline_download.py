@@ -92,8 +92,12 @@ class OfflineDownloadConfig:
     reset_mode: Optional[str] = None
     reset_voltage_mv: Optional[int] = None
 
+    native_hpm_job: bool = False
+
     @property
     def script_name(self) -> str:
+        if self.native_hpm_job:
+            return _file_name(self.requested_script_name, 'HPM job name', ('.hpm',))
         return script_filename(self.model, self.requested_script_name)
 
     @property
@@ -420,9 +424,19 @@ def parse_offline_config(
     if not firmwares and (security or erase_all_before_download):
         raise OfflineDownloadError('Configuration-only scripts cannot erase firmware or change read protection')
 
+    native_hpm = payload.get('task_format') == 'hpm_v1'
+    if native_hpm and (model != 'V4' or not hpm_target or hpm_user_otp or not firmwares):
+        raise OfflineDownloadError('HPMJOB1 requires a V4 HPM target and firmware images. JTAG OTP is unavailable in this file format.')
+    if native_hpm and any(key in payload for key in ('swd_clock_hz', 'wait_idcode_timeout_ms', 'beep_on_completion', 'beep_duration_ms')):
+        raise OfflineDownloadError('HPMJOB1 inherits the probe clock and screen policy; set ISP completion inside hpm_isp')
+    if native_hpm and isp is None and count != 1:
+        raise OfflineDownloadError('Native HPM JTAG jobs support one board per screen selection')
+    job_name = str(payload.get('script_name') or ('MKLINK.HPM' if native_hpm else 'offline_download.py'))
+    if native_hpm:
+        _file_name(job_name, 'HPM job name', ('.hpm',))
     return OfflineDownloadConfig(
-        model=model,
-        requested_script_name=str(payload.get("script_name") or "offline_download.py"),
+        native_hpm_job=native_hpm,        model=model,
+        requested_script_name=job_name,
         auto_download_count=count,
         wait_idcode_timeout_ms=timeout,
         swd_clock_hz=swd_clock,
@@ -651,7 +665,18 @@ def _generate_v2_script(config: OfflineDownloadConfig) -> str:
 def generate_offline_script(config: OfflineDownloadConfig) -> str:
     if config.hpm_isp is not None:
         from mklink.hpm_isp import generate_script
-        return generate_script(config)
+        return generate_script(config, native=True) if config.native_hpm_job else generate_script(config)
+    if config.native_hpm_job:
+        from mklink.native_hpm import recipe
+        setup = ("hpm.flash_cfg(" + ",".join(word.rstrip("uU") for word in config.hpm_flash_cfg) + ")"
+                 if config.hpm_flash_cfg else f'hpm.board("{config.board}")')
+        calls = [setup]
+        for firmware in config.firmwares:
+            if firmware.format == 'hex':
+                calls.append(f'hpm.program_hex("{firmware.file_name}")')
+            else:
+                calls.append(f'hpm.program_verified("{firmware.file_name}",0x{firmware.base_address:08X})')
+        return recipe(calls)
     if config.model == "V2":
         return _generate_v2_script(config)
     read_idcode = ("hpm.read_idcode()" if config.is_hpm else
@@ -1000,8 +1025,14 @@ def deploy_offline_bundle(
     recovery_callback: Optional[Callable[[Optional[Path]], None]] = None,
     isp_capability_response: Optional[str] = None,
     firmware_capability_response: Optional[str] = None,
+    hpm_bridge=None,
 ) -> dict:
-    require_verify_capabilities(config, firmware_capability_response or "")
+    if config.native_hpm_job:
+        from mklink.mkp_transport import bound_hpm_disk
+        if hpm_bridge is None or bound_hpm_disk(hpm_bridge)[1].resolve() != Path(disk_root).resolve():
+            raise OfflineDownloadError('HPMJOB1 requires the application volume of the selected native V4')
+    else:
+        require_verify_capabilities(config, firmware_capability_response or "")
     if config.hpm_isp is not None:
         from mklink.hpm_isp import require_capability, require_otp_job_capability
         try:
@@ -1101,7 +1132,7 @@ def deploy_offline_bundle(
         ).encode("utf-8")
         plan.append((Path("CFG") / options.config_dir / "options.json", None, manifest))
 
-    script_relative = Path("python") / config.script_name
+    script_relative = Path(config.script_name) if config.native_hpm_job else Path("python") / config.script_name
     if config.hpm_isp is not None:
         from mklink.hpm_isp import validate_images
         try:
@@ -1119,6 +1150,7 @@ def deploy_offline_bundle(
         deployed = _transactional_copy(disk, plan, recovery_callback)
     return {
         "status": "deployed",
+        **({"task_format": "hpm_v1"} if config.native_hpm_job else {}),
         "model": config.model,
         "script_name": config.script_name,
         "files": deployed,

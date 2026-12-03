@@ -145,7 +145,7 @@ def test_command_handle_keeps_algorithm_selection_and_old_clients_cannot_replace
 
 
 @pytest.mark.parametrize('legacy,product,major', [(True, 1, 3), (False, 2, 4), (False, 3, 4)])
-def test_text_or_other_product_never_enables_native_jobs(cold_probe, legacy, product, major):
+def test_jobs_require_binary_info_on_all_products(cold_probe, legacy, product, major):
     bridge, link = cold_probe
     if legacy:
         link.response = b'>>> '
@@ -153,7 +153,7 @@ def test_text_or_other_product_never_enables_native_jobs(cold_probe, legacy, pro
     else:
         link.info = b'\0' + struct.pack('<8BI3B', 1, product, major, 7, 2, 2, 1, 0, 0x383ff, 0, 0, 0)
     assert bridge.connect(recover_stream=False)
-    assert not jobs.supports_mkp(bridge)
+    assert jobs.supports_mkp(bridge) is (not legacy)
 
 
 def test_large_raw_flm_clipped_to_profile_and_selected_catalog_ram_rejects_relocation(native):

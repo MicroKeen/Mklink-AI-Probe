@@ -1,4 +1,4 @@
-"""Identity-bound V3 package slots and single-submit MUX execution."""
+"""Identity-bound probe package slots and single-submit MUX execution."""
 from __future__ import annotations
 
 import os
@@ -29,7 +29,7 @@ def use_mkp_for_flash(bridge) -> bool:
     if supports_mkp(bridge):
         return True
     if pika_free(bridge):
-        raise ValueError('This V3 requires NATIVE_JOB_V1 for flash operations')
+        raise ValueError('This probe requires NATIVE_JOB_V1 for flash operations')
     return False
 
 
@@ -41,7 +41,7 @@ def slot_name(slot):
 
 def _connection(bridge):
     if not supports_mkp(bridge) or bridge.live_connection_token != bridge._native_job_token:
-        raise MuxError('A verified native-job V3 connection is required')
+        raise MuxError('A verified native-job probe connection is required')
     if not bridge.transport_healthy:
         raise MuxError('Native jobs require a healthy command connection')
     if bridge.state is not DeviceState.READY or (bridge._mux is not None and bridge._mux.sampling):
@@ -50,7 +50,18 @@ def _connection(bridge):
 
 
 def bound_disk(bridge, expected_id=None):
-    token = _connection(bridge)
+    return _bound_disk(bridge, expected_id, _connection(bridge))
+
+
+def bound_hpm_disk(bridge, expected_id=None):
+    from mklink.native_hpm import enabled
+    token = getattr(bridge, 'live_connection_token', None)
+    if not enabled(bridge) or token is None:
+        raise MuxError('HPMJOB1 requires a verified native V4 connection')
+    return _bound_disk(bridge, expected_id, token)
+
+
+def _bound_disk(bridge, expected_id, token):
     selected = select_probe(token[2])
     key = selected['probe_id']
     enumerated = (selected.get('vid'), selected.get('pid'),
@@ -61,7 +72,7 @@ def bound_disk(bridge, expected_id=None):
             or expected_id not in (None, key)):
         raise MuxError('Native job requires the selected command port and its unique USB identity')
     volume = resolve_volume(key)
-    if volume['probe_id'] != key or not volume.get('verified') or _connection(bridge) != token:
+    if volume['probe_id'] != key or not volume.get('verified') or bridge.live_connection_token != token:
         raise MuxError('Probe or volume identity changed')
     return key, Path(volume['root'])
 

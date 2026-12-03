@@ -234,7 +234,7 @@ def configuration_script(part_number: str, changes: dict, model: str = "V4", tas
 
     model = model.upper()
     if task_format is None:
-        task_format = "mkp_v1" if model == "V3" else "script"
+        task_format = "mkp_v1" if model == "V3" or (model == "V4" and package_output) else "script"
     payload = dict(
         model=model,
         target_part=part_number,
@@ -256,7 +256,7 @@ def configuration_script(part_number: str, changes: dict, model: str = "V4", tas
             write_local_package(package_output, package)
         return dict(config=payload, task_format=task_format, package_name="MKLINK.MKP", manifest=manifest)
     if package_output is not None:
-        raise ValueError("--output requires a native V3 MKP task")
+        raise ValueError("--output requires an MKP task")
     if model == "V3":
         payload["task_format"] = "script"
     payload["script_name"] = "option-config.py"

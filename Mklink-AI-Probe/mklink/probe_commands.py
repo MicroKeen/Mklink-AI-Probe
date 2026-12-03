@@ -15,7 +15,7 @@ def _native_record(bridge, command, pattern, *, renewing_profile=False):
     token = native_control_token(bridge, PIKA_FREE)
     with bridge.idle_probe_console(command, renewing_profile=renewing_profile), bridge._native_lifetime_lock:
         if bridge._native_closing or token is None or bridge.live_connection_token != token:
-            raise ConnectionError('Native probe control requires the original live V3 connection')
+            raise ConnectionError('Native probe control requires the original live probe connection')
         raw = bridge.send_command(command)
     lines = [line.strip() for line in raw.splitlines() if line.strip() and line.strip() != command]
     if lines == ['Error: probe busy']:
@@ -68,7 +68,7 @@ def validate(capability, args):
         if args['setting'] == 'auto_follow_vref' and args['enabled']:
             # Following an external reference can change the supplied voltage.
             # A boolean setter has no reference-voltage readback contract yet.
-            raise ValueError('Enabling automatic Vref following requires a firmware voltage/readback contract; no VCC change sent. 无 Pika 的 V3 不支持单独切换 VREF 跟随。')
+            raise ValueError('Enabling automatic Vref following requires a firmware voltage/readback contract; no VCC change sent. 当前即时接口不支持开启 VREF 跟随。')
         if 'voltage_mv' in args:
             raise ValueError('voltage_mv belongs to set_power_on, not a probe boolean setting')
     elif capability in ('set_power_on', 'set_power_off'):
@@ -121,17 +121,18 @@ def require_model_operation(bridge, operation):
 
 
 def execute(bridge, capability, args):
+    from mklink.native_hpm import enabled as native_v4
     from mklink.probe_info import pika_free
     args = validate(capability, args)
     if capability in ('probe_control', 'set_power_on', 'set_power_off'):
         require_model_operation(bridge, capability)
     if capability == 'probe_presence':
         interface = args['interface']
-        if pika_free(bridge):
-            if interface != 'SWD':
-                raise ValueError('This V3 supports the SWD presence query only')
+        if pika_free(bridge) and interface == 'SWD':
             code = native_swd_presence(bridge)
         else:
+            if pika_free(bridge) and not native_v4(bridge):
+                raise ValueError('This V3 supports the SWD presence query only')
             if interface == 'JTAG':
                 supported, _ = integer_reply(bridge, 'hpm.jtag_presence_supported()')
                 if supported != 1:
@@ -148,7 +149,7 @@ def execute(bridge, capability, args):
         index = args.get('index', -1)
         console = getattr(bridge, 'idle_probe_console', nullcontext)
         with console():
-            if require_model_operation(bridge, capability) == 'V3':
+            if require_model_operation(bridge, capability) == 'V3' or pika_free(bridge):
                 command = {-2: 'diag reset', -1: 'diag heap'}.get(index, f'diag stack {index}')
             else:
                 command = f'cmd.get_memory({index})'
@@ -175,6 +176,8 @@ def execute(bridge, capability, args):
         expected = 0 if setting == 'beep' else int(enabled)
         if pika_free(bridge):
             if setting == 'auto_follow_vref':
+                if native_v4(bridge):
+                    raise ValueError('此固件的即时接口未提供 VREF 跟随开关。')
                 raise ValueError('此 V3 不支持单独切换 VREF 跟随。This V3 controls Vref following in hardware.')
             code = native_switch(bridge, setting, enabled)
         else:

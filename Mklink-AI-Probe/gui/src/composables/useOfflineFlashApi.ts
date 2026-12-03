@@ -80,7 +80,7 @@ export function useOfflineFlashApi() {
     return request('/status' + (query.size ? `?${query}` : ''))
   }
 
-  function packageCapability(probeId: string, identityHeaders: Record<string, string>): Promise<{ probe_id: string; mkp_v1: boolean }> {
+  function packageCapability(probeId: string, identityHeaders: Record<string, string>): Promise<{ probe_id: string; mkp_v1: boolean; hpm_v1?: boolean }> {
     return request('/package-capability', { method: 'POST', body: JSON.stringify({ probe_id: probeId }), headers: identityHeaders })
   }
 

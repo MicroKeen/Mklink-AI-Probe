@@ -275,7 +275,7 @@ def dispatch_capability(
             from mklink.mkp import inspect_package
             project = uploaded_project(params, upload_manager)
             package = local_package(project, for_use=False)
-            return {'model': 'V3', 'task_format': 'mkp_v1', 'script_name': 'MKLINK.MKP',
+            return {'model': raw['model'], 'task_format': 'mkp_v1', 'script_name': 'MKLINK.MKP',
                     'manifest': inspect_package(package)}
         config = parse_offline_config(raw)
         return {

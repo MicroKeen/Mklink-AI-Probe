@@ -589,7 +589,7 @@ def export_local_project(project, output):
     project = Path(project).expanduser().resolve(strict=True)
     payload = json.loads(project.read_text(encoding='utf-8-sig'))
     if not isinstance(payload, dict) or not is_package_project(payload):
-        raise OfflineDownloadError('Select model V3 and task_format mkp_v1')
+        raise OfflineDownloadError('Select model V3 or V4 and task_format mkp_v1')
     for row in [*payload.get('algorithms', []), *payload.get('firmwares', [])]:
         if not isinstance(row, dict):
             raise OfflineDownloadError('Expected an algorithm or firmware object')
@@ -750,7 +750,7 @@ def create_offline_download_router(
         from mklink.mkp_transport import supports_mkp
         from mklink.probe_info import pika_free
         if supports_mkp(bridge) or pika_free(bridge):
-            raise HTTPException(409, 'This V3 uses MKP. Preview and deploy task_format=mkp_v1, then trigger with the package_crc from the deployment.')
+            raise HTTPException(409, 'This probe uses MKP. Preview and deploy task_format=mkp_v1, then trigger with the package_crc from the deployment.')
 
     def _send_trigger(
         command: str,
@@ -1004,13 +1004,17 @@ def create_offline_download_router(
         else:
             version_cache.clear()
         package_support = None
-        if root and version and version.major == 3 and runtime is not None and choices.get('probe_id') == runtime.info.get('probe_id'):
+        hpm_jobs = None
+        if root and version and version.major in (3, 4) and runtime is not None and choices.get('probe_id') == runtime.info.get('probe_id'):
             from mklink.mkp_transport import supports_mkp
             current = _connected_bridge(selected['port'])
             if current is not None and getattr(current, 'live_connection_token', None):
+                from mklink.native_hpm import enabled
+                hpm_jobs = enabled(current)
                 package_support = supports_mkp(current)
         return {
             "mkp_v1": package_support,
+            "hpm_v1": hpm_jobs,
             "model": f"V{version.major}" if version and version.major in (2, 3, 4) else None,
             "version": str(version) if version else None,
             "available": root is not None,
@@ -1048,10 +1052,10 @@ def create_offline_download_router(
         from mklink.probes import select_probe
         from mklink.transport_factory import create_bridge
         if runtime is None:
-            raise HTTPException(409, 'Select an identity-bound shared backend for V3 package operations')
+            raise HTTPException(409, 'Select an identity-bound shared backend for MKP operations')
         selected = select_probe(runtime.info['probe_id'])
         if selected.get('identity_stable') is not True:
-            raise HTTPException(409, 'V3 package operation requires a stable USB identity')
+            raise HTTPException(409, 'MKP operation requires a stable USB identity')
         if (runtime.app.state.mklink_state.get('connection_recovery') or {}).get('state') not in (None, 'idle'):
             raise HTTPException(409, 'Wait for the selected probe to recover')
         owner = 'user:offline-download:package:' + uuid.uuid4().hex
@@ -1071,7 +1075,7 @@ def create_offline_download_router(
                 bridge = create_bridge(selected['port'])
                 owned = True
                 if not bridge.connect(recover_stream=False):
-                    raise HTTPException(409, 'Selected V3 command port is busy or unavailable')
+                    raise HTTPException(409, 'Selected command port is busy or unavailable')
             return callback(bridge, selected['probe_id'], supports_mkp(bridge))
         finally:
             try:
@@ -1086,8 +1090,9 @@ def create_offline_download_router(
         if runtime is None or not payload.get('probe_id') or payload.get('probe_id') != runtime.info.get('probe_id'):
             raise HTTPException(409, 'Select the matching shared probe before checking its package capability')
         try:
+            from mklink.native_hpm import enabled
             return await asyncio.to_thread(native_operation, runtime, lambda bridge, probe_id, supported:
-                                           {'probe_id': probe_id, 'mkp_v1': supported})
+                                           {'probe_id': probe_id, 'mkp_v1': supported, 'hpm_v1': enabled(bridge)})
         except (ValueError, RuntimeError, OSError) as error:
             raise HTTPException(409, str(error)) from error
 
@@ -1120,7 +1125,7 @@ def create_offline_download_router(
             return Response(package, media_type='application/octet-stream',
                             headers={'Content-Disposition': 'attachment; filename="MKLINK.MKP"'})
         manifest = inspect_package(package)
-        return {'model': 'V3', 'task_format': 'mkp_v1', 'script_name': 'MKLINK.MKP',
+        return {'model': config.model, 'task_format': 'mkp_v1', 'script_name': 'MKLINK.MKP',
                 'package_crc': package_crc(package), 'manifest': manifest,
                 'script': json.dumps(manifest, indent=2, ensure_ascii=False)}
 
@@ -1145,9 +1150,15 @@ def create_offline_download_router(
         try:
             if request is not None and request.url.path.endswith('/preview-host-package') and not is_host_package_preview(payload):
                 raise OfflineDownloadError('A host-only MKP preview requires local firmware files and local FLM or Pack sources')
-            if payload.get('model') == 'V3' and 'task_format' not in payload:
+            if payload.get('model') in ('V3', 'V4') and 'task_format' not in payload:
                 from mklink.mkp_transport import supports_mkp
-                if supports_mkp(_connected_bridge(None)):
+                from mklink.hpm_config import is_hpm_target
+                from mklink.native_hpm import enabled
+                current = _connected_bridge(None)
+                if is_hpm_target(payload.get('target_part')):
+                    if enabled(current):
+                        payload = {**payload, 'task_format': 'hpm_v1'}
+                elif supports_mkp(current):
                     payload = {**payload, 'task_format': 'mkp_v1'}
             if is_package_project(payload):
                 return await package_preview(request, payload)
@@ -1159,7 +1170,7 @@ def create_offline_download_router(
             )
             return {
                 "model": config.model,
-                "task_format": "script",
+                "task_format": "hpm_v1" if config.native_hpm_job else "script",
                 "script_name": config.script_name,
                 "script": generate_offline_script(config),
                 "required_capabilities": required_verify_capabilities(config),
@@ -1187,9 +1198,9 @@ def create_offline_download_router(
             native = is_package_project(payload)
             config = parse_offline_config(payload)
             runtime = getattr(request.app.state, 'shared_runtime', None)
-            if native and runtime is None:
-                raise HTTPException(409, 'Deploy V3 packages through an identity-bound shared backend')
-            if native:
+            if (native or config.native_hpm_job) and runtime is None:
+                raise HTTPException(409, 'Deploy MKP files through an identity-bound shared backend')
+            if native or config.native_hpm_job:
                 from mklink.probe_volumes import resolve_volume
                 disk = (await asyncio.to_thread(resolve_volume, runtime.info['probe_id']))['root']
             else:
@@ -1197,19 +1208,40 @@ def create_offline_download_router(
             if not disk:
                 raise OfflineDownloadError("MICROKEEN disk is unavailable")
             disk_root = Path(disk)
-            isp_capability = await _check_isp_capability(otp=config.hpm_isp_otp is not None) if config.hpm_isp is not None else None
+            isp_capability = await _check_isp_capability(otp=config.hpm_isp_otp is not None) if config.hpm_isp is not None and not config.native_hpm_job else None
             with tempfile.TemporaryDirectory(prefix="mklink-offline-") as raw_temp:
                 temp = Path(raw_temp)
                 firmware_sources, algorithm_sources = await asyncio.to_thread(
                     _resolve_sources, config, firmware_files, flm_files, temp, disk_root, getattr(online_services, 'paths', None), package=native)
                 async def perform(recovery=None):
+                    if config.native_hpm_job:
+                        from mklink.native_hpm import enabled
+                        from mklink.mkp_transport import bound_hpm_disk
+                        loop = asyncio.get_running_loop()
+                        def record(directory):
+                            asyncio.run_coroutine_threadsafe(recovery(directory), loop).result()
+                        def install_hpm(bridge, probe_id, supported):
+                            if not enabled(bridge) or bound_hpm_disk(bridge, probe_id)[1].resolve() != disk_root.resolve():
+                                raise HTTPException(409, 'HPMJOB1 requires the selected native V4 and its application volume')
+                            reply = None
+                            if config.hpm_isp is not None:
+                                reply = bridge.send_command(CAPABILITY_COMMAND)
+                                if config.hpm_isp_otp:
+                                    from mklink.hpm_isp import OTP_JOB_CAPABILITY_COMMAND
+                                    reply += '\n' + bridge.send_command(OTP_JOB_CAPABILITY_COMMAND)
+                            with bridge.idle_probe_console('HPM job deployment'):
+                                bridge._leave_multiplex()
+                                return deploy_offline_bundle(config, disk_root, firmware_sources=firmware_sources,
+                                    algorithm_sources=algorithm_sources, recovery_callback=record if recovery else None,
+                                    isp_capability_response=reply, hpm_bridge=bridge)
+                        return await asyncio.to_thread(native_operation, runtime, install_hpm)
                     if native:
                         from mklink.mkp_transport import deploy_job
                         def install(bridge, probe_id, supported):
                             if not supported:
-                                raise HTTPException(409, 'Selected probe does not advertise V3 MKP support')
+                                raise HTTPException(409, 'Selected probe does not advertise MKP support')
                             receipt = deploy_job(bridge, package, slot=1, probe_id=probe_id)
-                            return {**receipt, 'model': 'V3', 'task_format': 'mkp_v1', 'status': 'deployed',
+                            return {**receipt, 'model': config.model, 'task_format': 'mkp_v1', 'status': 'deployed',
                                     'script_name': receipt['filename'], 'files': [receipt['filename']]}
                         return await asyncio.to_thread(native_operation, runtime, install)
                     try:
@@ -1274,6 +1306,8 @@ def create_offline_download_router(
                 raise HTTPException(409, 'Trigger port does not match the bound probe')
             port = selected['port']
         try:
+            if values.get('task_format') == 'hpm_v1' or str(values.get('script_name', '')).lower().endswith('.hpm'):
+                raise OfflineDownloadError('Select the .HPM job on the probe screen to execute it')
             native = is_package_project(values)
         except OfflineDownloadError as error:
             raise HTTPException(422, str(error)) from error
@@ -1282,10 +1316,10 @@ def create_offline_download_router(
             from mklink.mkp_transport import run_deployed_job
             expected = values.get('package_crc')
             if type(expected) is not int or not 0 <= expected <= 0xffffffff:
-                raise HTTPException(422, 'V3 package execution requires the CRC from the deployment receipt')
+                raise HTTPException(422, 'MKP execution requires the CRC from the deployment receipt')
             def execute_native(bridge, probe_id, supported):
                 if not supported:
-                    raise HTTPException(409, 'Selected probe does not advertise V3 MKP support')
+                    raise HTTPException(409, 'Selected probe does not advertise MKP support')
                 return run_deployed_job(bridge, expected, slot=1, probe_id=probe_id)
             try:
                 receipt = await asyncio.to_thread(native_operation, runtime, execute_native)

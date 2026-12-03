@@ -1,4 +1,4 @@
-"""Observe a normal V3 reboot on its original USB application identity."""
+"""Observe a native probe reboot on its original USB application identity."""
 import time
 
 from mklink.discovery import discover_mklink_command_ports
@@ -19,7 +19,7 @@ def reboot_native(bridge, *, timeout=20):
             identity = bridge._command_usb_identity
             if (bridge._native_closing or token is None or bridge.live_connection_token != token
                     or not identity or not identity[2] or _ports(identity) != [token[2]]):
-                raise ConnectionError('Cannot confirm the selected V3 application command interface')
+                raise ConnectionError('Cannot confirm the selected probe application command interface')
             bridge._leave_multiplex()
             recovery = bridge.auto_recovery
             bridge.auto_recovery = False

@@ -13,9 +13,9 @@ from test_v3_native_controls import connect
 FEATURE = 1 << 21
 
 
-@pytest.mark.parametrize('product,legacy,active', [(1, False, True), (2, False, False),
-                                                 (3, False, False), (1, True, False)])
-def test_interpreter_removal_is_bound_to_native_v3_info(cold_probe, tmp_path, product, legacy, active):
+@pytest.mark.parametrize('product,legacy,active', [(1, False, True), (2, False, True),
+                                                 (3, False, True), (1, True, False)])
+def test_interpreter_removal_is_bound_to_native_info(cold_probe, tmp_path, product, legacy, active):
     device, bridge, wire = connect(cold_probe, tmp_path, FEATURE, product=product, legacy=legacy)
     if legacy:
         wire.version = b'V3.7.3\r\nPIKA_FREE_V1=1\r\n'

@@ -451,7 +451,7 @@ def test_factory_defaults_reported_by_boot_record(cold_probe):
 
 @pytest.mark.parametrize('product,features,legacy,warns', [
     (1, 0x3827f, False, False),  # V3 native jobs, Pika BIN/HEX verification bits cleared
-    (1, 0x1827f, False, True), (2, 0x3827f, False, True), (3, 0x3827f, False, True),
+    (1, 0x1827f, False, True), (2, 0x3827f, False, False), (3, 0x3827f, False, False),
     (1, 0, True, True),
 ])
 def test_offline_verification_guidance_uses_live_native_job_identity(cold_probe, product, features, legacy, warns):

@@ -132,10 +132,12 @@ class MKLinkFlash:
             IDCODEError: 获取失败
         """
         from mklink.capture_clock import uses_v3_native_identity
-        if uses_v3_native_identity(self._bridge):
-            value = self._bridge.read_native_swd_idcode()
+        from mklink.probe_info import pika_free
+        if uses_v3_native_identity(self._bridge) or pika_free(self._bridge):
+            value = (self._bridge.read_native_swd_idcode() if uses_v3_native_identity(self._bridge)
+                     else self._bridge.read_native_target_idcode())
             if not value:
-                raise IDCODEError('No cached SWD target ID on the selected probe')
+                raise IDCODEError('No cached target ID on the selected probe')
             return value
         start = time.time()
         while time.time() - start < timeout:
@@ -463,7 +465,8 @@ class MKLinkFlash:
             None, board=board, flash_cfg=flash_cfg
         )
         _address, normalized_address = normalize_hpm_address(addr)
-        if hex_format:
+        from mklink.native_hpm import enabled as native_hpm_enabled
+        if hex_format and not native_hpm_enabled(self._bridge):
             capability = self._bridge.send_command("hpm.program_hex()", timeout=10.0)
             lines = [line.strip() for line in capability.splitlines() if line.strip()]
             if not lines or lines[-1] != "-1" or any(

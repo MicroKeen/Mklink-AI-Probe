@@ -173,7 +173,7 @@ class RuntimeJobs:
                     allowed.add('package_crc')
                     checksum = arguments.get('package_crc')
                     if type(checksum) is not int or not 0 <= checksum <= 0xffffffff:
-                        raise ValueError('V3 execution requires the CRC from the deployment receipt')
+                        raise ValueError('MKP execution requires the CRC from the deployment receipt')
                 if arguments.keys() - allowed:
                     raise ValueError('Unsupported offline trigger arguments')
                 model = arguments.get('model')

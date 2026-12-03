@@ -8,16 +8,16 @@ from mklink.offline_download import OfflineDownloadError
 
 def is_package_project(payload):
     mode = payload.get('task_format', 'script')
-    if mode not in ('script', 'mkp_v1'):
+    if mode not in ('script', 'mkp_v1', 'hpm_v1'):
         raise OfflineDownloadError('Unknown offline task format')
-    if mode == 'mkp_v1' and payload.get('model') != 'V3':
-        raise OfflineDownloadError('MKP v1 requires a V3 downloader')
+    if mode == 'mkp_v1' and payload.get('model') not in ('V3', 'V4'):
+        raise OfflineDownloadError('MKP v1 requires a V3 or V4 downloader')
     return mode == 'mkp_v1'
 
 
 def is_host_package_preview(payload):
     """A host-only preview may read named host files / Pack assets, never resolve a probe volume."""
-    if (not isinstance(payload, dict) or payload.get('model') != 'V3' or payload.get('task_format') != 'mkp_v1'
+    if (not isinstance(payload, dict) or payload.get('model') not in ('V3', 'V4') or payload.get('task_format') != 'mkp_v1'
             or payload.get('programming_protocol', 'debug') != 'debug' or payload.get('port')):
         return False
     algorithms, firmwares = payload.get('algorithms'), payload.get('firmwares')
@@ -49,9 +49,9 @@ def validate_project(payload, config):
     unknown = set(payload) - known
     if unknown:
         raise OfflineDownloadError('Unsupported MKP settings: ' + ', '.join(sorted(unknown)))
-    if (config.model != 'V3' or config.programming_protocol != 'debug' or config.is_hpm
+    if (config.model not in ('V3', 'V4') or config.programming_protocol != 'debug' or config.is_hpm
             or not config.target_part or config.board or config.hpm_user_otp):
-        raise OfflineDownloadError('MKP v1 requires an exact ARM/SWD part number and V3')
+        raise OfflineDownloadError('MKP v1 requires an exact ARM/SWD part number and a V3 or V4 downloader')
 
 
 def compile_project(payload, config, firmware_sources, algorithm_sources, services, *, for_use=True):

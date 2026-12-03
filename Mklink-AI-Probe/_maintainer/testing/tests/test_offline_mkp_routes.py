@@ -35,14 +35,16 @@ def project(tmp_path, monkeypatch):
     return app, config, files
 
 
-def test_gui_form_exports_same_sparse_package_as_preview(project):
+@pytest.mark.parametrize('model', ['V3', 'V4'])
+def test_gui_form_exports_same_sparse_package_as_preview(project, model):
     app, config, files = project
+    config['model'] = model
     client = TestClient(app)
     config.update(auto_download_count=3, beep_duration_ms=451, connect_under_reset=True)
     form = {'config_json': json.dumps(config)}
     preview = client.post('/api/offline-download/package', data=form, files=files)
     assert preview.status_code == 200, preview.text
-    assert preview.json()['script_name'] == 'MKLINK.MKP'
+    assert preview.json()['script_name'] == 'MKLINK.MKP' and preview.json()['model'] == model
     result = client.post('/api/offline-download/package?download=true', data=form, files=files)
     assert result.status_code == 200, result.text
     manifest = inspect_package(result.content)
@@ -51,7 +53,7 @@ def test_gui_form_exports_same_sparse_package_as_preview(project):
     assert manifest['erase_bytes'] == 512 + 1024
 
 
-@pytest.mark.parametrize('change', [{'model': 'V4'}, {'quota': 5}, {'encrypt': True},
+@pytest.mark.parametrize('change', [{'model': 'V2'}, {'quota': 5}, {'encrypt': True},
                                      {'reset_after_download': True, 'reset_mode': 'power_cycle',
                                       'reset_voltage_mv': 5000, 'confirm_restore_voltage_mv': 3300}])
 def test_unsupported_policy_or_unconfirmed_voltage_produces_no_package(project, change):
@@ -128,7 +130,7 @@ def test_native_deployment_and_trigger_preserve_probe_id_and_CRC(project, native
     capability = client.post(path + '/package-capability', json={'probe_id': 'wrong'})
     assert capability.status_code == 409
     capability = client.post(path + '/package-capability', json={'probe_id': row['probe_id']})
-    assert capability.json() == {'probe_id': row['probe_id'], 'mkp_v1': True}
+    assert capability.json() == {'probe_id': row['probe_id'], 'mkp_v1': True, 'hpm_v1': False}
     config['expected_package_sha256'] = '0' * 64
     result = client.post(path + '/deploy', data={'config_json': json.dumps(config), 'request_id': 'bad'}, files=files)
     assert result.status_code == 422 and not (disk / 'MKLINK.MKP').exists()

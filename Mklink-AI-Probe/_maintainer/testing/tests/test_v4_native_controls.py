@@ -57,3 +57,90 @@ def test_clock_and_power_through_shared_service(cold_probe, batch, monkeypatch, 
     asyncio.run(run())
     assert [w for w in link.writes if b'clock' in w] == [command]
     assert sum(op == 0x1a for op, _, _ in link.frames) == 1
+
+
+@pytest.mark.parametrize('product', [2, 3])
+def test_free_v4_retains_jtag_identity_and_fixed_console_commands(cold_probe, product):
+    from mklink.capture_clock import active_clock_interface, uses_v3_native_identity
+    from mklink.probe_commands import execute
+    from mklink.probe_info import pika_free
+    bridge, wire = cold_probe
+    bits = (1 << 21) | (1 << 23) | (1 << 18) | 0x3fff
+    wire.info = b'\0' + struct.pack('<8BI3B', 1, product, 4, 7, 6, 2, 1, 1, bits, 0, 0, 0)
+    wire.target_status = b'\0' + struct.pack('<I', 0x1000563D) + bytes(11) + b'\x02'
+    assert bridge.connect_for_target()
+    assert pika_free(bridge) and not uses_v3_native_identity(bridge)
+    assert MKLinkFlash(bridge).get_idcode() == 0x1000563D
+    assert active_clock_interface(bridge) == 'JTAG'
+    for command, result in [('hpm.jtag_presence_supported()', b'1'), ('hpm.read_idcode()', b'268457533')]:
+        wire.console_replies[(command + '\n').encode()] = result
+    assert execute(bridge, 'probe_presence', {'interface': 'JTAG'})['idcode'] == 268457533
+    data = b'jtag clock 4000000\n'
+    wire.console_replies[data] = b'set clock 4000000\r\nJTAG profile=4000000\r\nJTAG clock_state=applied'
+    assert bridge.apply_native_clock(4000000, 'JTAG')['applied_hz'] == 4000000
+    before = len(wire.writes)
+    for cmd in ("hpm.debug(x)", "hpm.debug(0)\nprobe reboot", "import hpm", "hpm.debug.__call__(0)",
+                "print(hpm.debug(0) or 1)", "hpm.unknown()", "hpm.debug(1+2)"):
+        with pytest.raises(ValueError):
+            bridge.send_command(cmd)
+    assert len(wire.writes) == before
+    assert not any(w.startswith((b'cmd.', b'print(', b'import ')) for w in wire.writes)
+
+
+def test_hpmjob_rejects_unlisted_commands_and_unverified_disk(tmp_path):
+    from mklink.native_hpm import recipe
+    from mklink.offline_download import generate_offline_script, parse_offline_config, deploy_offline_bundle
+    from test_hpm_isp_offline import payload
+    body = dict(payload(), task_format='hpm_v1', script_name='CUSTOM.HPM')
+    config = parse_offline_config(body)
+    text = generate_offline_script(config)
+    assert text.startswith('HPMJOB1\nhpm.isp_config(')
+    assert 'hpm.isp_program(' in text and '"/app.bin"' in text
+    assert not any(word in text for word in ('import ', 'path0', 'if ', 'rc ='))
+    with pytest.raises(ValueError, match='volume'):
+        deploy_offline_bundle(config, tmp_path, firmware_sources={}, algorithm_sources={})
+    assert not list(tmp_path.iterdir())
+    for line in ('hpm.debug(0)', 'hpm.otp_user(72,0,1,1)', 'hpm.board("x")\nprobe reboot', 'hpm.program(path0,1)'):
+        with pytest.raises(ValueError):
+            recipe([line])
+
+
+def test_native_hpm_http_deploy_writes_root_recipe_and_image(cold_probe, tmp_path, monkeypatch):
+    import json
+    from types import SimpleNamespace
+    from fastapi.testclient import TestClient
+    from mklink import mkp_transport
+    from mklink.remote.api import create_app
+    from test_hpm_isp_offline import payload
+    bridge, wire = cold_probe
+    wire.info = b'\0' + struct.pack('<8BI3B', 1, 3, 4, 7, 6, 2, 1, 1, (1 << 21) | 0x3fff, 0, 0, 0)
+    assert bridge.connect_for_target()
+    identity = (0xd28, 0x202, 'hpm-test')
+    bridge._command_usb_identity = identity
+    selected = dict(probe_id='hpm-test', port=bridge._port, identity_stable=True,
+                    vid=identity[0], pid=identity[1], serial_number=identity[2])
+    disk = tmp_path / 'volume'
+    disk.mkdir()
+    volume = dict(verified=True, probe_id='hpm-test', root=str(disk))
+    monkeypatch.setattr('mklink.probes.select_probe', lambda *a, **kw: selected)
+    monkeypatch.setattr('mklink.probe_volumes.resolve_volume', lambda *a: volume)
+    monkeypatch.setattr(mkp_transport, 'select_probe', lambda *a: selected)
+    monkeypatch.setattr(mkp_transport, 'resolve_volume', lambda *a: volume)
+    monkeypatch.setattr(mkp_transport, 'bound_probe', lambda: 'hpm-test')
+    wire.console_replies[b'hpm.isp_supported()\n'] = b'1'
+    app = create_app(project_root=str(tmp_path))
+    app.state.mklink_state['device'] = SimpleNamespace(connected=True, port=bridge._port, _bridge=bridge)
+    async def record(request_id, fingerprint, run):
+        return {'job_id': 'file-test', 'request_id': request_id, 'state': 'succeeded', 'result': await run()}
+    app.state.shared_runtime = SimpleNamespace(app=app, info=selected, require_identity=lambda: None,
+                                              jobs=SimpleNamespace(record_deployment=record))
+    config = dict(payload(), task_format='hpm_v1', script_name='LINE.HPM')
+    client = TestClient(app)
+    response = client.post('/api/offline-download/deploy', data={'config_json': json.dumps(config)},
+                           files={'firmware_files': ('app.bin', b'app-test')})
+    assert response.status_code == 200, response.text
+    assert response.json()['script_name'] == 'LINE.HPM'
+    assert sorted(p.name for p in disk.iterdir()) == ['LINE.HPM', 'app.bin']
+    assert (disk / 'app.bin').read_bytes() == b'app-test'
+    assert (disk / 'LINE.HPM').read_bytes().startswith(b'HPMJOB1\n')
+    assert [w for w in wire.writes if w.startswith(b'hpm.')] == [b'hpm.isp_supported()\n']

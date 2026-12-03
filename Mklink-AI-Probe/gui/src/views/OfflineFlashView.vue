@@ -199,30 +199,44 @@ let sequence = 0
 const nextId = (prefix: string) => `${prefix}-${++sequence}`
 
 const effectiveModel = computed(() => model.value)
-const formatOverride = ref<'mkp_v1' | 'script' | null>(null)
-const checkedCapability = ref<{ probe_id: string; mkp_v1: boolean } | null>(null)
+const formatOverride = ref<'mkp_v1' | 'script' | 'hpm_v1' | null>(null)
+const hpmJobName = ref('MKLINK.HPM')
+const hpmMode = computed(() => isHpmPart(targetPart.value))
+const checkedCapability = ref<{ probe_id: string; mkp_v1: boolean; hpm_v1?: boolean } | null>(null)
 let probeSelectionRevision = 0
 const currentPackageSupport = computed(() => disk.value?.mkp_v1 ?? (
   disk.value?.probe_id && checkedCapability.value?.probe_id === disk.value.probe_id ? checkedCapability.value.mkp_v1 : null
 ))
+const hpmSupport = computed(() => disk.value?.hpm_v1 ?? (
+  disk.value?.probe_id && checkedCapability.value?.probe_id === disk.value.probe_id ? checkedCapability.value.hpm_v1 ?? null : null
+))
+const currentFormatSupport = computed(() => hpmMode.value ? hpmSupport.value : currentPackageSupport.value)
 const taskFormat = computed({
-  get: () => currentPackageSupport.value === true ? 'mkp_v1' : currentPackageSupport.value === false ? 'script' : formatOverride.value ?? 'script',
-  set: (value: 'mkp_v1' | 'script') => { formatOverride.value = value },
+  get: () => {
+    const nativeFormat = hpmMode.value ? 'hpm_v1' : 'mkp_v1'
+    const selected = currentFormatSupport.value ?? (formatOverride.value === nativeFormat)
+    return selected ? nativeFormat : 'script'
+  },
+  set: (value: 'mkp_v1' | 'hpm_v1' | 'script') => { formatOverride.value = value },
 })
-const nativePackage = computed(() => effectiveModel.value === 'V3' && taskFormat.value === 'mkp_v1')
+const packageModel = computed(() => effectiveModel.value === 'V3' || effectiveModel.value === 'V4')
+const nativePackage = computed(() => packageModel.value && taskFormat.value === 'mkp_v1')
+const nativeHpmJob = computed(() => effectiveModel.value === 'V4' && taskFormat.value === 'hpm_v1')
 const deployedPackageCrc = ref<number>()
 const connectUnderReset = ref(false)
 const effectiveScriptName = computed(() => (
-  nativePackage.value ? 'MKLINK.MKP' :
+  nativePackage.value ? 'MKLINK.MKP' : nativeHpmJob.value ? hpmJobName.value :
   effectiveModel.value === 'V2' || effectiveModel.value === 'V3'
     ? 'offline_download.py'
     : scriptName.value
 ))
 const scriptFieldName = computed({
   get: () => effectiveScriptName.value,
-  set: value => { if (effectiveModel.value === 'V4') scriptName.value = value },
+  set: value => {
+    if (nativeHpmJob.value) hpmJobName.value = value
+    else if (effectiveModel.value === 'V4') scriptName.value = value
+  },
 })
-const hpmMode = computed(() => isHpmPart(targetPart.value))
 const ispMode = computed(() => hpmMode.value && programmingProtocol.value === 'hpm_rom_isp_uart')
 watch(() => [displayedTriggerLines.value.length, displayedTriggerLines.value.at(-1)], () => {
   if (!displayedTriggerLines.value.length) followOutput = true
@@ -273,7 +287,7 @@ const securityReady = computed(() => (
 ))
 const canBuild = computed(() => (
   !!effectiveModel.value
-  && (ispMode.value || offlineClocks.value.includes(swdClock.value))
+  && (nativeHpmJob.value || ispMode.value || offlineClocks.value.includes(swdClock.value))
   && (nativePackage.value || !!disk.value?.available)
   && securityReady.value
   && (!ispMode.value || !ispOtpPending.value || !!ispOfflineOtp.value)
@@ -294,7 +308,7 @@ const canTrigger = computed(() => (
   !!disk.value?.available
   && !deploymentUncertain.value
   && !triggerUncertain.value
-  && !!deployedScriptName.value
+  && !nativeHpmJob.value && !!deployedScriptName.value
   && !!deployedModel.value
   && (!nativePackage.value || Number.isInteger(deployedPackageCrc.value))
   && !operationBusy.value
@@ -425,7 +439,7 @@ async function refreshDisk(quiet = false, force = false): Promise<void> {
       notice.value = ''
     }
     if (status.available && status.probe_id && typeof status.mkp_v1 === 'boolean') {
-      checkedCapability.value = { probe_id: status.probe_id, mkp_v1: status.mkp_v1 }
+      checkedCapability.value = { probe_id: status.probe_id, mkp_v1: status.mkp_v1, hpm_v1: status.hpm_v1 ?? undefined }
     }
     const detected = status.available ? status.model : null
     if (detected && ['V2', 'V3', 'V4'].includes(detected)) {
@@ -464,7 +478,7 @@ async function checkPackageCapability() {
   try {
     const identityHeaders = await selectDownloadProbe(probeId)
     const result = await offline.packageCapability(probeId, identityHeaders)
-    if (revision === probeSelectionRevision && disk.value?.probe_id === probeId && result.probe_id === probeId && disk.value.mkp_v1 == null) {
+    if (revision === probeSelectionRevision && disk.value?.probe_id === probeId && result.probe_id === probeId && currentFormatSupport.value == null) {
       checkedCapability.value = result
     }
   } catch (value) {
@@ -987,11 +1001,12 @@ function buildRequest(): {
   return {
     payload: {
       model: model.value,
-      ...(nativePackage.value ? { task_format: 'mkp_v1' as const, connect_under_reset: connectUnderReset.value } : {}),
+      ...(nativePackage.value ? { task_format: 'mkp_v1' as const, connect_under_reset: connectUnderReset.value }
+        : nativeHpmJob.value ? { task_format: 'hpm_v1' as const } : {}),
       programming_protocol: programmingProtocol.value,
       verify_after_download: hpmMode.value ? true : verifyAfterDownload.value,
       ...(ispMode.value ? { hpm_isp: ispConfig.value, hpm_isp_otp: ispOfflineOtp.value } : {}),
-      ...(!ispMode.value ? {
+      ...(!ispMode.value && !nativeHpmJob.value ? {
         beep_on_completion: beepOnCompletion.value,
         beep_duration_ms: Number(beepDurationMs.value),
         reset_after_download: nativePackage.value && lockAfterDownload.value ? false : hpmMode.value || resetAfterDownload.value,
@@ -1000,10 +1015,11 @@ function buildRequest(): {
           reset_voltage_mv: !(nativePackage.value && lockAfterDownload.value) && resetAfterDownload.value && resetMode.value === 'power_cycle' ? resetVoltageMv.value : null,
         } : {}),
       } : {}),
-      script_name: scriptName.value,
-      auto_download_count: Number(automaticCount.value),
-      wait_idcode_timeout_ms: Number(idcodeTimeout.value),
-      swd_clock_hz: Number(swdClock.value),
+      script_name: nativeHpmJob.value ? hpmJobName.value : scriptName.value,
+      auto_download_count: nativeHpmJob.value && !ispMode.value ? 1 : Number(automaticCount.value),
+      ...(nativeHpmJob.value ? {} : {
+        wait_idcode_timeout_ms: Number(idcodeTimeout.value), swd_clock_hz: Number(swdClock.value),
+      }),
       target_part: targetPart.value || null,
       board: null,
       hpm_flash_cfg: hpmMode.value && !ispMode.value ? hpmFlashCfg.value : null,
@@ -1294,13 +1310,14 @@ onBeforeUnmount(() => {
         <p v-if="disk?.model && disk.available" class="muted" data-testid="offline-detected-model">{{ tr('已自动识别：', 'Detected: ') }}{{ disk.version || disk.model }}</p>
         <p v-else class="muted">{{ tr('插入下载器后自动识别；未识别时可手动选择型号。', 'Connect a probe to detect its model, or select a model manually when detection is unavailable.') }}</p>
         <p v-if="disk?.reason" class="muted" data-testid="offline-probe-reason">{{ disk.reason }}</p>
-        <label v-if="effectiveModel === 'V3'" class="setting-row"><span>{{ tr('脱机任务格式', 'Offline task format') }}</span>
-          <select v-model="taskFormat" class="form-select" data-testid="offline-format" :disabled="currentPackageSupport !== null">
-            <option v-if="currentPackageSupport !== false" value="mkp_v1">{{ tr('原生烧录包 (.MKP)', 'Native package (.MKP)') }}</option>
-            <option v-if="currentPackageSupport !== true" value="script">{{ tr('旧固件脚本 (.py)', 'Legacy script (.py)') }}</option>
+        <label v-if="packageModel" class="setting-row"><span>{{ tr('脱机任务格式', 'Offline task format') }}</span>
+          <select v-model="taskFormat" class="form-select" data-testid="offline-format" :disabled="currentFormatSupport !== null">
+            <option v-if="!hpmMode && currentFormatSupport !== false" value="mkp_v1">{{ tr('原生烧录包 (.MKP)', 'Native package (.MKP)') }}</option>
+            <option v-if="hpmMode && effectiveModel === 'V4' && currentFormatSupport !== false" value="hpm_v1">{{ tr('HPM 作业 (.HPM)', 'HPM job (.HPM)') }}</option>
+            <option v-if="currentFormatSupport !== true" value="script">{{ tr('旧固件脚本 (.py)', 'Legacy script (.py)') }}</option>
           </select>
         </label>
-        <button v-if="effectiveModel === 'V3' && disk?.available && disk.probe_id && currentPackageSupport === null" type="button" class="btn btn-sm" data-testid="offline-format-detect" @click="checkPackageCapability">{{ tr('识别此下载器的任务格式', 'Detect this probe’s task format') }}</button>
+        <button v-if="packageModel && disk?.available && disk.probe_id && currentFormatSupport === null" type="button" class="btn btn-sm" data-testid="offline-format-detect" @click="checkPackageCapability">{{ tr('识别此下载器的任务格式', 'Detect this probe’s task format') }}</button>
         <label v-if="nativePackage" class="security-option"><input v-model="connectUnderReset" type="checkbox">{{ tr('复位期间建立 SWD 连接', 'Connect SWD under reset') }}</label>
         <div class="field-title">{{ tr('芯片型号', 'Chip model') }}</div>
         <div ref="targetSearchBox" class="target-combobox" @focusout="targetSearchFocusOut">
@@ -1327,8 +1344,8 @@ onBeforeUnmount(() => {
         <div v-else class="security-settings">
           <label v-if="!hpmMode" class="security-option"><input v-model="verifyAfterDownload" data-testid="offline-verify" type="checkbox" />{{ tr('烧录后校验', 'Verify after programming') }}</label>
           <p v-if="!hpmMode && !verifyAfterDownload" class="muted">{{ tr('仍会检查 HEX 格式。部署时将确认下载器是否支持跳过 Flash 内容校验。', 'HEX format checks remain active. Deployment checks whether the probe supports skipping Flash content verification.') }}</p>
-          <label class="security-option"><input v-model="beepOnCompletion" type="checkbox" />{{ tr('下载完成响蜂鸣器', 'Beep on completion') }}</label>
-          <label class="setting-row"><span>{{ tr('蜂鸣时长（ms）', 'Beep duration (ms)') }}</span><input v-model.number="beepDurationMs" data-testid="offline-beep-duration" type="number" min="1" max="10000" step="1" class="form-input" :disabled="!beepOnCompletion" /></label>
+          <label v-if="!nativeHpmJob" class="security-option"><input v-model="beepOnCompletion" type="checkbox" />{{ tr('下载完成响蜂鸣器', 'Beep on completion') }}</label>
+          <label v-if="!nativeHpmJob" class="setting-row"><span>{{ tr('蜂鸣时长（ms）', 'Beep duration (ms)') }}</span><input v-model.number="beepDurationMs" data-testid="offline-beep-duration" type="number" min="1" max="10000" step="1" class="form-input" :disabled="!beepOnCompletion" /></label>
           <label class="security-option"><input :checked="nativePackage && lockAfterDownload ? false : resetAfterDownload" type="checkbox" :disabled="hpmMode || (nativePackage && lockAfterDownload)" @change="resetAfterDownload = ($event.target as HTMLInputElement).checked" />{{ nativePackage && lockAfterDownload ? tr('由保护流程完成重载', 'Reload handled by protection') : tr('下载完成复位', 'Reset on completion') }}</label>
           <p v-if="hpmMode" class="security-reason">{{ tr('JTAG ROM API 内部自动复位，保持原有行为。', 'JTAG ROM API resets internally; existing behavior is preserved.') }}</p>
           <template v-else-if="resetAfterDownload && !(nativePackage && lockAfterDownload)">
@@ -1336,11 +1353,11 @@ onBeforeUnmount(() => {
             <label v-if="resetMode === 'power_cycle'" class="setting-row"><span>{{ tr('VCC 恢复电压', 'VCC restore voltage') }}</span><select v-model.number="resetVoltageMv" data-testid="offline-reset-voltage" class="form-select"><option :value="1800">1.8V</option><option :value="3300">3.3V</option><option :value="5000">5V</option></select></label>
           </template>
         </div>
-        <label class="setting-row"><span>{{ tr('自动烧录次数', 'Automatic Flash Count') }}</span><input v-model.number="automaticCount" data-testid="offline-automatic-count" type="number" min="1" max="9999" class="form-input" :disabled="effectiveModel === 'V2'"></label>
-        <label v-if="!ispMode && automaticCount > 1" class="setting-row"><span>{{ tr('目标连接／换板等待时间（ms）', 'Connection / board replacement timeout (ms)') }}</span><input v-model.number="idcodeTimeout" data-testid="offline-connection-timeout" type="number" min="500" max="600000" step="500" class="form-input"></label>
-        <label v-if="!ispMode" class="setting-row"><span>{{ hpmMode ? 'JTAG' : 'SWD' }} {{ tr('时钟', 'clock') }}</span><select :value="offlineClocks.includes(swdClock) ? swdClock : ''" class="form-select" data-testid="offline-clock" @change="swdClock = Number(($event.target as HTMLSelectElement).value)"><option v-if="!offlineClocks.includes(swdClock)" value="" disabled>{{ formatFlashClock(swdClock) }} — {{ tr('请重新选择', 'Choose again') }}</option><option v-for="hz in offlineClocks" :key="hz" :value="hz">{{ formatFlashClock(hz) }}</option></select></label>
-        <p v-if="!ispMode" class="muted">{{ tr('部署前会核验下载器是否支持所选时钟。', 'Deployment checks whether the probe supports the selected clock.') }}</p>
-        <p v-if="!ispMode && hpmMode && disk?.available && !disk.flash_clocks_hz?.JTAG" class="muted">{{ tr('配置候选；连接所选探针可核对支持的 JTAG 档位。', 'Configuration choices. Connect the selected probe to confirm supported JTAG rates.') }}</p>
+        <label v-if="!nativeHpmJob || ispMode" class="setting-row"><span>{{ tr('自动烧录次数', 'Automatic Flash Count') }}</span><input v-model.number="automaticCount" data-testid="offline-automatic-count" type="number" min="1" max="9999" class="form-input" :disabled="effectiveModel === 'V2'"></label>
+        <label v-if="!ispMode && !nativeHpmJob && automaticCount > 1" class="setting-row"><span>{{ tr('目标连接／换板等待时间（ms）', 'Connection / board replacement timeout (ms)') }}</span><input v-model.number="idcodeTimeout" data-testid="offline-connection-timeout" type="number" min="500" max="600000" step="500" class="form-input"></label>
+        <label v-if="!ispMode && !nativeHpmJob" class="setting-row"><span>{{ hpmMode ? 'JTAG' : 'SWD' }} {{ tr('时钟', 'clock') }}</span><select :value="offlineClocks.includes(swdClock) ? swdClock : ''" class="form-select" data-testid="offline-clock" @change="swdClock = Number(($event.target as HTMLSelectElement).value)"><option v-if="!offlineClocks.includes(swdClock)" value="" disabled>{{ formatFlashClock(swdClock) }} — {{ tr('请重新选择', 'Choose again') }}</option><option v-for="hz in offlineClocks" :key="hz" :value="hz">{{ formatFlashClock(hz) }}</option></select></label>
+        <p v-if="!ispMode && !nativeHpmJob" class="muted">{{ tr('部署前会核验下载器是否支持所选时钟。', 'Deployment checks whether the probe supports the selected clock.') }}</p>
+        <p v-if="!ispMode && !nativeHpmJob && hpmMode && disk?.available && !disk.flash_clocks_hz?.JTAG" class="muted">{{ tr('配置候选；连接所选探针可核对支持的 JTAG 档位。', 'Configuration choices. Connect the selected probe to confirm supported JTAG rates.') }}</p>
         <p v-if="effectiveModel === 'V2' && swdClock > 10000000" class="muted">{{ tr('V2 使用 20/30 MHz 需要固件支持高速时序。', 'V2 requires high-speed timing support for 20/30 MHz.') }}</p>
         </fieldset>
       </aside>
@@ -1405,7 +1422,7 @@ onBeforeUnmount(() => {
           <section class="work-panel production-panel">
             <h2 class="section-title">{{ tr('烧录选项', 'Programming options') }}</h2>
             <fieldset :disabled="operationBusy" class="shared-controls">
-        <label v-if="!nativePackage" class="setting-row script-name-row"><span>{{ tr('脚本文件名', 'Script File Name') }}</span><input v-model="scriptFieldName" class="form-input mono" data-testid="offline-script-name" :disabled="effectiveModel !== 'V4'"></label>
+        <label v-if="!nativePackage" class="setting-row script-name-row"><span>{{ nativeHpmJob ? tr('HPM 作业文件名', 'HPM job filename') : tr('脚本文件名', 'Script File Name') }}</span><input v-model="scriptFieldName" class="form-input mono" data-testid="offline-script-name" :disabled="effectiveModel !== 'V4'"></label>
         <div v-if="!ispMode">
         <details class="security-settings">
           <summary class="security-title">
@@ -1442,7 +1459,8 @@ onBeforeUnmount(() => {
           <button class="btn" data-testid="offline-preview" :disabled="operationBusy || !canBuild" @click="generatePreview">{{ tr('生成预览', 'Generate Preview') }}</button>
           <button v-if="nativePackage" class="btn" data-testid="offline-export" :disabled="operationBusy || !canBuild" @click="exportPackage">{{ tr('导出烧录包', 'Export package') }}</button>
           <button class="btn btn-primary" data-testid="offline-deploy" :disabled="operationBusy || !canBuild || !disk?.available || deploymentUncertain" @click="deploy">{{ tr('部署到 U 盘', 'Deploy to USB Drive') }}</button>
-          <button class="btn" data-testid="offline-trigger" :disabled="!canTrigger" @click="triggerOffline">{{ tr('触发测试', 'Run Test') }}</button>
+          <span v-if="nativeHpmJob && deployedScriptName" class="muted">{{ tr('在下载器屏幕上选择作业以执行', 'Select the job on the probe screen to run it') }} · {{ deployedScriptName }}</span>
+          <button v-if="!nativeHpmJob" class="btn" data-testid="offline-trigger" :disabled="!canTrigger" @click="triggerOffline">{{ tr('触发测试', 'Run Test') }}</button>
         </div>
         <p v-if="ispMode && ispConnection !== 'idle'" role="status" :class="{ ok: ispConnection === 'connected' || ispConnection === 'cycle_done' }" data-testid="isp-connection">
           {{ ispConnection === 'cycle_done' ? tr('● ISP 已连接 · 本轮烧录完成', '● ISP connected · Round complete') : ispConnection === 'connected' ? tr('● ISP 已连接 · 正在烧录', '● ISP connected · Programming') : tr('○ 等待 ISP 握手', '○ Waiting for ISP handshake') }}

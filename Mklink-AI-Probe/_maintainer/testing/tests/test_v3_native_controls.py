@@ -40,8 +40,8 @@ def connect(pair, tmp_path, bits, *, product=1, hello_reset=True, retained=False
 ])
 def test_device_selects_each_command_from_verified_info(cold_probe, tmp_path, bits, product, legacy):
     device, bridge, wire = connect(cold_probe, tmp_path, bits, product=product, legacy=legacy)
-    boot = bool(product == 1 and not legacy and bits & (1 << 19))
-    reset = bool(product == 1 and not legacy and bits & (1 << 20))
+    boot = bool(not legacy and bits & (1 << 19))
+    reset = bool(not legacy and bits & (1 << 20))
     assert bool(native_control_token(bridge, NATIVE_BOOTLOADER)) == boot
     assert bool(native_control_token(bridge, NATIVE_TARGET_RESET)) == reset
     device.reset()

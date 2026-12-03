@@ -70,9 +70,11 @@ def register_workflow_tools(server, client):
 
         See references/probe-workflows.md for payloads. preview/deploy use the same
         configuration as GUI; source_path refers to backend-local firmware/FLM.
-        For a V3 native package set task_format='mkp_v1' in the preview/deploy
+        For a V3 or V4 native SWD package set task_format='mkp_v1' in the preview/deploy
         config. The preview uses real image and algorithm bytes. Trigger that package
-        using model, task_format and package_crc from the deployment receipt. For
+        using model, task_format and package_crc from the deployment receipt. For native V4
+        HPM JTAG or UART ISP, preview/deploy with task_format='hpm_v1' and a .HPM filename.
+        Select that job on the probe screen to execute it. For
         legacy scripts use model, script_name and programming_protocol. Deploy
         installs the task. Trigger can erase/program/reset the target. Both require confirm and a stable
         request_id kept BEFORE submission. Trigger returns a job; poll job_status.

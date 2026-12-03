@@ -53,15 +53,15 @@ def decode_probe_info(payload: bytes) -> str:
         lines.append('STARTUP_CONFIG_JSON_V1=1')
     if features & (1 << 16):
         lines.append('NATIVE_POWER_V1=1')
-    if product == 1 and features & (1 << 17):
+    if features & (1 << 17):
         lines.append('NATIVE_JOB_V1=1')
     if features & (1 << 18):
         lines.append('NATIVE_SWD_CLOCK_V1=1')
-    if product == 1 and features & (1 << 19):
+    if features & (1 << 19):
         lines.append(NATIVE_BOOTLOADER)
-    if product == 1 and features & (1 << 20):
+    if features & (1 << 20):
         lines.append(NATIVE_TARGET_RESET)
-    if product == 1 and features & (1 << 21):
+    if features & (1 << 21):
         lines.append(PIKA_FREE)
     if product == 1 and features & (1 << 22):
         lines.append(NATIVE_LED_BRIGHTNESS)

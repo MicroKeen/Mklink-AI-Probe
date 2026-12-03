@@ -33,8 +33,13 @@ def supports_native_jtag_clock(bridge):
 
 def uses_v3_native_identity(bridge):
     from mklink.probe_info import pika_free
-    return pika_free(bridge) or (supports_native_swd_clock(bridge) and
-                                 any(re.fullmatch(r'V3\.\d+\.\d+', line) for line in firmware_lines(bridge)))
+    return ((pika_free(bridge) or supports_native_swd_clock(bridge))
+            and any(re.fullmatch(r'V3\.\d+\.\d+', line) for line in firmware_lines(bridge)))
+
+
+def uses_native_target_identity(bridge):
+    from mklink.probe_info import pika_free
+    return pika_free(bridge) or uses_v3_native_identity(bridge)
 
 
 def resolve_clock_interface(bridge):

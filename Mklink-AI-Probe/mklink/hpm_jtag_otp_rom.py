@@ -95,6 +95,9 @@ def profile_for(part, model):
 
 
 def supported(bridge):
+    from mklink.native_hpm import enabled
+    if enabled(bridge):
+        return False  # The V4 literal command table does not include the OTP ROM extension.
     reply = bridge.send_command('print("MKLINK_OTP_ROM",hpm.otp_rom_version())', timeout=5)
     return re.findall(r'(?m)^\s*MKLINK_OTP_ROM\s+(\d+)\s*$', reply) == ['1']
 

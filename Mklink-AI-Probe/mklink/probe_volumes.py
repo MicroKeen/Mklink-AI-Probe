@@ -185,7 +185,7 @@ class FirmwareVolumes:
                 and (row.get('label') or '').strip().upper() == 'MICROKEEN'
                 and self._boot_root(row) is None]
         if len(apps) != 1:
-            raise RuntimeError('Native UF2 requires the selected V3 application volume')
+            raise RuntimeError('Native UF2 requires the selected probe application volume')
         validated_volume_root(apps[0])
         self._application_location = self._location(apps[0])
         self._existing_boot_roots = {root for row in rows if (root := self._boot_root(row)) is not None}

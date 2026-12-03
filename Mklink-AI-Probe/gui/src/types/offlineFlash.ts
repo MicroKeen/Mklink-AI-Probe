@@ -2,6 +2,7 @@ import type { TargetRecord } from './onlineFlash'
 
 export interface OfflineDiskStatus {
   mkp_v1?: boolean | null
+  hpm_v1?: boolean | null
   flash_clocks_hz?: import('../lib/flashClocks').FlashClocks
   probe_id?: string
   probes?: Array<{ probe_id: string; port: string; alias?: string; description?: string }>
@@ -85,7 +86,7 @@ export interface OfflineConfigPayload {
   connect_under_reset?: boolean
   confirm_restore_voltage_mv?: number
   expected_package_sha256?: string
-  task_format?: 'mkp_v1'
+  task_format?: 'mkp_v1' | 'hpm_v1'
   programming_protocol?: 'debug' | 'hpm_rom_isp_uart'
   hpm_isp?: HpmIspConfig
   hpm_isp_otp?: HpmIspOfflineOtp
@@ -99,8 +100,8 @@ export interface OfflineConfigPayload {
   port?: string | null
   script_name: string
   auto_download_count: number
-  wait_idcode_timeout_ms: number
-  swd_clock_hz: number
+  wait_idcode_timeout_ms?: number
+  swd_clock_hz?: number
   target_part?: string | null
   board?: string | null
   hpm_flash_cfg?: [string, string, string, string] | null
@@ -130,7 +131,7 @@ export interface OfflineSecurityCapability {
 }
 
 export interface OfflinePreview {
-  task_format?: 'mkp_v1'
+  task_format?: 'mkp_v1' | 'hpm_v1'
   package_crc?: number
   manifest?: {
     size: number; sha256: string; record_count: number; program_bytes: number; erase_bytes: number; verify: boolean
@@ -145,7 +146,7 @@ export interface OfflinePreview {
 
 export interface OfflineDeployResult {
   package_crc?: number
-  task_format?: 'mkp_v1'
+  task_format?: 'mkp_v1' | 'hpm_v1'
   acquisition?: { errors: string[] }
   status: 'deployed'
   model: 'V2' | 'V3' | 'V4'

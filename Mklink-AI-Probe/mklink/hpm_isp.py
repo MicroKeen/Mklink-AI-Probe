@@ -154,7 +154,7 @@ def require_capability(response: str) -> None:
         raise ValueError("USART ISP API v1 required. JTAG fallback is disabled.")
 
 
-def generate_script(config) -> str:
+def generate_script(config, *, native=False) -> str:
     isp = config.hpm_isp
     # Each deployment gets a fresh identifier, even when replacing a BIN at
     # the same name/address. Trigger reads the identifier from the saved script.
@@ -172,7 +172,7 @@ def generate_script(config) -> str:
         # The offline runner mounts SD as the current volume. FatFS 0: is USB
         # on V4, so root paths must not hard-code a drive number.
         path_lines.append(f'        path{index} = {json.dumps("/" + image.file_name)}')
-        program_args.extend((f"path{index}", str(image.base_address)))
+        program_args.extend((json.dumps("/" + image.file_name) if native else f"path{index}", str(image.base_address)))
     # Emit simple branches supported by the embedded interpreter, without
     # requiring dict lookup or a new firmware helper for error reporting.
     error_lines = []
@@ -188,6 +188,17 @@ def generate_script(config) -> str:
         capabilities.append('hpm.isp_otp_job_supported() == 1')
     if timed_beep:
         args.append(isp.completion.beep_duration_ms)
+    if native:
+        calls = [f"hpm.isp_config({', '.join(map(str, args))})"]
+        if otp:
+            calls += ['hpm.isp_otp_job_clear()',
+                      f'hpm.isp_otp_job_config("{otp.profile}",{otp.chip_id},{otp.rom_version},{otp.soc_revision})']
+            calls.extend(f'hpm.isp_otp_job_add({word},{expected},{desired})' for word, expected, desired in otp.words)
+        calls.append(f"hpm.isp_program({', '.join(program_args)})")
+        if otp:
+            calls.append('hpm.isp_otp_job_clear()')
+        from mklink.native_hpm import recipe
+        return recipe(calls)
     otp_lines = []
     if otp is not None:
         otp_lines = [

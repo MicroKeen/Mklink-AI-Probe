@@ -432,8 +432,9 @@ describe('OfflineFlashView', () => {
     expect(vi.mocked(fetch).mock.calls.some(([url]) => /runtime\/select|device\/connect/.test(String(url)))).toBe(false)
   })
 
-  it.each([false, true])('explicitly checks the selected V3 without a target, capability %s', async supported => {
-    offlineMocks.getStatus.mockResolvedValue({ available: true, probe_id: 'probe-a', model: 'V3', mkp_v1: null })
+  it.each([['V3', false], ['V3', true], ['V4', false], ['V4', true]] as const)(
+    'explicitly checks the selected %s without a target, capability %s', async (model, supported) => {
+    offlineMocks.getStatus.mockResolvedValue({ available: true, probe_id: 'probe-a', model, mkp_v1: null })
     offlineMocks.packageCapability.mockResolvedValue({ probe_id: 'probe-a', mkp_v1: supported })
     const wrapper = mount(OfflineFlashView)
     await flushPromises()
@@ -447,7 +448,7 @@ describe('OfflineFlashView', () => {
     expect(wrapper.get('[data-testid="offline-format"]').findAll('option').map(option => option.element.value))
       .toEqual([supported ? 'mkp_v1' : 'script'])
     expect(wrapper.find('[data-testid="offline-script-name"]').exists()).toBe(!supported)
-    expect(wrapper.text().includes('offline_download.py')).toBe(!supported)
+    if (model === 'V3') expect(wrapper.text().includes('offline_download.py')).toBe(!supported)
     expect(wrapper.find('[data-testid="offline-export"]').exists()).toBe(supported)
     expect(offlineMocks.trigger).not.toHaveBeenCalled()
     expect(vi.mocked(fetch).mock.calls.some(([url]) => String(url).includes('/device/connect'))).toBe(false)
@@ -1288,6 +1289,22 @@ describe('OfflineFlashView', () => {
     await flushPromises()
     expect(log.text()).toContain('program finished')
     expect(log.element.scrollTop).toBe(500)
+  })
+
+  it('selects the HPM screen job for a native V4 HPM target', async () => {
+    offlineMocks.getStatus.mockResolvedValue({ available: true, model: 'V4', probe_id: 'hpmlink', mkp_v1: true, hpm_v1: true })
+    onlineMocks.searchTargets.mockResolvedValue([{ part_number: 'HPM5301', vendor: 'HPMicro', installed: true, source: 'builtin' }])
+    const wrapper = mount(OfflineFlashView)
+    await flushPromises()
+    await wrapper.get('.target-result').trigger('click')
+    await flushPromises()
+    expect(wrapper.get<HTMLSelectElement>('[data-testid="offline-format"]').element.value).toBe('hpm_v1')
+    expect(wrapper.get<HTMLInputElement>('[data-testid="offline-script-name"]').element.value).toBe('MKLINK.HPM')
+    expect(wrapper.find('[data-testid="offline-trigger"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="offline-clock"]').exists()).toBe(false)
+    await wrapper.get('[data-testid="offline-script-name"]').setValue('LINE.HPM')
+    await wrapper.get('[data-testid="offline-protocol"]').setValue('hpm_rom_isp_uart')
+    expect(wrapper.get<HTMLInputElement>('[data-testid="offline-script-name"]').element.value).toBe('LINE.HPM')
   })
 
   it.each(['HPM5301xEGx', 'HPM5300', 'HPM5E31', 'HPM6280', 'HPM6E80', 'HPM6750', 'HPM6880', 'HPM6P81'])('previews and deploys %s ISP images with offset addresses and voltage presets', async part => {
