@@ -187,6 +187,24 @@ def test_unsupported_led_never_sends_a_command(cold_probe, product, major, featu
     assert len(link.writes) == before
 
 
+def test_led_reuses_claim_after_target_loss_and_does_not_replay_lost_set(cold_probe):
+    bridge, link = cold_probe
+    link.info = b'\0' + struct.pack('<8BI3B', 1, 1, 3, 7, 3, 2, 1, 0, 0x83ff | 1 << 22, 0, 0, 0)
+    assert bridge.connect_for_target()
+    mux = bridge.enable_multiplex(identity_only=True)
+    mux.attach_profile = object()
+    mux.invalidate_target_binding()
+    start = len(link.frames)
+    assert bridge.read_led_brightness() == 100
+    with pytest.raises(MuxError, match='binding is unavailable'):
+        mux.read_memory(0x20000000, 4)
+    mux.command_timeout = .05
+    link.silent_op = 0x26
+    with pytest.raises((TimeoutError, MuxError)):
+        bridge.set_led_brightness(0)
+    assert [op for op, _, _ in link.frames[start:]] == [0x26, 0x26]
+
+
 @pytest.mark.parametrize('response', [b'\0', b'\0\x20\x20', b'\0\x65', b'\0\x21', b'\x06', b'\x03'])
 def test_failed_led_set_is_never_replayed(cold_probe, response):
     bridge, link = cold_probe

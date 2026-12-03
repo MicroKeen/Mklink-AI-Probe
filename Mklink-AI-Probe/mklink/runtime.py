@@ -374,7 +374,7 @@ def query_probe(capability, *, info=None, probe=None, port=None):
 
 
 def probe_led_brightness(action, *, expected_probe_id, device_generation, led_brightness_pct=None,
-                         expected_revision=None, runtime_info=None):
+                         expected_revision='', runtime_info=None):
     """Read/apply live brightness or read-saved/save the single startup field on a selected probe."""
     from mklink.probe_info import validate_led_brightness
     if not expected_probe_id or expected_probe_id == 'lobby' or type(device_generation) is not int or device_generation < 0:
@@ -388,8 +388,10 @@ def probe_led_brightness(action, *, expected_probe_id, device_generation, led_br
     elif led_brightness_pct is not None:
         raise ValueError('Brightness reads accept no value')
     if action == 'save':
+        if expected_revision == '':
+            raise ValueError('Pass the revision from read-saved, including explicit None for a missing file')
         body['expected_revision'] = expected_revision
-    elif expected_revision is not None:
+    elif expected_revision not in ('', None):
         raise ValueError('Only save accepts a saved configuration revision')
     info = runtime_info if runtime_info is not None else selected_runtime(expected_probe_id)
     if not info or info.get('probe_id') != expected_probe_id:

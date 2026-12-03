@@ -108,6 +108,32 @@ def test_probe_query_uses_selected_or_attached_backend_without_implicit_target(m
                        (capability, {'info': ProbeClient.info, 'probe': None})]
 
 
+def test_led_mcp_uses_selected_runtime_and_requires_an_observed_revision(monkeypatch):
+    calls = []
+    info = {'probe_id': 'led', 'port': 1234}
+    monkeypatch.setattr('mklink.runtime.selected_runtime', lambda selector: info)
+    def request(selected, method, path, body, *, device_generation):
+        assert selected is info and method == 'POST' and device_generation == 7
+        calls.append((path.rsplit('/', 1)[-1], body))
+        return {'led_brightness_pct': body.get('led_brightness_pct', 100)}
+    monkeypatch.setattr('mklink.runtime.request', request)
+    async def scenario():
+        async with Client(runtime_mcp.build_server()) as mcp:
+            bound = {'expected_probe_id': 'led', 'device_generation': 7}
+            for action in ('read', 'apply', 'read-saved', 'save'):
+                args = {**bound, 'action': action}
+                if action in ('apply', 'save'):
+                    args['led_brightness_pct'] = 25
+                if action == 'save':
+                    assert (await mcp.call_tool('probe_led_brightness', args, raise_on_error=False)).is_error
+                    args['expected_revision'] = None
+                result = await mcp.call_tool('probe_led_brightness', args)
+                assert result.data['led_brightness_pct'] == args.get('led_brightness_pct', 100)
+    asyncio.run(scenario())
+    assert calls == [('read', {}), ('apply', {'expected_probe_id': 'led', 'led_brightness_pct': 25}),
+                     ('read-saved', {}), ('save', {'expected_probe_id': 'led', 'led_brightness_pct': 25, 'expected_revision': None})]
+
+
 def test_startup_config_preserves_observed_binding_and_never_attaches_or_replays(monkeypatch):
     records = []
     info = {'probe_id': 'selected', 'port': 1234}

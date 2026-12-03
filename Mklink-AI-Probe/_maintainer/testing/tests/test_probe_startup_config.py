@@ -143,8 +143,12 @@ def test_led_live_and_file_operations_are_independent_on_a_targetless_probe(prob
     commands = []
     bridge.read_led_brightness = lambda: commands.append('read') or 100
     bridge.set_led_brightness = lambda value: commands.append(value) or value
+    from mklink.remote.resource_manager import ResourceGroup
+    manager = state['resource_manager']
+    manager.acquire(ResourceGroup.TARGET_DEBUG, 'user:external-dap')
     assert post('read').json() == {'led_brightness_pct': 100}
     assert post('apply', apply).json() == {'led_brightness_pct': 17}
+    manager.release('user:external-dap')
     assert not list(disk.iterdir())
     assert post('read-saved').json() == {'source': 'missing', 'led_brightness_pct': 100, 'revision': None}
     path = disk / 'MKLINK.CFG'
