@@ -527,7 +527,7 @@ class MKLinkSerialBridge:
 
     def _read_native_probe_info(self, recovered=None) -> None:
         from mklink.mux import MuxError, PROBE_INFO_CAPABILITY, PROBE_INFO_COMMAND
-        from mklink.probe_info import NATIVE_BOOTLOADER, NATIVE_TARGET_RESET, PIKA_FREE, decode_probe_info
+        from mklink.probe_info import NATIVE_BOOTLOADER, NATIVE_LED_BRIGHTNESS, NATIVE_TARGET_RESET, PIKA_FREE, decode_probe_info
 
         with self._cmd_lock:
             transport = recovered if recovered is not None else self._enter_mux_transport()
@@ -553,7 +553,7 @@ class MKLinkSerialBridge:
                     self._native_probe_info_verified = True
                     token = (self._diagnostic_id, id(self._serial), self._port.casefold())
                     self._native_control_tokens = {
-                        name: token for name in (NATIVE_BOOTLOADER, NATIVE_TARGET_RESET, PIKA_FREE)
+                        name: token for name in (NATIVE_BOOTLOADER, NATIVE_TARGET_RESET, PIKA_FREE, NATIVE_LED_BRIGHTNESS)
                         if name in self._firmware_capabilities
                     }
                     self._native_closing = False
@@ -573,6 +573,27 @@ class MKLinkSerialBridge:
     def supports_native_power(self) -> bool:
         """Keep routing to native after failures, until explicit close or reconnect."""
         return self._native_power_token is not None
+
+    def read_led_brightness(self) -> int:
+        """Read the four indicator LEDs' current brightness, in percent."""
+        return self._led_brightness_request(b'')
+
+    def set_led_brightness(self, percent: int) -> int:
+        """Apply the four LEDs' brightness once, without persisting it."""
+        from mklink.probe_info import validate_led_brightness
+        validate_led_brightness(percent)
+        return self._led_brightness_request(bytes([percent]))
+
+    def _led_brightness_request(self, body: bytes) -> int:
+        from mklink.mux import LED_BRIGHTNESS_COMMAND, MuxError
+        from mklink.probe_info import NATIVE_LED_BRIGHTNESS, native_control_token
+
+        def decode(reply):
+            if len(reply) != 1 or reply[0] > 100 or (body and reply != body):
+                raise MuxError('Invalid LED brightness acknowledgement; read the current setting before retrying')
+            return reply[0]
+
+        return self._claimed_probe_request(LED_BRIGHTNESS_COMMAND, body, native_control_token(self, NATIVE_LED_BRIGHTNESS), decode)
 
     def native_read_power(self) -> dict:
         from mklink.mux import POWER_GET_COMMAND

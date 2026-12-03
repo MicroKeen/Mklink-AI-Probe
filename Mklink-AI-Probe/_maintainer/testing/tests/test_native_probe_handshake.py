@@ -125,6 +125,7 @@ class ProbeSerial:
             payload = {1: b'\0' + self.hello, 5: self.info, 6: self.startup, 3: b'\0',
                        4: b'\0' + data[16:16 + size], 0x25: b'\0',
                        POWER_GET_COMMAND: self.power_get, POWER_SET_COMMAND: self.power_set,
+                       0x26: getattr(self, 'led_reply', b'\0\x64'),
                        0x1c: getattr(self, 'job_result', b'\0' + struct.pack('<III', 0xffffffff, 0, 0)),
                        0x10: self.target_status, 0x13: b'\0', 0x15: getattr(self, 'reset_reply', b'\0'),
                        0x19: self.dp_identity}[op]
@@ -155,6 +156,46 @@ def cold_probe(monkeypatch, tmp_path):
         yield bridge, link
     finally:
         bridge.close()
+
+
+@pytest.mark.parametrize('percent', [0, 37, 100])
+def test_led_is_a_single_probe_command_with_no_target_access(cold_probe, percent):
+    bridge, link = cold_probe
+    link.info = b'\0' + struct.pack('<8BI3B', 1, 1, 3, 7, 3, 2, 1, 0, 1 << 22, 0, 0, 0)
+    assert bridge.connect(recover_stream=False)
+    assert bridge.read_led_brightness() == 100
+    assert [op for op, _, _ in link.frames[-4:]] == [1, 4, 0x26, 3]
+    assert link.frames[-2][2] == link.frames[-3][2]
+    link.led_reply = bytes([0, percent])
+    assert bridge.set_led_brightness(percent) == percent
+    assert link.frames[-2] == (0x26, 19, link.frames[-3][2] + bytes([percent]))
+    before = len(link.frames)
+    for bad in (True, -1, 101, 2.5, None):
+        with pytest.raises(ValueError):
+            bridge.set_led_brightness(bad)
+    assert len(link.frames) == before
+
+
+@pytest.mark.parametrize('product,major,features', [(1, 3, 0), (2, 4, 1 << 22), (3, 4, 1 << 22)])
+def test_unsupported_led_never_sends_a_command(cold_probe, product, major, features):
+    bridge, link = cold_probe
+    link.info = b'\0' + struct.pack('<8BI3B', 1, product, major, 7, 3, 2, 1, 0, features, 0, 0, 0)
+    assert bridge.connect(recover_stream=False)
+    before = len(link.writes)
+    with pytest.raises(MuxError, match='unavailable'):
+        bridge.set_led_brightness(20)
+    assert len(link.writes) == before
+
+
+@pytest.mark.parametrize('response', [b'\0', b'\0\x20\x20', b'\0\x65', b'\0\x21', b'\x06', b'\x03'])
+def test_failed_led_set_is_never_replayed(cold_probe, response):
+    bridge, link = cold_probe
+    link.info = b'\0' + struct.pack('<8BI3B', 1, 1, 3, 7, 3, 2, 1, 0, 1 << 22, 0, 0, 0)
+    link.led_reply = response
+    assert bridge.connect(recover_stream=False)
+    with pytest.raises((MuxError, MuxTargetError)):
+        bridge.set_led_brightness(32)
+    assert [op for op, _, _ in link.frames].count(0x26) == 1
 
 
 @pytest.mark.parametrize('fragment', [1, 2, 256])

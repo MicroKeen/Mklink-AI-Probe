@@ -1552,6 +1552,18 @@ class Device:
         self._require_connected()
         return read_power(self._bridge)
 
+    def read_led_brightness(self) -> int:
+        """Read the current four-LED brightness from the connected probe."""
+        if not self.probe_connected:
+            raise DeviceNotConnectedError("Probe not connected")
+        return self._bridge.read_led_brightness()
+
+    def set_led_brightness(self, percent: int) -> int:
+        """Change the current four-LED brightness without saving startup settings."""
+        if not self.probe_connected:
+            raise DeviceNotConnectedError("Probe not connected")
+        return self._bridge.set_led_brightness(percent)
+
     def set_power_on(self, voltage_mv: int, *, confirm_5v: bool = False) -> None:
         """Enable probe VCC output at one supported voltage.
 
