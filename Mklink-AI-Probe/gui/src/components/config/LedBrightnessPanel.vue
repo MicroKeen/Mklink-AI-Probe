@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { RefreshCw, Sun } from '@lucide/vue'
 import { tr } from '../../composables/useLanguage'
 
 type Action = 'read' | 'apply' | 'read-saved' | 'save'
@@ -63,7 +64,7 @@ async function run(action: Action) {
     }
     if (live) {
       current.value = pct
-      if (action === 'apply') message.value = tr('四灯亮度已立即生效。', 'Indicator brightness applied.')
+      if (action === 'apply') message.value = tr('灯光亮度已应用。', 'LED brightness applied.')
     } else {
       const revision = result?.revision
       if (result?.source === 'new' && typeof revision === 'string' && /^[a-f0-9]{64}$/.test(revision)) {
@@ -86,22 +87,37 @@ async function run(action: Action) {
 
 <template>
   <section class="led-pane pane" data-testid="led-brightness">
-    <div class="led-row"><h3>{{ tr('四灯亮度', 'Indicator brightness') }}</h3>
-      <button type="button" class="btn btn-sm" data-testid="led-refresh" :disabled="!ready" @click="refresh">{{ tr('刷新', 'Refresh') }}</button>
-    </div>
-    <label>
-      <span>{{ tr('设定值', 'Set to') }} <strong>{{ draft }}%</strong></span>
-      <input v-model.number="draft" type="range" min="0" max="100" step="1" :disabled="!ready || !writable"
-        data-testid="led-slider" @input="edited = true" />
-    </label>
-    <p>{{ tr('0% 关闭四灯，100% 使用原灯效亮度。', '0% turns all four LEDs off. 100% uses the original effect brightness.') }}</p>
-    <div class="led-row">
-      <span>{{ tr('当前亮度', 'Current') }} <strong data-testid="led-current">{{ current === null ? '—' : current + '%' }}</strong></span>
-      <button type="button" class="btn btn-sm" data-testid="led-apply" :disabled="!ready || !writable || current === draft" @click="run('apply')">{{ tr('立即应用', 'Apply now') }}</button>
-    </div>
-    <div v-if="supportsConfig" class="led-row">
-      <span>{{ tr('下次启动', 'Next startup') }} <strong data-testid="led-saved">{{ saved ? saved.percent + '%' : '—' }}</strong></span>
-      <button type="button" class="btn btn-sm" data-testid="led-save" :disabled="!canSave" @click="run('save')">{{ tr('保存启动亮度', 'Save startup brightness') }}</button>
+    <header class="led-heading">
+      <h3><Sun :size="18" aria-hidden="true" />{{ tr('灯光亮度', 'LED brightness') }}</h3>
+      <button type="button" class="btn btn-sm led-refresh" data-testid="led-refresh" :disabled="!ready" @click="refresh">
+        <RefreshCw :size="14" aria-hidden="true" />{{ tr('刷新', 'Refresh') }}
+      </button>
+    </header>
+    <div class="led-controls">
+      <div class="led-adjust">
+        <label>
+          <span class="led-setting">{{ tr('设定亮度', 'Set brightness') }}
+            <strong>{{ draft }}<small>%</small></strong>
+          </span>
+          <input v-model.number="draft" type="range" min="0" max="100" step="1"
+            :aria-label="tr('设定亮度', 'Set brightness')" :aria-valuetext="draft + '%'"
+            :style="{ '--level': draft + '%' }" :disabled="!ready || !writable"
+            data-testid="led-slider" @input="edited = true" />
+        </label>
+        <div class="led-scale"><span>{{ tr('0% 关闭', '0% Off') }}</span><span>{{ tr('100% 原灯效', '100% Original brightness') }}</span></div>
+      </div>
+      <div class="led-actions">
+        <div class="led-row">
+          <span>{{ tr('当前亮度', 'Current brightness') }}</span>
+          <strong data-testid="led-current">{{ current === null ? '—' : current + '%' }}</strong>
+          <button type="button" class="btn btn-sm btn-primary" data-testid="led-apply" :disabled="!ready || !writable || current === draft" @click="run('apply')">{{ tr('立即应用', 'Apply now') }}</button>
+        </div>
+        <div v-if="supportsConfig" class="led-row">
+          <span>{{ tr('下次启动', 'Next startup') }}</span>
+          <strong data-testid="led-saved">{{ saved ? saved.percent + '%' : '—' }}</strong>
+          <button type="button" class="btn btn-sm" data-testid="led-save" :disabled="!canSave" @click="run('save')">{{ tr('保存启动亮度', 'Save startup brightness') }}</button>
+        </div>
+      </div>
     </div>
     <p v-if="saved && saved.revision === null">{{ tr('尚无 MKLINK.CFG。保存将创建文件，沿用出厂启动设置（3300 mV，自动扫描关闭）。', 'MKLINK.CFG is absent. Saving creates it with factory startup settings (3300 mV, auto scan off).') }}</p>
     <p v-if="message" role="status">{{ message }}</p>
@@ -111,13 +127,49 @@ async function run(action: Action) {
 </template>
 
 <style scoped>
-.led-pane { display: grid; align-content: start; gap: 12px; padding: 16px; border: 1px solid var(--border); border-radius: var(--radius); }
-.led-pane h3, .led-pane p { margin: 0; }
-.led-pane label { display: grid; gap: 8px; max-width: 28rem; }
-.led-pane input { width: 100%; margin: 0; }
-.led-pane p { color: var(--muted); }
-.led-pane [role=alert] { color: var(--danger); }
-.led-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.led-row span { min-width: 8rem; }
+.led-pane { display: grid; gap: 16px; padding: 16px; border: 1px solid var(--border); border-radius: var(--radius); }
+.led-heading, .led-heading h3, .led-refresh, .led-setting, .led-scale { display: flex; align-items: center; }
+.led-heading, .led-setting, .led-scale { justify-content: space-between; gap: 12px; }
+.led-heading h3 { margin: 0; gap: 8px; }
+.led-heading h3 svg { color: var(--accent); }
+.led-refresh { gap: 5px; }
+.led-controls { display: grid; align-items: center; gap: 16px; min-width: 0; }
+.led-adjust { min-width: 0; }
+.led-setting { color: var(--fg); font-weight: 500; }
+.led-setting strong { color: var(--accent); font-size: 26px; line-height: 1.15; }
+.led-setting small { font-size: 14px; margin-inline-start: 2px; }
 .led-pane strong { font-variant-numeric: tabular-nums; }
+.led-adjust input {
+  display: block; appearance: none; width: 100%; margin: 4px 0 0; height: 26px;
+  background: transparent; cursor: pointer; accent-color: var(--accent);
+}
+.led-adjust input::-webkit-slider-runnable-track {
+  height: 5px; border-radius: 4px;
+  background: linear-gradient(to right, var(--accent) var(--level), var(--border) var(--level));
+}
+.led-adjust input::-webkit-slider-thumb {
+  appearance: none; width: 16px; height: 16px; margin-top: -5.5px; border-radius: 50%;
+  background: var(--surface); border: 3px solid var(--accent);
+}
+.led-adjust input::-moz-range-track { height: 5px; border-radius: 4px; background: var(--border); }
+.led-adjust input::-moz-range-progress { height: 5px; border-radius: 4px; background: var(--accent); }
+.led-adjust input::-moz-range-thumb { width: 10px; height: 10px; border: 3px solid var(--accent); border-radius: 50%; background: var(--surface); }
+.led-adjust input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
+.led-adjust input:disabled { cursor: not-allowed; opacity: .55; }
+.led-scale { color: var(--muted); font-size: 12px; }
+.led-actions { display: grid; grid-template-columns: minmax(0, 1fr) 4ch max-content; align-items: center; gap: 8px 12px; border-top: 1px solid var(--border); padding-top: 12px; }
+.led-row { display: contents; }
+.led-row span { color: var(--muted); }
+.led-row strong { text-align: end; }
+.led-row .btn { justify-self: stretch; }
+.led-pane p { margin: 0; color: var(--muted); }
+.led-pane [role=alert] { color: var(--danger); }
+@container (min-width: 660px) {
+  .led-controls { grid-template-columns: 1.15fr 1fr; gap: 24px; }
+  .led-actions { padding: 0 0 0 24px; border-top: 0; border-inline-start: 1px solid var(--border); }
+}
+@media (forced-colors: active) {
+  .led-adjust input { appearance: auto; }
+  .led-adjust input::-webkit-slider-thumb { appearance: auto; }
+}
 </style>

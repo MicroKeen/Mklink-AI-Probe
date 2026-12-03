@@ -13,7 +13,7 @@
 |---|---|---|
 | 健康 | `ping` | 无需连接，首调确认 server 活着 |
 | 下载器信息与启动配置 | `get_probe_info` · `probe_startup_config` | 查看版本和能力。按绑定下载器与连接代数读取下次启动配置、保存已确认的设置或查看本次启动记录。见[探针流程](probe-workflows.md) |
-| V3 四灯亮度 | `probe_led_brightness` | 读取、应用 0–100% 的当前亮度，或单独读取、保存启动亮度。见[四灯亮度](probe-workflows.md#v3-四灯亮度) |
+| V3 灯光亮度 | `probe_led_brightness` | 读取、应用 0–100% 的当前亮度，或单独读取、保存启动亮度。见[灯光亮度](probe-workflows.md#v3-灯光亮度) |
 | 供电测量（0.2.3） | `get_power` | 只读 VCC 快照；V3 仅电压，V4 电压/电流/计算功率；需配套新固件，详见 [供电测量](power-telemetry.md) |
 | 器件检查（0.3） | `inspect_mcu` | 只读检查精确器件和统一算法目录，不写 profile/设备文件 |
 | 连接 | `discover_probes` · `connect` · `disconnect` · `detach` · `device_status` | 变量需后台已加载对应 ELF/AXF；已有 GUI 符号时不重复覆盖 |
