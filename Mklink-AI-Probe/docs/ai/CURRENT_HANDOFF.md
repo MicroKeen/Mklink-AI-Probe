@@ -6,10 +6,10 @@
 
 - 更新时间：`2026-12-03`
 - 分支：`codex/v3-native-flash-jobs`
-- HEAD：`e932f904`
-- 远端 HEAD：`e932f904`
-- 工作树：0.5.3，V4/V3 共用 S32K3 FLM。
-- 当前任务：[S32K3 内置 FLM](../verification/v052-s32k3-family.md)、[V3 灯光亮度](../verification/v053-native-probe-settings.md)。
+- HEAD：`ba7a8098`
+- 远端 HEAD：`ba7a8098`
+- 工作树：0.5.3，下载器握手即提示已连接，后台恢复已选符号。
+- 当前任务：[连接与后台符号验收](../verification/v053-connect-handshake.md)。
 - 状态：`线上 0.5.2，0.5.3 按版本号提示升级。V3 使用 MKP 和原生出厂设置。`
 
 ## 里程碑
