@@ -29,6 +29,8 @@ USB SWD 调试通过下载器和目标芯片识别下表 22 个型号。桌面�
 
 在主机上执行 V4.7.5 的实际 C 解析器，35 个新 FLM 的 Flash 区间、页、扇区、Thumb 入口和 RAM 布局均与清单一致。V4 模式为 22 个型号的 47 条算法记录生成脱机脚本。通过公开部署接口把 S32K388 的 Code、Data 两个项目分别写入模拟 V4 卷，逐字节核对脚本、FLM 和镜像。记录在 `F:/MKLink-Build/reports/s32k3-v4-compat-20261203/`。普通 V4 配 S32K388 的在线、脱机实板擦写及独立读回仍待验。
 
+候选 `e932f904` 的 Windows 安装包与完整 Skill 均通过产物复验。原生桌面在 V4 模式选择 S32K388，实际显示 Code 和 Data 两个 FLM。安装包后台与独立解包的 Skill 分别通过 stdio MCP 查询到同样的两项。完整 Skill 同时通过 V4 脚本预览、模拟卷部署和 V3 的 35 份 MKP 生成测试，相关 Python 回归 428 项通过。
+
 ## 选择与识别
 
 共享 MCP 调用 `connect(probe=…, project_root=…)`，CLI 使用 `mklink device-status --probe …`。回执 `target_attach` 含实际型号、MEM-AP、DPIDR、TARGETID 和原始 MIDR1。可选 `mcu` 要求实物符合指定型号。后续读变量、RTT、SuperWatch、MEM 复用该会话。在线烧录独立校验所选芯片、主核、FLM 及其地址范围。

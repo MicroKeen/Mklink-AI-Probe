@@ -5,8 +5,8 @@
     "url": "https://github.com/MicroKeen/Mklink-AI-Probe",
     "project_root": "Mklink-AI-Probe",
     "branch": "codex/v3-native-flash-jobs",
-    "head": "a40dae99",
-    "remote_head": "a40dae99",
+    "head": "e932f904",
+    "remote_head": "e932f904",
     "working_tree": "0.5.3，V4/V3 共用 S32K3 FLM。"
   },
   "mission": {
