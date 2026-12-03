@@ -8,7 +8,7 @@
 - 分支：`codex/v3-native-flash-jobs`
 - HEAD：`b416c21b`
 - 远端 HEAD：`b416c21b`
-- 工作树：0.5.3 V4/HPMLink 启动配置候选。
+- 工作树：0.5.3 启动设置已验 HPMLink V4.7.6 读盘、开机记录与旧 revision 拒写。
 - 当前任务：[V4/HPMLink 启动设置](../verification/v053-v4-startup-config.md)。
 - 状态：`线上 0.5.2，0.5.3 按版本号提示升级。V3 使用 MKP 和原生出厂设置。`
 
