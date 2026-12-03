@@ -47,6 +47,18 @@ def _g474_dbank(algorithm):
 def resolve_job_checks(part, algorithms):
     """Return (access width, address, mask, expected) checks to run before writes."""
     name = str(part or '').strip().upper()
+    from mklink.cmsis_dap.builtin_flm_bundle import c40_algorithm_parts
+    algorithms = tuple(algorithms)
+    known = c40_algorithm_parts()
+    c40_parts = {known[a.source_sha256] for a in algorithms if getattr(a, 'source_sha256', None) in known}
+    if c40_parts:
+        if c40_parts != {name}:
+            raise ValueError(f'Built-in C40 algorithm does not match {name}')
+        from mklink.s32k3 import MIDR1_ADDRESS, MIDR1_MODEL_MASK, MIDR1_MODELS
+        midr = next(value for value, model in MIDR1_MODELS.items() if model == name)
+        return ((32, MIDR1_ADDRESS, MIDR1_MODEL_MASK, midr),
+                (32, 0x1b000000, 0xffffffff, 0xffffffff),
+                (32, 0x1b000004, 0xffffffff, 0xffffffff))
     if name.startswith('STM32F103'):
         return f103_identity_checks(name)
     if not name.startswith('STM32G474'):

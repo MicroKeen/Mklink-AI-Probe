@@ -46,6 +46,7 @@ def test_primary_core_recipe(number, midr):
 def test_exact_models_are_discoverable_without_a_pack_or_hardware(tmp_path, monkeypatch):
     from mklink.cmsis_dap import builtin_flm_bundle, builtin_pack_bundle
     monkeypatch.setattr(builtin_flm_bundle, "load_builtin_flm_targets", lambda: [])
+    monkeypatch.setattr(builtin_flm_bundle, "discover_builtin_flm_algorithms", lambda part: [])
     monkeypatch.setattr(builtin_pack_bundle, "load_builtin_pack_records", lambda: [])
     catalog = PackCatalog(PackPaths(tmp_path))
     online = catalog.search("S32K3", installed=True)

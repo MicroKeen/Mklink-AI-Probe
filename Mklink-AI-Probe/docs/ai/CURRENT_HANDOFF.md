@@ -9,7 +9,7 @@
 - HEAD：`ab9f76fc`
 - 远端 HEAD：`ab9f76fc`
 - 工作树：0.5.3，Web ab9f76fc。
-- 当前任务：[V3 灯光亮度](../verification/v053-native-probe-settings.md)、[S32K344 连续擦写](../verification/v052-s32k344-online-flash.md)。
+- 当前任务：[S32K3 内置 FLM](../verification/v052-s32k3-family.md)、[V3 灯光亮度](../verification/v053-native-probe-settings.md)。
 - 状态：`线上 0.5.2，0.5.3 按版本号提示升级。V3 使用 MKP 和原生出厂设置。`
 
 ## 里程碑

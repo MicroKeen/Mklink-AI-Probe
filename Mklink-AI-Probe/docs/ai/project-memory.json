@@ -14,7 +14,7 @@
   },
   "current_session": {
     "status": "线上 0.5.2，0.5.3 按版本号提示升级。V3 使用 MKP 和原生出厂设置。",
-    "current_task": "[V3 灯光亮度](../verification/v053-native-probe-settings.md)、[S32K344 连续擦写](../verification/v052-s32k344-online-flash.md)。"
+    "current_task": "[S32K3 内置 FLM](../verification/v052-s32k3-family.md)、[V3 灯光亮度](../verification/v053-native-probe-settings.md)。"
   },
   "milestones": [
     {

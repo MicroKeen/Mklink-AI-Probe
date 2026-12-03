@@ -330,6 +330,10 @@ def _compile_sections(elf, payload, ram_start, ram_size, ram_end, verify_returns
     image_end = _align(image_base + end, 4)
     digest = hashlib.sha256(payload).hexdigest()
     unit = _PROGRAM_UNITS.get(digest)
+    if unit is None:
+        from .cmsis_dap.builtin_flm_bundle import c40_algorithm_parts
+        if digest in c40_algorithm_parts():
+            unit = 8  # ProgramPage enforces complete C40 ECC doublewords.
     program_buffer = _align(image_end, max(8, unit or 1))
     stack_floor = _align(program_buffer + page_size, 8)
     stack_pointer = stack_floor + 1024

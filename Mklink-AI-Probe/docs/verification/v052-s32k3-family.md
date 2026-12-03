@@ -6,8 +6,18 @@ USB SWD 调试通过下载器和目标芯片识别下表 22 个型号。桌面�
 | --- | --- | --- |
 | S32K312、S32K322、S32K342 | S32K3x2 Code 和 Data | 待验 |
 | S32K314、S32K324、S32K344 | S32K3x4 Code 和 Data | 314、344 的范围见下文 |
-| S32K310、S32K311、S32K328、S32K338、S32K341、S32K348、S32K356、S32K358、S32K388、S32K389 | 按具体型号导入供应商 Pack 或 FLM | 待验 |
-| S32K364、S32K366、S32K374、S32K376、S32K394、S32K396 | 按具体型号导入供应商 Pack 或 FLM | 待验 |
+| S32K310、S32K311、S32K328、S32K338、S32K341、S32K348、S32K356、S32K358、S32K388、S32K389 | 0.5.3 内置按具体型号构建的 MKLink C40 Code、Data（HSE 关闭） | 待验 |
+| S32K364、S32K366、S32K374、S32K376、S32K394、S32K396 | 0.5.3 内置 MKLink C40 Code、Data（HSE 关闭）。366、376、396 另有 Code2。 | 待验 |
+
+## 0.5.3 内置 C40 算法
+
+桌面和 Web 在“脱机烧录 → 芯片型号”选择 S32K388 后，下载算法栏列出 `S32K388_Code.FLM` 和 `S32K388_Data.FLM`。代码区覆盖 `[0x00400000, 0x00BF4000)`，数据区覆盖 `[0x10000000, 0x10020000)`。在线烧录、SDK 和完整 Skill 使用同一目录。算法支持普通应用 Flash 的 8 KiB 扇区擦除和 8 字节 ECC 单元编程。V3 作业包携带 AP4 型号检查和 HSE 配置检查。
+
+新增算法用于出厂 Flash 布局。UTEST 的 64 位 HSE 使用标志须为全 1，目标 D-cache 须关闭。已启用 HSE 的 FULL_MEM、AB_SWAP、UTEST 写入和整片擦除不在这批算法的范围内。每份算法核对 SIUL2.MIDR1、地址边界和主控域，仅暂时打开本次操作的普通扇区锁并恢复。S32K389 按逻辑地址分派 PFC0、PFC1；366、376、396 的两个 Code 区间分开，避开含 NXP 保留字的整个扇区。
+
+算法由 `native/s32k3_flm/build.py` 用 GNU Arm 15.2.Rel1 从项目自有 C 源构建，软件包内含 35 个 FLM 和逐文件 SHA-256 清单。寄存器和分区依据 [NXP S32K3xx RM Rev.11](https://mm.digikey.com/Volume0/opasdata/d220001/medias/docus/7161/S32K3xx-Manual.pdf) 表 102–104、197–200 及 [NXP S32K39/37/36 RM Rev.4](https://mm.digikey.com/Volume0/opasdata/d220001/medias/docus/6487/S32K3_Reference%20Manual.pdf) 表 78–79、155–157。原 [Keil S32K3xx DFP 1.0.1](https://www.keil.arm.com/packs/s32k3xx_dfp-keil/devices/) 只提供 x2、x4 两组算法。[PEmicro S32K388](https://www.pemicro.com/arm/device_support/NXP_Automotive/S32K3xx/S32K388/index.cfm) 列出的是该厂工具的 ARP 算法。
+
+软件验收逐个解析实际 ELF、执行 Thumb 入口并核对双控制器、扇区/超扇区边界、相邻字和锁恢复，验证型号、HSE、忙、拒绝解锁及编程失败路径。实板验收需对相应型号的普通代码和数据扇区完成擦写、独立读回及断电复核。
 
 ## 选择与识别
 

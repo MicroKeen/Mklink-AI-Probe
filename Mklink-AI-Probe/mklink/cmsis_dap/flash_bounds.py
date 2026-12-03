@@ -58,6 +58,10 @@ def _require_code_range(part, start, end):
 
 def check_flm_model(part, digest):
     from mklink.s32k3 import MODELS
+    from .builtin_flm_bundle import c40_algorithm_parts
+    expected = c40_algorithm_parts().get(digest)
+    if expected and expected != str(part).upper():
+        raise FlashError(FlashErrorCode.TARGET_NOT_SUPPORTED, f"{expected} FLM does not match {part}")
     if str(part).upper() not in MODELS:
         return
     known = (s32k3_flm.CODE_SHA256, s32k3_flm.DATA_SHA256,
