@@ -7,7 +7,7 @@
     "branch": "codex/v3-native-flash-jobs",
     "head": "a40dae99",
     "remote_head": "a40dae99",
-    "working_tree": "0.5.3，S32K3 算法已打包。"
+    "working_tree": "0.5.3，V4/V3 共用 S32K3 FLM。"
   },
   "mission": {
     "product": "维护 MKLink 烧录、调试、桌面/Web、Skill/CLI/MCP。"

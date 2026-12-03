@@ -26,7 +26,9 @@ struct flash_device {
     uint16_t type;
     uint32_t base, size, page, reserved;
     uint8_t erased;
-    uint32_t program_ms, erase_ms, sectors[4];
+    /* V4 firmware reads the complete CMSIS descriptor, including 16 sector
+     * pairs. The terminator still immediately follows the one valid region. */
+    uint32_t program_ms, erase_ms, sectors[16 * 2];
 };
 __attribute__((section("DevDscr"), used))
 const struct flash_device FlashDevice = {
@@ -49,6 +51,10 @@ int Init(uint32_t addr, uint32_t clock, uint32_t fn) {
     return !contains(addr, 1) || !permitted();
 }
 int UnInit(uint32_t fn) { (void)fn; return 0; }
+
+/* The V4 loader resolves a missing EraseChip to the start of PrgCode.
+ * Give that call a real Thumb entry that always fails without touching MMIO. */
+int EraseChip(void) { return 1; }
 
 struct bank {
     uint32_t fmu, pfc, lock, mask;

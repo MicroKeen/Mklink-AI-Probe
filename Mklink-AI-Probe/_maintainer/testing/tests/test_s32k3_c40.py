@@ -3,6 +3,7 @@ import io
 import struct
 
 import pytest
+from elftools.elf.elffile import ELFFile
 
 from mklink.cmsis_dap.builtin_flm_bundle import discover_builtin_flm_algorithms, extract_builtin_flm
 from mklink.cmsis_dap.flash_bounds import check_flm_model
@@ -119,6 +120,11 @@ def test_builtin_c40_images(part):
     assert len(items) == (3 if part in (366, 376, 396) else 2)
     for item in items:
         raw = extract_builtin_flm(item)
+        elf = ELFFile(io.BytesIO(raw))
+        descriptor = elf.get_section_by_name('DevDscr').data()
+        assert len(descriptor) == 160 + 16 * 8  # Released V4 copies sizeof(flash_dev_t).
+        assert struct.unpack_from('<4I', descriptor, 160) == (SECTOR, 0, 0xffffffff, 0xffffffff)
+        assert elf.get_section_by_name('PrgData')['sh_addr'] % 8 == 0  # V4 derives SP from RW base.
         algo = compile_flm(raw, ram_start=item.ram_start, ram_size=item.ram_size)
         pyocd = PackFlashAlgo(io.BytesIO(raw))
         assert (pyocd.flash_start, pyocd.flash_size) == (algo.flash_base, algo.flash_size) == (item.flash_start, item.flash_size)
@@ -152,15 +158,21 @@ def test_c40_thumb_on_modeled_banks(part):
                             (0x1b000000, 0xffffffffffffffff)):
             uc.mem_map(addr & ~4095, 4096)
             uc.mem_write(addr, value.to_bytes(8 if addr == 0x1b000000 else 4, 'little'))
-        def call(name, *args):
+        def call(name, *args, entry=None):
             for idx, arg in enumerate(args):
                 uc.reg_write(reg.UC_ARM_REG_R0 + idx, arg)
             uc.reg_write(reg.UC_ARM_REG_SP, algo.stack_pointer)
             uc.reg_write(reg.UC_ARM_REG_LR, algo.breakpoint)
-            uc.emu_start(algo.entries[name], algo.breakpoint & ~1, count=20000)
+            uc.emu_start(algo.entries[name] if entry is None else entry, algo.breakpoint & ~1, count=20000)
             assert uc.reg_read(reg.UC_ARM_REG_PC) == algo.breakpoint & ~1
             return uc.reg_read(reg.UC_ARM_REG_R0)
         assert call('Init', lo, 0, 1) == 0
+        symbols = ELFFile(io.BytesIO(extract_builtin_flm(item))).get_section_by_name('.symtab')
+        chip_stub, = symbols.get_symbol_by_name('EraseChip')
+        # V4 places PrgCode after its 32-byte stub. Relocate to this test's image base.
+        init, = symbols.get_symbol_by_name('Init')
+        image_base = algo.entries['Init'] - init['st_value']
+        assert call('EraseChip', entry=image_base + chip_stub['st_value']) == 1 and not model.events
         positions = {lo, end - SECTOR}
         for start, size, _, _ in geometry(part):
             for pos in (start, start + size - 0x40000, start + size - SECTOR):

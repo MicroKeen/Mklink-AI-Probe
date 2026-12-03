@@ -334,6 +334,7 @@ def _compile_sections(elf, payload, ram_start, ram_size, ram_end, verify_returns
         from .cmsis_dap.builtin_flm_bundle import c40_algorithm_parts
         if digest in c40_algorithm_parts():
             unit = 8  # ProgramPage enforces complete C40 ECC doublewords.
+            entries['EraseChip'] = 0  # V4 ABI rejection stub; MKP supports sector erase only.
     program_buffer = _align(image_end, max(8, unit or 1))
     stack_floor = _align(program_buffer + page_size, 8)
     stack_pointer = stack_floor + 1024

@@ -8,7 +8,7 @@
 - 分支：`codex/v3-native-flash-jobs`
 - HEAD：`a40dae99`
 - 远端 HEAD：`a40dae99`
-- 工作树：0.5.3，S32K3 算法已打包。
+- 工作树：0.5.3，V4/V3 共用 S32K3 FLM。
 - 当前任务：[S32K3 内置 FLM](../verification/v052-s32k3-family.md)、[V3 灯光亮度](../verification/v053-native-probe-settings.md)。
 - 状态：`线上 0.5.2，0.5.3 按版本号提示升级。V3 使用 MKP 和原生出厂设置。`
 
