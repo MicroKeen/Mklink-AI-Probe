@@ -30,7 +30,7 @@
       @selection-removed="clearChannelVisibility"
       @snapshot-change="snapshotPath = $event"
     />
-      <PeripheralWatchPanel ref="peripheralPanel" v-show="!replayChannels && source === 'peripherals'" :device-connected="deviceConnected" :latest-values="latestValues" />
+      <PeripheralWatchPanel ref="peripheralPanel" :panel-id="panelId" :hidden-channels="hiddenChannels" @visibility="setChannelVisibility" v-show="!replayChannels && source === 'peripherals'" :device-connected="deviceConnected" :latest-values="latestValues" />
     </div>
     <div class="workspace-resizer" role="separator" tabindex="0" aria-orientation="vertical"
       :aria-valuenow="panelWidth" :aria-valuemin="280" :aria-valuemax="maxPanelWidth()"

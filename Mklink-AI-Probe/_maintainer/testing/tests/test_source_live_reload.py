@@ -81,7 +81,7 @@ def test_background_linker_replacement_is_silent_and_recovers_after_persistent_e
 
 
 @pytest.mark.parametrize('address', ['0x20000020', '0x20000040', None])
-def test_explicit_reload_stops_rtt_for_any_address_and_retains_subscribers(source, monkeypatch, address):
+def test_explicit_reload_preserves_rtt_for_any_address_and_retains_subscribers(source, monkeypatch, address):
     app, device, axf, control = source
     rtt = dashboards.get_managers()['rtt']
     rtt._running = True
@@ -113,14 +113,22 @@ def test_explicit_reload_stops_rtt_for_any_address_and_retains_subscribers(sourc
     assert rtt.running and device.symbol_catalog.generation == 1
     asyncio.run(app.state.check_file_sources())
     assert actions == []
-    response = TestClient(app, base_url='http://127.0.0.1:8765',
-                          headers={'X-Auth-Token': 'fixture'}).post('/api/symbols/reload-sources')
+    client = TestClient(app, base_url='http://127.0.0.1:8765', headers={'X-Auth-Token': 'fixture'})
+    monkeypatch.setattr('mklink.rtt_addr.diagnose_rtt_addr', lambda path: Mock(addr=address))
+    checked = client.post('/api/symbols/reload-sources?scope=rtt')
+    assert checked.status_code == (200 if address else 422)
+    if address:
+        assert checked.json()['address_changed'] == (address != '0x20000020')
+    assert actions == [] and rtt.running
+    response = client.post('/api/symbols/reload-sources')
     assert response.status_code == 200, response.text
     event = app.state.mklink_state['file_source_change']
-    assert actions == ['stop', 'parse'] and event['state'] == 'applied'
-    assert not rtt.running and not event['rtt_restarted']
+    assert actions == ['parse'] and event['state'] == 'applied'
+    assert rtt.running and not event['rtt_restarted']
     assert control.created_streams['rtt'] == 'reader'
     assert control.sessions['reader'].streams == {'rtt'}
+    assert control.prepare_call({'session_id':'reader', 'capability':'rtt_read_channel',
+                                 'arguments':{'channel':0}})[1] == 'rtt_read_channel'
 
 
 @pytest.mark.parametrize('cancel', [False, True])
@@ -155,13 +163,14 @@ def test_reload_keeps_invalidated_or_explicitly_stopped_capture_stopped(source, 
 
 
 @pytest.mark.parametrize('paused', [False, True])
-def test_reload_rebinds_superwatch_addresses_removes_renamed_items_and_stays_stopped(source, monkeypatch, paused):
+def test_reload_rebinds_superwatch_addresses_removes_renamed_items_while_preserving_collection_state(source, monkeypatch, paused):
     app, device, axf, control = source
     manager = dashboards.get_managers()['superwatch']
     manager._runtime = SuperWatchRuntime(
         items=[WatchItem('gain', 0x20000010, 'float', 4), WatchItem('removed', 0x20000030, 'float', 4)],
         dwarf_info=device._dwarf_info, symbol_catalog=device.symbol_catalog)
     manager._device = device
+    manager._generation = object()
     manager._running = True
     if not paused:
         manager._collecting.set()
@@ -178,17 +187,22 @@ def test_reload_rebinds_superwatch_addresses_removes_renamed_items_and_stays_sto
         manager._running = True
         manager._collecting.set()
     def parse(*args):
-        assert not manager.running
+        # The previous layout can still publish samples and service the AI reader.
+        assert manager.running and not control.operation_lock.locked()
+        with manager._read_lock:
+            assert manager._runtime.items[0].address == 0x20000010
         actions.append('parse')
         info = DwarfInfo(base_types={1: ('float', 4)}, variables={
             'gain': DwarfVariable('gain', 10, 1, 0x20000040, 4, 'float'),
             'renamed': DwarfVariable('renamed', 11, 1, 0x20000030, 4, 'float'),
         })
-        device._dwarf_info = info
-        device.symbol_catalog = SymbolCatalog.from_dwarf(info, axf_path=str(axf), generation=2,
-                                                        ram_ranges=[(0x20000000, 0x20010000)])
-        return device.symbol_catalog
-    device.reparse_axf_atomically = parse
+        catalog = SymbolCatalog.from_dwarf(info, axf_path=str(axf), generation=2,
+                                           ram_ranges=[(0x20000000, 0x20010000)])
+        return str(axf), None, None, info, catalog, None
+    device.prepare_symbol_source = parse
+    def activate(prepared):
+        device._dwarf_info, device.symbol_catalog = prepared[3:5]
+    device.activate_symbol_source = activate
     def preview():
         info = DwarfInfo(base_types={1: ('float', 4)}, variables={
             'gain': DwarfVariable('gain', 10, 1, 0x20000040, 4, 'float'),
@@ -204,10 +218,12 @@ def test_reload_rebinds_superwatch_addresses_removes_renamed_items_and_stays_sto
     asyncio.run(app.state.check_file_sources())
     assert app.state.mklink_state['file_source_change']['state'] == 'awaiting-reload'
     assert actions == [] and manager._runtime.items[0].address == 0x20000010
-    asyncio.run(app.state.check_file_sources(apply=True))
-    assert actions == ['stop', 'parse']
+    client = TestClient(app, base_url='http://127.0.0.1:8765', headers={'X-Auth-Token':'fixture'})
+    response = client.post('/api/symbols/reload-sources')
+    assert response.status_code == 200, response.text
+    assert actions == ['parse']
     assert [(item.name, item.address) for item in manager._runtime.items] == [('gain', 0x20000040)]
-    assert not manager.running and not manager._collecting.is_set()
+    assert manager.running and manager._collecting.is_set() == (not paused)
     event = app.state.mklink_state['file_source_change']
     assert event['state'] == 'applied' and event['symbols_reloaded']
     assert event['rebind']['removed'] == ['removed']

@@ -566,6 +566,23 @@ describe('StreamDecoder worker controller', () => {
     expect(messages.at(-1)).toMatchObject({ type: 'history-snapshot', itemCount: 0 })
   })
 
+  it('retains the old samples by channel name across a live symbol rebind', () => {
+    const { decoder, messages } = setup()
+    decoder.handle({ type: 'configure', capacity: 16, channelCount: 2, waveformSummaryOnly: true })
+    const send = (n: number, count: number, bytes: Uint8Array, flags: number) => decoder.handle({
+      type: 'frame', buffer: frame(BigInt(n), count, bytes, StreamType.SUPERWATCH, BigInt(n)*1000000n, flags), connectionGeneration: 1, frameTicket: n,
+    })
+    const metadata = (data: object) => new TextEncoder().encode(JSON.stringify(data))
+    send(1, 0, metadata({version:1,channels:[{name:'old'},{name:'gain',addr:20}]}), 2)
+    send(2, 2, floats(10,1,20,2), 1)
+    send(3, 0, metadata({version:2,continues_from:1,channels:[{name:'gain',addr:40}]}), 2)
+    send(4, 1, floats(3), 1)
+    decoder.handle({type:'history-snapshot', requestId:1})
+    const snapshot = messages.at(-1)
+    if (snapshot?.type !== 'history-snapshot') throw new Error('Missing history')
+    expect(Array.from(new Float32Array(snapshot.values))).toEqual([1,2,3])
+  })
+
   it('rejects stale metadata, nonfinite samples, bad flags, and reset clears versions', () => {
     const { decoder, messages } = setup()
     decoder.handle({ type: 'configure', capacity: 16, channelCount: 1 })

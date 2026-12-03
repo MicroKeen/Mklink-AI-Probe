@@ -3,11 +3,9 @@
     <div v-if="sourcePending" class="source-reload-banner" role="status">
       <span>{{ tr('固件文件已更新', 'Firmware file updated') }}</span>
       <button type="button" class="btn btn-secondary" data-testid="reparse-symbols" :disabled="reloadingSources || catalog.reparsing.value" @click="reloadSources">
-        <RefreshCw :size="16" />{{ tr('重新加载变量', 'Reload variables') }}
+        <RefreshCw :size="16" />{{ tr('重新解析', 'Reparse') }}
       </button>
     </div>
-    <SymbolReloadDialog v-if="reloadPromptOpen && sourcePending" :busy="reloadingSources"
-      @later="reloadPromptOpen = false" @confirm="reloadSources()" />
 
     <div v-if="pinsError" class="stale-banner" role="alert">{{ pinsError }}</div>
 
@@ -377,7 +375,6 @@ import { useDashboardSetup } from '../../composables/useDashboardSetup'
 import { buildBrowseTree, buildSymbolTree, collectBranchKeys, visibleSymbolRows } from '../../lib/symbolTree'
 import type { SymbolDescriptor } from '../../types/mklink'
 import type { SymbolTreeNode, VisibleSymbolRow } from '../../lib/symbolTree'
-import SymbolReloadDialog from './SymbolReloadDialog.vue'
 import { tr } from '../../composables/useLanguage'
 import SetupHint from './SetupHint.vue'
 import VariablePath from './VariablePath.vue'
@@ -955,13 +952,9 @@ async function writeValue(strict: unknown = false, context?: SemanticExecutionCo
 
 const backendSourcePending = ref(false)
 const sourcePending = computed(() => backendSourcePending.value || trackedSymbolPending.value > 0)
-const reloadPromptOpen = ref(false)
-watch(trackedSymbolPending, revision => { if (revision) reloadPromptOpen.value = true }, { immediate: true })
-let promptedSourceSequence: number | undefined
 const reloadingSources = ref(false)
 async function reloadSources(strict: unknown = false, context?: SemanticExecutionContext): Promise<void> {
   reloadingSources.value = true
-  reloadPromptOpen.value = false
   try {
     await flushWatchProfile()
     if (!await reloadTrackedSymbolSource(context)) await request('/api/symbols/reload-sources', { method: 'POST' }, context)
@@ -975,6 +968,7 @@ async function reloadSources(strict: unknown = false, context?: SemanticExecutio
 }
 
 async function reparseSymbols(strict: unknown = false, context?: SemanticExecutionContext): Promise<void> {
+  if (sourcePending.value) return reloadSources(strict, context)
   try {
     const summary = await catalog.reparse(context)
     applyRebindSummary(summary)
@@ -1007,12 +1001,6 @@ async function refreshSourceStatus(): Promise<void> {
     if (disposed) return
     const change = status?.file_source_change
     backendSourcePending.value = change?.state === 'awaiting-reload' || change?.state === 'failed'
-    if (change?.state === 'awaiting-reload' && change.sequence !== promptedSourceSequence) {
-      promptedSourceSequence = change.sequence
-      reloadPromptOpen.value = true
-    } else if (!sourcePending.value) {
-      reloadPromptOpen.value = false
-    }
     if (change?.error && change.sequence !== lastSourceError) {
       lastSourceError = change.sequence
       toast.error(tr('符号重载失败：', 'Symbol reload failed: ') + change.error)

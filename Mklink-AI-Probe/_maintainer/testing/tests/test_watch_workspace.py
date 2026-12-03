@@ -11,7 +11,9 @@ def test_workspace_roundtrip_and_isolation(tmp_path):
     workspace['groups']=[{'id':'motor','name':'电机'}]
     workspace['panes'] += [{'id':'current','name':'电流'},{'id':'voltage','name':'电压'}]
     workspace['signals']={'motor.rpm':{'alias':'转速','emphasis':True,'group':'motor','pane':'current','address':1234}}
+    workspace['peripheralFavorites'] = {'chip-a.svd': ['GPIO.IDR', 'GPIO.IDR']}
     saved=save_workspace(root,workspace,initial['revision'])
+    assert saved['workspace']['peripheralFavorites'] == {'chip-a.svd':['GPIO.IDR']}
     assert load_workspace(root)==saved
     assert saved['workspace']['signals']['motor.rpm']=={'alias':'转速','emphasis':True,'group':'motor','pane':'motor','renderMode':'line','formula':'','color':''}
     assert load_workspace(str(tmp_path/'two'))['workspace']['signals']=={}

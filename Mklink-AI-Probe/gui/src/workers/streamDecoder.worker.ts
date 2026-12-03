@@ -63,6 +63,7 @@ export type WorkerOutput =
     }
   | {
       type: 'superwatch-metadata'
+      continuing?: boolean
       version: number
       channels: Array<Record<string, unknown> & { name: string }>
     }
@@ -278,6 +279,7 @@ export class StreamDecoder {
   private lastNumericSpacingMs: number | null = null
   private timeIndexScratch: Int32Array | null = null
   private superwatchMetadataVersion = 0
+  private rebindBoundary = false
   private superwatchMetadataSignature: string | null = null
   private activeConnectionGeneration: number | null = null
   private decoderMode: DecoderMode = 'default'
@@ -588,7 +590,7 @@ export class StreamDecoder {
     if (decoded.flags === SUPERWATCH_METADATA_JSON) {
       if (decoded.itemCount !== 0) throw new RangeError('SuperWatch metadata item count must be zero')
       const document = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(decoded.payload)) as {
-        version?: unknown; channels?: unknown
+        version?: unknown; channels?: unknown; continues_from?: unknown
       }
       if (!Number.isSafeInteger(document.version) || (document.version as number) <= 0
         || !Array.isArray(document.channels) || document.channels.length > MAX_WAVEFORM_CHANNELS) {
@@ -621,19 +623,27 @@ export class StreamDecoder {
       }
       const currentRing = this.ring as TypedRingBuffer
       const nextCount = Math.max(1, channels.length)
-      const nextRing = new TypedRingBuffer(currentRing.capacity, nextCount)
-      this.ring = nextRing
-      this.frozenRing = null
-      this.exactSampleTimes = null
-      this.frozenExactSampleTimes = null
+      const continuing = this.superwatchMetadataSignature !== null && document.continues_from === this.superwatchMetadataVersion
+      if (continuing) {
+        const previous = JSON.parse(this.superwatchMetadataSignature!) as { name: string }[]
+        const indices = channels.length ? channels.map(ch => previous.findIndex(old => old.name === ch.name)) : [-1]
+        this.ring = currentRing.remapChannels(indices)
+        this.frozenRing = this.frozenRing?.remapChannels(indices) ?? null
+      } else {
+        this.ring = new TypedRingBuffer(currentRing.capacity, nextCount)
+        this.frozenRing = null
+        this.exactSampleTimes = null
+        this.frozenExactSampleTimes = null
+        this.nextSampleOrdinal = null
+        this.lastNumericTimestampMs = null
+        this.lastNumericSpacingMs = null
+      }
+      this.rebindBoundary = continuing
       this.superwatchMetadataVersion = version
-      this.nextSampleOrdinal = null
       this.superwatchMetadataSignature = signature
-      this.lastNumericTimestampMs = null
-      this.lastNumericSpacingMs = null
       this.commitSequence(decoded.sequence)
       if (nextCount !== currentRing.channelCount) this.post({ type: 'channels', channelCount: nextCount })
-      this.post({ type: 'superwatch-metadata', version, channels })
+      this.post({ type: 'superwatch-metadata', version, channels, ...(continuing ? { continuing: true } : {}) })
       return
     }
     const hasLatest = Boolean(decoded.flags & SUPERWATCH_LATEST_FLOAT64)
@@ -658,7 +668,7 @@ export class StreamDecoder {
     }
     const exactLatestValues = hasLatest ? Array.from({ length: ring.channelCount }, (_, index) => view.getFloat64(expectedBytes + index * 8, true)) : undefined
     if (exactLatestValues && !exactLatestValues.every(Number.isFinite)) throw new RangeError('Invalid SuperWatch latest values')
-    const boundaries = continuity ? new Uint8Array(decoded.itemCount) : undefined
+    const boundaries = continuity || this.rebindBoundary ? new Uint8Array(decoded.itemCount) : undefined
     if (continuity) {
       if (view.getUint32(12, true) !== 0 || markerCount > decoded.itemCount
         || (this.nextSampleOrdinal !== null && firstOrdinal! < this.nextSampleOrdinal)) {
@@ -700,6 +710,8 @@ export class StreamDecoder {
       // Compatibility with older backends that do not carry sample timestamps.
       timing = this.buildMonotonicTimes(timestampMs, decoded.itemCount)
     }
+    if (this.rebindBoundary && boundaries) boundaries[0] |= 1
+    this.rebindBoundary = false
     ring.appendBatch(timing.times, values, boundaries)
     this.nextSampleOrdinal = firstOrdinal === null ? null : firstOrdinal + BigInt(decoded.itemCount)
     this.exactSampleTimes = (this.exactSampleTimes ?? true) && timestamped

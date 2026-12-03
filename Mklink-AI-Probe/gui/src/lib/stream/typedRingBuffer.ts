@@ -76,6 +76,18 @@ export class TypedRingBuffer {
     return next
   }
 
+  remapChannels(indices: number[]): TypedRingBuffer {
+    if (indices.length === this.channelCount && indices.every((source, i) => source === i)) return this
+    const next = new TypedRingBuffer(this.capacity, indices.length)
+    const row = new Float32Array(indices.length)
+    for (let i = 0; i < this.sampleCount; i++) {
+      const slot = (this.startSlot + i) % this.capacity
+      for (let c = 0; c < indices.length; c++) row[c] = this.valueAt(i, indices[c])
+      next.append(this.timestamps[slot], row, this.boundaries[slot])
+    }
+    return next
+  }
+
   /** Independent bounded history for navigating a paused display. */
   frozenCopy(): TypedRingBuffer {
     const next = new TypedRingBuffer(Math.max(1, this.sampleCount), this.channelCount)

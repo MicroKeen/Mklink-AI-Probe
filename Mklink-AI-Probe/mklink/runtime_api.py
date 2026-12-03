@@ -342,14 +342,14 @@ class RuntimeControl:
             return None
         return (catalog.generation, catalog.fingerprint.sha256)
 
-    def validate_session(self, session_id, *, target=True):
+    def validate_session(self, session_id, *, target=True, uses_symbols=True):
         session = self.session(session_id)
         if target and session.scope != 'target':
             raise HTTPException(409, 'UART-only session cannot access the target; detach and attach a target session explicitly')
         state = self.app.state.mklink_state
         if not same_path(session.project_root, state['project_root']):
             raise HTTPException(409, 'Project changed; reconnect explicitly')
-        if not target:
+        if not target or not uses_symbols:
             return session
         # Admission needs the active source and catalog generation, not the
         # status page's filesystem/toolchain discovery on every memory call.
@@ -508,7 +508,8 @@ class RuntimeControl:
         target = capability not in UART_CAPABILITIES
         if capability == 'offline_preview':
             target = not is_host_package_preview(arguments)
-        self.validate_session(session_id, target=target)
+        self.validate_session(session_id, target=target,
+                              uses_symbols=capability not in {'superwatch_values', 'rtt_read_channel'})
         return session_id, capability, self.prepare_arguments(capability, arguments)
 
     def prepare_arguments(self, capability, arguments):
@@ -845,6 +846,12 @@ class RuntimeGate:
                 return await download_response(self.app, scope, receive, observe, c.app.state.mklink_state, c)
             return await self.app(scope, receive, observe)
         try:
+            if path in {'/api/symbols/reparse', '/api/symbols/reload-sources'}:
+                # Build the replacement catalog on the host. Other clients may use
+                # the current target and watch layout until the short commit below.
+                prepare = getattr(c.app.state, 'prepare_live_symbol_reload', None)
+                if prepare:
+                    scope['mklink_prepared_symbols'] = await prepare(QueryParams(scope.get('query_string', b'')))
             await c.run_operation(path, operation, session_id=session_id,
                                   configuration=path in {'/api/device/parse-axf', '/api/symbols/reparse', '/api/symbols/reload-sources', '/api/symbols/c-layout'},
                                   online_stop=online_stop)

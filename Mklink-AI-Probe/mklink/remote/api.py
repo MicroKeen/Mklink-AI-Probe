@@ -1010,6 +1010,7 @@ def create_app(
         *,
         error_status: int = 500,
         automatic: bool = False,
+        prepared=None,
     ) -> dict:
         runtime = getattr(app.state, 'shared_runtime', None)
         if runtime is not None and not automatic:
@@ -1026,7 +1027,9 @@ def create_app(
                 manager._runtime is not None
                 and getattr(device, "symbol_catalog", None) is not None
             ):
-                if elf_backend is None:
+                if prepared is not None:
+                    summary = await run_in_threadpool(manager.reparse_symbols, axf, elf_backend, device=device, prepared=prepared)
+                elif elf_backend is None:
                     args = () if axf is None else (axf,)
                     summary = await run_in_threadpool(
                         manager.reparse_symbols, *args, device=device
@@ -1081,10 +1084,10 @@ def create_app(
             return {**status, "display_name": name}
         return status
 
-    async def _load_symbol_file(axf=None, elf_backend=None, *, error_status=500, preserve_capture=False, display_name=None, expected_axf=None):
+    async def _load_symbol_file(axf=None, elf_backend=None, *, error_status=500, preserve_capture=False, display_name=None, expected_axf=None, same_source=False, staged=None):
         nonlocal symbol_display_source
-        # Explicit file loading owns admission and drains capture workers before
-        # rebinding addresses. It never resumes acquisition on the new layout.
+        # Opening another program and refreshing the selected program have
+        # different acquisition lifetimes.
         runtime = getattr(app.state, 'shared_runtime', None)
         if runtime is not None:
             if runtime.attach_lock.locked():
@@ -1093,6 +1096,10 @@ def create_app(
         async with _dashboard_start_lock(_state):
             async with _async_target_lock():
                 active = _state.get("device") or _state.get("symbol_device")
+                if staged and (active is not staged['device'] or active.symbol_catalog is not staged['original_catalog']
+                               or get_managers()['superwatch']._generation is not staged['generation']
+                               or not get_managers()['superwatch'].running):
+                    raise HTTPException(409, 'Capture or symbol source changed during parsing; retry with the current selection')
                 if expected_axf and not _same_file_source_path(expected_axf, getattr(active, '_axf', None)):
                     raise HTTPException(409, 'The active symbol source changed; select it again before reloading')
                 from mklink.remote.dashboards import BRIDGE_DASHBOARD_TYPES
@@ -1103,14 +1110,14 @@ def create_app(
                         raise HTTPException(409, '正在采集 ' + ', '.join(sorted(active))
                                             + '。请先停止对应采集，再打开 AXF / ELF。'
                                             ' Stop the listed captures before opening another symbol file.')
-                for name in BRIDGE_DASHBOARD_TYPES:
+                for name in (() if same_source else BRIDGE_DASHBOARD_TYPES):
                     manager = managers[name]
                     if _dashboard_worker_alive(manager):
                         await run_in_threadpool(stop_dashboard_manager, _state, name, manager)
                         if _dashboard_worker_alive(manager):
                             raise DashboardStopPending(name)
                 _state.pop('restoring_symbols', None)
-                result = await _reparse_active_symbols(axf, elf_backend, error_status=error_status)
+                result = await _reparse_active_symbols(axf, elf_backend, error_status=error_status, prepared=staged['prepared'] if staged else None)
                 path = result.get("axf_path")
                 if display_name and path:
                     name = display_name.replace("\\", "/").rsplit("/", 1)[-1]
@@ -1202,7 +1209,6 @@ def create_app(
     from mklink.source_monitor import SourceMonitor
     source_monitor = SourceMonitor()
     source_monitor_task = None
-    reload_captures = {}
     attempted_sources = {}
     _state["file_source_change"] = None
 
@@ -1230,7 +1236,6 @@ def create_app(
                 raise HTTPException(400, 'A valid AXF, ELF or OUT file is required')
         if source_monitor.device is not device:
             _state["file_source_change"] = None
-            reload_captures.clear()
             attempted_sources.clear()
         project = load_project_info(_state["project_root"]) or {}
         await run_in_threadpool(source_monitor.changed, device, project)
@@ -1256,11 +1261,6 @@ def create_app(
         if not apply:
             # Compilation does not mean the target runs the new firmware. Only
             # announce the change; even identical layouts require user action.
-            for name in ('rtt', 'superwatch'):
-                capture = get_managers()[name]
-                if capture.running and name not in reload_captures:
-                    paused = capture.paused if name == 'rtt' else not capture._collecting.is_set()
-                    reload_captures[name] = (getattr(capture, '_explicit_stop_version', 0), paused)
             event['state'] = 'awaiting-reload'
             if new_content or previous.get('state') != event['state']:
                 event['sequence'] = time.time_ns()
@@ -1278,11 +1278,10 @@ def create_app(
                 raise HTTPException(409, 'The active symbol source changed')
             event['state'] = 'reloading'
             name = active_symbol_status(device).get("display_name") if expected_axf else None
-            result = await _load_symbol_file(source_path, display_name=name)
+            result = await _load_symbol_file(source_path, display_name=name, expected_axf=expected_axf, same_source=True)
             event.update(axf_path=result.get('axf_path'), rebind=result.get('rebind', {}),
                          symbols_reloaded=True, rtt_restarted=False, pending=False, state='applied')
             source_monitor.acknowledge(device, pending)
-            reload_captures.clear()
 
         try:
             runtime = getattr(app.state, 'shared_runtime', None)
@@ -1307,20 +1306,56 @@ def create_app(
         _state['file_source_change'] = event
 
     app.state.check_file_sources = check_file_sources
+    live_parse_lock = asyncio.Lock()
+
+    async def prepare_live_symbol_reload(query):
+        device = _state.get('device')
+        manager = get_managers()['superwatch']
+        if (query.get('scope', 'symbols') != 'symbols' or not manager.running or device is None
+                or not getattr(device, 'symbol_catalog', None) or manager._device is not device):
+            return None
+        path = query.get('source_path')
+        if path and not _same_file_source_path(query.get('expected_axf'), getattr(device, '_axf', None)):
+            raise HTTPException(409, 'The active symbol source changed')
+        if live_parse_lock.locked():
+            raise HTTPException(409, 'A symbol reload is in progress')
+        async with live_parse_lock:
+            original = device.symbol_catalog
+            generation = manager._generation
+            try:
+                prepared = await run_in_threadpool(device.prepare_symbol_source, path, None)
+            except Exception as exc:
+                raise HTTPException(422, str(exc)) from exc
+            return {'device': device, 'original_catalog': original, 'prepared': prepared, 'generation': generation}
+
+    app.state.prepare_live_symbol_reload = prepare_live_symbol_reload
 
     @app.post('/api/symbols/reload-sources')
-    async def reload_file_sources(source_path: str | None = None, expected_axf: str | None = None):
+    async def reload_file_sources(request: Request, source_path: str | None = None, expected_axf: str | None = None, scope: str = 'symbols'):
         device = _state.get('device') or _state.get('symbol_device')
         if source_path and not _same_file_source_path(expected_axf, getattr(device, '_axf', None)):
             raise HTTPException(409, 'The active symbol source changed; select it again before reloading')
+        if scope == 'rtt':
+            from mklink.rtt_addr import diagnose_rtt_addr
+            path = source_path or getattr(device, '_axf', None)
+            if not path:
+                raise HTTPException(409, 'No AXF selected')
+            address = (await run_in_threadpool(diagnose_rtt_addr, path)).addr
+            if not address:
+                raise HTTPException(422, '文件中未找到 RTT 控制块 / No RTT control block in this file')
+            current = get_managers()['rtt'].get_status().get('control_block_addr')
+            return {'state': 'applied', 'symbols_reloaded': False, 'rtt_restarted': False,
+                    'rtt_addr': address, 'address_changed': bool(current and int(str(current), 0) != int(address, 0))}
+        if scope != 'symbols':
+            raise HTTPException(422, 'Unknown symbol reload scope')
         name = active_symbol_status(device).get("display_name") if source_path and device else None
-        result = await _load_symbol_file(source_path, display_name=name, expected_axf=expected_axf)
+        result = await _load_symbol_file(source_path, display_name=name, expected_axf=expected_axf, same_source=True,
+                                         staged=request.scope.get("mklink_prepared_symbols"))
         active_path = result.get('axf_path')
         from mklink.rtt_addr import diagnose_rtt_addr
         rtt_addr = (await run_in_threadpool(diagnose_rtt_addr, active_path)).addr if active_path else None
         device = _state.get('device') or _state.get('symbol_device')
         source_monitor.acknowledge(device, dict(source_monitor.pending))
-        reload_captures.clear()
         event = {'sequence': time.time_ns(), 'state': 'applied', 'pending': False,
                  'symbols_reloaded': True, 'axf_path': active_path, 'rtt_addr': rtt_addr,
                  'rebind': result.get('rebind', {}), 'rtt_restarted': False}
@@ -4660,8 +4695,8 @@ def create_app(
         }
 
     @app.post("/api/symbols/reparse")
-    async def symbols_reparse():
-        result = await _load_symbol_file(error_status=422)
+    async def symbols_reparse(request: Request):
+        result = await _load_symbol_file(error_status=422, same_source=True, staged=request.scope.get("mklink_prepared_symbols"))
         return result.get("rebind", result)
 
     @app.post("/api/symbols/c-layout")

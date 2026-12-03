@@ -135,10 +135,10 @@ export function useMklinkApi(context?: SemanticExecutionContext) {
       data.append('file', next)
       return apiRequest<UploadedFileSource>('/api/files/symbol', { method: 'POST', body: data }, operation)
     },
-    reload: async (path, expectedPath, operation) => {
-      await flushWatchProfile()
-      const result = await apiRequest<{ state?: string; rtt_addr?: string }>(`/api/symbols/reload-sources?${new URLSearchParams({ source_path: path, expected_axf: expectedPath })}`, { method: 'POST' }, operation)
-      await useWatchProfile().load()
+    reload: async (path, expectedPath, operation, scope = 'symbols') => {
+      if (scope === 'symbols') await flushWatchProfile()
+      const result = await apiRequest<{ state?: string; rtt_addr?: string }>(`/api/symbols/reload-sources?${new URLSearchParams({ source_path: path, expected_axf: expectedPath, scope })}`, { method: 'POST' }, operation)
+      if (scope === 'symbols') await useWatchProfile().load()
       return result
     },
   }

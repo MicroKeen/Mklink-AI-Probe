@@ -18,7 +18,7 @@ description: 使用 MKLink/MicroLink 调试目标 MCU，通过实板信号和事
   **GUI 共用连接**：`connect(probe=...)` 复用工程/符号；`gui_call` 调用共享能力。
   RTT 已运行时无参数 `rtt_start()` 订阅，用 `rtt_read_channel` 读取。
   不发送旧 `RTTView.start/stop`，不另开串口；缺能力不退回独占。
-- **边展示边分析**：对任何调试问题，判断实时波形或日志能否帮助回答、区分原因或验证结论。有帮助就主动复用或打开可见 GUI，同时分析同一采集流，无需用户点名。多项对照用[灵活面板](references/agent-ui.md)。源码已足以回答时直接说明，后台分析或静态导出按用户要求。见[实时展示](references/gui-control.md#边展示边分析)。
+- **边展示边分析**：对任何调试问题，判断实时波形或日志能否帮助回答、区分原因或验证结论。需要向用户展示时，优先复用同一后台的可见 Web GUI，或打开该后台的浏览器窗口，同时分析同一采集流。用户指定桌面或操作需要原生窗口时使用桌面 GUI，无需用户点名。多项对照用[灵活面板](references/agent-ui.md)。源码已足以回答时直接说明，后台分析或静态导出按用户要求。见[实时展示](references/gui-control.md#边展示边分析)。
 - **占用先查后台**：`runtime_status(probe=...)` 无需连接，查询会话、采集和任务。
   GUI 关闭不等于后台退出，AI 任务完成须 `detach`。占用/失败时读
   [控制权与恢复](references/runtime-recovery.md)。

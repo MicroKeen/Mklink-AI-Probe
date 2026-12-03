@@ -602,6 +602,18 @@ var spaceHeld = false;
 var draggingTrigger = false;
 var draggingTriggerPanel = null;
 var probeDownPos = null;
+var focusedCurve = '', curvePick = null;
+function curveRank(name) { return name === focusedCurve ? 2 : Number(!!signalStyle(name).emphasis); }
+function pickStroke(ctx, name, top, height) {
+  if (!curvePick || curvePick.y < top || curvePick.y > top + height) return;
+  var m = ctx.getTransform();
+  ctx.lineWidth = 10;
+  if (ctx.isPointInStroke(curvePick.x * m.a + m.e, curvePick.y * m.d + m.f)) curvePick.name = name;
+}
+function drawCurvePoint(ctx, name, x, y, size, top, height) {
+  ctx.fillRect(x-size/2,y-size/2,size,size);
+  if (curvePick && curvePick.y >= top && curvePick.y <= top+height && Math.hypot(curvePick.x-x,curvePick.y-y) <= 6) curvePick.name = name;
+}
 var cursorState = {
   enabled: false,
   a: null,    // { t: timestamp } or null
@@ -696,7 +708,7 @@ function visibleChartChannelNames(includeHidden) {
 function updateChartLegend() {
   if (!chartLegend) return;
   var names = visibleChartChannelNames(true);
-  var signature = (IS_SUPERWATCH_MODE ? 'superwatch:' : 'vofa:') + splitChannelName + ':' + names.map(function(name) { return name + ':' + FIELDS[name].visible + ':' + signalLabel(name) + ':' + (signalStyle(name).color || FIELDS[name].color); }).join('|');
+  var signature = (IS_SUPERWATCH_MODE ? 'superwatch:' : 'vofa:') + splitChannelName + ':' + focusedCurve + ':' + names.map(function(name) { return name + ':' + FIELDS[name].visible + ':' + signalLabel(name) + ':' + (signalStyle(name).color || FIELDS[name].color); }).join('|');
   if (chartLegend.dataset.signature === signature) return;
   chartLegend.dataset.signature = signature;
   chartLegend.textContent = '';
@@ -716,7 +728,7 @@ function updateChartLegend() {
     swatch.style.background = signalStyle(name).color || meta.color;
     var label = document.createElement('span');
     label.className = 'chart-legend-name';
-    label.textContent = signalLabel(name); label.title = name; if (signalStyle(name).emphasis) label.style.fontWeight = 'bold';
+    label.textContent = signalLabel(name); label.title = name; if (curveRank(name)) label.style.fontWeight = 'bold';
     var eye = document.createElement('button');
     eye.type = 'button'; eye.className = 'chart-legend-eye'; eye.dataset.channel = name;
     eye.setAttribute('aria-pressed', String(meta.visible));
@@ -1426,11 +1438,12 @@ function saveTextContent(filename, content, mimeType) {
       return false;
     }
     if (nativeResult && typeof nativeResult.catch === 'function') {
-      nativeResult.catch(function(error) {
+      return nativeResult.catch(function(error) {
         showControlError('Save failed: ' + (error && error.message ? error.message : String(error)));
+        return false;
       });
     }
-    return true;
+    return nativeResult !== false;
   }
   var blob = new Blob([content], { type: mimeType });
   var url = URL.createObjectURL(blob);
@@ -3287,7 +3300,7 @@ function discardPausedBinarySnapshot() {
   }
 }
 
-function configureBinaryChannels(channels) {
+function configureBinaryChannels(channels, continuing) {
   if (!IS_BINARY_WAVEFORM_MODE || !Array.isArray(channels)) return;
   if (replaySession) { replayLiveChannels = channels; return; }
   replayLiveChannels = channels;
@@ -3313,6 +3326,17 @@ function configureBinaryChannels(channels) {
   var nextSignature = JSON.stringify(signatureRows);
   if (nextSignature === binaryChannelSignature) return;
 
+  if (continuing && IS_SUPERWATCH_MODE) {
+    binaryChannelNames = nextNames;
+    binaryChannelIndex = Object.fromEntries(nextNames.map(function(name, i) { return [name, i]; }));
+    binaryChannelSignature = nextSignature;
+    binaryEnvelope = null;
+    applyChannelMetadata(metadata, true);
+    updateTriggerSourceOptions();
+    updateChartLegend();
+    requestBinaryVisibleRangeAfterTimelineChange();
+    return;
+  }
   // VOFA channel status is a complete ordered snapshot. Replace it in one
   // synchronous step so a same-count rename cannot leave stale rings or
   // metadata paired with the new binary column order.
@@ -4724,7 +4748,7 @@ function drawChart() {
     ctx.restore();
   }
 
-  var names = sortedFieldNames().slice().sort(function(a,b){return Number(!!signalStyle(a).emphasis)-Number(!!signalStyle(b).emphasis);});
+  var names = sortedFieldNames().slice().sort(function(a,b){return curveRank(a)-curveRank(b);});
   for (var ni = 0; ni < names.length; ni++) {
     var name = names[ni];
     var meta = FIELDS[name];
@@ -4742,9 +4766,9 @@ function drawChart() {
     if (/^#[0-9a-fA-F]{6}$/.test(signalStyle(name).color || '')) meta.color = signalStyle(name).color;
     ctx.strokeStyle = meta.color;
     var pointsOnly = signalStyle(name).renderMode === 'points';
-    var pointSize = signalStyle(name).emphasis ? 5 : 3;
+    var pointSize = curveRank(name) ? 5 : 3;
     ctx.fillStyle = meta.color;
-    ctx.lineWidth = signalStyle(name).emphasis ? 3 : 1.5;
+    ctx.lineWidth = name === focusedCurve ? 4 : signalStyle(name).emphasis ? 3 : 1.5;
     ctx.beginPath();
     var started = false;
     var ring = meta.ringBuf;
@@ -4754,11 +4778,11 @@ function drawChart() {
         var arrayX = ml + (arrayIndex / Math.max(1, arrayValues.length - 1)) * pw;
         var arrayY = tyForChannel(arrayValues[arrayIndex], name);
         if (!Number.isFinite(arrayY)) { started = false; continue; }
-        if (pointsOnly) ctx.fillRect(arrayX-pointSize/2,arrayY-pointSize/2,pointSize,pointSize);
+        if (pointsOnly) drawCurvePoint(ctx,name,arrayX,arrayY,pointSize,curveTop,curveHeight);
         else if (arrayIndex === 0) { ctx.moveTo(arrayX, arrayY); started = true; }
         else ctx.lineTo(arrayX, arrayY);
       }
-      if (!pointsOnly) ctx.stroke();
+      if (!pointsOnly) { ctx.stroke(); if (curvePick) pickStroke(ctx,name,curveTop,curveHeight); }
       ctx.restore();
       continue;
     }
@@ -4779,7 +4803,7 @@ function drawChart() {
         var envelopeY = tyForChannel(binaryEnvelope.values[envelopePoint], name);
         if (!Number.isFinite(envelopeY)) { started = false; continue; }
         if (envelopeX < ml - 10 || envelopeX > ml + pw + 10) continue;
-        if (pointsOnly) ctx.fillRect(envelopeX-pointSize/2,envelopeY-pointSize/2,pointSize,pointSize);
+        if (pointsOnly) drawCurvePoint(ctx,name,envelopeX,envelopeY,pointSize,curveTop,curveHeight);
         else if (!started) {
           // Keep isolated observed points visible between two unknown spans.
           if (binaryEnvelope.sampleTiming) ctx.fillRect(envelopeX-1,envelopeY-1,2,2);
@@ -4800,12 +4824,12 @@ function drawChart() {
         var sx = tx(ring.timeAt(i)), sy = tyForChannel(ring.valueAt(i), name);
         if (!Number.isFinite(sy)) { started = false; continue; }
         if (sx < ml - 10 || sx > ml + pw + 10) continue;
-        if (pointsOnly) ctx.fillRect(sx-pointSize/2,sy-pointSize/2,pointSize,pointSize);
+        if (pointsOnly) drawCurvePoint(ctx,name,sx,sy,pointSize,curveTop,curveHeight);
         else if (!started) { ctx.moveTo(sx, sy); started = true; }
         else ctx.lineTo(sx, sy);
       }
     }
-    if (!pointsOnly) ctx.stroke();
+    if (!pointsOnly) { ctx.stroke(); if (curvePick) pickStroke(ctx,name,curveTop,curveHeight); }
     ctx.restore();
   }
 
@@ -5293,6 +5317,14 @@ addViewerGlobalListener(window, 'mouseup', function(e) {
     var my = e.clientY - rect.top;
     var dist = Math.sqrt(Math.pow(mx - probeDownPos.x, 2) + Math.pow(my - probeDownPos.y, 2));
     if (dist < 5) {
+      if (IS_SUPERWATCH_MODE) {
+        curvePick = { x: mx, y: my, name: '' };
+        drawChart();
+        focusedCurve = curvePick.name === focusedCurve ? '' : curvePick.name;
+        curvePick = null;
+        canvas.dataset.focusedCurve = focusedCurve;
+        updateChartLegend();
+      }
       if (probeDownPos.wasActive) {
         hoverProbe.active = false;
         tooltip.style.display = 'none';

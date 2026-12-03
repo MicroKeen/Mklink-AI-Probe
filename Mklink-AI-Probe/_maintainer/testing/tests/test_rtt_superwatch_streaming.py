@@ -1926,18 +1926,16 @@ def test_superwatch_reparse_rebinds_selected_names_and_restores_running(tmp_path
         _port=None,
     )
 
-    def reparse_axf_atomically(axf_path=None):
+    def prepare(axf_path, backend):
         operations.append(("reparse", axf_path))
-        device.symbol_catalog = new_catalog
-        device._dwarf_info = new_info
-        return new_catalog
-
-    device.reparse_axf_atomically = reparse_axf_atomically
+        return axf_path, backend, None, new_info, new_catalog, None
+    device.prepare_symbol_source = prepare
+    device.activate_symbol_source = lambda prepared: setattr(device, 'symbol_catalog', prepared[4])
     manager = SuperWatchStreamManager()
-    manager._device = SimpleNamespace(symbol_catalog=old_catalog)
+    manager._device = device
     manager._runtime = SuperWatchRuntime(
         items=[WatchItem("gain", 0x20000020, "float", 4)],
-        dwarf_info=old_info,
+        dwarf_info=old_info, symbol_catalog=old_catalog,
     )
     manager._running = True
     manager._stop_event.clear()
@@ -1958,7 +1956,7 @@ def test_superwatch_reparse_rebinds_selected_names_and_restores_running(tmp_path
 
     result = manager.reparse_symbols(str(second_axf), device=device)
 
-    assert operations == ["stop", ("reparse", str(second_axf)), "start"]
+    assert operations == [("reparse", str(second_axf))]
     assert result == {"preserved": [], "updated": ["gain"], "removed": []}
     assert manager._runtime.items[0].name == "gain"
     assert manager._runtime.items[0].address == 0x20000040
@@ -2241,7 +2239,7 @@ def test_removing_last_scalar_allows_empty_sampling_layout():
     assert manager._runtime.items == []
 
 
-def test_reparse_capacity_failure_is_synchronous_and_keeps_new_catalog(tmp_path):
+def test_live_reparse_capacity_failure_keeps_the_active_capture_and_catalog(tmp_path):
     from mklink.dwarf_parser import DwarfInfo, DwarfVariable
     from mklink.symbol_catalog import SymbolCatalog
     from mklink.remote.dashboards import SuperWatchTransactionError
@@ -2265,11 +2263,8 @@ def test_reparse_capacity_failure_is_synchronous_and_keeps_new_catalog(tmp_path)
     bridge = SimpleNamespace(_mux_supported=True, enable_multiplex=Mock())
     device = SimpleNamespace(symbol_catalog=catalogs[0], _dwarf_info=infos[0],
                              _project_root=str(tmp_path), _port=None, _bridge=bridge)
-    def load(axf_path=None):
-        device.symbol_catalog = catalogs[1]
-        device._dwarf_info = infos[1]
-        return catalogs[1]
-    device.reparse_axf_atomically = load
+    device.prepare_symbol_source = lambda *args: (str(axf), None, None, infos[1], catalogs[1], None)
+    device.activate_symbol_source = Mock()
     manager = SuperWatchStreamManager()
     manager.prepare(device)
     manager.select_array_snapshot("samples", start_index=0, count=480)
@@ -2277,12 +2272,13 @@ def test_reparse_capacity_failure_is_synchronous_and_keeps_new_catalog(tmp_path)
     manager._collecting.set()
     with pytest.raises(SuperWatchTransactionError, match="15 regions") as failed:
         manager.reparse_symbols(device=device)
-    assert failed.value.phase == "restore"
-    assert device.symbol_catalog is catalogs[1]
-    assert manager._runtime.symbol_catalog is catalogs[1]
-    assert manager.get_array_snapshot()["snapshot"]["element_size"] == 8
-    assert not manager.running and not manager._collecting.is_set()
+    assert failed.value.phase == "rebind"
+    device.activate_symbol_source.assert_not_called()
+    assert device.symbol_catalog is catalogs[0]
+    assert manager._runtime.symbol_catalog is catalogs[0]
+    assert manager.get_array_snapshot()["snapshot"]["element_size"] == 4
+    assert manager.running and manager._collecting.is_set()
     assert manager._thread is None
     bridge.enable_multiplex.assert_not_called()
-    # The user can shrink the new layout; do not silently reuse old addresses/types.
+    # The failed transaction leaves the original selection editable.
     assert manager.select_array_snapshot("samples", start_index=0, count=240)["snapshot"]["count"] == 240

@@ -71,7 +71,17 @@ def normalize_workspace(value):
         result[path]={'formula':formula,'color':color,'alias':text(row.get('alias',''),128),'emphasis':bool(row.get('emphasis',False)),
                       'group':group,'pane':group,'renderMode':mode}
     # Collapse only affects the signal list, never acquisition or plot visibility.
-    return {'version':2,'defaultGroup':default,'groups':groups,'panes':[{**g,'collapsed':False} for g in groups],'signals':result}
+    favorites = value.get('peripheralFavorites', {})
+    if not isinstance(favorites, dict) or len(favorites) > 512:
+        raise ValueError('Invalid peripheral favorites')
+    normalized = {}
+    for source, names in favorites.items():
+        text(source, 4096)
+        if not isinstance(names, list) or len(names) > 4096:
+            raise ValueError('Invalid favorite registers')
+        if names:
+            normalized[source] = list(dict.fromkeys(text(name) for name in names))
+    return {**({'peripheralFavorites': normalized} if normalized else {}), 'version':2,'defaultGroup':default,'groups':groups,'panes':[{**g,'collapsed':False} for g in groups],'signals':result}
 
 
 

@@ -17,17 +17,28 @@
     <p v-if="selection" data-testid="peripheral-source">{{ tr('当前已加载：', 'Currently loaded: ') }}{{ selection.target }} · {{ selection.pack }} · {{ selection.svd }} · {{ items.length }} {{ tr('项（只读）', 'items (read only)') }}</p>
     <p v-if="restoreError" role="status" data-testid="peripheral-restore-warning">{{ tr('上次的外设选择已失效，请重新选择实际芯片和 Pack。下载器连接及其他功能可继续使用。', 'The previous peripheral selection is unavailable. Select the actual chip and Pack again. The probe connection and other features remain available.') }} <span>{{ restoreError }}</span></p>
     <p v-if="selection?.series" data-testid="peripheral-series-note">{{ tr('已加载该系列共用外设；扩展外设可手动加载对应型号的 XML。', 'Common peripherals for this series are loaded. Load the model XML for additional peripherals.') }}</p>
-    <select v-model="group" class="form-input" data-testid="peripheral-group"><option value="">{{ tr('所有外设', 'All peripherals') }}</option><option v-for="name in groups" :key="name">{{ name }}</option></select>
+    <SelectedSignals v-if="selection" :paths="[...selected]" :values="latestValues" :hidden="hiddenChannels"
+      :viewer-id="panelId" :disabled-sampling="disabledSampling" :sampling-busy="busy" :set-sampling="setSampling"
+      @visibility="(name, visible) => emit('visibility', name, visible)" />
+    <div v-if="selection" class="peripheral-filters">
+      <button class="btn" :aria-pressed="!favoritesOnly" @click="favoritesOnly = false">{{ tr('全部寄存器', 'All registers') }}</button>
+      <button class="btn" data-testid="peripheral-favorites" :aria-pressed="favoritesOnly" @click="favoritesOnly = true">{{ tr('常用外设', 'Favorites') }} · {{ favorites.length }}</button>
+    </div>
+    <select v-if="!favoritesOnly" v-model="group" class="form-input" data-testid="peripheral-group"><option value="">{{ tr('所有外设', 'All peripherals') }}</option><option v-for="name in groups" :key="name">{{ name }}</option></select>
     <input v-model="query" class="form-input" data-testid="peripheral-search" :placeholder="tr('搜索，如 GPIOB.12', 'Search, e.g. GPIOB.12')" />
-    <p v-if="error" role="alert">{{ error }}</p>
+    <p v-if="error" role="alert" data-testid="peripheral-error">{{ error }}</p>
     <p v-else-if="!items.length">{{ tr('选择芯片型号或 HPM 系列，加载外设描述。无需 AXF。', 'Select a chip model or HPM series to load peripherals. No AXF needed.') }}</p>
     <p>{{ tr('已过滤 SVD 标注的只写和读取副作用寄存器；未标注的行为仍以芯片手册为准。', 'Write-only registers and SVD-declared read side effects are excluded; consult the chip manual for undocumented behavior.') }}</p>
     <div class="peripheral-list">
-      <label v-for="item in filtered" :key="item.name" :title="`${item.register} @ ${item.address}`">
+      <div v-for="item in filtered" :key="item.name" class="register-row">
+        <button class="pin" :aria-label="(favorites.includes(item.name) ? tr('移出常用外设 ', 'Unpin ') : tr('加入常用外设 ', 'Pin ')) + item.name"
+          :disabled="!prefs.ready.value || prefs.busy.value" :aria-pressed="favorites.includes(item.name)" @click="toggleFavorite(item.name)">{{ favorites.includes(item.name) ? '★' : '☆' }}</button>
+        <label :title="`${item.register} @ ${item.address}`">
         <input type="checkbox" :data-testid="`peripheral-${item.name}`" :checked="selected.has(item.name)" :disabled="!deviceConnected || busy" @change="toggle(item.name, $event)" />
         <code>{{ item.name }}</code>
         <output>{{ latestValues[item.name] ?? '—' }}</output>
-      </label>
+      </label></div>
+      <p v-if="favoritesOnly && !filtered.length">{{ tr('点击寄存器旁的星标加入常用外设。', 'Star a register to add it to favorites.') }}</p>
     </div>
   </aside>
 </template>
@@ -46,7 +57,35 @@ import { pickSvdFile } from '../../lib/filePicker'
 import { useMklinkApi } from '../../composables/useMklinkApi'
 import { domainAction, pathArg, boolArg, requireDomain, type DomainArgs } from '../../lib/domainActions'
 
-const props = defineProps<{ deviceConnected: boolean; latestValues: Record<string, number | boolean> }>()
+import SelectedSignals from './SelectedSignals.vue'
+import { useWatchWorkspace } from '../../composables/useWatchWorkspace'
+const props = defineProps<{ deviceConnected: boolean; latestValues: Record<string, number | boolean>; hiddenChannels?: ReadonlySet<string>; panelId?: string }>()
+const emit = defineEmits<{ visibility: [name: string, visible: boolean] }>()
+const prefs = useWatchWorkspace()
+const favoritesOnly = ref(false)
+const disabledSampling = ref(new Set<string>())
+const favoriteKey = computed(() => selection.value ? JSON.stringify([selection.value.target, selection.value.svd, selection.value.pack]) : '')
+const favorites = computed(() => prefs.workspace.value.peripheralFavorites?.[favoriteKey.value] || [])
+async function toggleFavorite(name: string) {
+  const key = favoriteKey.value
+  if (!key) return
+  await prefs.update(w => {
+    const all = w.peripheralFavorites ||= {}
+    const entries = all[key] || []
+    all[key] = entries.includes(name) ? entries.filter(item => item !== name) : [...entries, name]
+  })
+}
+async function setSampling(paths: string[], enabled: boolean) {
+  busy.value = true
+  try {
+    const response = await request('sampling', { paths, enabled, profile: profilePath })
+    syncSampling(response.items)
+  } catch (cause) { error.value = String(cause) }
+  finally { busy.value = false }
+}
+function syncSampling(rows: {name: string; sampling_enabled?: boolean}[] = []) {
+  disabledSampling.value = new Set(rows.filter(row => row.sampling_enabled === false).map(row => row.name))
+}
 type Peripheral = { name: string; register: string; address: string }
 const items = ref<Peripheral[]>([])
 const selected = ref(new Set<string>())
@@ -76,7 +115,7 @@ const groups = computed(() => [...new Set(items.value.map(item => item.name.spli
 let targetRequest = 0
 let generation = 0
 let timer: ReturnType<typeof setTimeout> | undefined
-const filtered = computed(() => items.value.filter(item => (!group.value || item.name.startsWith(group.value + '.')) && item.name.toLowerCase().includes(query.value.trim().toLowerCase())).slice(0, 200))
+const filtered = computed(() => items.value.filter(item => (favoritesOnly.value ? favorites.value.includes(item.name) : !group.value || item.name.startsWith(group.value + '.')) && item.name.toLowerCase().includes(query.value.trim().toLowerCase())).slice(0, 200))
 
 async function loadTargets(force = false) {
   const epoch = ++targetRequest
@@ -220,6 +259,7 @@ async function refresh(epoch: number) {
       if (group.value && !groups.value.includes(group.value)) group.value = ''
       if (catalog.revision !== watches.peripheral_revision) return
     }
+    syncSampling(watches.items)
     profilePath = watches.profile
     const available = new Set(items.value.map(item => item.name))
     selected.value = new Set((watches.items ?? []).map((item: { name: string }) => item.name).filter((name: string) => available.has(name)))
@@ -327,6 +367,10 @@ summary span { color: var(--accent); }
 p { font-size: 11px; color: var(--muted); margin: 7px 0; line-height: 1.5; }
 [data-testid="peripheral-source"] { overflow-wrap: anywhere; }
 .form-input { width: 100%; box-sizing: border-box; margin-top: 8px; }
+.register-row, .peripheral-filters { display:flex; align-items:center; gap:6px; }
+.register-row label { flex:1; min-width:0; }
+.pin { border:0; background:transparent; color:var(--muted); cursor:pointer; font-size:16px; }
+.pin[aria-pressed="true"], .peripheral-filters [aria-pressed="true"] { color:var(--accent); }
 .peripheral-list { padding-top: 8px; }
 label { display: flex; align-items: center; gap: 6px; padding: 5px 0; font-size: 12px; }
 output { margin-left: auto; color: var(--accent); font-family: var(--font-mono); }

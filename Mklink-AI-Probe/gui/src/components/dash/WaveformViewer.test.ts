@@ -92,6 +92,8 @@ function canvasContext(): CanvasRenderingContext2D {
   return new Proxy({} as CanvasRenderingContext2D, {
     get(target, property) {
       if (property === 'fillRect' || property === 'stroke') return (...args: unknown[]) => { (window as any).__canvasDraws?.push({op:property,color:property==='stroke'?target.strokeStyle:target.fillStyle,args}) }
+      if (property === 'getTransform') return () => ({a:1, d:1, e:0, f:0})
+      if (property === 'isPointInStroke') return () => true
       if (property === 'measureText') return () => ({ width: 10 })
       if (property === 'createLinearGradient') return () => gradient
       if (property === 'fillText') {
@@ -2463,8 +2465,10 @@ describe('VOFA viewer hot path source guard', () => {
 
       expect(runtime.probe.hover.active).toBe(false)
       clickPlot()
+      expect(canvas.dataset.focusedCurve).toBe('A')
       expect(runtime.probe.hover.active).toBe(true)
       clickPlot()
+      expect(canvas.dataset.focusedCurve).toBe('')
       expect(runtime.probe.hover.active).toBe(false)
     } finally {
       runtime.cleanup()
