@@ -142,6 +142,18 @@ def test_external_pack_install_and_removal_invalidates_search(tmp_path, monkeypa
     assert svd_index_revision(str(tmp_path)) == before
 
 
+def test_order_codes_use_vendor_package_and_revision(tmp_path, monkeypatch):
+    from mklink.peripheral_watch import load_catalog
+    (tmp_path / 'chip.svd').write_bytes(SVD)
+    model = SvdTarget('STM32F103RC', 'DFP', tmp_path / 'family.pdsc', 'chip.svd')
+    assert model.matches_query('stm32f103rct6') and model.matches_chip('STM32F103RCY7')
+    assert not model.matches_query('STM32F103RCZ6') and not model.matches_chip('STM32F103RET6')
+    h7 = SvdTarget('STM32H745ZITx', 'DFP', tmp_path / 'h7.pdsc', 'chip.svd')
+    assert h7.matches_chip('stm32h745zit6') and not h7.matches_query('stm32h745zgt6')
+    monkeypatch.setattr('mklink.peripheral_watch.discover_svd_targets', lambda root: [model, h7])
+    assert load_catalog(str(tmp_path), chip='STM32F103RCT6').selection['id'] == model.key
+
+
 def test_chip_selection_needs_no_axf_and_preserves_program_watches(tmp_path, monkeypatch):
     path = tmp_path / 'test.svd'
     path.write_bytes(SVD)

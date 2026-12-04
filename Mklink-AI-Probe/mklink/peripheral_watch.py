@@ -42,6 +42,28 @@ def _member(value: str) -> str:
     return str(path)
 
 
+@lru_cache(maxsize=1)
+def _stm32_references():
+    data = json.loads(Path(__file__).with_name("stm32_svd_order_codes.json").read_text(encoding="utf-8"))
+    return {ref: model for model, refs in data["models"].items() for ref in refs}
+
+
+@lru_cache(maxsize=256)
+def _order_models(value):
+    if not value.startswith("STM32"):
+        return frozenset()
+    references = _stm32_references()
+    names = set()
+    # ST's RefName has a lowercase x at the temperature-grade position. Keep
+    # every other character literal, including package and revision suffixes.
+    for index, char in enumerate(value):
+        if char in "0123456789X":
+            ref = value[:index] + "x" + value[index + 1:]
+            if ref in references:
+                names.update((ref.upper(), references[ref].upper()))
+    return frozenset(names)
+
+
 @dataclass(frozen=True)
 class SvdTarget:
     target: str
@@ -54,13 +76,13 @@ class SvdTarget:
 
     def matches_chip(self, chip: str) -> bool:
         value = chip.strip().upper()
-        return value == self.target.upper() or bool(
+        return value == self.target.upper() or self.target.upper() in _order_models(value) or bool(
             self.series and re.fullmatch(re.escape(self.series[:-2]) + r"[A-Z0-9]{2,}", value)
         )
 
     def matches_query(self, query: str) -> bool:
         value = query.strip().upper()
-        return value in self.target.upper() or bool(
+        return value in self.target.upper() or self.target.upper() in _order_models(value) or bool(
             self.series and re.fullmatch(re.escape(self.series[:-2]) + r"[A-Z0-9]+", value)
         )
 
@@ -467,7 +489,7 @@ def load_catalog(project_root=".", *, target_id=None, chip=None, svd=None, targe
                 else [t for t in matching_svd_targets(targets, chip) if t.target.casefold() == chip.casefold()]
             )
             if not matches and chip:
-                matches = [t for t in targets if t.series and t.matches_chip(chip)]
+                matches = [t for t in matching_svd_targets(targets, chip) if t.matches_chip(chip)]
             if len(matches) != 1:
                 if target_id:
                     raise ValueError("Saved peripheral target is unavailable or ambiguous; select the chip and Pack again")
