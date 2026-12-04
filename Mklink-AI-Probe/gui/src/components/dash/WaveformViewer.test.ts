@@ -1111,6 +1111,18 @@ describe('WaveformViewer VOFA binary transport', () => {
 
       minimap.dispatchEvent(new MouseEvent('click', { clientX: 40, bubbles: true }))
       expect(runtime.probe.visibleTimeRange().tMax).toBeLessThan(advanced.tMax)
+      const beforeEdges = runtime.probe.visibleTimeRange()
+      const edge = document.querySelector<HTMLElement>('#minimap-viewport [data-edge="end"]')!
+      edge.dispatchEvent(new MouseEvent('mousedown', {button: 0, clientX: 500, bubbles: true}))
+      window.dispatchEvent(new MouseEvent('mousemove', {clientX: 470, bubbles: true}))
+      window.dispatchEvent(new MouseEvent('mouseup', {bubbles: true}))
+      const resized = runtime.probe.visibleTimeRange()
+      expect(resized.tMin).toBeCloseTo(beforeEdges.tMin, 9)
+      expect(resized.tMax).toBeLessThan(beforeEdges.tMax)
+      document.querySelector<HTMLElement>('#minimap-viewport [data-edge="start"]')!.dispatchEvent(
+        new KeyboardEvent('keydown', {key: 'ArrowRight', bubbles: true}))
+      expect(runtime.probe.visibleTimeRange().tMin).toBeGreaterThan(resized.tMin)
+      expect(runtime.probe.visibleTimeRange().tMax).toBeCloseTo(resized.tMax, 9)
     } finally {
       runtime.cleanup()
     }
@@ -2662,6 +2674,16 @@ describe('VOFA viewer hot path source guard', () => {
       runtime.probe.cursor.b = { t: visibleMin + visibleSpan * 0.75 }
       runtime.viewer.renderBinaryFrame()
       const cursorX = Number.parseFloat(document.getElementById('cursor-a')!.style.left)
+      const level = [...runtime.probe.cursor.levels.values()][0] as number[]
+      const originalLevel = level[0]
+      const layout = runtime.probe.panelLayout()
+      const levelY = layout.mainTop + layout.mainHeight * 0.3
+      canvas.dispatchEvent(new MouseEvent('mousedown', {button: 0, clientX: 125, clientY: levelY, bubbles: true}))
+      window.dispatchEvent(new MouseEvent('mousemove', {clientX: 125, clientY: levelY + 30, bubbles: true}))
+      window.dispatchEvent(new MouseEvent('mouseup', {button: 0, bubbles: true}))
+      expect(level[0]).toBeLessThan(originalLevel)
+      expect(document.getElementById('cursor-readout')!.textContent).toContain('ΔY=')
+
       const beforeCursorY = runtime.probe.sharedYRange()
       const beforeCursorOffset = timeline.offset
 

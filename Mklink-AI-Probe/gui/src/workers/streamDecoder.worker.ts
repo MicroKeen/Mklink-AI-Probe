@@ -64,6 +64,7 @@ export type WorkerOutput =
   | {
       type: 'superwatch-metadata'
       continuing?: boolean
+      historyChannels?: Record<string, unknown>[]
       version: number
       channels: Array<Record<string, unknown> & { name: string }>
     }
@@ -278,6 +279,7 @@ export class StreamDecoder {
   private lastNumericTimestampMs: number | null = null
   private lastNumericSpacingMs: number | null = null
   private timeIndexScratch: Int32Array | null = null
+  private historyChannels: (Record<string, unknown> & { name: string })[] = []
   private superwatchMetadataVersion = 0
   private rebindBoundary = false
   private superwatchMetadataSignature: string | null = null
@@ -402,6 +404,7 @@ export class StreamDecoder {
       this.lastNumericTimestampMs = null
       this.lastNumericSpacingMs = null
       this.superwatchMetadataVersion = 0
+      this.historyChannels = []
       this.superwatchMetadataSignature = null
       this.activeConnectionGeneration = null
       this.clearTelemetry()
@@ -618,17 +621,22 @@ export class StreamDecoder {
       }
       if (version === this.superwatchMetadataVersion) {
         this.commitSequence(decoded.sequence)
-        this.post({ type: 'superwatch-metadata', version, channels })
+        this.post({ type: 'superwatch-metadata', version, channels, ...(!channels.length ? {historyChannels: this.historyChannels} : {}) })
         return
       }
       const currentRing = this.ring as TypedRingBuffer
-      const nextCount = Math.max(1, channels.length)
       const continuing = this.superwatchMetadataSignature !== null && document.continues_from === this.superwatchMetadataVersion
+      // With every channel unchecked there are no wire samples. Keep the last
+      // display layout navigable until the next selection or acquisition epoch.
+      const display = continuing && !channels.length ? this.historyChannels : channels
+      const nextCount = Math.max(1, display.length)
       if (continuing) {
-        const previous = JSON.parse(this.superwatchMetadataSignature!) as { name: string }[]
-        const indices = channels.length ? channels.map(ch => previous.findIndex(old => old.name === ch.name)) : [-1]
-        this.ring = currentRing.remapChannels(indices)
-        this.frozenRing = this.frozenRing?.remapChannels(indices) ?? null
+        const previous = this.historyChannels
+        const indices = display.length ? display.map(ch => previous.findIndex(old => old.name === ch.name)) : [-1]
+        const oldNames = previous.map(ch => ch.name)
+        const newNames = display.map(ch => ch.name)
+        this.ring = currentRing.remapChannels(indices, oldNames, newNames)
+        this.frozenRing = this.frozenRing?.remapChannels(indices, oldNames, newNames) ?? null
       } else {
         this.ring = new TypedRingBuffer(currentRing.capacity, nextCount)
         this.frozenRing = null
@@ -638,19 +646,21 @@ export class StreamDecoder {
         this.lastNumericTimestampMs = null
         this.lastNumericSpacingMs = null
       }
+      this.historyChannels = display
       this.rebindBoundary = continuing
       this.superwatchMetadataVersion = version
       this.superwatchMetadataSignature = signature
       this.commitSequence(decoded.sequence)
       if (nextCount !== currentRing.channelCount) this.post({ type: 'channels', channelCount: nextCount })
-      this.post({ type: 'superwatch-metadata', version, channels, ...(continuing ? { continuing: true } : {}) })
+      this.post({ type: 'superwatch-metadata', version, channels, ...(!channels.length ? {historyChannels: display} : {}), ...(continuing ? { continuing: true } : {}) })
       return
     }
     const hasLatest = Boolean(decoded.flags & SUPERWATCH_LATEST_FLOAT64)
     const layout = decoded.flags & ~SUPERWATCH_LATEST_FLOAT64
     const continuity = layout === SUPERWATCH_CONTINUITY_FLOAT32
     const timestamped = continuity || layout === SUPERWATCH_TIMESTAMPED_FLOAT32
-    if ((!timestamped && layout !== SUPERWATCH_SAMPLE_MAJOR_FLOAT32) || this.superwatchMetadataVersion <= 0) {
+    if ((!timestamped && layout !== SUPERWATCH_SAMPLE_MAJOR_FLOAT32) || this.superwatchMetadataVersion <= 0
+      || this.superwatchMetadataSignature === '[]') {
       throw new RangeError('SuperWatch samples require current metadata and sample-major Float32')
     }
     const ring = this.ring as TypedRingBuffer
@@ -1344,6 +1354,7 @@ export class StreamDecoder {
     this.lastNumericTimestampMs = null
     this.lastNumericSpacingMs = null
     this.superwatchMetadataVersion = 0
+    this.historyChannels = []
     this.superwatchMetadataSignature = null
     this.serialDecoder = new TextDecoder('utf-8')
     this.serialLineFramer = new SerialLineFramer()

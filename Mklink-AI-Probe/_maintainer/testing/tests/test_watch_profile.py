@@ -278,3 +278,16 @@ def test_array_range_is_rebound_without_saved_addresses(tmp_path):
     restored = sw.get_array_snapshot()['snapshot']
     assert restored['name'] == 'wave' and restored['start_index'] == 2 and restored['count'] == 4
     assert not sw.running and 'address' not in store.path.read_text(encoding='utf-8')
+
+
+def test_watch_edits_continue_the_previous_wire_layout(tmp_path):
+    sw = manager(tmp_path, names=('a', 'b'))
+    version = sw._metadata_cache[2]
+    for action in (lambda: sw.add_watch('a'), lambda: sw.add_watch('b'),
+                   lambda: sw.set_sampling(['a'], False), lambda: sw.set_sampling(['a'], True),
+                   lambda: sw.remove_watch('b'), lambda: sw.remove_watch('a')):
+        action()
+        payload, _, next_version = sw._metadata_cache
+        assert json.loads(payload)['continues_from'] == version
+        assert next_version == version + 1
+        version = next_version

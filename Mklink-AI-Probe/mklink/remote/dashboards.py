@@ -2855,7 +2855,7 @@ class SuperWatchStreamManager:
                 self._latest_sample = None
                 self._rate_timestamps.clear()
                 self._actual_rate = 0.0
-                self._rebuild_metadata_cache_locked(publish=True)
+                self._rebuild_metadata_cache_locked(publish=True, continuation=True)
             return {"items": self.list_watches()}
 
     def add_watch(self, name: str, *, sampling_enabled=True) -> dict:
@@ -2872,7 +2872,7 @@ class SuperWatchStreamManager:
             if result.get("error") and not sampling_enabled:
                 self._sampling_disabled.discard(name)
             if not result.get("error"):
-                self._rebuild_metadata_cache_locked(publish=True)
+                self._rebuild_metadata_cache_locked(publish=True, continuation=True)
             if name in self._sampling_disabled and not result.get("error"):
                 result["sampling_enabled"] = False
             return {"item": result}
@@ -2884,7 +2884,7 @@ class SuperWatchStreamManager:
             self._flush_binary_batch_locked()
             result = self._runtime.remove(name, validate_layout=self._validate_scalar_edit_locked)
             if not result.get("error"):
-                self._rebuild_metadata_cache_locked(publish=True)
+                self._rebuild_metadata_cache_locked(publish=True, continuation=True)
             return {"item": result}
 
     def select_array_snapshot(
@@ -3008,6 +3008,8 @@ class SuperWatchStreamManager:
         with self._metadata_publish_lock:
             changed = new_epoch or signature != self._published_metadata_signature
             if changed:
+                if continuation:
+                    self._layout_boundary_pending = True
                 self._metadata_version += 1
                 self._config_generation += 1
             payload = encode_superwatch_metadata(self._metadata_version, channels,

@@ -866,10 +866,35 @@ tr.watch-child-row td[data-col="value"] {
   border: 1px solid var(--accent);
   background: rgba(201,100,66,0.08);
   cursor: grab;
-  min-width: 8px;
+  min-width: 1px;
   box-sizing: border-box;
 }
 #minimap-viewport:active { cursor: grabbing; }
+
+#minimap-viewport [data-edge] {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 12px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: ew-resize;
+}
+#minimap-viewport [data-edge="start"] { right: 100%; margin-right: -1px; }
+#minimap-viewport [data-edge="end"] { left: 100%; margin-left: -1px; }
+#minimap-viewport [data-edge]::after {
+  content: '';
+  position: absolute;
+  top: 18%;
+  bottom: 18%;
+  width: 4px;
+  border-radius: 2px;
+  background: var(--accent);
+}
+#minimap-viewport [data-edge="start"]::after { right: 0; }
+#minimap-viewport [data-edge="end"]::after { left: 0; }
+#minimap-viewport [data-edge]:focus-visible { outline: 1px solid var(--accent); }
 
 /* cursor readout in minimap area */
 #cursor-readout {

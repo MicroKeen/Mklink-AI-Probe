@@ -12,12 +12,10 @@
       <option v-for="target in matchingSvds" :key="target.id" :value="target.id" :title="target.pack">{{ target.target }} · {{ target.svd.split(/[\\/]/).pop() }} · {{ target.pack }}</option>
     </select>
     <p v-if="chipQuery.trim() && !searching && !matchingSvds.length" data-testid="peripheral-no-match">{{ tr('没有匹配的外设描述。可导入 Pack，或手动加载 SVD / XML 文件。', 'No matching peripheral description. Import a Pack or load an SVD / XML file manually.') }}</p>
-    <button class="btn btn-primary" data-testid="peripheral-load" :disabled="!deviceConnected || !targetId || busy" @click="loadChip">{{ tr('加载外设', 'Load peripherals') }}</button>
+    <button class="btn btn-primary" data-testid="peripheral-load" :title="selection ? [selection.target, selection.pack, selection.svd].join(' · ') : undefined" :disabled="!deviceConnected || !targetId || busy" @click="loadChip">{{ tr('加载外设', 'Load peripherals') }}</button>
     <button class="btn" data-testid="peripheral-load-svd" :disabled="!deviceConnected || busy" @click="loadSvd">{{ tr('加载 SVD / XML 文件', 'Load SVD / XML file') }}</button>
-    <p v-if="selection" data-testid="peripheral-source">{{ tr('当前已加载：', 'Currently loaded: ') }}{{ selection.target }} · {{ selection.pack }} · {{ selection.svd }} · {{ items.length }} {{ tr('项（只读）', 'items (read only)') }}</p>
     <p v-if="restoreError" role="status" data-testid="peripheral-restore-warning">{{ tr('上次的外设选择已失效，请重新选择实际芯片和 Pack。下载器连接及其他功能可继续使用。', 'The previous peripheral selection is unavailable. Select the actual chip and Pack again. The probe connection and other features remain available.') }} <span>{{ restoreError }}</span></p>
-    <p v-if="selection?.series" data-testid="peripheral-series-note">{{ tr('已加载该系列共用外设；扩展外设可手动加载对应型号的 XML。', 'Common peripherals for this series are loaded. Load the model XML for additional peripherals.') }}</p>
-    <SelectedSignals v-if="selection" :paths="[...selected]" :values="latestValues" :hidden="hiddenChannels"
+    <SelectedSignals v-if="selection && !sharedGroups" :paths="[...selected]" :values="latestValues" :hidden="hiddenChannels"
       :viewer-id="panelId" :disabled-sampling="disabledSampling" :sampling-busy="busy" :set-sampling="setSampling"
       @visibility="(name, visible) => emit('visibility', name, visible)" />
     <div v-if="selection" class="peripheral-filters">
@@ -27,8 +25,6 @@
     <select v-if="!favoritesOnly" v-model="group" class="form-input" data-testid="peripheral-group"><option value="">{{ tr('所有外设', 'All peripherals') }}</option><option v-for="name in groups" :key="name">{{ name }}</option></select>
     <input v-model="query" class="form-input" data-testid="peripheral-search" :placeholder="tr('搜索，如 GPIOB.12', 'Search, e.g. GPIOB.12')" />
     <p v-if="error" role="alert" data-testid="peripheral-error">{{ error }}</p>
-    <p v-else-if="!items.length">{{ tr('选择芯片型号或 HPM 系列，加载外设描述。无需 AXF。', 'Select a chip model or HPM series to load peripherals. No AXF needed.') }}</p>
-    <p>{{ tr('已过滤 SVD 标注的只写和读取副作用寄存器；未标注的行为仍以芯片手册为准。', 'Write-only registers and SVD-declared read side effects are excluded; consult the chip manual for undocumented behavior.') }}</p>
     <div class="peripheral-list">
       <div v-for="item in filtered" :key="item.name" class="register-row">
         <button class="pin" :aria-label="(favorites.includes(item.name) ? tr('移出常用外设 ', 'Unpin ') : tr('加入常用外设 ', 'Pin ')) + item.name"
@@ -38,7 +34,6 @@
         <code>{{ item.name }}</code>
         <output>{{ latestValues[item.name] ?? '—' }}</output>
       </label></div>
-      <p v-if="favoritesOnly && !filtered.length">{{ tr('点击寄存器旁的星标加入常用外设。', 'Star a register to add it to favorites.') }}</p>
     </div>
   </aside>
 </template>
@@ -59,8 +54,8 @@ import { domainAction, pathArg, boolArg, requireDomain, type DomainArgs } from '
 
 import SelectedSignals from './SelectedSignals.vue'
 import { useWatchWorkspace } from '../../composables/useWatchWorkspace'
-const props = defineProps<{ deviceConnected: boolean; latestValues: Record<string, number | boolean>; hiddenChannels?: ReadonlySet<string>; panelId?: string }>()
-const emit = defineEmits<{ visibility: [name: string, visible: boolean] }>()
+const props = defineProps<{ sharedGroups?: boolean; deviceConnected: boolean; latestValues: Record<string, number | boolean>; hiddenChannels?: ReadonlySet<string>; panelId?: string }>()
+const emit = defineEmits<{ 'selection-change': []; visibility: [name: string, visible: boolean] }>()
 const prefs = useWatchWorkspace()
 const favoritesOnly = ref(false)
 const disabledSampling = ref(new Set<string>())
@@ -173,6 +168,7 @@ async function selectCatalog(source: { svd?: string; target_id?: string }, epoch
   requireDomain(epoch === generation, 'Peripheral source changed during selection')
   applyCatalog(payload)
   selected.value = new Set(payload.selected ?? [])
+  emit('selection-change')
   group.value = groups.value.includes('GPIOB') ? 'GPIOB' : groups.value[0] ?? ''
 }
 function chooseTarget(target: Target) {
@@ -291,6 +287,15 @@ async function setSelected(name: string, enabled: boolean, epoch = generation, c
   const next = new Set(selected.value)
   if (enabled) next.add(name); else next.delete(name)
   selected.value = next
+  emit('selection-change')
+}
+
+function forgetSelection(path: string) {
+  if (selected.value.has(path)) {
+    const next = new Set(selected.value)
+    next.delete(path)
+    selected.value = next
+  }
 }
 
 function catalog() {
@@ -325,7 +330,7 @@ async function execute(action: string, args: DomainArgs = {}, context?: Semantic
   return read()
 }
 function restore(view: DomainArgs) { if (typeof view.query === 'string') query.value = view.query.slice(0, 512); if (typeof view.group === 'string') group.value = view.group }
-defineExpose({ catalog, read, execute, restore, hasSignal: (path: string) => selected.value.has(path) })
+defineExpose({ forgetSelection, catalog, read, execute, restore, hasSignal: (path: string) => selected.value.has(path) })
 
 watch(() => props.deviceConnected, async connected => {
   const epoch = ++generation
@@ -365,7 +370,6 @@ onUnmounted(() => {
 summary { cursor: pointer; font-weight: 600; font-size: 12px; }
 summary span { color: var(--accent); }
 p { font-size: 11px; color: var(--muted); margin: 7px 0; line-height: 1.5; }
-[data-testid="peripheral-source"] { overflow-wrap: anywhere; }
 .form-input { width: 100%; box-sizing: border-box; margin-top: 8px; }
 .register-row, .peripheral-filters { display:flex; align-items:center; gap:6px; }
 .register-row label { flex:1; min-width:0; }

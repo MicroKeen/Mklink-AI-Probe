@@ -1,41 +1,43 @@
 <template>
   <aside class="symbol-panel" :class="{ 'standalone-variable-panel': standaloneVariables }">
-    <div v-if="sourcePending" class="source-reload-banner" role="status">
-      <span>{{ tr('固件文件已更新', 'Firmware file updated') }}</span>
-      <button type="button" class="btn btn-secondary" data-testid="reparse-symbols" :disabled="reloadingSources || catalog.reparsing.value" @click="reloadSources">
-        <RefreshCw :size="16" />{{ tr('重新解析', 'Reparse') }}
-      </button>
-    </div>
+    <template v-if="!peripheralCatalog">
+      <div v-if="sourcePending" class="source-reload-banner" role="status">
+        <span>{{ tr('固件文件已更新', 'Firmware file updated') }}</span>
+        <button type="button" class="btn btn-secondary" data-testid="reparse-symbols" :disabled="reloadingSources || catalog.reparsing.value" @click="reloadSources">
+          <RefreshCw :size="16" />{{ tr('重新解析', 'Reparse') }}
+        </button>
+      </div>
 
-    <div v-if="pinsError" class="stale-banner" role="alert">{{ pinsError }}</div>
+      <div v-if="pinsError" class="stale-banner" role="alert">{{ pinsError }}</div>
 
-    <SetupHint
-      v-if="!deviceConnected"
-      kind="device"
-      :message="tr('SuperWatch 读取变量前需要连接 MKLink 设备。', 'Connect the MKLink device before reading variables with SuperWatch.')"
-      :primary-label="tr('连接设备', 'Connect Device')"
-      :busy="connecting"
-      @primary="quickConnect"
-    />
-    <SetupHint
-      v-if="symbolError || catalog.error.value"
-      kind="error"
-      :message="tr('符号文件解析失败：', 'Symbol parsing failed: ') + (symbolError || catalog.error.value)"
-      :primary-label="filePickerInToolbar ? '' : tr('重新选择', 'Choose Another File')"
-      :secondary-label="hasSymbolSource ? tr('重试解析', 'Retry Parsing') : ''"
-      :busy="loadingSymbols"
-      @primary="loadSymbolFile"
-      @secondary="parseSelectedSymbols"
-    />
-    <SetupHint
-      v-else-if="!symbolLoaded"
-      kind="symbols"
-      :message="hasSymbolSource ? tr('已选择 AXF / ELF，解析后即可浏览变量。', 'An AXF / ELF file is selected. Parse it to browse variables.') : tr('打开板上程序对应的 AXF / ELF，即可选择要观测的变量。', 'Open the AXF / ELF for the running firmware to choose variables to watch.')"
-      :primary-label="hasSymbolSource ? tr('解析已选文件', 'Parse Selected File') : filePickerInToolbar ? '' : tr('加载 AXF / ELF', 'Load AXF / ELF')"
-      :busy="loadingSymbols"
-      @primary="hasSymbolSource ? parseSelectedSymbols() : loadSymbolFile()"
-    />
-    <div v-else-if="catalog.loading.value" class="empty-state">{{ tr('正在加载符号...', 'Loading symbols...') }}</div>
+      <SetupHint
+        v-if="!deviceConnected"
+        kind="device"
+        :message="tr('SuperWatch 读取变量前需要连接 MKLink 设备。', 'Connect the MKLink device before reading variables with SuperWatch.')"
+        :primary-label="tr('连接设备', 'Connect Device')"
+        :busy="connecting"
+        @primary="quickConnect"
+      />
+      <SetupHint
+        v-if="symbolError || catalog.error.value"
+        kind="error"
+        :message="tr('符号文件解析失败：', 'Symbol parsing failed: ') + (symbolError || catalog.error.value)"
+        :primary-label="filePickerInToolbar ? '' : tr('重新选择', 'Choose Another File')"
+        :secondary-label="hasSymbolSource ? tr('重试解析', 'Retry Parsing') : ''"
+        :busy="loadingSymbols"
+        @primary="loadSymbolFile"
+        @secondary="parseSelectedSymbols"
+      />
+      <SetupHint
+        v-else-if="!symbolLoaded"
+        kind="symbols"
+        :message="hasSymbolSource ? tr('已选择 AXF / ELF，解析后即可浏览变量。', 'An AXF / ELF file is selected. Parse it to browse variables.') : tr('打开板上程序对应的 AXF / ELF，即可选择要观测的变量。', 'Open the AXF / ELF for the running firmware to choose variables to watch.')"
+        :primary-label="hasSymbolSource ? tr('解析已选文件', 'Parse Selected File') : filePickerInToolbar ? '' : tr('加载 AXF / ELF', 'Load AXF / ELF')"
+        :busy="loadingSymbols"
+        @primary="hasSymbolSource ? parseSelectedSymbols() : loadSymbolFile()"
+      />
+      <div v-else-if="catalog.loading.value" class="empty-state">{{ tr('正在加载符号...', 'Loading symbols...') }}</div>
+    </template>
     <div ref="sectionRegion" class="sections-layout">
     <section class="signal-section variable-section" :class="{ collapsed: collapsed.signals }" :style="sectionSizes.style('signals')">
       <button type="button" class="section-heading" data-testid="toggle-signals-section"
@@ -50,7 +52,7 @@
         <template #actions="{ path }">
           <SymbolRowActions :path="path" selected-list removable
             :write-disabled="!canWrite(selectedDescriptors.get(path)) || writing.has(path)" :write-title="writeTitle(selectedDescriptors.get(path))"
-            :remove-disabled="catalog.stale.value || selectionBusy.has(path)" @write="beginEdit(selectedDescriptors.get(path), 'selected')" @remove="changeSelection(path, null)" />
+            :remove-disabled="(catalog.stale.value && !peripheralPaths.has(path)) || selectionBusy.has(path)" @write="beginEdit(selectedDescriptors.get(path), 'selected')" @remove="changeSelection(path, null)" />
           <SymbolWriteEditor v-if="editing?.section === 'selected' && editing.symbol.path === path"
             v-model="draft" :symbol="editing.symbol" :busy="writing.has(path)" :disabled="!canWrite(selectedDescriptors.get(path))"
             @write="writeValue" @cancel="editing = null" />
@@ -65,7 +67,8 @@
       :aria-valuenow="sectionSizes.layout.value.sizes.signals" :aria-valuemin="sectionSizes.minimum.signals" :aria-valuemax="sectionSizes.maxSize('signals')"
       :title="tr('上下拖动调整高度；双击恢复默认', 'Drag vertically to resize; double-click to reset')"
       @pointerdown.prevent="sectionSizes.start($event, 'signals')" @keydown="sectionSizes.keyboard($event, 'signals')" @dblclick="sectionSizes.reset()"></div>
-    <template v-for="group in variableGroups" :key="group.key">
+    <div v-if="$slots.peripherals" v-show="peripheralCatalog" class="peripheral-catalog"><slot name="peripherals" /></div>
+    <template v-for="group in (peripheralCatalog ? [] : variableGroups)" :key="group.key">
       <section class="variable-section" :style="sectionSizes.style(group.key)"
         :class="{ 'pinned-section': group.key === 'pinned', collapsed: collapsed[group.key] }" :data-testid="`${group.key}-variables`">
       <button type="button" class="section-heading" :data-testid="`toggle-${group.key}-section`"
@@ -391,6 +394,7 @@ import { useBinaryStream } from '../../composables/useBinaryStream'
 const props = withDefaults(defineProps<{
   deviceConnected: boolean
   filePickerInToolbar?: boolean
+  peripheralCatalog?: boolean
   symbolLoaded?: boolean
   symbolError?: string
   latestValues: Record<string, number | boolean>
@@ -630,8 +634,8 @@ async function request(path: string, options?: RequestInit, context?: SemanticEx
 }
 
 async function loadWorkspace(): Promise<void> {
-  if (!props.symbolLoaded) return
   try {
+    if (!props.symbolLoaded) { if (props.deviceConnected) await refreshSelection(); return }
     await catalog.ensureLoaded()
     await refreshSelection(true)
     await loadPins()
@@ -755,14 +759,14 @@ async function toggleSelection(symbol: SymbolDescriptor, event: Event): Promise<
 }
 
 async function changeSelection(path: string, symbol: SymbolDescriptor | null, strict = false, context?: SemanticExecutionContext): Promise<void> {
-  if (selectionBusy.value.has(path) || catalog.stale.value) { if (strict) throw new Error('Selection busy or symbols stale'); return }
+  if (selectionBusy.value.has(path) || (catalog.stale.value && !peripheralPaths.value.has(path))) { if (strict) throw new Error('Selection busy or symbols stale'); return }
   const checked = symbol !== null
   selectionBusy.value = withSet(selectionBusy.value, path, true)
   try {
     const action = checked ? 'add' : 'remove'
     const result = await request(`/api/dash/superwatch/${action}`, {
       method: 'POST',
-      body: JSON.stringify({ name: path, ...(useWatchProfile().profile.value?.path ? {profile: useWatchProfile().profile.value!.path} : {}) }),
+      body: JSON.stringify({ name: path, ...(!checked && peripheralPaths.value.has(path) && peripheralRevision !== undefined ? { peripheral_revision: peripheralRevision } : {}), ...(useWatchProfile().profile.value?.path ? {profile: useWatchProfile().profile.value!.path} : {}) }),
     }, context)
     if (result?.error || result?.item?.error) throw new Error(result.error || result.item.error)
     selected.value = withSet(selected.value, path, checked)
@@ -789,7 +793,9 @@ function selectionRemoved(path: string): void {
   emit('selection-removed', path)
 }
 
-type ConfiguredWatch = { name: string; sampling_enabled?: boolean }
+const peripheralPaths = ref(new Set<string>())
+let peripheralRevision: number | undefined
+type ConfiguredWatch = { name: string; source?: string; sampling_enabled?: boolean }
 function syncSampling(items: ConfiguredWatch[]) {
   const disabled = items.filter(item => item.sampling_enabled === false).map(item => item.name)
   if (disabled.length !== disabledSampling.value.size || disabled.some(path => !disabledSampling.value.has(path))) {
@@ -817,6 +823,8 @@ async function refreshSelection(resolveAll = false): Promise<void> {
   const revision = selectionRevision
   const list = await request('/api/dash/superwatch/items')
   if (disposed || revision !== selectionRevision || selectionBusy.value.size || samplingBusy.value || !Array.isArray(list.items)) return
+  peripheralRevision = list.peripheral_revision
+  peripheralPaths.value = new Set(list.items.filter((item: ConfiguredWatch) => item.source === 'peripheral').map((item: ConfiguredWatch) => item.name))
   syncSampling(list.items)
   const next = new Set<string>(list.items.map((item: { name: string }) => item.name))
   if (!resolveAll && next.size === selected.value.size && [...next].every(path => selected.value.has(path))) return
@@ -839,10 +847,11 @@ function applyRebindSummary(summary: { removed: string[] }): void {
 }
 
 async function refreshSelectedDescriptors(): Promise<void> {
+  if (!props.symbolLoaded) return
   const revision = selectionRevision
   const generation = catalog.generation.value
   const selection = selected.value
-  const paths = [...selected.value]
+  const paths = [...selected.value].filter(path => !peripheralPaths.value.has(path))
   const resolved = await Promise.all(paths.map(async path => {
     return catalog.resolveSymbol(path).catch(() => undefined)
   }))
@@ -993,9 +1002,10 @@ let statusBusy = false
 let disposed = false
 let lastSourceError = 0
 async function refreshSourceStatus(): Promise<void> {
-  if (disposed || statusBusy || !props.symbolLoaded) return
+  if (disposed || statusBusy || (!props.deviceConnected && !props.symbolLoaded)) return
   statusBusy = true
   try {
+    if (!props.symbolLoaded) { await refreshSelection(); return }
     const previousGeneration = catalog.generation.value
     const status = await catalog.refreshStatus()
     if (disposed) return
@@ -1037,7 +1047,7 @@ onUnmounted(() => {
 })
 watch(() => props.deviceConnected, connected => {
   if (!connected) editing.value = null
-  if (connected && props.symbolLoaded) void loadWorkspace()
+  if (connected) void loadWorkspace()
 })
 watch(() => props.symbolLoaded, loaded => {
   if (loaded) void loadWorkspace()
@@ -1204,7 +1214,7 @@ function restore(view: DomainArgs) {
   for (const key of ['signals', 'pinned', 'all'] as const) if (typeof view.sections?.[key] === 'boolean') collapsed[key] = view.sections[key]
   if (view.sectionSizes) sectionSizes.restore(view.sectionSizes)
 }
-defineExpose({ catalog: semanticCatalog, read, execute, restore, hasSignal: (path: string) => selected.value.has(path) })
+defineExpose({ refreshSelection: () => refreshSelection().catch(cause => toast.error(String(cause))), catalog: semanticCatalog, read, execute, restore, hasSignal: (path: string) => selected.value.has(path) })
 </script>
 
 <style scoped>
@@ -1228,6 +1238,7 @@ defineExpose({ catalog: semanticCatalog, read, execute, restore, hasSignal: (pat
 .path-alignment { display: flex; gap: 4px; }
 .panel-filters label { display: flex; align-items: center; gap: 5px; }
 .stale-banner { padding: 7px 10px; color: var(--warn); background: color-mix(in srgb, var(--warn) 10%, transparent); font-size: 12px; }
+.peripheral-catalog { flex: 1; min-height: 0; overflow: auto; }
 .sections-layout { display: flex; flex: 1; flex-direction: column; min-height: 0; overflow: auto; }
 .section-resizer { position: relative; flex: 0 0 6px; background: var(--bg); cursor: row-resize; touch-action: none; user-select: none; }
 .section-resizer::after { content: ''; position: absolute; width: 36px; height: 2px; top: 2px; left: calc(50% - 18px); border-radius: 2px; background: var(--muted); }

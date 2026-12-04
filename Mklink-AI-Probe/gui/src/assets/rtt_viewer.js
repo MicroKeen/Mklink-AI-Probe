@@ -618,7 +618,9 @@ var cursorState = {
   enabled: false,
   a: null,    // { t: timestamp } or null
   b: null,    // { t: timestamp } or null
-  dragging: null,  // 'a', 'b', or null
+  levels: new Map(),
+  levelPanel: null,
+  dragging: null,
   mode: 'time',    // 'time' or 'value'
 };
 var cursorReadout = document.getElementById('cursor-readout');
@@ -3327,6 +3329,7 @@ function configureBinaryChannels(channels, continuing) {
   if (nextSignature === binaryChannelSignature) return;
 
   if (continuing && IS_SUPERWATCH_MODE) {
+    nextNames.forEach(function(name) { delete _removedChannels[name]; });
     binaryChannelNames = nextNames;
     binaryChannelIndex = Object.fromEntries(nextNames.map(function(name, i) { return [name, i]; }));
     binaryChannelSignature = nextSignature;
@@ -3372,6 +3375,8 @@ function configureBinaryChannels(channels, continuing) {
   if (triggerSource) triggerSource.value = '';
 
   cursorState.enabled = false;
+  cursorState.levels.clear();
+  cursorState.levelPanel = null;
   cursorState.a = null;
   cursorState.b = null;
   cursorState.dragging = null;
@@ -4292,7 +4297,9 @@ function zoomTimelineAt(clientX, deltaY) {
   var current = getVisibleTimeRange();
   var rect = canvas.getBoundingClientRect();
   var pointerX = Number.isFinite(clientX) ? clientX : rect.left + rect.width / 2;
-  var ratio = Math.max(0, Math.min(1, (pointerX - rect.left) / Math.max(1, rect.width)));
+  var left = IS_SUPERWATCH_MODE && chartPanelLayout ? chartPanelLayout.left : 0;
+  var width = IS_SUPERWATCH_MODE && chartPanelLayout ? chartPanelLayout.width : rect.width;
+  var ratio = clampAxisOffset((pointerX - rect.left - left) / Math.max(1, width));
   var anchor = current.tMin + ratio * (current.tMax - current.tMin);
   var factor = deltaY > 0 ? 0.8 : 1.25;
   var nextZoom = Math.max(1, Math.min(MAX_TIMELINE_ZOOM, timelineView.zoom * factor));
@@ -4923,7 +4930,37 @@ function drawChart() {
     ctx.restore();
   }
 
-  // Measurement cursors A/B (Task 5I)
+  // Level cursors use the units of each Y axis, including split panes.
+  var levelLines = [];
+  if (IS_SUPERWATCH_MODE && cursorState.enabled) {
+    var panels = workspacePanels || [{id: 'main', top: mainTop, height: mainHeight, range: mainYRange}];
+    if (!workspacePanels && splitActive) panels.push({id: splitChannelName, top: splitTop, height: splitHeight, range: splitYRange});
+    var paneIds = new Set(panels.map(function(p) { return p.id; }));
+    cursorState.levels.forEach(function(_, id) { if (!paneIds.has(id)) cursorState.levels.delete(id); });
+    if (!paneIds.has(cursorState.levelPanel)) cursorState.levelPanel = panels[0].id;
+    ctx.save();
+    panels.forEach(function(p) {
+      var min = p.range.yMin, span = p.range.yMax - min;
+      if (!(span > 0)) return;
+      if (!cursorState.levels.has(p.id)) cursorState.levels.set(p.id, [min + span * 0.7, min + span * 0.3]);
+      cursorState.levels.get(p.id).forEach(function(value, index) {
+        var y = p.top + p.height * (1 - (value - min) / span);
+        if (y < p.top || y > p.top + p.height) return;
+        levelLines.push({panel: p, index: index, y: y});
+        ctx.strokeStyle = ctx.fillStyle = index ? '#c96442' : '#3898ec';
+        ctx.setLineDash([2, 4]);
+        ctx.beginPath();
+        ctx.moveTo(ml, y);
+        ctx.lineTo(ml + pw, y);
+        ctx.stroke();
+        ctx.textAlign = 'right';
+        ctx.fillText('Y' + (index + 1) + '  ' + formatYAxisValue(value, span), ml + pw - 5, Math.max(p.top + 10, y - 3));
+      });
+    });
+    ctx.restore();
+  }
+
+  // Measurement cursors A/B
   if (cursorState.enabled && cursorState.a !== null) {
     var cax = tx(cursorState.a.t);
     if (cax >= ml && cax <= ml + pw) {
@@ -4978,6 +5015,7 @@ function drawChart() {
 
     // Cursor dragging
     if (cursorState.dragging) {
+      if (typeof cursorState.dragging === 'object') return;
       var hoverT = tMin + (mx - ml) / pw * (tMax - tMin);
       hoverT = Math.max(tMin, Math.min(tMax, hoverT));
       if (cursorState.dragging === 'a') cursorState.a = { t: hoverT };
@@ -5148,6 +5186,13 @@ function drawChart() {
       if (cursorState.b && Math.abs(tx(cursorState.b.t) - mx) < 6) {
         cursorState.dragging = 'b'; e.preventDefault(); return;
       }
+      var level = levelLines.find(function(line) { return Math.abs(line.y - my) < 6; });
+      if (level && e.button === 0) {
+        cursorState.dragging = {panel: level.panel, index: level.index};
+        cursorState.levelPanel = level.panel.id;
+        e.preventDefault();
+        return;
+      }
     }
 
     // Trigger level line dragging
@@ -5232,6 +5277,7 @@ function drawChart() {
     return function(e) {
       if (axisDrag && axisDrag.mode === 'plot-panel') return;
       if (cursorState.dragging) {
+        if (typeof cursorState.dragging === 'object') return;
         var rect = canvas.getBoundingClientRect();
         var mx = e.clientX - rect.left;
         var hoverT = tMin + (mx - ml) / pw * (tMax - tMin);
@@ -5279,7 +5325,10 @@ function drawChart() {
         var nearCursor = false;
         if (cursorState.a && Math.abs(tx(cursorState.a.t) - mx2) < 6) nearCursor = true;
         if (cursorState.b && Math.abs(tx(cursorState.b.t) - mx2) < 6) nearCursor = true;
-        canvas.style.cursor = nearCursor ? 'ew-resize' : (spaceHeld ? 'grab' : '');
+        var nearLevel = mx2 >= ml && mx2 <= ml + pw && levelLines.some(function(line) {
+          return Math.abs(e.clientY - r2.top - line.y) < 6;
+        });
+        canvas.style.cursor = nearCursor ? 'ew-resize' : nearLevel ? 'ns-resize' : (spaceHeld ? 'grab' : '');
       }
       origFn.call(this, e);
     };
@@ -5289,6 +5338,17 @@ function drawChart() {
 // ============================================================
 // Module-scope event listeners (extracted from drawChart to prevent leak)
 // ============================================================
+addViewerGlobalListener(window, 'mousemove', function(e) {
+  var drag = cursorState.dragging;
+  if (!drag || typeof drag !== 'object') return;
+  var panel = drag.panel;
+  var values = cursorState.levels.get(panel.id);
+  if (!values) return;
+  var ratio = clampAxisOffset((e.clientY - canvas.getBoundingClientRect().top - panel.top) / panel.height);
+  values[drag.index] = panel.range.yMax - ratio * (panel.range.yMax - panel.range.yMin);
+  drawChart();
+});
+
 function isEditableKeyboardTarget(target) {
   if (!(target instanceof Element)) return false;
   return !!target.closest(
@@ -5373,6 +5433,12 @@ function updateCursorReadout() {
 
   // Minimap compact readout
   var lines = ['dT=' + dt.toFixed(4) + 's', 'f=' + freq + 'Hz'];
+  var levels = cursorState.levels.get(cursorState.levelPanel);
+  if (levels) {
+    var difference = Math.abs(levels[1] - levels[0]);
+    lines.unshift('X1=' + cursorState.a.t.toFixed(4) + 's', 'X2=' + cursorState.b.t.toFixed(4) + 's');
+    lines.push('ΔY=' + formatYAxisValue(difference, difference));
+  }
   var deltaCount = 0;
   for (var i = 0; i < names.length; i++) {
     var name = names[i];
@@ -5572,7 +5638,7 @@ function drawMinimap() {
   var vis = getVisibleTimeRange();
   var vpLeft = mtx(vis.tMin);
   var vpRight = mtx(vis.tMax);
-  var vpWidth = Math.max(8, vpRight - vpLeft);
+  var vpWidth = Math.max(1, vpRight - vpLeft);
 
   var vpEl = document.getElementById('minimap-viewport');
   vpEl.style.left = vpLeft + 'px';
@@ -5581,34 +5647,63 @@ function drawMinimap() {
 
 // Minimap events — registered once (outside drawMinimap to avoid listener leak)
 (function initMinimapEvents() {
-  var vpDragging = false;
-  var vpDragStartX = 0;
-  var vpDragStartOffset = 0;
+  var drag = null;
   var vpEl = document.getElementById('minimap-viewport');
 
-  vpEl.onmousedown = function(e) {
-    vpDragging = true;
-    vpDragStartX = e.clientX;
-    vpDragStartOffset = timelineView.offset;
-    e.preventDefault();
-    e.stopPropagation();
-  };
-
-  addViewerGlobalListener(window, 'mousemove', function(e) {
-    if (!vpDragging) return;
-    var mmRect = document.getElementById('minimap-wrap').getBoundingClientRect();
-    var dx = (e.clientX - vpDragStartX) / mmRect.width;
-    timelineView.offset = Math.max(0, Math.min(1, vpDragStartOffset + dx));
+  function fractions() {
+    var full = getFullTimeRange(), visible = getVisibleTimeRange(), total = full.tMax - full.tMin;
+    if (!(total > 0)) return null;
+    return {start: clampAxisOffset((visible.tMin - full.tMin) / total), end: clampAxisOffset((visible.tMax - full.tMin) / total)};
+  }
+  function moveViewport(bounds, edge, dx) {
+    var start = bounds.start, end = bounds.end, minSpan = 1 / MAX_TIMELINE_ZOOM;
+    if (edge === 'start') start = Math.max(0, Math.min(end - Math.min(minSpan, end), start + dx));
+    else if (edge === 'end') end = Math.min(1, Math.max(start + Math.min(minSpan, 1 - start), end + dx));
+    else {
+      dx = Math.max(-start, Math.min(1 - end, dx));
+      start += dx;
+      end += dx;
+    }
+    var span = end - start;
+    if (!(span > 0)) return;
+    if (IS_SUPERWATCH_MODE && edge) {
+      var full = getFullTimeRange();
+      superwatchTimelineUserAdjusted = true;
+      superwatchTimelineSpan = span >= 1 ? Infinity : span * (full.tMax - full.tMin);
+    }
+    timelineView.zoom = 1 / span;
+    timelineView.offset = span >= 1 ? 1 : clampAxisOffset(start / (1 - span));
     captureSuperwatchTimelineLag();
     drawChart();
     drawMinimap();
     requestBinaryVisibleRangeAfterTimelineChange();
-  });
+  }
 
-  addViewerGlobalListener(window, 'mouseup', function() { vpDragging = false; });
+  vpEl.onmousedown = function(e) {
+    var bounds = fractions();
+    if (!bounds || e.button !== 0) return;
+    drag = {bounds: bounds, x: e.clientX, edge: e.target.dataset.edge};
+    e.preventDefault();
+    e.stopPropagation();
+  };
+  vpEl.onkeydown = function(e) {
+    if (!e.target.dataset.edge || (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight')) return;
+    var bounds = fractions();
+    if (!bounds) return;
+    e.preventDefault();
+    var step = (bounds.end - bounds.start) / (e.shiftKey ? 10 : 100);
+    moveViewport(bounds, e.target.dataset.edge, e.key === 'ArrowLeft' ? -step : step);
+  };
+
+  addViewerGlobalListener(window, 'mousemove', function(e) {
+    if (!drag) return;
+    var width = minimapCanvas.getBoundingClientRect().width;
+    if (width > 0) moveViewport(drag.bounds, drag.edge, (e.clientX - drag.x) / width);
+  });
+  addViewerGlobalListener(window, 'mouseup', function() { drag = null; });
 
   minimapCanvas.onclick = function(e) {
-    if (vpDragging) return;
+    if (drag || timelineView.zoom <= 1) return;
     var rect = minimapCanvas.getBoundingClientRect();
     var mx = e.clientX - rect.left;
     var full = getFullTimeRange();
@@ -6106,6 +6201,8 @@ function validPreTriggerSamples(value) {
       cursorState.a = { t: tr.tMin + range * 0.3 };
       cursorState.b = { t: tr.tMin + range * 0.7 };
     } else {
+      cursorState.levels.clear();
+      cursorState.levelPanel = null;
       cursorState.a = null;
       cursorState.b = null;
       cursorReadout.textContent = '';

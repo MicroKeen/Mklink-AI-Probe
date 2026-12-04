@@ -42,6 +42,9 @@ export class TypedRingBuffer {
   readonly capacity: number
   readonly channelCount: number
 
+  // Absolute row ordinals also identify intervals with sampling disabled.
+  private appended = 0
+  private inactive = new Map<string, { end: number; values: Float32Array }>()
   private startSlot = 0
   private sampleCount = 0
 
@@ -73,18 +76,48 @@ export class TypedRingBuffer {
       const offset = slot * this.channelCount
       next.append(this.timestamps[slot], this.values.subarray(offset, offset + this.channelCount), this.boundaries[slot])
     }
+    next.appended = this.appended
+    next.inactive = new Map(this.inactive)
     return next
   }
 
-  remapChannels(indices: number[]): TypedRingBuffer {
+  remapChannels(indices: number[], previous: string[], names: string[]): TypedRingBuffer {
     if (indices.length === this.channelCount && indices.every((source, i) => source === i)) return this
     const next = new TypedRingBuffer(this.capacity, indices.length)
+    const first = this.appended - this.sampleCount
+    const retained = new Map(this.inactive)
+    for (const [name, lane] of retained) if (lane.end <= first) retained.delete(name)
+
+    const restored = names.map(name => retained.get(name))
+    for (const name of names) retained.delete(name)
+    const budget = 16 * 1024 * 1024 // Float32 elements, 64 MiB across inactive signals
+    let used = Array.from(retained.values()).reduce((sum, lane) => sum + lane.values.length, 0)
+    previous.forEach((name, channel) => {
+      if (names.includes(name) || !this.sampleCount) return
+      const count = Math.min(this.sampleCount, budget)
+      while (used + count > budget || retained.size >= 64) {
+        const oldest = retained.entries().next().value
+        if (!oldest) break
+        used -= oldest[1].values.length
+        retained.delete(oldest[0])
+      }
+      const values = new Float32Array(count)
+      for (let i = 0; i < count; i++) values[i] = this.valueAt(this.sampleCount - count + i, channel)
+      retained.set(name, { end: this.appended, values })
+      used += count
+    })
     const row = new Float32Array(indices.length)
     for (let i = 0; i < this.sampleCount; i++) {
       const slot = (this.startSlot + i) % this.capacity
-      for (let c = 0; c < indices.length; c++) row[c] = this.valueAt(i, indices[c])
+      for (let c = 0; c < indices.length; c++) {
+        const lane = restored[c]
+        const index = lane ? first + i - (lane.end - lane.values.length) : -1
+        row[c] = lane && index >= 0 && index < lane.values.length ? lane.values[index] : this.valueAt(i, indices[c])
+      }
       next.append(this.timestamps[slot], row, this.boundaries[slot])
     }
+    next.appended = this.appended
+    next.inactive = retained
     return next
   }
 
@@ -99,6 +132,8 @@ export class TypedRingBuffer {
     next.timestamps.set(this.timestamps.subarray(0, remaining), firstCount)
     next.boundaries.set(this.boundaries.subarray(0, remaining), firstCount)
     next.values.set(this.values.subarray(0, remaining * this.channelCount), firstCount * this.channelCount)
+    next.appended = this.appended
+    next.inactive = new Map(this.inactive)
     next.sampleCount = this.sampleCount
     return next
   }
@@ -133,6 +168,7 @@ export class TypedRingBuffer {
     } else {
       this.startSlot = (this.startSlot + 1) % this.capacity
     }
+    this.appended++
     this.timestamps[slot] = timestamp
     this.boundaries[slot] = boundary
     this.values.set(channels, slot * this.channelCount)
@@ -359,6 +395,8 @@ export class TypedRingBuffer {
   }
 
   reset(): void {
+    this.inactive.clear()
+    this.appended = 0
     this.startSlot = 0
     this.sampleCount = 0
   }

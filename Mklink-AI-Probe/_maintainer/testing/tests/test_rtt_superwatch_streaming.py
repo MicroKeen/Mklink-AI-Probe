@@ -1427,11 +1427,16 @@ def test_superwatch_concurrent_poll_add_remove_pressure_keeps_batches_aligned(mo
             active_channel_count = len(decode_superwatch_metadata(batch.payload)["channels"])
         elif batch.flags in (SUPERWATCH_SAMPLE_MAJOR_FLOAT32, SUPERWATCH_CONTINUITY_FLOAT32):
             assert active_channel_count in (1, 2)
-            payload = (
-                batch.payload[16 + batch.item_count * 8:]
-                if batch.flags == SUPERWATCH_CONTINUITY_FLOAT32
-                else batch.payload
-            )
+            payload = batch.payload
+            if batch.flags == SUPERWATCH_CONTINUITY_FLOAT32:
+                _, marker_count, reserved = struct.unpack_from("<QII", payload)
+                assert reserved == 0
+                start = 16 + batch.item_count * 8
+                end = start + batch.item_count * active_channel_count * 4
+                assert len(payload) == end + marker_count * 8
+                for index, reason in struct.iter_unpack("<II", payload[end:]):
+                    assert index < batch.item_count and reason in (1, 2)
+                payload = payload[start:end]
             decode_waveform_samples(payload, batch.item_count, active_channel_count)
             sample_channel_counts.add(active_channel_count)
     assert sampled > 0
