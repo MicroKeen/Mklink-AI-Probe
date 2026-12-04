@@ -28,6 +28,7 @@ POWER_GET_COMMAND = 0x1A
 POWER_SET_COMMAND = 0x1B
 NATIVE_JOB_COMMAND = 0x1C
 LED_BRIGHTNESS_COMMAND = 0x26
+PRIVATE_STARTUP_COMMAND = 0x27
 _POWER_TELEMETRY = struct.Struct('<BBHIIII')
 SLEEP_ACCESS_COMMAND = 0x17
 SLEEP_COMMAND_TIMEOUT = 12.0
@@ -136,6 +137,10 @@ class MuxTargetError(RuntimeError):
                                   0x20, 0x21, 0x22, 0x23, 0x24, 0x25,
                                   0x31, 0x32, 0x33, 0x34):
             message = upgrade_message('Requested host operation', f'MUX command 0x{op:02X} (status 1: unsupported)')
+        elif op == PRIVATE_STARTUP_COMMAND and status == 9:
+            message = '开机参数已被其他操作修改，请重新读取。Startup field conflict (status 9)'
+        elif op == PRIVATE_STARTUP_COMMAND and status == 5:
+            message = '下载器存储操作未确认，请重新读取。Private storage result unconfirmed (status 5)'
         elif status == 2:
             message = '探针未接受命令参数。请核对通道、地址和长度，以及上位机与探针固件的兼容性。Multiplex target status 2'
         elif status in (3, 4) and op in (POWER_GET_COMMAND, POWER_SET_COMMAND):
@@ -399,7 +404,7 @@ class MuxTransport:
         with self._commands, self._condition:
             self._check()
             if self._profile_failed and op >= 0x10 and op not in (
-                    POWER_GET_COMMAND, POWER_SET_COMMAND, LED_BRIGHTNESS_COMMAND, 0x22, 0x31, 0x35):
+                    POWER_GET_COMMAND, POWER_SET_COMMAND, LED_BRIGHTNESS_COMMAND, PRIVATE_STARTUP_COMMAND, 0x22, 0x31, 0x35):
                 raise MuxError('Profile AP binding is unavailable; reconnect explicitly')
             if self.attach_profile is not None and op in (1, 4, 0x13, PROFILE_ATTACH_COMMAND):
                 raise MuxError('Changing a profile AP binding requires an explicit reconnect')
@@ -424,7 +429,7 @@ class MuxTransport:
                 raise MuxError('Empty command response')
             if answer[0] in (3, 4):
                 self.fail('Claim expired or request duplicated; reconnect explicitly')
-                if op in (PROFILE_ATTACH_COMMAND, POWER_GET_COMMAND, POWER_SET_COMMAND, LED_BRIGHTNESS_COMMAND, NATIVE_JOB_COMMAND):
+                if op in (PROFILE_ATTACH_COMMAND, POWER_GET_COMMAND, POWER_SET_COMMAND, LED_BRIGHTNESS_COMMAND, PRIVATE_STARTUP_COMMAND, NATIVE_JOB_COMMAND):
                     raise MuxTargetError(answer[0], op, payload, response=answer[1:])
                 self._check()
             if answer[0]:
@@ -631,7 +636,7 @@ class MuxTransport:
                         # the requesting thread after request() returns.
                         self.transfer_quantum = self._pending_quantum
                     if (self.attach_profile is not None and payload[:1] == b'\x05'
-                            and self._pending[0] not in (POWER_GET_COMMAND, POWER_SET_COMMAND, LED_BRIGHTNESS_COMMAND)):
+                            and self._pending[0] not in (POWER_GET_COMMAND, POWER_SET_COMMAND, LED_BRIGHTNESS_COMMAND, PRIVATE_STARTUP_COMMAND)):
                         self.invalidate_target_binding()
                     heartbeat = self._pending[3]
                     self._last_reply = time.monotonic()

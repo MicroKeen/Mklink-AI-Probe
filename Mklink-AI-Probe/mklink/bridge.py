@@ -537,7 +537,7 @@ class MKLinkSerialBridge:
 
     def _read_native_probe_info(self, recovered=None) -> None:
         from mklink.mux import MuxError, PROBE_INFO_CAPABILITY, PROBE_INFO_COMMAND
-        from mklink.probe_info import NATIVE_BOOTLOADER, NATIVE_JTAG_CLOCK, NATIVE_LED_BRIGHTNESS, NATIVE_TARGET_RESET, PIKA_FREE, decode_probe_info
+        from mklink.probe_info import NATIVE_BOOTLOADER, NATIVE_JTAG_CLOCK, NATIVE_LED_BRIGHTNESS, NATIVE_TARGET_RESET, PIKA_FREE, PRIVATE_STARTUP_CONFIG, decode_probe_info
 
         with self._cmd_lock:
             transport = recovered if recovered is not None else self._enter_mux_transport()
@@ -563,7 +563,7 @@ class MKLinkSerialBridge:
                     self._native_probe_info_verified = True
                     token = (self._diagnostic_id, id(self._serial), self._port.casefold())
                     self._native_control_tokens = {
-                        name: token for name in (NATIVE_BOOTLOADER, NATIVE_TARGET_RESET, PIKA_FREE, NATIVE_LED_BRIGHTNESS, NATIVE_JTAG_CLOCK)
+                        name: token for name in (NATIVE_BOOTLOADER, NATIVE_TARGET_RESET, PIKA_FREE, NATIVE_LED_BRIGHTNESS, NATIVE_JTAG_CLOCK, PRIVATE_STARTUP_CONFIG)
                         if name in self._firmware_capabilities
                     }
                     self._native_closing = False
@@ -604,6 +604,22 @@ class MKLinkSerialBridge:
             return reply[0]
 
         return self._claimed_probe_request(LED_BRIGHTNESS_COMMAND, body, native_control_token(self, NATIVE_LED_BRIGHTNESS), decode)
+
+    def private_startup_config(self, *, expected_revision=None, changes=None) -> dict:
+        """Read saved probe settings, or compare and update selected fields once."""
+        from mklink.mux import PRIVATE_STARTUP_COMMAND, MuxError
+        from mklink.private_startup import decode_snapshot, encode_update
+        from mklink.probe_info import PRIVATE_STARTUP_CONFIG, native_control_token
+
+        body = b'' if changes is None else encode_update(expected_revision, changes)
+
+        def decode(reply):
+            result = decode_snapshot(reply)
+            if changes and (result['source'] != 'device_private' or any(result[k] != v for k, v in changes.items())):
+                raise MuxError('Private startup save was not confirmed; read settings before retrying')
+            return result
+
+        return self._claimed_probe_request(PRIVATE_STARTUP_COMMAND, body, native_control_token(self, PRIVATE_STARTUP_CONFIG), decode)
 
     def native_read_power(self) -> dict:
         from mklink.mux import POWER_GET_COMMAND

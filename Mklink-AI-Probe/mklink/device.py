@@ -1560,6 +1560,19 @@ class Device:
         self._require_connected()
         return read_power(self._bridge)
 
+    def read_private_startup_config(self) -> dict:
+        """Read the private V4/HPMLink startup record without accessing a target or volume."""
+        if not self.probe_connected:
+            raise DeviceNotConnectedError("Probe not connected")
+        return self._bridge.private_startup_config()
+
+    def save_private_startup_config(self, expected_config, changes, *, confirm_user=False, confirm_5v=False) -> dict:
+        from mklink.private_startup import startup_update
+        if not self.probe_connected:
+            raise DeviceNotConnectedError("Probe not connected")
+        startup_update(expected_config, changes, confirm_user, confirm_5v)
+        return self._bridge.private_startup_config(expected_revision=expected_config['revision'], changes=changes)
+
     def read_led_brightness(self) -> int:
         """Read current V3 indicator or V4/HPMLink LCD backlight brightness."""
         if not self.probe_connected:

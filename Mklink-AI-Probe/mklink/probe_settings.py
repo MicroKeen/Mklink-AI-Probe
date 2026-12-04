@@ -8,9 +8,11 @@ from mklink.capture_clock import firmware_lines
 from mklink.device import probe_session_connected
 from mklink.firmware_check import Version
 from mklink.firmware_notice import cached_bridge_identity
-from mklink.probe_info import NATIVE_LED_BRIGHTNESS, validate_led_brightness
+from mklink.probe_info import NATIVE_LED_BRIGHTNESS, PRIVATE_STARTUP_CONFIG, validate_led_brightness
+from mklink.private_startup import startup_update
+from mklink.mux import MuxTargetError
 from mklink.remote.resource_manager import ResourceError, ResourceGroup
-from mklink.startup_config import access_config, access_led_config, validate_expected_config, validate_settings
+from mklink.startup_config import access_config, access_led_config
 
 
 def matches_settings_probe(bridge, selected, *, require_handle=False):
@@ -34,6 +36,8 @@ def cached_settings(bridge):
     json_config = 'STARTUP_CONFIG_JSON_V1=1' in features
     result = {'product': 'HPMLink' if family == 'hpmlink' else model, 'firmware_version': str(version),
               'startup': json_config, 'startup_record': json_config or 'STARTUP_CONFIG_V1=1' in features}
+    if model == 'V4' and PRIVATE_STARTUP_CONFIG in features:
+        result.update(startup=True, startup_storage='private')
     if model in ('V3', 'V4') and NATIVE_LED_BRIGHTNESS in features:
         result['led_brightness'] = True
     if model == 'V2':
@@ -82,8 +86,8 @@ def register_probe_settings(api, control):
             if action == 'save':
                 fields.add('expected_revision')
                 revision = body.get('expected_revision')
-                if revision is not None and (not isinstance(revision, str) or not re.fullmatch(r'[0-9a-f]{64}', revision)):
-                    raise HTTPException(422, 'Supply the whole-file revision from read-saved')
+                if revision is not None and (not isinstance(revision, str) or not re.fullmatch(r'(?:[0-9a-f]{64}|private-v1:[0-9a-f]{16})', revision)):
+                    raise HTTPException(422, 'Supply the revision from read-saved')
             if body.keys() != fields:
                 raise HTTPException(422, 'Unexpected or missing brightness field')
             try:
@@ -93,17 +97,12 @@ def register_probe_settings(api, control):
         elif action == 'save':
             if body.get('expected_probe_id') != key:
                 raise HTTPException(409, 'Save requires the selected probe identity')
-            if body.keys() - {'expected_probe_id', 'vout_mv', 'auto_scan', 'confirm_user', 'confirm_5v', 'expected_config'}:
-                raise HTTPException(422, 'Unexpected startup configuration field')
             try:
-                validate_expected_config(body.get('expected_config'))
-                settings = (body.get('vout_mv'), body.get('auto_scan'))
-                validate_settings(*settings)
+                fields = {k: v for k, v in body.items() if k not in
+                          ('expected_probe_id', 'expected_config', 'confirm_user', 'confirm_5v')}
+                settings = startup_update(body.get('expected_config'), fields, body.get('confirm_user'), body.get('confirm_5v'))
             except ValueError as error:
                 raise HTTPException(422, str(error)) from error
-            if (body.get('confirm_user') is not True
-                    or (body['vout_mv'] >= 5000 and body.get('confirm_5v') is not True)):
-                raise HTTPException(422, 'Confirm this specific startup voltage and high-voltage selection')
         elif body:
             raise HTTPException(422, 'Read accepts an empty object')
 
@@ -118,11 +117,12 @@ def register_probe_settings(api, control):
             manager = state['resource_manager']
             owner = 'user:api:probe-settings'
             # Disk-only I/O on a continuously owned bridge needs no CDC traffic.
-            cached_disk_op = device is not None and disk
+            storage = cached_settings(device._bridge).get('startup_storage') if device is not None else None
+            cached_disk_op = device is not None and disk and storage != 'private'
             if not cached_disk_op:
                 resources = [ResourceGroup.MKLINK_BRIDGE, ResourceGroup.MUX_RTT, ResourceGroup.MUX_WATCH,
                              ResourceGroup.MUX_SYSTEMVIEW]
-                if not led:
+                if not led and not disk:
                     resources.append(ResourceGroup.TARGET_DEBUG)
                 manager.acquire_many(resources, owner, preempt=False)
             bridge = None
@@ -142,6 +142,19 @@ def register_probe_settings(api, control):
                     raise HTTPException(409, 'Probe command connection and selected USB identity differ')
                 if action == 'identity':
                     return capabilities
+                private = capabilities.get('startup_storage') == 'private'
+                expected = None
+                if disk and action == 'save':
+                    expected = body.get('expected_revision') if led else body['expected_config']['revision']
+                    if private != (isinstance(expected, str) and expected.startswith('private-v1:')):
+                        raise HTTPException(409, 'Storage capability changed. Read saved settings again')
+                if disk and private:
+                    if led and capabilities.get('led_brightness') is not True:
+                        raise HTTPException(409, 'Probe firmware does not advertise brightness control')
+                    changes = ({'led_brightness_pct': body['led_brightness_pct']} if led else settings) if action == 'save' else None
+                    result = bridge.private_startup_config(expected_revision=expected, changes=changes)
+                    check()
+                    return result
                 if led:
                     if capabilities.get('led_brightness') is not True:
                         raise HTTPException(409, 'Probe firmware does not advertise brightness control')
@@ -162,7 +175,7 @@ def register_probe_settings(api, control):
                     return result
                 if capabilities.get('startup') is not True:
                     raise HTTPException(409, 'Connected firmware has not advertised JSON startup configuration')
-                return access_config(key, check, settings, expected_config=body.get('expected_config'),
+                return access_config(key, check, (settings['vout_mv'], settings['auto_scan']) if settings else None, expected_config=body.get('expected_config'),
                                      check_led=capabilities.get('led_brightness') is True, check_vref=v4)
             finally:
                 try:
@@ -182,6 +195,9 @@ def register_probe_settings(api, control):
                 raise HTTPException(409, 'This setting requires a unique USB probe identity')
             try:
                 return await asyncio.to_thread(apply, selected)
+            except MuxTargetError as error:
+                status = {2: 422, 5: 503, 6: 409, 9: 409}.get(error.status, 409)
+                raise HTTPException(status, str(error)) from error
             except (ResourceError, RuntimeError, OSError, ValueError) as error:
                 raise HTTPException(409, str(error)) from error
         return await control.run_operation('/api/runtime/control/' + route + '/' + action, admitted,

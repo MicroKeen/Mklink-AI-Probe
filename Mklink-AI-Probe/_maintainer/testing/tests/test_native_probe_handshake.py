@@ -125,6 +125,7 @@ class ProbeSerial:
             payload = {1: b'\0' + self.hello, 5: self.info, 6: self.startup, 3: b'\0',
                        4: b'\0' + data[16:16 + size], 0x25: b'\0',
                        POWER_GET_COMMAND: self.power_get, POWER_SET_COMMAND: self.power_set,
+                       0x27: getattr(self, 'private_reply', b''),
                        0x26: getattr(self, 'led_reply', b'\0\x64'),
                        0x1c: getattr(self, 'job_result', b'\0' + struct.pack('<III', 0xffffffff, 0, 0)),
                        0x10: self.target_status, 0x13: b'\0', 0x15: getattr(self, 'reset_reply', b'\0'),
@@ -1125,3 +1126,38 @@ def test_v4_power_current_age_and_single_write_preserve_legacy_vref_and_target_i
     link.console_replies[cmd] = b'0x1000563d'
     assert MKLinkFlash(bridge).get_idcode(timeout=.35) == 0x1000563d
     assert link.writes.count(cmd) == 1
+
+@pytest.mark.parametrize('product', [2, 3])
+def test_private_startup_claim_mask_and_no_retry(cold_probe, product):
+    bridge, link = cold_probe
+    link.info = bytes(1) + struct.pack('<8BI3B', 1, product, 4, 7, 6, 2, 1, 0, 1 << 24, 0, 0, 0)
+    assert bridge.connect(recover_stream=False)
+    old = struct.pack('<BBBBHBB', 1, 7, 1, 1, 3333, 80, 0)
+    link.private_reply = bytes(1) + old
+    first = bridge.private_startup_config()
+    assert first['source'] == 'factory_default' and first['vout_mv'] == 3333
+    assert [f[0] for f in link.frames[-4:]] == [1, 4, 0x27, 3]
+    assert link.frames[-2][2] == link.frames[-3][2]
+    new = struct.pack('<BBBBHBB', 1, 7, 1, 0, 3333, 80, 0)
+    # The screen modified brightness independently between read and save.
+    link.private_reply = bytes(1) + struct.pack('<BBBBHBB', 1, 1, 1, 0, 3333, 72, 0)
+    saved = bridge.private_startup_config(expected_revision=first['revision'], changes={'auto_follow_vref':False})
+    assert saved['led_brightness_pct'] == 72 and saved['source'] == 'device_private'
+    assert link.frames[-2][2] == link.frames[-3][2] + bytes([8]) + old + new
+    for status in (9, 6, 5, 2):
+        from mklink.mux import MuxTargetError
+        link.private_reply = bytes([status])
+        before = len(link.frames)
+        with pytest.raises(MuxTargetError) as error:
+            bridge.private_startup_config(expected_revision=first['revision'], changes={'auto_scan':False})
+        assert error.value.status == status and [op for op, _, _ in link.frames[before:]].count(0x27) == 1
+
+@pytest.mark.parametrize('product,major,features', [(1, 3, 1 << 24), (2, 4, 1 << 15), (3, 4, 0)])
+def test_private_startup_requires_product_and_capability(cold_probe, product, major, features):
+    bridge, link = cold_probe
+    link.info = bytes(1) + struct.pack('<8BI3B', 1, product, major, 7, 6, 2, 1, 0, features, 0, 0, 0)
+    assert bridge.connect(recover_stream=False)
+    before = len(link.writes)
+    with pytest.raises(MuxError, match='unavailable'):
+        bridge.private_startup_config()
+    assert len(link.writes) == before

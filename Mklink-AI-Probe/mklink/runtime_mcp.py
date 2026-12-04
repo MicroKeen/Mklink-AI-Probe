@@ -590,7 +590,7 @@ def build_server():
                              expected_revision: str | None = '') -> dict:
         """Read/apply V3 indicator or V4/HPMLink LCD backlight brightness, or read/save its startup value (0..100%).
 
-        Select probe ID and generation from runtime_status. Save uses the whole-file revision from
+        Select probe ID and generation from runtime_status. Save uses the revision from
         read-saved, including explicit null for a missing file. Apply changes the physical indicators immediately.
         """
         from mklink.runtime import probe_led_brightness as operate
@@ -604,12 +604,14 @@ def build_server():
     def probe_startup_config(action: Literal['read', 'save', 'boot-record'], expected_probe_id: str,
                              device_generation: StrictInt, vout_mv: StrictInt | None = None,
                              auto_scan: StrictBool | None = None, confirm_user: StrictBool = False,
-                             confirm_5v: StrictBool = False, expected_config: dict | None = None) -> dict:
+                             confirm_5v: StrictBool = False, expected_config: dict | None = None,
+                             auto_follow_vref: StrictBool | None = None, led_brightness_pct: StrictInt | None = None) -> dict:
         """Read or save probe startup parameters, or read the last boot record.
 
         Copy the physical probe_id and device_generation from runtime_status.
         For save, pass the complete result of the last read as expected_config
-        (source, vout_mv, auto_scan and whole-file revision), plus the desired values and user consent.
+        and the desired fields with user consent. On private V4 storage, only supplied fields are
+        compared and saved. Omit fields you did not change. File storage requires voltage and scan.
         If the saved file changes, read it again and reconfirm your changes.
         Supply 0 (off) or 1201..5499 mV. From 5000 mV, require a separate
         confirm_5v=true. A successful save changes the next startup configuration.
@@ -621,17 +623,14 @@ def build_server():
             raise ValueError('Select a physical probe and generation from runtime_status')
         body = {}
         if action == 'save':
-            from mklink.startup_config import validate_expected_config
-            validate_expected_config(expected_config)
-            if not confirm_user or vout_mv is None or auto_scan is None:
-                raise ValueError('Save requires confirmed startup voltage and auto_scan')
-            if vout_mv >= 5000 and not confirm_5v:
-                raise ValueError('Voltages at or above 5000 mV require an additional confirm_5v')
-            body = {'expected_probe_id': expected_probe_id, 'vout_mv': vout_mv,
-                    'auto_scan': auto_scan, 'confirm_user': True, 'expected_config': expected_config}
+            from mklink.private_startup import startup_update
+            fields = {key: value for key, value in dict(vout_mv=vout_mv, auto_scan=auto_scan,
+                      auto_follow_vref=auto_follow_vref, led_brightness_pct=led_brightness_pct).items() if value is not None}
+            startup_update(expected_config, fields, confirm_user, confirm_5v)
+            body = {'expected_probe_id': expected_probe_id, **fields, 'confirm_user': True, 'expected_config': expected_config}
             if confirm_5v:
                 body['confirm_5v'] = True
-        elif expected_config is not None or vout_mv is not None or auto_scan is not None or confirm_user or confirm_5v:
+        elif expected_config is not None or vout_mv is not None or auto_scan is not None or confirm_user or confirm_5v or auto_follow_vref is not None or led_brightness_pct is not None:
             raise ValueError('Startup read actions accept only probe ID and generation')
         with lock:
             current = holder.get('client')

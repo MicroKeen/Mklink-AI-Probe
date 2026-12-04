@@ -10,6 +10,7 @@ NATIVE_BOOTLOADER = 'NATIVE_BOOTLOADER_V1=1'
 NATIVE_TARGET_RESET = 'NATIVE_TARGET_RESET_V1=1'
 PIKA_FREE = 'PIKA_FREE_V1=1'
 NATIVE_LED_BRIGHTNESS = 'NATIVE_LED_BRIGHTNESS_V1=1'
+PRIVATE_STARTUP_CONFIG = 'PRIVATE_STARTUP_CONFIG_V1=1'
 
 
 def validate_led_brightness(percent):
@@ -67,6 +68,8 @@ def decode_probe_info(payload: bytes) -> str:
         lines.append(NATIVE_LED_BRIGHTNESS)
     if product in (2, 3) and features & (1 << 23):
         lines.append(NATIVE_JTAG_CLOCK)
+    if product in (2, 3) and features & (1 << 24):
+        lines.append(PRIVATE_STARTUP_CONFIG)
     for name, value in [('WATCH_TIMING', watch), ('UART_BAUD_PROFILE', uart), ('RS485_BAUD_PROFILE', rs485)]:
         if value:
             lines.append(f'{name}={value}')
