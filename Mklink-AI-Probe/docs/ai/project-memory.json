@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
-  "updated_at": "2026-12-03",
+  "updated_at": "2026-12-04",
   "repository": {
     "url": "https://github.com/MicroKeen/Mklink-AI-Probe",
     "project_root": "Mklink-AI-Probe",
     "branch": "codex/v3-native-flash-jobs",
     "head": "4f3f632d",
     "remote_head": "4f3f632d",
-    "working_tree": "4f3f632d 已验 HPMLink/F103 实板；脱机仅模型，普通 V4 仅构建。"
+    "working_tree": "4f3f632d 已验 HPMLink/F103 采集与槽 1 烧录，普通 V4 待实测。"
   },
   "mission": {
     "product": "维护 MKLink 烧录、调试、桌面/Web、Skill/CLI/MCP。"

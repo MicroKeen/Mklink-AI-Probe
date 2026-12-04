@@ -35,6 +35,18 @@ HPMLink 首轮启动设置真机记录见 [V4 启动配置验收](v053-v4-startu
 
 共享 HTTP 读到已保存和本次开机采用的设置均为 3350 mV、自动扫描开启。陈旧 revision 返回 HTTP 409，即时 ADC 返回电压、电流和采样年龄。固件换装前后，卡上 21 个既有用户文件的校验值一致。
 
-普通 V4 本轮完成固件构建，仍待独立实板验收。F103 脱机烧录使用模型验证：APP、BOOT+APP、奇地址扇区、恢复原内容四个包分别执行后，比对整片 512 KiB 均一致。本轮未执行 F103 真机脱机烧录。
+12 月 3 日的 F103 模型分别执行 APP、BOOT+APP、奇地址扇区和恢复原内容四个包，每包执行后整片 512 KiB 均符合预期。
 
 原始记录在 `F:/MKLink-Build/v4-native-f103-20261203`。连接与并发见 `bench-portable.json`、`portable-*-watch_native.json`、`portable-*-mixedperf.json`、`portable-coexist.json`。复位、设置和文件核对见 `reset-and-diag.json`、`hpmlink-backend.json`、`install-accepted.json`。脱机模型见 `full-flash-model/results.json`。
+
+## 12 月 4 日 HPMLink 固定槽 MKP 实板
+
+固件组使用 HPMLink V4.7.6（`cfc4a684`）、STM32F103RET6 与便携后台 `4f3f632d`，通过共享后台部署原生 MKP，并触发槽 1。托管作业 `3881d9bb2c516a095824174686968b0c` 执行一次成功，耗时 1.967 秒。仅擦写 APP 内 `0x08006800–0x08006FFF` 的一个 2 KiB 页，写入该页原有内容并启用校验。
+
+烧录后独立读取目标全部 512 KiB。烧前快照与烧后读回逐字节一致，选项字节一致，目标应用恢复运行。卡上原有 23 个文件均已还原。此项覆盖由后台触发设备槽 1 的路径。拔掉 USB 后由屏幕或编码器启动、普通 V4 及 HPM JTAG/ISP 目标仍待实板验收。
+
+原始记录在 `F:/MKLink-Build/v4-offline-f103-20261204-103127/acceptance.json`。已复核其列出的全部证据文件 SHA-256，以及所用 MKP、烧前快照和烧后读回的内容。
+
+## F7 外部 QSPI 算法模型
+
+固件组复核了五个 Keil F7 QSPI FLM。按当前编译器布局，算法镜像、页缓冲、栈和对齐合计需要 6,136 至 18,040 字节。五个算法都超过了各自 PDSC 声明的 4 KiB 目标 SRAM 窗口，编译器均拒绝生成。显式指定 32 KiB 模拟目标 SRAM 后，五个均通过上位机编译和固件 C 模型的解码、分块上传。真实 F7 板的可用 SRAM 区域及外部 QSPI 擦写仍待实测。逐算法记录见同一目录的 `heap-model.json`。
