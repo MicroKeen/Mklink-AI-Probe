@@ -8,7 +8,7 @@
 - 分支：`codex/v3-native-flash-jobs`
 - HEAD：`4f3f632d`
 - 远端 HEAD：`4f3f632d`
-- 工作树：HPMLink/F103 已验采集、槽 1 和离线旋钮烧录；普通 V4 待实测。
+- 工作树：HPMLink/F103 已验满载采集、槽 1 和旋钮烧录，普通 V4 待测。
 - 当前任务：[V4/HPMLink 原生控制与脱机烧录](../verification/v053-v4-native-controls.md)。
 - 状态：`线上 0.5.2，0.5.3 按版本号提示升级。V3 使用 MKP 和原生出厂设置。`
 

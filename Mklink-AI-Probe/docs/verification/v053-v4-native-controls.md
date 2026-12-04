@@ -39,6 +39,21 @@ HPMLink 首轮启动设置真机记录见 [V4 启动配置验收](v053-v4-startu
 
 原始记录在 `F:/MKLink-Build/v4-native-f103-20261203`。连接与并发见 `bench-portable.json`、`portable-*-watch_native.json`、`portable-*-mixedperf.json`、`portable-coexist.json`。复位、设置和文件核对见 `reset-and-diag.json`、`hpmlink-backend.json`、`install-accepted.json`。脱机模型见 `full-flash-model/results.json`。
 
+## 12 月 4 日 HPMLink/F103 满载采集
+
+固件组使用 HPMLink V4.7.6（`cfc4a684`）、STM32F103RET6 和上位机 `4f3f632d`。临时测试程序运行在目标 SRAM，复现 USB7 的数据源和并发负载。两列历史参考来自[普通 V4/H743 实测](v043-control-ilm-b-ab.md)的 USB7 A 和 USB7 反测。
+
+| 负载 | HPMLink/F103 实测 | 普通 V4/H743 历史 USB7 A | 普通 V4/H743 历史 USB7 反测 |
+| --- | ---: | ---: | ---: |
+| SWD 30 MHz，持续采一个对齐的 4 字节字，两轮各 5 s 的平均采样率（次/s） | 271,573 | 264,436 | 264,442 |
+| 独立 RTT，两次各 10 MiB，按 1 KiB 和 2 KiB 分块，平均吞吐（KiB/s） | 847.18 | 853.57 | 853.55 |
+| RTT + 双变量 Watch + DAP，RTT 吞吐（KiB/s） | 289.14 / 289.35 / 289.16 | 266.12 | 266.24 |
+| 同一并发负载，DAP 读延迟 P95（ms） | 1.034 / 1.054 / 1.093 | 1.057 | 1.006 |
+
+HPMLink 的三轮并发各传输 2 MiB RTT，两个 SRAM 变量的 Watch 请求周期为 100 µs，独立 CMSIS-DAP 以 20 MHz 完成 300 次内存读。三轮共 900 次读值正确。五份 RTT 接收数据合计 26 MiB，逐份 SHA-256 与两组 USB7 历史载荷一致，传输记录无缺口。测试后原应用恢复运行，512 KiB Flash、选项字节及卡上 23 个文件均已核对。普通 V4 新固件仍待独立实板复测。
+
+汇总见 `F:/MKLink-Build/v4-f103-usb7-perf-20261204-1136/comparison.json`。同目录 `trial1`、`mixed2`、`mixed3` 保留接收数据和逐次 DAP 延迟。
+
 ## 12 月 4 日 HPMLink 固定槽 MKP 实板
 
 固件组使用 HPMLink V4.7.6（`cfc4a684`）、STM32F103RET6 与便携后台 `4f3f632d`，通过共享后台部署原生 MKP，并触发槽 1。托管作业 `3881d9bb2c516a095824174686968b0c` 执行一次成功，耗时 1.967 秒。仅擦写 APP 内 `0x08006800–0x08006FFF` 的一个 2 KiB 页，写入该页原有内容并启用校验。
