@@ -14,7 +14,7 @@
   },
   "current_session": {
     "status": "线上 0.5.2，0.5.3 按版本号提示升级。V3 使用 MKP 和原生出厂设置。",
-    "current_task": "[V4/HPMLink 背光候选与验收](../verification/v053-v4-backlight.md)。"
+    "current_task": "[普通 V4 背光实板通过，HPMLink 待实测](../verification/v053-v4-backlight.md)。"
   },
   "milestones": [
     {

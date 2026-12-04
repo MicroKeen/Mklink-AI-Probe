@@ -9,7 +9,7 @@
 - HEAD：`7576102f`
 - 远端 HEAD：`7576102f`
 - 工作树：HPMLink 已验 F103/HPM5301。桌面与 Skill 已覆盖，738 份 SVD 可检索。
-- 当前任务：[V4/HPMLink 背光候选与验收](../verification/v053-v4-backlight.md)。
+- 当前任务：[普通 V4 背光实板通过，HPMLink 待实测](../verification/v053-v4-backlight.md)。
 - 状态：`线上 0.5.2，0.5.3 按版本号提示升级。V3 使用 MKP 和原生出厂设置。`
 
 ## 里程碑
