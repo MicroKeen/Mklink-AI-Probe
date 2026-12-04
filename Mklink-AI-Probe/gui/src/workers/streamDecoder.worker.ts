@@ -720,7 +720,7 @@ export class StreamDecoder {
       // Compatibility with older backends that do not carry sample timestamps.
       timing = this.buildMonotonicTimes(timestampMs, decoded.itemCount)
     }
-    if (this.rebindBoundary && boundaries) boundaries[0] |= 1
+    if (this.rebindBoundary && boundaries) boundaries[0] |= 2
     this.rebindBoundary = false
     ring.appendBatch(timing.times, values, boundaries)
     this.nextSampleOrdinal = firstOrdinal === null ? null : firstOrdinal + BigInt(decoded.itemCount)

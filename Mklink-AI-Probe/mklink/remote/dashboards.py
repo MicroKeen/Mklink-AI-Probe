@@ -3112,7 +3112,8 @@ class SuperWatchStreamManager:
             return False
         self._pending_latest_row = values[:channel_count]
         if self._layout_boundary_pending:
-            break_before |= 1
+            # Reconfiguration breaks the trace without proving a lost sample.
+            break_before |= 2
             self._layout_boundary_pending = False
         if break_before:
             self._pending_boundaries.append((self._pending_sample_count, break_before))

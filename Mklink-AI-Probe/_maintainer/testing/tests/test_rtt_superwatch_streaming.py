@@ -1435,7 +1435,7 @@ def test_superwatch_concurrent_poll_add_remove_pressure_keeps_batches_aligned(mo
                 end = start + batch.item_count * active_channel_count * 4
                 assert len(payload) == end + marker_count * 8
                 for index, reason in struct.iter_unpack("<II", payload[end:]):
-                    assert index < batch.item_count and reason in (1, 2)
+                    assert index < batch.item_count and reason == 2
                 payload = payload[start:end]
             decode_waveform_samples(payload, batch.item_count, active_channel_count)
             sample_channel_counts.add(active_channel_count)

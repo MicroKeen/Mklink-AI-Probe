@@ -593,6 +593,8 @@ describe('StreamDecoder worker controller', () => {
     const resumed = messages.at(-1)
     if (resumed?.type !== 'history-snapshot') throw new Error('Missing resumed history')
     expect(Array.from(new Float32Array(resumed.values))).toEqual([1,10,2,20,3,NaN,4,30])
+    decoder.handle({type:'visible-range', requestId:4, start:0, end:10, pixelWidth:16, gapThresholdMs:.020})
+    expect(messages.at(-1)).toMatchObject({sampleTiming:{gapCount:0}})
     send(8, 0, metadata({version:5,channels:[{name:'old'}]}), 2)
     decoder.handle({type:'history-snapshot', requestId:3})
     expect(messages.at(-1)).toMatchObject({type:'history-snapshot',itemCount:0})
