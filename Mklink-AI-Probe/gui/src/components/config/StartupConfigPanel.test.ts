@@ -215,3 +215,51 @@ it.each([{ ...saved, revision: undefined }, { ...saved, revision: 'invalid' }, {
     expect(wrapper.get('[role=alert]').text()).toContain('Could not verify')
   },
 )
+
+it.each(['V4','HPMLink'])('saves only edited private startup fields for %s and accepts an independent screen edit', async product => {
+  const initial = {source:'factory_default', revision:'private-v1:01070101050d5000', vout_mv:3333,
+    auto_scan:true, auto_follow_vref:true, led_brightness_pct:80}
+  const result = {...initial, source:'device_private', vout_mv:3300, auto_follow_vref:false, led_brightness_pct:30,
+    revision:'private-v1:01010100e40c1e00'}
+  const request = vi.fn().mockResolvedValueOnce(reply(initial)).mockResolvedValueOnce(reply(result))
+    .mockResolvedValueOnce(reply({detail:'Startup field conflict (status 9)'}, false))
+  vi.stubGlobal('fetch', request)
+  const wrapper = mount(ProbeSettingsPanel, {props:{probeId:'usb-1', generation:8, stable:true, present:true, connected:true,
+    busy:false, remote:false, settings:{startup:true,startup_storage:'private',product}}})
+  await wrapper.get(id('startup-read')).trigger('click')
+  await flushPromises()
+  expect(wrapper.text()).not.toContain('MKLINK.CFG')
+  expect(wrapper.text()).toContain('Factory startup settings')
+  expect((wrapper.get(id('startup-voltage')).element as HTMLInputElement).value).toBe('3333')
+  await wrapper.get(id('startup-vref')).setValue(false)
+  await wrapper.get(id('startup-save')).trigger('click')
+  await wrapper.get(id('confirmation-accept')).trigger('click')
+  await flushPromises()
+  expect(JSON.parse(request.mock.calls[1][1].body)).toEqual({expected_probe_id:'usb-1',expected_config:initial,confirm_user:true,auto_follow_vref:false})
+  expect((wrapper.get(id('startup-voltage')).element as HTMLInputElement).value).toBe('3300')
+  await wrapper.get(id('startup-voltage')).setValue('5000')
+  expect(wrapper.get(id('startup-save')).attributes('disabled')).toBeDefined()
+  await wrapper.get(id('startup-high')).setValue(true)
+  await wrapper.get(id('startup-save')).trigger('click')
+  await wrapper.get(id('confirmation-accept')).trigger('click')
+  await flushPromises()
+  expect(wrapper.get('[role=alert]').text()).toContain('conflict')
+  expect(wrapper.find(id('startup-save')).exists()).toBe(false)
+  expect(request).toHaveBeenCalledTimes(3)
+})
+
+it('exposes the private boot record only when the probe advertises it', async () => {
+  const request = vi.fn().mockResolvedValue(reply({source: 'new', vout_mv: 3333, auto_scan: true}))
+  vi.stubGlobal('fetch', request)
+  const settings = {startup: true, startup_storage: 'private', product: 'V4'}
+  const wrapper = mount(ProbeSettingsPanel, {props: {
+    probeId: 'usb-1', generation: 8, stable: true, present: true, connected: true,
+    busy: false, remote: false, settings,
+  }})
+  expect(wrapper.find(id('boot-read')).exists()).toBe(false)
+  await wrapper.setProps({settings: {...settings, startup_record: true}})
+  await wrapper.get(id('boot-read')).trigger('click')
+  await flushPromises()
+  expect(wrapper.get(id('boot-result')).text()).toContain('Used startup settings saved on the probe')
+  expect(wrapper.text()).not.toContain('MKLINK.CFG')
+})

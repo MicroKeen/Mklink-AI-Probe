@@ -1161,3 +1161,20 @@ def test_private_startup_requires_product_and_capability(cold_probe, product, ma
     with pytest.raises(MuxError, match='unavailable'):
         bridge.private_startup_config()
     assert len(link.writes) == before
+
+
+@pytest.mark.parametrize("reply", [
+    b"", bytes.fromhex("01010101050d5001"), bytes.fromhex("01010101050d6500"),
+    bytes.fromhex("01070101050d5000"), bytes.fromhex("01010101050d5000"),
+])
+def test_private_startup_unconfirmed_write_never_retries(cold_probe, reply):
+    bridge, link = cold_probe
+    link.info = bytes(1) + struct.pack('<8BI3B', 1, 2, 4, 7, 6, 2, 1, 0, 1 << 24, 0, 0, 0)
+    assert bridge.connect(recover_stream=False)
+    link.private_reply = bytes(1) + reply
+    before = len(link.frames)
+    with pytest.raises(MuxError):
+        bridge.private_startup_config(expected_revision="private-v1:01070101050d5000",
+                                      changes={"auto_follow_vref": False})
+    assert sum(command == 0x27 for command, _, _ in link.frames[before:]) == 1
+    assert not any(write.startswith(b'cmd.') for write in link.writes)

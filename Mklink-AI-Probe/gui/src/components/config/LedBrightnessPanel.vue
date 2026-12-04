@@ -5,7 +5,7 @@ import { tr } from '../../composables/useLanguage'
 
 type Action = 'read' | 'apply' | 'read-saved' | 'save'
 const props = defineProps<{
-  probeId: string; available: boolean; writable: boolean; supportsConfig: boolean; backlight: boolean
+  probeId: string; available: boolean; writable: boolean; supportsConfig: boolean; privateStorage?: boolean; backlight: boolean
   request: (path: string, body: Record<string, unknown>) => Promise<unknown>
 }>()
 const emit = defineEmits<{ busy: [value: boolean] }>()
@@ -69,9 +69,12 @@ async function run(action: Action) {
         : tr('灯光亮度已应用。', 'LED brightness applied.')
     } else {
       const revision = result?.revision
-      if (result?.source === 'new' && typeof revision === 'string' && /^[a-f0-9]{64}$/.test(revision)) {
+      if (props.privateStorage && ['device_private', 'factory_default'].includes(String(result?.source))
+          && typeof revision === 'string' && /^private-v1:[0-9a-f]{16}$/.test(revision)) {
         saved.value = { percent: pct, revision }
-      } else if (action === 'read-saved' && result?.source === 'missing' && revision === null && pct === 100) {
+      } else if (!props.privateStorage && result?.source === 'new' && typeof revision === 'string' && /^[a-f0-9]{64}$/.test(revision)) {
+        saved.value = { percent: pct, revision }
+      } else if (!props.privateStorage && action === 'read-saved' && result?.source === 'missing' && revision === null && pct === 100) {
         saved.value = { percent: pct, revision: null }
       } else {
         throw new Error(tr('无法核对保存的亮度，请重新读取。', 'Could not verify saved brightness. Read it again.'))

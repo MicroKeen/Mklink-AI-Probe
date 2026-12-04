@@ -376,3 +376,55 @@ def test_v4_startup_saves_only_host_fields_on_the_bound_probe(settings, probe, p
         if usb:
             assert client.get('/api/runtime/control/status').json()['probe_settings'] == {}
     assert not calls and not bridge.commands
+
+@pytest.mark.parametrize('product', ['MKLINK', 'HPMLINK'])
+def test_private_settings_no_volume_and_masked_cas(probe, settings, monkeypatch, product):
+    from mklink.mux import MuxTargetError
+    from mklink.private_startup import decode_snapshot, encode_update
+    client, _, state, bridge, _, _, selected = probe
+    post, _, _, _, _, _ = settings
+    key = selected['probe_id']
+    bridge._firmware_version_response = f'V4.7.6\nPROBE_PRODUCT={product}\nPRIVATE_STARTUP_CONFIG_V1=1\nNATIVE_LED_BRIGHTNESS_V1=1'
+    bridge._firmware_capabilities = frozenset(bridge._firmware_version_response.splitlines())
+    selected.update(vid=0xd28, pid=0x202, serial_number='test-v4')
+    bridge._command_usb_identity = (selected['vid'], selected['pid'], 'test-v4')
+    state['device'] = SimpleNamespace(connected=False, probe_connected=True, port=selected['port'], _bridge=bridge)
+    monkeypatch.setattr('mklink.startup_config.resolve_volume', lambda *a: pytest.fail('Private storage accessed a volume'))
+    raw = bytearray.fromhex('01070101050d5000')  # 3333 mV, brightness 80
+    calls = []
+
+    def operate(*, expected_revision=None, changes=None):
+        calls.append(changes)
+        if changes:
+            encoded = encode_update(expected_revision, changes)
+            old, new = encoded[1:9], encoded[9:]
+            for bit, span in ((1,slice(2,3)), (2,slice(6,7)), (4,slice(4,6)), (8,slice(3,4))):
+                if encoded[0] & bit:
+                    if old[span] != raw[span]:
+                        raise MuxTargetError(9, 0x27)
+                    raw[span] = new[span]
+            raw[1] = 1
+        return decode_snapshot(raw)
+
+    bridge.private_startup_config = operate
+    assert post('identity').json()['startup_storage'] == 'private'
+    initial = post('read').json()
+    assert (initial['source'], initial['vout_mv'], initial['led_brightness_pct']) == ('factory_default',3333,80)
+    raw[6] = 60
+    binding = {'expected_probe_id':key,'confirm_user':True,'expected_config':initial}
+    saved = post('save', {**binding,'auto_scan':False})
+    assert saved.status_code == 200 and saved.json()['led_brightness_pct'] == 60
+    assert calls[-1] == {'auto_scan':False}
+    assert post('save', {**binding,'auto_scan':False}).status_code == 409
+    assert post('save', {**binding,'vout_mv':5000}).status_code == 422
+    headers = {'x-mklink-probe': key, 'x-mklink-device-generation': str(state.get('device_generation',0))}
+    led = '/api/runtime/control/led-brightness/'
+    snapshot = client.post(led+'read-saved',json={},headers=headers).json()
+    raw[3] = 0
+    payload = {'expected_probe_id':key,'led_brightness_pct':0,'expected_revision':snapshot['revision']}
+    result = client.post(led+'save',json=payload,headers=headers)
+    assert result.status_code == 200 and result.json()['auto_follow_vref'] is False and raw[6] == 0
+    assert client.post(led+'save',json=payload,headers=headers).status_code == 409
+    assert post('save', {**binding,'expected_config':MISSING,'vout_mv':3333,'auto_scan':True}).status_code == 409
+    selected['serial_number'] = 'different'
+    assert post('read').status_code == 409

@@ -54,6 +54,8 @@ def encode_update(revision, changes):
 
 def startup_update(expected, fields, confirm_user, confirm_5v):
     """Validate a file save or a masked private save before contacting a probe."""
+    if not isinstance(fields, dict):
+        raise ValueError('Select one or more startup fields')
     revision = expected.get('revision') if isinstance(expected, dict) else None
     if isinstance(revision, str) and revision.startswith('private-v1:'):
         _, decoded = snapshot_from_revision(revision)

@@ -626,3 +626,23 @@ def test_gui_control_uses_shared_window_capabilities(monkeypatch):
     asyncio.run(scenario())
     assert [name for name, _ in calls] == ['gui_windows', 'gui_snapshot', 'gui_action', 'gui_action']
     assert calls[2][1] == {'action': 'navigate', 'window_id': 'chosen', 'page': 'dashboard', 'tab': 'systemview'}
+
+def test_private_startup_mcp_preserves_field_mask(monkeypatch):
+    from mklink.private_startup import decode_snapshot
+    snapshot = decode_snapshot(bytes.fromhex('01070101050d5000'))
+    info = {'probe_id':'selected'}
+    bound = dict(expected_probe_id='selected',device_generation=4)
+    sent = []
+    monkeypatch.setattr('mklink.runtime.selected_runtime', lambda _: info)
+    def request(endpoint, method, path, payload, *, device_generation):
+        sent.append(payload)
+        return snapshot
+    monkeypatch.setattr('mklink.runtime.request',request)
+    server = runtime_mcp.build_server()
+    async def run():
+        async with Client(server) as client:
+            args = {**bound,'action':'save','expected_config':snapshot,'confirm_user':True,'auto_follow_vref':False}
+            assert not (await client.call_tool('probe_startup_config',args)).is_error
+            assert (await client.call_tool('probe_startup_config',{**args,'vout_mv':5001},raise_on_error=False)).is_error
+    asyncio.run(run())
+    assert sent == [dict(expected_probe_id='selected',confirm_user=True,expected_config=snapshot,auto_follow_vref=False)]
