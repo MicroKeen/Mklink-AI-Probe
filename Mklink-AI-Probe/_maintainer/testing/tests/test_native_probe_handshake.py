@@ -1178,3 +1178,31 @@ def test_private_startup_unconfirmed_write_never_retries(cold_probe, reply):
                                       changes={"auto_follow_vref": False})
     assert sum(command == 0x27 for command, _, _ in link.frames[before:]) == 1
     assert not any(write.startswith(b'cmd.') for write in link.writes)
+
+
+@pytest.mark.parametrize("product", [2, 3])
+def test_private_startup_repeated_factory_value_is_a_confirmed_no_op(cold_probe, product):
+    bridge, link = cold_probe
+    link.info = bytes(1) + struct.pack('<8BI3B', 1, product, 4, 7, 6, 2, 1, 0, 1 << 24, 0, 0, 0)
+    assert bridge.connect(recover_stream=False)
+    raw = struct.pack('<BBBBHBB', 1, 7, 1, 1, 3333, 80, 0)
+    link.private_reply = bytes(1) + raw
+    factory = bridge.private_startup_config()
+    saved = bridge.private_startup_config(expected_revision=factory['revision'], changes={'led_brightness_pct': 80})
+    assert saved == factory
+    assert link.frames[-2][2] == link.frames[-3][2] + bytes([2]) + raw + raw
+
+    # A saved-record snapshot cannot turn into a factory receipt after a write.
+    with pytest.raises(MuxError, match='factory acknowledgement'):
+        bridge.private_startup_config(expected_revision='private-v1:01010101050d5000',
+                                      changes={'led_brightness_pct': 80})
+
+
+def test_private_startup_rejects_changed_factory_value_even_if_it_echoes_the_request(cold_probe):
+    bridge, link = cold_probe
+    link.info = bytes(1) + struct.pack('<8BI3B', 1, 2, 4, 7, 6, 2, 1, 0, 1 << 24, 0, 0, 0)
+    assert bridge.connect(recover_stream=False)
+    link.private_reply = bytes(1) + struct.pack('<BBBBHBB', 1, 7, 1, 1, 3333, 70, 0)
+    with pytest.raises(MuxError, match='factory acknowledgement'):
+        bridge.private_startup_config(expected_revision='private-v1:01070101050d5000',
+                                      changes={'led_brightness_pct': 70})

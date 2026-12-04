@@ -398,6 +398,8 @@ def test_private_settings_no_volume_and_masked_cas(probe, settings, monkeypatch,
         if changes:
             encoded = encode_update(expected_revision, changes)
             old, new = encoded[1:9], encoded[9:]
+            if raw == old == new:
+                return decode_snapshot(raw)
             for bit, span in ((1,slice(2,3)), (2,slice(6,7)), (4,slice(4,6)), (8,slice(3,4))):
                 if encoded[0] & bit:
                     if old[span] != raw[span]:
@@ -410,8 +412,10 @@ def test_private_settings_no_volume_and_masked_cas(probe, settings, monkeypatch,
     assert post('identity').json()['startup_storage'] == 'private'
     initial = post('read').json()
     assert (initial['source'], initial['vout_mv'], initial['led_brightness_pct']) == ('factory_default',3333,80)
-    raw[6] = 60
     binding = {'expected_probe_id':key,'confirm_user':True,'expected_config':initial}
+    same = post('save', {**binding, 'led_brightness_pct': 80})
+    assert same.status_code == 200 and same.json() == initial
+    raw[6] = 60
     saved = post('save', {**binding,'auto_scan':False})
     assert saved.status_code == 200 and saved.json()['led_brightness_pct'] == 60
     assert calls[-1] == {'auto_scan':False}

@@ -608,15 +608,21 @@ class MKLinkSerialBridge:
     def private_startup_config(self, *, expected_revision=None, changes=None) -> dict:
         """Read saved probe settings, or compare and update selected fields once."""
         from mklink.mux import PRIVATE_STARTUP_COMMAND, MuxError
-        from mklink.private_startup import decode_snapshot, encode_update
+        from mklink.private_startup import decode_snapshot, encode_update, snapshot_from_revision
         from mklink.probe_info import PRIVATE_STARTUP_CONFIG, native_control_token
 
         body = b'' if changes is None else encode_update(expected_revision, changes)
 
         def decode(reply):
             result = decode_snapshot(reply)
-            if changes and (result['source'] != 'device_private' or any(result[k] != v for k, v in changes.items())):
-                raise MuxError('Private startup save was not confirmed; read settings before retrying')
+            if changes:
+                if any(result[key] != value for key, value in changes.items()):
+                    raise MuxError('Private startup save was not confirmed; read settings before retrying')
+                if result['source'] == 'factory_default':
+                    # The probe skips flash writes when these factory fields already match.
+                    _, previous = snapshot_from_revision(expected_revision)
+                    if previous['source'] != 'factory_default' or any(previous[k] != v for k, v in changes.items()):
+                        raise MuxError('Unexpected factory acknowledgement; read settings before retrying')
             return result
 
         return self._claimed_probe_request(PRIVATE_STARTUP_COMMAND, body, native_control_token(self, PRIVATE_STARTUP_CONFIG), decode)
