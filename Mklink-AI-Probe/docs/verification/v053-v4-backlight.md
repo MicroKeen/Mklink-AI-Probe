@@ -17,3 +17,9 @@
 台架从交付目录启动生产 Web，目标 MCU 全程断开。在「后台设置」中点「读取下载器信息」后显示屏幕背光控件。立即应用 40% 后配置文件逐字节不变。保存启动亮度 30% 后，当前亮度仍为 40%，3333 mV、自动扫描开启、VREF 跟随关闭及其余配置均保持原值。读取、读取启动值、立即应用和保存四个 HTTP 请求均返回 200。重启后实际亮度为 30%，恢复原配置文件并再次重启后为 100%。
 
 实板截图 `settings-backlight.png` 和原始记录 `acceptance.json`、`delivered-gui-events.json`、`saved-reboot.json`、`restored-reboot.json` 位于 `F:/MKLink-Build/v4-backlight-control-20261204`。HPMLink 的屏幕亮度和重启读回仍待该型号实机验证。
+
+## Windows 本机覆盖安装
+
+2026-12-04 从 `d92d4654` 构建并覆盖安装本机 0.5.3 桌面和完整 Skill。安装目录的 3,486 个桌面文件、2,810 个 Skill 文件逐一通过 SHA-256 校验。原桌面快捷方式和 5,339 个已有 Skill 状态文件均保留。
+
+从安装目录启动桌面及其后台，使用模拟 V4 应答验证「屏幕背光亮度」的读取、立即应用和保存。两个安装入口各自通过 MCP 枚举 63 个工具，均能查询 `STM32F103RC` 的 `STM32F103xx.svd`。安装包在 `F:/MKLink-Build/artifacts/v053-local-d92d4654`，安装清单、界面截图和运行回执在 `F:/MKLink-Build/reports/v053-install-d92d4654`。

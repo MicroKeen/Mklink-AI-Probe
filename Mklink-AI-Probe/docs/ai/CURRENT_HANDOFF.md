@@ -6,9 +6,9 @@
 
 - 更新时间：`2026-12-04`
 - 分支：`codex/v3-native-flash-jobs`
-- HEAD：`7576102f`
-- 远端 HEAD：`7576102f`
-- 工作树：HPMLink 已验 F103/HPM5301。桌面与 Skill 已覆盖，738 份 SVD 可检索。
+- HEAD：`d92d4654`
+- 远端 HEAD：`d92d4654`
+- 工作树：桌面与完整 Skill 已覆盖至 d92d4654。738 份 SVD 可检索。
 - 当前任务：[普通 V4 背光实板通过，HPMLink 待实测](../verification/v053-v4-backlight.md)。
 - 状态：`线上 0.5.2，0.5.3 按版本号提示升级。V3 使用 MKP 和原生出厂设置。`
 
