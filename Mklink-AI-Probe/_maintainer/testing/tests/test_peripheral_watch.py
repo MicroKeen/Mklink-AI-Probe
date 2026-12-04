@@ -90,11 +90,56 @@ def test_device_discovery_uses_pdsc_not_first_svd_in_directory(tmp_path, monkeyp
     monkeypatch.setattr('mklink.cmsis_dap.algorithm_catalog._installed_pack_records', lambda *args: [])
     monkeypatch.setattr('mklink.cmsis_dap.builtin_pack_bundle.load_builtin_pack_records', lambda: [])
     monkeypatch.setattr(Path, 'home', lambda: tmp_path / 'empty')
+    monkeypatch.setenv('LOCALAPPDATA', str(tmp_path / 'empty'))
+    monkeypatch.setattr('mklink.peripheral_watch.pyocd_svd_targets', list)
     monkeypatch.delenv('ARM_PACK_ROOT', raising=False)
     monkeypatch.delenv('CMSIS_PACK_ROOT', raising=False)
     targets = discover_svd_targets(str(tmp_path))
     assert [(target.target, target.svd) for target in targets if not target.series] == [('CHIP', 'SVD/right.svd')]
     assert len([target for target in targets if target.series]) == 9
+
+
+def test_multicore_inheritance_keeps_distinct_svd_choices(tmp_path):
+    targets = pdsc_targets(b'''<package><devices><family>
+      <debug Pname="M7" svd="m7.svd"/><debug Pname="M4" svd="m4.svd"/>
+      <device Dname="DUAL"><variant Dvariant="VAR"><debug Pname="M4" svd="new.svd"/></variant></device>
+      </family></devices></package>''', tmp_path / 'test.pdsc')
+    assert {(t.target, t.svd) for t in targets} == {
+        ('DUAL', 'm4.svd'), ('DUAL', 'm7.svd'), ('VAR', 'm7.svd'), ('VAR', 'new.svd')}
+    assert len({t.key for t in targets}) == 4
+
+
+def test_every_pyocd_description_and_declared_alias_is_reachable(tmp_path, monkeypatch):
+    from mklink.peripheral_watch import pyocd_svd_targets, load_catalog, matching_svd_targets
+    import json
+    targets = pyocd_svd_targets()
+    with ZipFile(targets[0].source) as archive:
+        assert {t.svd for t in targets} == {n for n in archive.namelist() if n.lower().endswith(('.xml', '.svd'))}
+    names = {t.target.upper(): t for t in targets}
+    aliases = json.loads((Path(__file__).parents[3] / 'mklink/pyocd_svd_aliases.json').read_text())['members']
+    for member, chips in aliases.items():
+        for chip in chips:
+            assert names[chip.upper()].svd == member
+    assert names['KL25Z'].svd == 'MKL25Z4.svd'
+    assert names['STM32F103C8'].svd == names['STM32F103RC'].svd == 'STM32F103xx.svd'
+    assert not matching_svd_targets(targets, 'STM32F103ZZ')
+    official = SvdTarget('STM32F103RC', 'Keil.DFP', tmp_path / 'desc.pdsc', 'chip.svd')
+    monkeypatch.setattr('mklink.peripheral_watch.discover_svd_targets', lambda root: [official, *targets])
+    assert matching_svd_targets([official, *targets], 'stm32f103rc') == [official]
+    old_id = names['STM32F103RC'].key
+    assert 'GPIOB.IDR' in load_catalog(str(tmp_path), target_id=old_id).items
+
+
+def test_external_pack_install_and_removal_invalidates_search(tmp_path, monkeypatch):
+    from mklink.peripheral_watch import svd_index_revision
+    monkeypatch.setenv('CMSIS_PACK_ROOT', str(tmp_path / 'external'))
+    before = svd_index_revision(str(tmp_path))
+    desc = tmp_path / 'external/Vendor/DFP/1/file.PDSC'
+    desc.parent.mkdir(parents=True)
+    desc.write_text('<package/>')
+    assert svd_index_revision(str(tmp_path)) != before
+    desc.unlink()
+    assert svd_index_revision(str(tmp_path)) == before
 
 
 def test_chip_selection_needs_no_axf_and_preserves_program_watches(tmp_path, monkeypatch):

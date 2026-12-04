@@ -3616,7 +3616,7 @@ def create_app(
     @app.get("/api/dash/superwatch/peripherals/targets")
     async def peripheral_targets(q: str = "", refresh: bool = False):
         nonlocal _svd_revision
-        from mklink.peripheral_watch import discover_svd_targets, svd_index_revision
+        from mklink.peripheral_watch import discover_svd_targets, matching_svd_targets, svd_index_revision
         async with _svd_target_lock:
             revision = await run_in_threadpool(svd_index_revision, _state["project_root"])
             if refresh or _svd_revision != revision:
@@ -3624,8 +3624,7 @@ def create_app(
                 _svd_targets.clear()
                 _svd_targets.update({target.key: target for target in targets})
                 _svd_revision = revision
-        matches = [target.public() for target in _svd_targets.values()
-                   if target.matches_query(q)]
+        matches = [target.public() for target in matching_svd_targets(_svd_targets.values(), q)]
         return {"targets": matches[:200], "total": len(matches)}
 
     @app.post("/api/dash/superwatch/peripherals/select")
