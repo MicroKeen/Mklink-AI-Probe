@@ -278,10 +278,15 @@ def dispatch_capability(
             return {'model': raw['model'], 'task_format': 'mkp_v1', 'script_name': 'MKLINK.MKP',
                     'manifest': inspect_package(package)}
         config = parse_offline_config(raw)
+        if config.is_hpm and params.get("firmware_files"):
+            if upload_manager is None:
+                raise CapabilityUnavailableError(data={"reason": "uploads-required"})
+            from mklink.remote.shared_offline import uploaded_project
+            config = parse_offline_config(uploaded_project(params, upload_manager))
         return {
             "model": config.model,
             "script_name": config.script_name,
-            "script": generate_offline_script(config),
+            "script": generate_offline_script(config, firmware_sources={}),
         }
 
     if operation.startswith("serial."):

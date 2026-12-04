@@ -4,7 +4,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from mklink.offline_download import generate_offline_script, parse_offline_config
+from hpm_recipe_fixture import render_recipe
+from mklink.offline_download import parse_offline_config
 
 
 def config(count=2):
@@ -13,7 +14,7 @@ def config(count=2):
                 wait_idcode_timeout_ms=1000, swd_clock_hz=10000000,
                 beep_duration_ms=125, algorithms=[], firmwares=[
                     dict(id=str(i), file_name=f'app{i}.bin', format='bin',
-                         base_address=0x80000400+i*0x100000, algorithm_id='', upload_index=i)
+                         base_address=0x80000400+i*0x10000, algorithm_id='', upload_index=i)
                     for i in range(2)])
 
 
@@ -41,7 +42,7 @@ def execute(monkeypatch, ids, *, count=2, supported=1, fail_image=0):
         jtag_presence_supported=record('capability', supported), read_idcode=read,
         flash_cfg=record('config'), program=program))
     namespace = {'print': lambda *args: output.append(' '.join(map(str, args)))}
-    exec(generate_offline_script(parse_offline_config(config(count))), namespace)
+    exec(render_recipe(parse_offline_config(config(count))), namespace)
     return events, output, namespace['abort']
 
 

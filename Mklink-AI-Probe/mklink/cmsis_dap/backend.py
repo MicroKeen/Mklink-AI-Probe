@@ -806,7 +806,8 @@ class HpmRomBackend:
 
     def memory_regions(self) -> Tuple[MemoryRegion, ...]:
         self._require_device()
-        return (MemoryRegion("hpm-xpi", 0x80000000, 0x10000000, True, True, None),)
+        from mklink.hpm_config import hpm_flash_region
+        return (hpm_flash_region(self._target, self._board),)
 
     def reset_run(self, reset_mode: Optional[str] = None) -> None:
         try:
@@ -837,22 +838,30 @@ class HpmRomBackend:
             raise FlashError(FlashErrorCode.CONNECT_FAIL, "HPM backend is not connected")
         return self._device
 
-    @staticmethod
-    def _validated_image(image: ImageInspection) -> Tuple[Path, int | None]:
+    def _validated_image(self, image: ImageInspection) -> Tuple[Path, int | None]:
         if image.format.casefold() not in ("bin", "hex"):
             raise FlashError(FlashErrorCode.FILE_FORMAT_ERROR, "HPM ROM API supports BIN and HEX firmware")
         path = Path(image.file_path)
         if not path.is_file():
             raise FlashError(FlashErrorCode.FILE_NOT_FOUND, "firmware snapshot file was not found")
+        from mklink.hpm_config import hpm_flash_region
+        from mklink.hpm_image import file_erase_ranges
+        region = hpm_flash_region(self._target, self._board)
         if image.format.casefold() == "hex":
-            from mklink.hpm_image import decode_hpm_hex
-            decode_hpm_hex(path)
+            try:
+                file_erase_ranges(region, path, "hex", None)
+            except ValueError as error:
+                raise FlashError(FlashErrorCode.IMAGE_OUT_OF_RANGE, str(error)) from error
             return path, None
         if image.base_address is None:
             raise FlashError(FlashErrorCode.BIN_ADDRESS_MISSING, "HPM BIN firmware requires a base address")
         from mklink.hpm_config import normalize_hpm_address
 
         base, _formatted = normalize_hpm_address(image.base_address)
+        try:
+            file_erase_ranges(region, path, "bin", base)
+        except ValueError as error:
+            raise FlashError(FlashErrorCode.IMAGE_OUT_OF_RANGE, str(error)) from error
         return path, base
 
 

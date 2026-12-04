@@ -426,6 +426,17 @@ class MKLinkFlash:
         flash_cfg: tuple[str, str, str, str] | list[str] | None = None,
         microkeen_filename: str | None = None, progress_callback=None,
     ) -> dict:
+        from mklink.hpm_config import hpm_flash_region, normalize_hpm_address
+        from mklink.hpm_image import file_erase_ranges
+        region = hpm_flash_region(board=board)
+        if region.sector_size:
+            with tempfile.TemporaryDirectory(prefix="mklink-hpm-bin-") as temporary:
+                source = Path(bin_path)
+                frozen = Path(temporary) / source.name
+                shutil.copyfile(source, frozen)
+                file_erase_ranges(region, frozen, "bin", normalize_hpm_address(addr)[0])
+                return self._burn_hpm_image(str(frozen), addr, board, flash_cfg,
+                                            microkeen_filename, progress_callback)
         return self._burn_hpm_image(bin_path, addr, board, flash_cfg,
                                     microkeen_filename, progress_callback)
 
@@ -438,7 +449,8 @@ class MKLinkFlash:
 
         with tempfile.TemporaryDirectory(prefix="mklink-hpm-hex-") as temporary:
             canonical = Path(temporary) / "image.hex"
-            prepare_hpm_hex(Path(hex_path), canonical)
+            from mklink.hpm_config import hpm_flash_region
+            prepare_hpm_hex(Path(hex_path), canonical, region=hpm_flash_region(board=board))
             return self._burn_hpm_image(
                 str(canonical), "0x80000000", board, flash_cfg,
                 microkeen_filename, progress_callback,
@@ -833,7 +845,11 @@ def burn_hex_file(
                 result = flash.burn_bin(hex_path, addr=bin_base, progress_callback=progress_callback)
         else:
             print(f"开始烧录 {Path(hex_path).name} ...")
-            result = flash.burn_hex(hex_path, progress_callback=progress_callback)
+            if is_hpm_project:
+                result = flash.burn_hpm_hex(hex_path, board=board or None, flash_cfg=hpm_flash_cfg,
+                                            progress_callback=progress_callback)
+            else:
+                result = flash.burn_hex(hex_path, progress_callback=progress_callback)
 
         # 5. 提示音
         if catalog_algorithm is not None:

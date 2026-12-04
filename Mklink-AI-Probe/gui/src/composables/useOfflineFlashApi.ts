@@ -104,6 +104,9 @@ export function useOfflineFlashApi() {
     if (config.task_format === 'mkp_v1') {
       return request('/package', { method: 'POST', headers: identityHeaders, body: projectForm(config, firmwareFiles, flmFiles) })
     }
+    if (firmwareFiles.length) {
+      return request('/preview-images', { method: 'POST', body: projectForm(config, firmwareFiles, []) })
+    }
     return request('/preview', { method: 'POST', body: JSON.stringify(config) })
   }
 

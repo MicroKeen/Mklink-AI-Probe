@@ -316,6 +316,10 @@ def _validate_bin_firmware_ranges(
     firmware_sources: Optional[Mapping[str, Path]] = None,
 ) -> None:
     resolved_sources = firmware_sources or {}
+    if config.is_hpm:
+        from mklink.offline_download import validate_hpm_firmwares
+        validate_hpm_firmwares(config, resolved_sources)
+        return
     bin_sources = [
         (
             firmware,
@@ -332,10 +336,6 @@ def _validate_bin_firmware_ranges(
         if source is not None
     ]
     if not bin_sources:
-        return
-    # HPM offline images use the ROM API and have no selected CMSIS FLM. Keep
-    # that existing workflow outside this ARM/FLM-specific safety gate.
-    if config.is_hpm:
         return
     if not config.target_part:
         raise OfflineDownloadError("BIN firmware validation requires target_part")
@@ -1144,6 +1144,31 @@ def create_offline_download_router(
             for upload in [*firmware_files, *flm_files]:
                 await upload.close()
 
+    @router.post("/preview-images")
+    async def preview_images(config_json: str = Form(...), firmware_files: List[UploadFile] = File(default=[])):
+        try:
+            config = parse_offline_config(json.loads(config_json))
+            if not config.is_hpm:
+                raise OfflineDownloadError("This preview requires an HPM project")
+            with tempfile.TemporaryDirectory(prefix="mklink-hpm-preview-") as temp:
+                sources, _ = await asyncio.to_thread(_resolve_sources, config, firmware_files, (), Path(temp),
+                                                     None, online_services.paths)
+                return await asyncio.to_thread(script_preview, config, sources)
+        except (ValueError, OSError, RuntimeError) as error:
+            raise HTTPException(422, str(error)) from error
+        finally:
+            for upload in firmware_files:
+                await upload.close()
+
+    def script_preview(config, sources=None):
+        return {
+            "model": config.model,
+            "task_format": "hpm_v1" if config.native_hpm_job else "script",
+            "script_name": config.script_name,
+            "script": generate_offline_script(config, firmware_sources=sources),
+            "required_capabilities": required_verify_capabilities(config),
+        }
+
     @router.post("/preview")
     @router.post("/preview-host-package")
     async def preview(payload: dict = Body(...), request: Request = None) -> object:
@@ -1163,18 +1188,9 @@ def create_offline_download_router(
             if is_package_project(payload):
                 return await package_preview(request, payload)
             config = parse_offline_config(payload)
-            await asyncio.to_thread(
-                _validate_bin_firmware_ranges,
-                config,
-                online_services,
-            )
-            return {
-                "model": config.model,
-                "task_format": "hpm_v1" if config.native_hpm_job else "script",
-                "script_name": config.script_name,
-                "script": generate_offline_script(config),
-                "required_capabilities": required_verify_capabilities(config),
-            }
+            if not config.is_hpm:
+                await asyncio.to_thread(_validate_bin_firmware_ranges, config, online_services)
+            return await asyncio.to_thread(script_preview, config, {})
         except (OfflineDownloadError, RuntimeError, ValueError, OSError) as error:
             raise HTTPException(status_code=422, detail=str(error)) from error
 

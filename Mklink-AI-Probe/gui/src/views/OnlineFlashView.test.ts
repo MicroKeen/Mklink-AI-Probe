@@ -1727,7 +1727,7 @@ describe('online flash task workspace behavior', () => {
     await vi.waitFor(() => expect(vi.mocked(fetch).mock.calls.some(([url]) => String(url).endsWith('/jobs'))).toBe(true))
     const call = vi.mocked(fetch).mock.calls.find(([url]) => String(url).endsWith('/jobs'))
     const body = JSON.parse(String(call?.[1]?.body))
-    expect(body.board).toBeNull()
+    expect(body.board).toBe('hpm5300evk')
     expect(body.hpm_flash_cfg).toEqual(['0xfcf90002U', '0x00000007', '0x00001000U', '0xf3000000U'])
     expect(body.frequency).toBe(hz)
     expect(body.sector_addresses).toEqual([])

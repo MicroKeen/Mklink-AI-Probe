@@ -1197,7 +1197,7 @@ class Device:
             if address < 0:
                 raise DeviceError("HPM BIN base address must be nonnegative")
             if not resolved_board:
-                resolved_board = default_hpm_board(resolved_target) or ""
+                resolved_board = default_hpm_board(resolved_target or resolved_key or self._mcu_hint) or ""
             resolved_flash_cfg = hpm_flash_cfg or project_info.get("hpm_flash_cfg")
             if not resolved_board and not resolved_flash_cfg:
                 raise DeviceError("HPM target requires a board or flash configuration")

@@ -267,8 +267,9 @@ export function useOnlineFlashApi() {
     return request(`/targets?${params.toString()}`, { signal })
   }
 
-  function getTargetMemoryMap(partNumber: string, algorithmId = '', algorithmIds: string[] = []): Promise<TargetMemoryRegion[]> {
+  function getTargetMemoryMap(partNumber: string, algorithmId = '', algorithmIds: string[] = [], board?: string): Promise<TargetMemoryRegion[]> {
     const params = new URLSearchParams()
+    if (board) params.set('board', board)
     if (algorithmId) params.set('algorithm_id', algorithmId)
     for (const id of algorithmIds) params.append('algorithm_ids', id)
     const query = params.size ? `?${params}` : ''
@@ -279,8 +280,9 @@ export function useOnlineFlashApi() {
     return request(`/targets/${encoded(partNumber)}/security`)
   }
 
-  function listTargetAlgorithms(partNumber: string): Promise<FlashAlgorithmRecord[]> {
-    return request(`/targets/${encoded(partNumber)}/algorithms`)
+  function listTargetAlgorithms(partNumber: string, board?: string): Promise<FlashAlgorithmRecord[]> {
+    const query = board ? `?${new URLSearchParams({ board })}` : ''
+    return request(`/targets/${encoded(partNumber)}/algorithms${query}`)
   }
 
   function getPackStatus(): Promise<PackStatus> {
@@ -337,10 +339,12 @@ export function useOnlineFlashApi() {
     capturedFromTarget = false,
     algorithmId = '',
     algorithmIds: string[] = [],
+    board?: string,
   ): Promise<ImageInspection> {
     const body = new FormData()
     body.append('file', file)
     body.append('part_number', partNumber)
+    if (board) body.append('board', board)
     if (baseAddress !== undefined && baseAddress !== null) {
       body.append('base_address', String(baseAddress))
     }
@@ -357,11 +361,13 @@ export function useOnlineFlashApi() {
     signal?: AbortSignal,
     algorithmId = '',
     algorithmIds: string[] = [],
+    board?: string,
   ): Promise<ImageInspection> {
     return request('/images/inspect-path', {
       method: 'POST',
       body: JSON.stringify({
         path,
+        ...(board ? { board } : {}),
         part_number: partNumber,
         algorithm_id: algorithmId || null,
         algorithm_ids: algorithmIds,

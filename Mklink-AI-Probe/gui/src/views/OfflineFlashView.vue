@@ -1021,7 +1021,7 @@ function buildRequest(): {
         wait_idcode_timeout_ms: Number(idcodeTimeout.value), swd_clock_hz: Number(swdClock.value),
       }),
       target_part: targetPart.value || null,
-      board: null,
+      board: hpmMode.value ? hpmReferenceBoard.value || null : null,
       hpm_flash_cfg: hpmMode.value && !ispMode.value ? hpmFlashCfg.value : null,
       erase_all_before_download: eraseAllBeforeDownload.value,
       unlock_before_download: unlockBeforeDownload.value,
@@ -1046,7 +1046,9 @@ async function packageSourceHeaders(payload: OfflineConfigPayload): Promise<Reco
 async function previewRequest(request: ReturnType<typeof buildRequest>) {
   return nativePackage.value
     ? offline.preview(request.payload, request.firmwareFiles, request.flmFiles, await packageSourceHeaders(request.payload))
-    : offline.preview(request.payload)
+    : hpmMode.value && request.firmwareFiles.length
+      ? offline.preview(request.payload, request.firmwareFiles)
+      : offline.preview(request.payload)
 }
 
 async function confirmPackageVoltage(payload: OfflineConfigPayload): Promise<boolean> {

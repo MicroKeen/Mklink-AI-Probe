@@ -48,7 +48,7 @@ class HpmIspConfig:
     completion: IspCompletion
 
 
-def parse_config(raw: object) -> HpmIspConfig:
+def parse_config(raw: object, *, target_part=None, board=None) -> HpmIspConfig:
     if not isinstance(raw, Mapping):
         raise ValueError("USART ISP configuration is required")
     # Host presets match V4 UART clock dividers. Firmware still accepts numeric
@@ -69,18 +69,17 @@ def parse_config(raw: object) -> HpmIspConfig:
     if options[0] & 0xFFFFFF00 != 0xFCF90000 or (options[0] & 0xFF) != len(options) - 1:
         raise ValueError("NOR option header length does not match the supplied option words")
     flash_base = integer(raw.get("flash_base", 0x80000000), "ISP Flash base", 0, 0xFFFFFFFF)
+    from mklink.hpm_config import hpm_flash_region
+    region = hpm_flash_region(target_part, board)
     if "flash_size" in raw:
         flash_size_value = raw["flash_size"]
     else:
-        # Retain the existing 2 MiB default when opening other HPM targets for
-        # testing. This is not a measurement of the selected chip or board;
-        # callers can supply flash_size for their board's external NOR.
-        from mklink.profiles import load_mcu_profiles
-        flash = next(region for region in load_mcu_profiles()["hpm5301"]["regions"]
-                     if region["name"] == "flash")
-        flash_size_value = flash["size"]
+        # ISP also supports a separately configured NOR geometry.
+        flash_size_value = region.length if region.sector_size else 0x200000
     flash_size = integer(flash_size_value, "ISP Flash size", 1, 0x10000000)
     sector_size = integer(raw.get("sector_size", 4096), "ISP erase sector size", 256, 65536)
+    if region.sector_size and (flash_size > region.length or sector_size != region.sector_size):
+        raise ValueError(f"{region.name}: ISP Flash must fit {region.length} bytes with {region.sector_size}-byte sectors")
     if sector_size & (sector_size - 1) or flash_size % sector_size or flash_base % sector_size:
         raise ValueError("Flash size/base must align to a power-of-two erase sector size")
     if flash_base + flash_size > 0x100000000:

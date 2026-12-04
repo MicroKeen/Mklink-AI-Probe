@@ -11,6 +11,7 @@ from starlette.requests import Request
 from mklink.cmsis_dap.algorithm_catalog import FlashAlgorithm
 from mklink.cmsis_dap.models import MemoryRegion, TargetRecord
 from mklink.firmware_check import Version, read_bridge_version, read_device_version
+from hpm_recipe_fixture import render_recipe
 from mklink.offline_download import (
     OfflineDownloadError,
     deploy_offline_bundle,
@@ -697,7 +698,7 @@ def test_hpm_offline_script_uses_rom_api_without_flm(model, image_format):
             parse_offline_config(payload)
         return
     config = parse_offline_config(payload)
-    script = generate_offline_script(config)
+    script = render_recipe(config)
 
     assert config.algorithms == ()
     assert "import hpm" in script

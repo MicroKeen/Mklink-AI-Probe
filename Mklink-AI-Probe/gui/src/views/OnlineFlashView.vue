@@ -600,7 +600,7 @@ async function loadFlashAlgorithms(partNumber = selectedTarget.value?.part_numbe
     return
   }
   try {
-    const records = await api.listTargetAlgorithms(partNumber)
+    const records = await api.listTargetAlgorithms(partNumber, ...(hpmReferenceBoard.value ? [hpmReferenceBoard.value] : []))
     if (token === flashAlgorithmToken && !disposed) {
       flashAlgorithms.value = records
       // Keep missing selections visible as a blocked configuration, never silently fall back.
@@ -621,13 +621,13 @@ async function loadFlashAlgorithms(partNumber = selectedTarget.value?.part_numbe
 async function loadTargetMemoryMap(partNumber = selectedTarget.value?.part_number || ''): Promise<void> {
   const token = ++targetMemoryMapToken
   targetMemoryRegions.value = []
-  if (!partNumber || isHpmPart(partNumber)) {
+  if (!partNumber) {
     targetMemoryMapBusy.value = false
     return
   }
   targetMemoryMapBusy.value = true
   try {
-    const regions = await api.getTargetMemoryMap(partNumber, selectedAlgorithmId.value, selectedAlgorithmIds.value)
+    const regions = await api.getTargetMemoryMap(partNumber, selectedAlgorithmId.value, selectedAlgorithmIds.value, ...(hpmReferenceBoard.value ? [hpmReferenceBoard.value] : []))
     if (token === targetMemoryMapToken && !disposed) targetMemoryRegions.value = regions
   } catch {
     if (token === targetMemoryMapToken) targetMemoryRegions.value = []
@@ -919,7 +919,7 @@ async function inspectImage(): Promise<void> {
   inspectionController = controller
   try {
     const result = firmwarePath.value
-      ? await api.inspectImagePath(firmwarePath.value, selectedTarget.value?.part_number || '', isBin.value ? parsedBase.value : null, controller.signal, selectedAlgorithmId.value, selectedAlgorithmIds.value)
+      ? await api.inspectImagePath(firmwarePath.value, selectedTarget.value?.part_number || '', isBin.value ? parsedBase.value : null, controller.signal, selectedAlgorithmId.value, selectedAlgorithmIds.value, ...(hpmReferenceBoard.value ? [hpmReferenceBoard.value] : []))
       : await api.inspectImage(
           firmware.value!,
           selectedTarget.value?.part_number || '',
@@ -928,6 +928,7 @@ async function inspectImage(): Promise<void> {
           capturedReadSource,
           selectedAlgorithmId.value,
           selectedAlgorithmIds.value,
+          ...(hpmReferenceBoard.value ? [hpmReferenceBoard.value] : []),
         )
     if (disposed || generation !== inspectionGeneration || controller.signal.aborted || inspectionController !== controller) throw new DOMException('Aborted', 'AbortError')
     if (result.end < result.start || (isBin.value && result.base_address !== parsedBase.value)) throw new Error(tr('服务端返回的镜像地址范围无效', 'The server returned an invalid image address range'))
@@ -1077,7 +1078,7 @@ async function startJob(customActions = actions.value, sectorAddresses?: number[
     progressOwner.value = 'flash'
     jobId.value = ''; jobState.value = null
     logs.value = []; lastSequence.value = 0; totalProgress.value = 0
-    const result = await api.createJob({ actions: orderedActions, image_id: eraseRange ? undefined : inspection.value?.image_id, algorithm_id: eraseRange ? null : selectedAlgorithmId.value || null, algorithm_ids: eraseRange && eraseAlgorithm.value ? [eraseAlgorithm.value.algorithm_id] : [...selectedAlgorithmIds.value], algorithm_erase_range: eraseRange, flash_prepare_reset: prepareReset || undefined, probe_id: probeId.value, target_part: selectedTarget.value.part_number, frequency: frequency.value, connect_mode: connectMode.value, reset_mode: selectedResetMode, reset_voltage_mv: selectedResetVoltage, base_address: isBin.value ? parsedBase.value : null, sector_addresses: hpmMode.value ? [] : resolvedSectors, board: null, hpm_flash_cfg: hpmMode.value ? hpmFlashCfg.value : null }, requestId, current)
+    const result = await api.createJob({ actions: orderedActions, image_id: eraseRange ? undefined : inspection.value?.image_id, algorithm_id: eraseRange ? null : selectedAlgorithmId.value || null, algorithm_ids: eraseRange && eraseAlgorithm.value ? [eraseAlgorithm.value.algorithm_id] : [...selectedAlgorithmIds.value], algorithm_erase_range: eraseRange, flash_prepare_reset: prepareReset || undefined, probe_id: probeId.value, target_part: selectedTarget.value.part_number, frequency: frequency.value, connect_mode: connectMode.value, reset_mode: selectedResetMode, reset_voltage_mv: selectedResetVoltage, base_address: isBin.value ? parsedBase.value : null, sector_addresses: hpmMode.value ? [] : resolvedSectors, board: hpmMode.value ? hpmReferenceBoard.value || null : null, hpm_flash_cfg: hpmMode.value ? hpmFlashCfg.value : null }, requestId, current)
     if (!current() || pendingRequest.value !== requestId) return
     jobId.value = result.job_id; jobState.value = result.job.state
     jobRequestId = requestId

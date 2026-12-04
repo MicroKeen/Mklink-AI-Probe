@@ -3,7 +3,8 @@ import pytest
 
 from mklink.hpm_config import HPM_BOARD_FLASH_CFG, normalize_hpm_configuration
 from mklink.flash import FlashError, MKLinkFlash
-from mklink.offline_download import generate_offline_script, parse_offline_config
+from hpm_recipe_fixture import render_recipe
+from mklink.offline_download import parse_offline_config
 
 CUSTOM = ("0xfcf90001", "0x00000007", "0x00000000", "0xf3040000")
 
@@ -55,7 +56,7 @@ def test_offline_uses_custom_config_and_keeps_image_address(part, board):
         algorithms=[], firmwares=[dict(id="app", file_name="app.bin", format="bin",
             base_address="0x80000400", algorithm_id="", upload_index=0)],
     ))
-    script = generate_offline_script(config)
+    script = render_recipe(config)
     assert f"hpm.flash_cfg({','.join(CUSTOM)})" in script
     assert 'hpm.program("app.bin", 0x80000400)' in script
     assert 'hpm.board(' not in script

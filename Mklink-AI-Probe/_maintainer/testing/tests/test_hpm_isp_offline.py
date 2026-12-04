@@ -14,7 +14,7 @@ from mklink.offline_download import (
 def payload():
     return {
         "model": "V4", "target_part": "HPM5301", "script_name": "isp-test.py",
-        "programming_protocol": "hpm_rom_isp_uart",
+        "programming_protocol": "hpm_rom_isp_uart", "board": "custom-nor",
         "hpm_isp": {"flash_size": "0x800000"},
         "algorithms": [],
         "firmwares": [{"id": "app", "file_name": "app.bin", "format": "bin",
@@ -110,12 +110,13 @@ def test_successful_script_does_not_print_an_error(monkeypatch, capsys):
 @pytest.mark.parametrize("part", ["HPM5301", "HPM5300", "HPM5E31", "HPM6280", "HPM6E80", "HPM6750", "HPM6880", "HPM6P81"])
 def test_profile_capacity_allows_offset_images_without_user_capacity(tmp_path, part):
     data = payload()
+    data.pop("board")
     data["target_part"] = part
     data["hpm_isp"] = {}
     data["firmwares"].append({"id": "second", "file_name": "app-2.bin", "format": "bin",
                               "base_address": "0x80010400", "upload_index": 1})
     config = parse_offline_config(data)
-    assert config.hpm_isp.flash_size == 0x200000
+    assert config.hpm_isp.flash_size == (0x100000 if part == "HPM5301" else 0x200000)
     script = generate_offline_script(config)
     assert 'path0, 2147484672, path1, 2147550208' in script
     first, second = tmp_path / "first.bin", tmp_path / "second.bin"

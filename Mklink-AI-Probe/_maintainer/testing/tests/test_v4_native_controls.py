@@ -93,7 +93,8 @@ def test_hpmjob_rejects_unlisted_commands_and_unverified_disk(tmp_path):
     from test_hpm_isp_offline import payload
     body = dict(payload(), task_format='hpm_v1', script_name='CUSTOM.HPM')
     config = parse_offline_config(body)
-    text = generate_offline_script(config)
+    from hpm_recipe_fixture import render_recipe
+    text = render_recipe(config)
     assert text.startswith('HPMJOB1\nhpm.isp_config(')
     assert 'hpm.isp_program(' in text and '"/app.bin"' in text
     assert not any(word in text for word in ('import ', 'path0', 'if ', 'rc ='))

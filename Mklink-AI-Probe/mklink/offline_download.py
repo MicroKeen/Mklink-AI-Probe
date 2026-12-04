@@ -255,12 +255,12 @@ def parse_offline_config(
             raise OfflineDownloadError("USART ISP requires an HPM target and HPMLINK V4 firmware")
         if hpm_user_otp or option_bytes:
             raise OfflineDownloadError("USART ISP requires its own OTP recipe; JTAG OTP and ARM option bytes are not supported")
-        if payload.get("board") or payload.get("hpm_flash_cfg"):
+        if payload.get("hpm_flash_cfg"):
             raise OfflineDownloadError("USART ISP requires separate NOR options, not JTAG board/flash configuration")
         try:
             from mklink.hpm_isp import integer
             integer(payload.get("auto_download_count", 1), "ISP automatic download count", 1, 9999)
-            isp = parse_hpm_isp_config(payload.get("hpm_isp"))
+            isp = parse_hpm_isp_config(payload.get("hpm_isp"), target_part=target_part, board=payload.get("board"))
         except ValueError as error:
             raise OfflineDownloadError(str(error)) from error
     elif payload.get("hpm_isp") is not None:
@@ -279,7 +279,7 @@ def parse_offline_config(
     raw_hpm_flash_cfg = payload.get("hpm_flash_cfg")
     if not hpm_target and (raw_board or raw_hpm_flash_cfg not in (None, "")):
         raise OfflineDownloadError("HPM board and flash config are only valid for HPM targets")
-    board = None
+    board = raw_board.casefold() or None
     hpm_flash_cfg = None
     if hpm_target and isp is None:
         try:
@@ -662,7 +662,54 @@ def _generate_v2_script(config: OfflineDownloadConfig) -> str:
     return "\n".join(lines)
 
 
-def generate_offline_script(config: OfflineDownloadConfig) -> str:
+def validate_hpm_firmwares(config, sources):
+    from mklink.cmsis_dap.errors import FlashError
+    from mklink.hpm_config import hpm_flash_region
+    from mklink.hpm_image import file_erase_ranges
+
+    region = hpm_flash_region(config.target_part, config.board)
+    if config.hpm_isp is not None:
+        from mklink.hpm_isp import validate_images
+        paths = {}
+        for image in config.firmwares:
+            path = sources.get(image.id) or image.source_path
+            if not path:
+                raise OfflineDownloadError(f"Supply {image.file_name} to check the ISP Flash range")
+            paths[image.id] = Path(path)
+        try:
+            validate_images(config, paths)
+        except (OSError, ValueError) as error:
+            raise OfflineDownloadError(str(error)) from error
+        return
+    if not region.sector_size:
+        return
+    sectors = []
+    try:
+        for fw in config.firmwares:
+            path = sources.get(fw.id) or fw.source_path
+            if not path:
+                raise OfflineDownloadError(f"Supply {fw.file_name} to check the image and erase sectors for {region.name}")
+            for start, end in file_erase_ranges(region, Path(path), fw.format, fw.base_address):
+                sectors.append((start, end, fw.file_name))
+    except (FlashError, OSError, ValueError) as error:
+        raise OfflineDownloadError(str(error)) from error
+    sectors.sort()
+    for first, second in zip(sectors, sectors[1:]):
+        if second[0] < first[1]:
+            raise OfflineDownloadError(f"{first[2]} and {second[2]} share an erase sector at 0x{second[0]:08X}")
+
+
+def generate_offline_script(config: OfflineDownloadConfig, *, firmware_sources=None) -> str:
+    # The legacy ISP SDK can render a template before the BIN files are selected.
+    # HTTP previews and concrete bundles always pass sources and validate their bytes.
+    isp_template = (config.hpm_isp is not None and not config.native_hpm_job
+                    and firmware_sources is None and not any(fw.source_path for fw in config.firmwares))
+    if config.is_hpm and not isp_template:
+        validate_hpm_firmwares(config, firmware_sources or {})
+    return _render_offline_script(config)
+
+
+def _render_offline_script(config: OfflineDownloadConfig) -> str:
     if config.hpm_isp is not None:
         from mklink.hpm_isp import generate_script
         return generate_script(config, native=True) if config.native_hpm_job else generate_script(config)
@@ -899,7 +946,7 @@ def _transactional_copy(
     disk_root: Path,
     files: Sequence[tuple[Path, Optional[Path], Optional[bytes]]],
     recovery_callback: Optional[Callable[[Optional[Path]], None]] = None,
-    *, hpm_hex_files: frozenset[str] = frozenset(),
+    *, hpm_hex_files: frozenset[str] = frozenset(), hpm_config=None,
 ) -> list[str]:
     stage = Path(tempfile.mkdtemp(prefix="mklink-offline-staging-"))
     backup_root = stage / "backup"
@@ -922,6 +969,8 @@ def _transactional_copy(
                 else:
                     staged.write_bytes(content or b"")
 
+            if hpm_config is not None:
+                validate_hpm_firmwares(hpm_config, {fw.id: staged_root / fw.file_name for fw in hpm_config.firmwares})
             if recovery_callback is not None:
                 recovery_callback(stage)
             for relative, _source, _content in files:
@@ -1140,12 +1189,11 @@ def deploy_offline_bundle(
                 upload_index=f.upload_index, description="firmware") for f in config.firmwares})
         except ValueError as error:
             raise OfflineDownloadError(str(error)) from error
-    plan.append(
-        (script_relative, None, generate_offline_script(config).encode("utf-8"))
-    )
-    if config.is_hpm and any(f.format == "hex" for f in config.firmwares):
+    plan.append((script_relative, None, _render_offline_script(config).encode("utf-8")))
+    if config.is_hpm:
         deployed = _transactional_copy(disk, plan, recovery_callback,
-            hpm_hex_files=frozenset(f.file_name.casefold() for f in config.firmwares if f.format == "hex"))
+            hpm_hex_files=frozenset(f.file_name.casefold() for f in config.firmwares if f.format == "hex"),
+            hpm_config=config)
     else:
         deployed = _transactional_copy(disk, plan, recovery_callback)
     return {
