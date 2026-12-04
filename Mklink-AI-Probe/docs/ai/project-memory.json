@@ -7,7 +7,7 @@
     "branch": "codex/v3-native-flash-jobs",
     "head": "4f3f632d",
     "remote_head": "4f3f632d",
-    "working_tree": "HPMLink/F103 已验；HPM5301 已读 1 MiB，待 ROM 几何。"
+    "working_tree": "HPMLink 已验 F103、HPM5301 JTAG 在线及屏幕烧录。"
   },
   "mission": {
     "product": "维护 MKLink 烧录、调试、桌面/Web、Skill/CLI/MCP。"

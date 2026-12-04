@@ -66,7 +66,7 @@ HPMLink 的三轮并发各传输 2 MiB RTT，两个 SRAM 变量的 Watch 请求�
 
 在同一 HPMLink V4.7.6 与 STM32F103RET6 上，现场人员断开电脑 USB，用设备旋钮选择自命名的 `F103PAGE.MKP` 并启动一次。屏幕照片显示该文件名、`COM:None` 和“烧录次数：1”。USB 从断开到重新枚举的间隔为 81.061 秒。该包与前一轮托管作业的包内容一致，写入范围为 APP 的同一个 2 KiB 页。
 
-接回电脑后独立读回整片 512 KiB，与烧前快照逐字节一致；选项字节一致。临时包已清理，卡上 23 个原文件全部恢复。普通 V4 及 HPM JTAG/ISP 目标仍待各自的实板验收。
+接回电脑后独立读回整片 512 KiB，与烧前快照逐字节一致；选项字节一致。临时包已清理，卡上 23 个原文件全部恢复。普通 V4 和 HPM ISP 仍待各自的实板验收。
 
 固件侧验收文档提交为 `c09e411`。原始回执、屏幕照片与 USB 事件分别见 `F:/MKLink-Build/v4-screen-f103-20261204-1114` 中的 `acceptance.json`、`hpmlink-screen.png` 和 `usb-transitions.jsonl`。
 
@@ -80,7 +80,15 @@ HPMLink V4.7.6（`cfc4a684`）与上位机 `4f3f632d` 在 JTAG 10 MHz 下两次�
 | HPM SDK 1.13.0 板级配置 | `boards/hpm5301evklite/board.h` 定义相同基址及 `BOARD_FLASH_SIZE = SIZE_1MB`。 |
 | 本次现场读回 | `0x80000000–0x800FFFFF` 的两份 1 MiB 快照逐字节一致。首次通过 JTAG SBA 读下一地址 `0x80100000` 时返回 `target access failed`。 |
 
-这项结果确认了该板已读取的 1 MiB 映射。实际 Flash 容量仍待该板的 ROM 几何回执确认，当前通用型号目录继续按原配置使用。HPM JTAG/ISP 擦写验收另行记录。身份及预检依据见 `F:/MKLink-Build/hpmlink-hpm5301-jtag-20261204-1149/identity.json` 和同目录的 `preflight.json`。
+这项结果确认了该板已读取的 1 MiB 映射。实际 Flash 容量仍待该板的 ROM 几何回执确认，当前通用型号目录继续按原配置使用。HPM5301 JTAG 烧录结果见下一节。身份及预检依据见 `F:/MKLink-Build/hpmlink-hpm5301-jtag-20261204-1149/identity.json` 和同目录的 `preflight.json`。
+
+## 12 月 4 日 HPM5301 JTAG 在线烧录与屏幕作业
+
+HPMLink V4.7.6（`cfc4a684`）与上位机 `4f3f632d` 在 JTAG 10 MHz 下验证了 `0x80014000–0x80014FFF` 的一个 4 KiB 页。共享后台先写入测试数据 A，再写入 B，两次作业的上位机烧录阶段均为 734 ms。操作者随后在下载器屏幕用旋钮运行 `HPTEST.HPM` 一次，独立 JTAG 读回确认该页由 B 变为 A。现场验收覆盖屏幕触发，Windows 在此轮没有记录到 USB 移除事件。
+
+在线 A、在线 B、屏幕作业 A 及恢复原页四个阶段均独立读取 1 MiB，与各阶段预期内容逐字节一致。最终读回与烧前快照完全一致，卡上 23 个原文件摘要也全部一致。复核归档时，以烧前快照和每阶段的 4 KiB 数据重新计算 1 MiB 镜像摘要，与四份读回记录全部相符。此项验收以实测页和已读回地址范围为限，该板物理容量仍待 ROM 几何回执确认。
+
+固件侧验收文档提交为 `d52f195`。原始记录见 `F:/MKLink-Build/hpmlink-hpm5301-jtag-20261204-1149/acceptance.json`。
 
 ## F7 外部 QSPI 算法模型
 
