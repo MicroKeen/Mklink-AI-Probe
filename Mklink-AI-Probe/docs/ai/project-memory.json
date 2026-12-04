@@ -5,8 +5,8 @@
     "url": "https://github.com/MicroKeen/Mklink-AI-Probe",
     "project_root": "Mklink-AI-Probe",
     "branch": "codex/v3-native-flash-jobs",
-    "head": "2f4e5edf",
-    "remote_head": "2f4e5edf",
+    "head": "7576102f",
+    "remote_head": "7576102f",
     "working_tree": "HPMLink 已验 F103/HPM5301。桌面与 Skill 已覆盖，738 份 SVD 可检索。"
   },
   "mission": {
@@ -14,7 +14,7 @@
   },
   "current_session": {
     "status": "线上 0.5.2，0.5.3 按版本号提示升级。V3 使用 MKP 和原生出厂设置。",
-    "current_task": "[普通 V4＋H743 扇区擦除、回读与越界拒绝实板通过](../verification/v053-h743-sector-erase.md)。"
+    "current_task": "[V4/HPMLink 背光候选与验收](../verification/v053-v4-backlight.md)。"
   },
   "milestones": [
     {
