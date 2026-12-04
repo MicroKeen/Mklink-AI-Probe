@@ -6,10 +6,10 @@
 
 - 更新时间：`2026-12-04`
 - 分支：`codex/v3-native-flash-jobs`
-- HEAD：`a37413a4`
-- 远端 HEAD：`a37413a4`
+- HEAD：`a9d26db0`
+- 远端 HEAD：`a9d26db0`
 - 工作树：桌面与完整 Skill 已覆盖至 d92d4654。738 份 SVD 可检索。
-- 当前任务：[Memory 多地址验收](../verification/v053-memory-addresses.md)。普通 V4 背光已验，HPMLink 待验。
+- 当前任务：[SuperWatch 验收](../verification/v053-superwatch-groups.md)。HPMLink 背光待验。
 - 状态：`线上 0.5.2，0.5.3 按版本号提示升级。V3 使用 MKP 和原生出厂设置。`
 
 ## 里程碑
