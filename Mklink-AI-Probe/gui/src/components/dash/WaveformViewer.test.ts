@@ -2455,13 +2455,13 @@ describe('VOFA viewer hot path source guard', () => {
     mocks.binary.superwatchMetadata = shallowRef(null)
     mocks.useBinaryStream.mockReturnValue(mocks.binary)
     ;(window as any).__waveformViewers = {}
-    const runtime = await loadRttViewerRuntime('SuperWatch')
+    const runtime = await loadRttViewerRuntime('SuperWatch', 1024)
     try {
-      runtime.viewer.configureBinaryChannels([{ name: 'A' }])
+      runtime.viewer.configureBinaryChannels([{ name: 'A' }, { name: 'B' }])
       expect(runtime.viewer.acceptBinaryBatch({
-        sequence: 1n, timestampNs: 3_000_000n, itemCount: 3, channelCount: 1,
-        layout: 'sample-major-float32', values: Float32Array.of(1, 2, 3).buffer,
-        times: Float64Array.of(0, 1, 2).buffer,
+        sequence: 1n, timestampNs: 3_000_000n, itemCount: 601, channelCount: 2,
+        layout: 'sample-major-float32', values: Float32Array.from({length: 1202}, (_, i) => i % 2 ? 7 : 31).buffer,
+        times: Float64Array.from({length: 601}, (_, i) => i).buffer,
       })).toBe(true)
       runtime.viewer.renderBinaryFrame()
 
@@ -2477,7 +2477,9 @@ describe('VOFA viewer hot path source guard', () => {
 
       expect(runtime.probe.hover.active).toBe(false)
       clickPlot()
-      expect(canvas.dataset.focusedCurve).toBe('A')
+      const focus = canvas.dataset.focusedCurve
+      expect(['A', 'B']).toContain(focus)
+      expect([...document.querySelectorAll('.tooltip-label')].map(el => el.textContent)).toEqual([focus + ':'])
       expect(runtime.probe.hover.active).toBe(true)
       clickPlot()
       expect(canvas.dataset.focusedCurve).toBe('')
@@ -2675,6 +2677,9 @@ describe('VOFA viewer hot path source guard', () => {
       runtime.viewer.renderBinaryFrame()
       const cursorX = Number.parseFloat(document.getElementById('cursor-a')!.style.left)
       const level = [...runtime.probe.cursor.levels.values()][0] as number[]
+      const floatingValues = () => [...document.querySelectorAll('#cursor-measure-panel .cm-row')].map(row => row.textContent)
+      expect(floatingValues().join(' ')).toMatch(/X1.*X2.*Y1.*Y2.*ΔY/)
+      const initialReading = floatingValues().find(label => label?.startsWith('ΔY'))
       const originalLevel = level[0]
       const layout = runtime.probe.panelLayout()
       const levelY = layout.mainTop + layout.mainHeight * 0.3
@@ -2682,6 +2687,7 @@ describe('VOFA viewer hot path source guard', () => {
       window.dispatchEvent(new MouseEvent('mousemove', {clientX: 125, clientY: levelY + 30, bubbles: true}))
       window.dispatchEvent(new MouseEvent('mouseup', {button: 0, bubbles: true}))
       expect(level[0]).toBeLessThan(originalLevel)
+      expect(floatingValues().find(label => label?.startsWith('ΔY'))).not.toEqual(initialReading)
       expect(document.getElementById('cursor-readout')!.textContent).toContain('ΔY=')
 
       const beforeCursorY = runtime.probe.sharedYRange()

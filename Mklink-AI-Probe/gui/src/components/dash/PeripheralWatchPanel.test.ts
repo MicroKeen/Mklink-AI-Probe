@@ -57,7 +57,7 @@ it('pins registers without sampling and restores favorites from the shared works
     wrapper.unmount()
     wrapper = mount(PeripheralWatchPanel,{props})
     await flushPromises()
-    await wrapper.get('[data-testid=peripheral-favorites]').trigger('click')
+    await wrapper.get('[data-testid=peripheral-favorites]').setValue(true)
     expect(wrapper.find('[data-testid="peripheral-GPIO.B"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="peripheral-GPIO.A"]').exists()).toBe(false)
     expect(wrapper.find('[data-watch-group=main]').exists()).toBe(true)

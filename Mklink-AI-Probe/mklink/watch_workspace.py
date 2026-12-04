@@ -70,6 +70,11 @@ def normalize_workspace(value):
         if color and not re.fullmatch(r'#[0-9a-fA-F]{6}',color): raise ValueError('Invalid signal color')
         result[path]={'formula':formula,'color':color,'alias':text(row.get('alias',''),128),'emphasis':bool(row.get('emphasis',False)),
                       'group':group,'pane':group,'renderMode':mode}
+        if 'order' in row:
+            order = row['order']
+            if type(order) is not int or not 0 <= order < 1024:
+                raise ValueError('Invalid signal display order')
+            result[path]['order'] = order
     # Collapse only affects the signal list, never acquisition or plot visibility.
     favorites = value.get('peripheralFavorites', {})
     if not isinstance(favorites, dict) or len(favorites) > 512:

@@ -18,17 +18,15 @@
     <SelectedSignals v-if="selection && !sharedGroups" :paths="[...selected]" :values="latestValues" :hidden="hiddenChannels"
       :viewer-id="panelId" :disabled-sampling="disabledSampling" :sampling-busy="busy" :set-sampling="setSampling"
       @visibility="(name, visible) => emit('visibility', name, visible)" />
-    <div v-if="selection" class="peripheral-filters">
-      <button class="btn" :aria-pressed="!favoritesOnly" @click="favoritesOnly = false">{{ tr('全部寄存器', 'All registers') }}</button>
-      <button class="btn" data-testid="peripheral-favorites" :aria-pressed="favoritesOnly" @click="favoritesOnly = true">{{ tr('常用外设', 'Favorites') }} · {{ favorites.length }}</button>
-    </div>
     <select v-if="!favoritesOnly" v-model="group" class="form-input" data-testid="peripheral-group"><option value="">{{ tr('所有外设', 'All peripherals') }}</option><option v-for="name in groups" :key="name">{{ name }}</option></select>
     <input v-model="query" class="form-input" data-testid="peripheral-search" :placeholder="tr('搜索，如 GPIOB.12', 'Search, e.g. GPIOB.12')" />
+    <WatchCatalogFilters v-if="selection" v-model:selected="selectedOnly" v-model:favorites="favoritesOnly" peripheral :count="favorites.length" />
     <p v-if="error" role="alert" data-testid="peripheral-error">{{ error }}</p>
     <div class="peripheral-list">
       <div v-for="item in filtered" :key="item.name" class="register-row">
-        <button class="pin" :aria-label="(favorites.includes(item.name) ? tr('移出常用外设 ', 'Unpin ') : tr('加入常用外设 ', 'Pin ')) + item.name"
-          :disabled="!prefs.ready.value || prefs.busy.value" :aria-pressed="favorites.includes(item.name)" @click="toggleFavorite(item.name)">{{ favorites.includes(item.name) ? '★' : '☆' }}</button>
+        <WatchFavoriteStar :active="favorites.includes(item.name)" :disabled="!prefs.ready.value || prefs.busy.value"
+          :label="(favorites.includes(item.name) ? tr('移出常用外设 ', 'Unpin ') : tr('加入常用外设 ', 'Pin ')) + item.name"
+          @click="toggleFavorite(item.name)" />
         <label :title="`${item.register} @ ${item.address}`">
         <input type="checkbox" :data-testid="`peripheral-${item.name}`" :checked="selected.has(item.name)" :disabled="!deviceConnected || busy" @change="toggle(item.name, $event)" />
         <code>{{ item.name }}</code>
@@ -39,6 +37,8 @@
 </template>
 
 <script setup lang="ts">
+import WatchFavoriteStar from './WatchFavoriteStar.vue'
+import WatchCatalogFilters from './WatchCatalogFilters.vue'
 import { requestError } from '../../lib/requestError'
 import { frontendFetch as fetch } from '../../lib/frontendControl'
 
@@ -58,6 +58,7 @@ const props = defineProps<{ sharedGroups?: boolean; deviceConnected: boolean; la
 const emit = defineEmits<{ 'selection-change': []; visibility: [name: string, visible: boolean] }>()
 const prefs = useWatchWorkspace()
 const favoritesOnly = ref(false)
+const selectedOnly = ref(false)
 const disabledSampling = ref(new Set<string>())
 const favoriteKey = computed(() => selection.value ? JSON.stringify([selection.value.target, selection.value.svd, selection.value.pack]) : '')
 const favorites = computed(() => prefs.workspace.value.peripheralFavorites?.[favoriteKey.value] || [])
@@ -110,7 +111,7 @@ const groups = computed(() => [...new Set(items.value.map(item => item.name.spli
 let targetRequest = 0
 let generation = 0
 let timer: ReturnType<typeof setTimeout> | undefined
-const filtered = computed(() => items.value.filter(item => (favoritesOnly.value ? favorites.value.includes(item.name) : !group.value || item.name.startsWith(group.value + '.')) && item.name.toLowerCase().includes(query.value.trim().toLowerCase())).slice(0, 200))
+const filtered = computed(() => items.value.filter(item => (!selectedOnly.value || selected.value.has(item.name)) && (favoritesOnly.value ? favorites.value.includes(item.name) : !group.value || item.name.startsWith(group.value + '.')) && item.name.toLowerCase().includes(query.value.trim().toLowerCase())).slice(0, 200))
 
 async function loadTargets(force = false) {
   const epoch = ++targetRequest
@@ -300,22 +301,29 @@ function forgetSelection(path: string) {
 
 function catalog() {
   return [
-    domainAction('peripherals.search', 'Filter the loaded peripheral register catalog', { query: { type: 'string', maxLength: 512 }, group: { type: 'string', maxLength: 128 } }, ['query']),
+    domainAction('peripherals.search', 'Filter the loaded peripheral register catalog', { query: { type: 'string', maxLength: 512 }, group: { type: 'string', maxLength: 128 }, selectedOnly: boolArg, favoritesOnly: boolArg }, ['query']),
     domainAction('peripherals.inspect', 'Read a page of matching registers and discovered targets', { offset: { type: 'integer', minimum: 0 }, limit: { type: 'integer', minimum: 1, maximum: 200 } }),
     domainAction('peripherals.targets', 'Find installed peripheral target definitions', { query: { type: 'string', maxLength: 512 }, refresh: boolArg }, ['query']),
     domainAction('peripherals.source.select', 'Load a peripheral definition by target ID or backend SVD path', { targetId: pathArg, svd: { type: 'string', maxLength: 4096 } }, [], 'file'),
     domainAction('peripherals.select', 'Add or remove a peripheral register from shared acquisition', { path: pathArg, selected: boolArg }, ['path', 'selected'], 'device'),
   ]
 }
-function read() { return { view: { query: query.value, group: group.value }, query: query.value, group: group.value, groups: groups.value.slice(0, 32), groupCount: groups.value.length, selection: selection.value, selected: [...selected.value].slice(0, 64), selectedCount: selected.value.size, targets: targets.value.slice(0, 24), targetCount: targets.value.length, items: filtered.value.slice(0, 24), total: items.value.length, busy: busy.value, error: error.value || restoreError.value } }
+function read() { return { view: { query: query.value, group: group.value }, query: query.value, group: group.value, selectedOnly: selectedOnly.value, favoritesOnly: favoritesOnly.value, groups: groups.value.slice(0, 32), groupCount: groups.value.length, selection: selection.value, selected: [...selected.value].slice(0, 64), selectedCount: selected.value.size, targets: targets.value.slice(0, 24), targetCount: targets.value.length, items: filtered.value.slice(0, 24), total: items.value.length, busy: busy.value, error: error.value || restoreError.value } }
 async function execute(action: string, args: DomainArgs = {}, context?: SemanticExecutionContext) {
   requireDomain(!busy.value, 'Peripheral controls are busy')
   if (action === 'peripherals.inspect') {
     const start = args.offset || 0, end = start + (args.limit || 100)
     return { targetCount: targets.value.length, targets: targets.value.slice(start, end), selectedCount: selected.value.size, selected: [...selected.value].slice(start, end), items: filtered.value.slice(start, end) }
   }
-  if (action === 'peripherals.search') { query.value = args.query; if (args.group !== undefined) { requireDomain(!args.group || groups.value.includes(args.group), 'Unknown peripheral group'); group.value = args.group } }
-  else if (action === 'peripherals.targets') {
+  if (action === 'peripherals.search') {
+    if (args.group !== undefined) {
+      requireDomain(!args.group || groups.value.includes(args.group), 'Unknown peripheral group')
+      group.value = args.group
+    }
+    query.value = args.query
+    if (args.selectedOnly !== undefined) selectedOnly.value = args.selectedOnly
+    if (args.favoritesOnly !== undefined) favoritesOnly.value = args.favoritesOnly
+  } else if (action === 'peripherals.targets') {
     chipQuery.value = args.query; error.value = ''; await loadTargets(args.refresh === true); requireDomain(!error.value, error.value)
   } else if (action === 'peripherals.source.select') {
     requireDomain(Boolean(args.targetId) !== Boolean(args.svd), 'Provide exactly one targetId or svd')
@@ -371,10 +379,9 @@ summary { cursor: pointer; font-weight: 600; font-size: 12px; }
 summary span { color: var(--accent); }
 p { font-size: 11px; color: var(--muted); margin: 7px 0; line-height: 1.5; }
 .form-input { width: 100%; box-sizing: border-box; margin-top: 8px; }
-.register-row, .peripheral-filters { display:flex; align-items:center; gap:6px; }
+.register-row { display:flex; align-items:center; gap:5px; min-height:36px; border-bottom:1px solid var(--border); }
+.register-row:has(input:checked) { background:color-mix(in srgb,var(--accent) 7%,transparent); }
 .register-row label { flex:1; min-width:0; }
-.pin { border:0; background:transparent; color:var(--muted); cursor:pointer; font-size:16px; }
-.pin[aria-pressed="true"], .peripheral-filters [aria-pressed="true"] { color:var(--accent); }
 .peripheral-list { padding-top: 8px; }
 label { display: flex; align-items: center; gap: 6px; padding: 5px 0; font-size: 12px; }
 output { margin-left: auto; color: var(--accent); font-family: var(--font-mono); }

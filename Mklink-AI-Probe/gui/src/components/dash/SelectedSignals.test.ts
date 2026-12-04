@@ -244,3 +244,37 @@ it('serializes rapid display edits and retains both changes with fresh revisions
   expect(prefs.style('rpm')).toMatchObject({alias:'中文速度',renderMode:'points'})
   expect(prefs.busy.value).toBe(false)
 })
+
+it('moves a row within a mixed group, persists its order and leaves acquisition untouched', async () => {
+  let workspace: any = { version: 2, groups: [{ id: 'main', name: 'Main' }], panes: [{ id: 'main' }], signals: {} }
+  let writes = 0
+  const request = vi.fn(async (url: string, options?: RequestInit) => {
+    expect(url).toMatch(/superwatch\/workspace$/)
+    if (options?.method === 'PUT') {
+      workspace = JSON.parse(String(options.body)).workspace
+      writes++
+    }
+    return { ok: true, json: async () => ({ workspace, revision: String(writes) }) }
+  })
+  vi.stubGlobal('fetch', request)
+  const props = { paths: ['motor', 'GPIO.IDR', 'speed'], values: { motor: 33 }, disabledSampling: new Set(['GPIO.IDR']) }
+  const wrapper = mount(SelectedSignals, { props })
+  await flushPromises()
+  const handle = wrapper.get('[data-watch-path="GPIO.IDR"] .drag-handle')
+  Object.assign(handle.element, {setPointerCapture: vi.fn(), hasPointerCapture: () => true, releasePointerCapture: vi.fn()})
+  const target = wrapper.get('[data-watch-path="motor"]').element
+  vi.spyOn(target, 'getBoundingClientRect').mockReturnValue({top: 50, height: 20} as DOMRect)
+  Object.defineProperty(document, 'elementFromPoint', {configurable: true, value: () => target})
+  await handle.trigger('pointerdown', {button: 0, pointerId: 8, clientX: 10, clientY: 90})
+  await handle.trigger('pointermove', {pointerId: 8, clientX: 10, clientY: 51})
+  expect(wrapper.get('.insert-before').attributes('data-watch-path')).toBe('motor')
+  await handle.trigger('pointerup', {pointerId: 8, clientX: 10, clientY: 51})
+  await flushPromises()
+  expect(writes).toBe(1)
+  wrapper.unmount()
+  const reopened = mount(SelectedSignals, {props})
+  await flushPromises()
+  expect(reopened.findAll('[data-watch-path]').map(el => el.attributes('data-watch-path'))).toEqual(['GPIO.IDR','motor','speed'])
+  expect(reopened.get<HTMLInputElement>('[aria-label="采集 GPIO.IDR"]').element.checked).toBe(false)
+  reopened.unmount()
+})

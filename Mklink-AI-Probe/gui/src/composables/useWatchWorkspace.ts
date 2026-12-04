@@ -2,7 +2,7 @@ import { requestError } from '../lib/requestError'
 import { ref } from 'vue'
 import { API_BASE } from '../lib/runtimeEndpoint'
 export interface Section { id: string; name: string; collapsed: boolean; height: number }
-export interface SignalStyle { alias: string; emphasis: boolean; group: string; pane: string; renderMode?: 'line' | 'points'; formula?: string; color?: string }
+export interface SignalStyle { order?: number; alias: string; emphasis: boolean; group: string; pane: string; renderMode?: 'line' | 'points'; formula?: string; color?: string }
 export interface WatchWorkspace { version: 2; defaultGroup?: string; groups: Section[]; panes: Section[]; signals: Record<string, SignalStyle>; peripheralFavorites?: Record<string, string[]> }
 const empty = (): WatchWorkspace => ({ version: 2, groups: [{ id: 'main', name: '默认分组', collapsed: false, height: 240 }], panes: [{ id: 'main', name: '默认分组', collapsed: false, height: 240 }], signals: {} })
 const workspace = ref<WatchWorkspace>(empty())

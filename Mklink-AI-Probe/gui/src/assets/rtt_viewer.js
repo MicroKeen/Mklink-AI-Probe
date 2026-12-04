@@ -704,11 +704,23 @@ function visibleChartChannelNames(includeHidden) {
     if (!meta || (!includeHidden && !meta.visible) || (CHANNEL_METADATA[name] && CHANNEL_METADATA[name].source === 'struct')) continue;
     names.push(name);
   }
+  if (IS_SUPERWATCH_MODE && watchWorkspace) {
+    var groups = new Map((watchWorkspace.groups || []).map(function(group, index) { return [group.id, index]; }));
+    names.sort(function(a, b) {
+      var sa = signalStyle(a), sb = signalStyle(b);
+      return (groups.get(sa.group || watchWorkspace.defaultGroup) ?? 0) - (groups.get(sb.group || watchWorkspace.defaultGroup) ?? 0)
+        || (sa.order ?? Infinity) - (sb.order ?? Infinity);
+    });
+  }
   return names;
 }
 
 function updateChartLegend() {
   if (!chartLegend) return;
+  if (focusedCurve && !FIELDS[focusedCurve]?.visible) {
+    focusedCurve = '';
+    canvas.dataset.focusedCurve = '';
+  }
   var names = visibleChartChannelNames(true);
   var signature = (IS_SUPERWATCH_MODE ? 'superwatch:' : 'vofa:') + splitChannelName + ':' + focusedCurve + ':' + names.map(function(name) { return name + ':' + FIELDS[name].visible + ':' + signalLabel(name) + ':' + (signalStyle(name).color || FIELDS[name].color); }).join('|');
   if (chartLegend.dataset.signature === signature) return;
@@ -5025,7 +5037,8 @@ function drawChart() {
       return;
     }
 
-    // Update hover probe position
+    // Follow a picked SuperWatch trace even after the pointer leaves and returns.
+    if (focusedCurve && FIELDS[focusedCurve]?.visible) hoverProbe.active = true;
     if (hoverProbe.active) {
       hoverProbe.mx = mx;
       hoverProbe.my = my;
@@ -5039,9 +5052,10 @@ function drawChart() {
     var hoverT = tMin + (mx - ml) / pw * (tMax - tMin);
     var lines = ['<span class="tooltip-row" style="color:var(--dim);font-size:11px">' + escapeHtml(formatTimeAxisValue(hoverT)) + '</span>'];
     for (var k in FIELDS) {
+      if (focusedCurve && k !== focusedCurve) continue;
       var hoverRing = FIELDS[k].ringBuf;
       if (!FIELDS[k].visible || (hoverRing.count < 1 && !binaryEnvelope)) continue;
-      var hoverSample = IS_SUPERWATCH_MODE
+      var hoverSample = IS_SUPERWATCH_MODE && binaryEnvelope
         ? nearestBinaryEnvelopeSample(k, hoverT)
         : hoverRing.nearestSample(hoverT);
       var bestY = hoverSample ? hoverSample.value : null;
@@ -5385,7 +5399,7 @@ addViewerGlobalListener(window, 'mouseup', function(e) {
         canvas.dataset.focusedCurve = focusedCurve;
         updateChartLegend();
       }
-      if (probeDownPos.wasActive) {
+      if (probeDownPos.wasActive && !focusedCurve) {
         hoverProbe.active = false;
         tooltip.style.display = 'none';
       } else {
@@ -5393,7 +5407,8 @@ addViewerGlobalListener(window, 'mouseup', function(e) {
         hoverProbe.mx = mx;
         hoverProbe.my = my;
       }
-      drawChart();
+      if (focusedCurve && canvas.onmousemove) canvas.onmousemove(e);
+      else drawChart();
     }
   }
   probeDownPos = null;
@@ -5405,7 +5420,10 @@ addViewerGlobalListener(window, 'mouseup', function(e) {
 });
 
 addViewerGlobalListener(window, 'keydown', function(e) {
-  if (e.key === 'Escape' && hoverProbe.active) {
+  if (e.key === 'Escape' && (hoverProbe.active || focusedCurve)) {
+    focusedCurve = '';
+    canvas.dataset.focusedCurve = '';
+    updateChartLegend();
     hoverProbe.active = false;
     tooltip.style.display = 'none';
     drawChart();
@@ -5459,6 +5477,16 @@ function updateCursorReadout() {
   // Floating measurement panel
   if (cursorMeasurePanel) {
     var html = '';
+    if (IS_SUPERWATCH_MODE) {
+      var measures = [['X1', cursorState.a.t.toFixed(4) + 's'], ['X2', cursorState.b.t.toFixed(4) + 's']];
+      if (levels) {
+        measures.push(['Y1', formatYAxisValue(levels[0], difference)], ['Y2', formatYAxisValue(levels[1], difference)],
+          ['ΔY', formatYAxisValue(difference, difference)]);
+      }
+      measures.forEach(function(entry) {
+        html += '<div class="cm-row"><span class="cm-label">' + entry[0] + '</span><span class="cm-value">' + entry[1] + '</span></div>';
+      });
+    }
     if (cursorState.mode === 'value') {
       // Value mode: emphasize per-channel V@A, V@B, dV
       html += '<div class="cm-row"><span class="cm-label">dT</span><span class="cm-value">' + dt.toFixed(4) + 's</span></div>';
