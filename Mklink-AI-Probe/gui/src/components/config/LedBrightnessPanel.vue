@@ -5,7 +5,7 @@ import { tr } from '../../composables/useLanguage'
 
 type Action = 'read' | 'apply' | 'read-saved' | 'save'
 const props = defineProps<{
-  probeId: string; available: boolean; writable: boolean; supportsConfig: boolean
+  probeId: string; available: boolean; writable: boolean; supportsConfig: boolean; backlight: boolean
   request: (path: string, body: Record<string, unknown>) => Promise<unknown>
 }>()
 const emit = defineEmits<{ busy: [value: boolean] }>()
@@ -60,11 +60,13 @@ async function run(action: Action) {
     const pct = result?.led_brightness_pct
     if (typeof pct !== 'number' || !Number.isInteger(pct) || pct < 0 || pct > 100 ||
         ((action === 'save' || action === 'apply') && pct !== requested)) {
-      throw new Error(tr('下载器亮度回执无效，请重新读取。', 'Invalid indicator brightness response. Read it again.'))
+      throw new Error(tr('下载器亮度回执无效，请重新读取。', 'Invalid brightness response. Read it again.'))
     }
     if (live) {
       current.value = pct
-      if (action === 'apply') message.value = tr('灯光亮度已应用。', 'LED brightness applied.')
+      if (action === 'apply') message.value = props.backlight
+        ? tr('屏幕背光亮度已应用。', 'LCD backlight brightness applied.')
+        : tr('灯光亮度已应用。', 'LED brightness applied.')
     } else {
       const revision = result?.revision
       if (result?.source === 'new' && typeof revision === 'string' && /^[a-f0-9]{64}$/.test(revision)) {
@@ -88,7 +90,7 @@ async function run(action: Action) {
 <template>
   <section class="led-pane pane" data-testid="led-brightness">
     <header class="led-heading">
-      <h3><Sun :size="18" aria-hidden="true" />{{ tr('灯光亮度', 'LED brightness') }}</h3>
+      <h3><Sun :size="18" aria-hidden="true" />{{ backlight ? tr('屏幕背光亮度', 'LCD backlight brightness') : tr('灯光亮度', 'LED brightness') }}</h3>
       <button type="button" class="btn btn-sm led-refresh" data-testid="led-refresh" :disabled="!ready" @click="refresh">
         <RefreshCw :size="14" aria-hidden="true" />{{ tr('刷新', 'Refresh') }}
       </button>
@@ -104,7 +106,7 @@ async function run(action: Action) {
             :style="{ '--level': draft + '%' }" :disabled="!ready || !writable"
             data-testid="led-slider" @input="edited = true" />
         </label>
-        <div class="led-scale"><span>{{ tr('0% 关闭', '0% Off') }}</span><span>{{ tr('100% 原灯效', '100% Original brightness') }}</span></div>
+        <div class="led-scale"><span>{{ tr('0% 关闭', '0% Off') }}</span><span>{{ backlight ? tr('100% 最亮', '100% Maximum') : tr('100% 原灯效', '100% Original brightness') }}</span></div>
       </div>
       <div class="led-actions">
         <div class="led-row">
@@ -119,7 +121,9 @@ async function run(action: Action) {
         </div>
       </div>
     </div>
-    <p v-if="saved && saved.revision === null">{{ tr('尚无 MKLINK.CFG。保存将创建文件，沿用出厂启动设置（3300 mV，自动扫描关闭）。', 'MKLINK.CFG is absent. Saving creates it with factory startup settings (3300 mV, auto scan off).') }}</p>
+    <p v-if="saved && saved.revision === null">{{ backlight
+      ? tr('保存将创建 MKLINK.CFG，沿用出厂设置（3300 mV，自动扫描和 VREF 跟随开启）。', 'Saving creates MKLINK.CFG with factory settings (3300 mV, auto scan and VREF following on).')
+      : tr('尚无 MKLINK.CFG。保存将创建文件，沿用出厂启动设置（3300 mV，自动扫描关闭）。', 'MKLINK.CFG is absent. Saving creates it with factory startup settings (3300 mV, auto scan off).') }}</p>
     <p v-if="message" role="status">{{ message }}</p>
     <p v-if="liveError" role="alert">{{ tr('当前亮度', 'Current brightness') }} · {{ liveError }}</p>
     <p v-if="savedError" role="alert">{{ tr('启动亮度', 'Startup brightness') }} · {{ savedError }}</p>

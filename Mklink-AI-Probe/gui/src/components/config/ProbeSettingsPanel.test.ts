@@ -42,7 +42,7 @@ it('performs no probe I/O on navigation or selection and leaves capability-gated
   expect(fetch).not.toHaveBeenCalled()
 })
 
-it('keeps four-LED slider edits local and sends separate live and startup requests', async () => {
+it.each(['V3', 'V4', 'HPMLink'])('keeps %s slider edits local and sends separate live and startup requests', async (product) => {
   const revision = 'a'.repeat(64)
   const fetch = vi.fn().mockResolvedValueOnce(reply({ led_brightness_pct: 100 }))
     .mockResolvedValueOnce(reply({ source: 'new', revision, led_brightness_pct: 66 }))
@@ -51,8 +51,12 @@ it('keeps four-LED slider edits local and sends separate live and startup reques
   vi.stubGlobal('fetch', fetch)
   const wrapper = await openPanel()
   expect(fetch).not.toHaveBeenCalled()
-  await wrapper.setProps({settings: {...props.settings, led_brightness: true, startup: true}})
+  await wrapper.setProps({settings: {...props.settings, product, led_brightness: true, startup: true}})
   await flushPromises()
+  expect(wrapper.get('.led-heading h3').text()).toBe(product === 'V3' ? 'LED brightness' : 'LCD backlight brightness')
+  setLanguage('zh')
+  await flushPromises()
+  expect(wrapper.get('.led-heading h3').text()).toBe(product === 'V3' ? '灯光亮度' : '屏幕背光亮度')
   expect(fetch).toHaveBeenCalledTimes(2)
   await wrapper.get(button('led-slider')).setValue('4')
   await wrapper.get(button('led-slider')).setValue('37')
@@ -73,14 +77,14 @@ it('keeps four-LED slider edits local and sends separate live and startup reques
   expect(wrapper.get(button('led-brightness')).text()).not.toContain('37%')
 })
 
-it('requires an advertised V3 LED feature, stable identity for changes and a fresh saved revision after conflict', async () => {
+it('requires an advertised brightness feature, stable identity for changes and a fresh saved revision after conflict', async () => {
   const fetch = vi.fn().mockResolvedValueOnce(reply({led_brightness_pct: 50}))
     .mockResolvedValueOnce({ok: false, status: 409, json: async () => ({detail:'Device busy'})})
     .mockResolvedValueOnce(reply({source: 'new', revision: 'a'.repeat(64), led_brightness_pct: 100}))
     .mockResolvedValueOnce({ok: false, status: 409, json: async () => ({detail:'MKLINK.CFG changed'})})
   vi.stubGlobal('fetch', fetch)
   const wrapper = await openPanel()
-  await wrapper.setProps({settings: {...props.settings, led_brightness: true, product:'V4'}})
+  await wrapper.setProps({settings: {...props.settings, led_brightness: false, product:'V4'}})
   expect(wrapper.find(button('led-brightness')).exists()).toBe(false)
   await wrapper.setProps({stable:false, settings: {...props.settings, led_brightness:true, startup:true}})
   await flushPromises()

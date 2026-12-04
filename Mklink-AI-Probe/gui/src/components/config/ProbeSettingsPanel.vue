@@ -80,7 +80,7 @@ function availability(value?: boolean) {
   return value === false ? tr('当前固件不支持', 'Unsupported by this firmware') : tr('固件未报告能力', 'Capability not reported')
 }
 const accessories = computed(() => [
-  { name: tr('亮度', 'Brightness'), value: probeSettings.value?.brightness },
+  { name: tr('亮度', 'Brightness'), value: !probeSettings.value?.led_brightness && probeSettings.value?.brightness },
   { name: tr('蜂鸣器', 'Buzzer'), value: probeSettings.value?.buzzer },
   { name: tr('灯光', 'Lighting'), value: probeSettings.value?.light },
 ].filter(row => probeSettings.value?.product !== 'V3' && row.value === true))
@@ -237,7 +237,8 @@ function measured(value: number | null, unit: string) {
           <p v-else>{{ tr('供电测量', 'Power measurement') }} · {{ availability(probeSettings?.power_read) }}</p>
         </section>
       </div>
-      <LedBrightnessPanel v-if="probeSettings?.product === 'V3' && probeSettings.led_brightness === true" :key="identity"
+      <LedBrightnessPanel v-if="probeSettings?.led_brightness === true && ['V3', 'V4', 'HPMLink'].includes(probeSettings.product || '')"
+        :key="identity + ':' + probeSettings.product" :backlight="probeSettings.product !== 'V3'"
         :probe-id="probeId" :available="!remote && !busy && !pending && !startupPending" :writable="stable === true"
         :supports-config="probeSettings.startup === true" :request="request" @busy="ledPending = $event" />
       <details v-if="accessories.length">

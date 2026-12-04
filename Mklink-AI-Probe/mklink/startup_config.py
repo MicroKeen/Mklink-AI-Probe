@@ -60,7 +60,7 @@ def _check_tree(value, depth=1):
         value.encode('utf-8')
 
 
-def _parse_startup(data):
+def _parse_startup(data, *, check_vref=False):
     if len(data) > _MAX_BYTES:
         raise ValueError('MKLINK.CFG exceeds 2048 bytes including BOM')
     text = data.decode('utf-8-sig')
@@ -77,13 +77,13 @@ def _parse_startup(data):
         raise ValueError('MKLINK.CFG requires a startup object')
     voltage, scan = startup.get('vout_mv'), startup.get('auto_scan')
     validate_settings(voltage, scan)
+    if check_vref and 'auto_follow_vref' in startup and type(startup['auto_follow_vref']) is not bool:
+        raise ValueError('auto_follow_vref must be a boolean')
     return startup
 
 
 def decode_config(data, *, check_led=False, check_vref=False):
-    startup = _parse_startup(data)
-    if check_vref and 'auto_follow_vref' in startup and type(startup['auto_follow_vref']) is not bool:
-        raise ValueError('auto_follow_vref must be a boolean')
+    startup = _parse_startup(data, check_vref=check_vref)
     if check_led:
         validate_led_brightness(startup.get('led_brightness_pct', 100))
     return {'source': 'new', 'vout_mv': startup['vout_mv'], 'auto_scan': startup['auto_scan'],
@@ -179,11 +179,11 @@ def access_config(probe_id, check_binding, settings=None, *, expected_config=Non
     return _access_config(probe_id, check_binding, snapshot, None if settings is None else edit)
 
 
-def access_led_config(probe_id, check_binding, percent=None, *, expected_revision=None):
+def access_led_config(probe_id, check_binding, percent=None, *, expected_revision=None, v4=False):
     def snapshot(data):
         if data is None:
             return {'source': 'missing', 'led_brightness_pct': 100, 'revision': None}
-        value = _parse_startup(data).get('led_brightness_pct', 100)
+        value = _parse_startup(data, check_vref=v4).get('led_brightness_pct', 100)
         validate_led_brightness(value)
         return {'source': 'new', 'led_brightness_pct': value, 'revision': hashlib.sha256(data).hexdigest()}
 
@@ -192,8 +192,8 @@ def access_led_config(probe_id, check_binding, percent=None, *, expected_revisio
         if observed['revision'] != expected_revision:
             raise RuntimeError('MKLINK.CFG changed since it was read. Read it again before saving brightness.')
         if original is None:
-            # Bit-22 V3 uses these exact startup values when the whole file is absent.
-            original = encode_config(3300, False)
+            # V4 and HPMLink scan at startup and follow VREF by default when the field is absent.
+            original = encode_config(3300, auto_scan=v4)
         return _replace_startup_fields(original, {'led_brightness_pct': str(percent)})
 
     return _access_config(probe_id, check_binding, snapshot, None if percent is None else edit)

@@ -63,7 +63,7 @@ def decode_probe_info(payload: bytes) -> str:
         lines.append(NATIVE_TARGET_RESET)
     if features & (1 << 21):
         lines.append(PIKA_FREE)
-    if product == 1 and features & (1 << 22):
+    if features & (1 << 22):
         lines.append(NATIVE_LED_BRIGHTNESS)
     if product in (2, 3) and features & (1 << 23):
         lines.append(NATIVE_JTAG_CLOCK)

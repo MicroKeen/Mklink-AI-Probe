@@ -585,11 +585,11 @@ class MKLinkSerialBridge:
         return self._native_power_token is not None
 
     def read_led_brightness(self) -> int:
-        """Read the four indicator LEDs' current brightness, in percent."""
+        """Read V3 indicator or V4/HPMLink LCD backlight brightness, in percent."""
         return self._led_brightness_request(b'')
 
     def set_led_brightness(self, percent: int) -> int:
-        """Apply the four LEDs' brightness once, without persisting it."""
+        """Apply indicator or LCD backlight brightness without changing startup settings."""
         from mklink.probe_info import validate_led_brightness
         validate_led_brightness(percent)
         return self._led_brightness_request(bytes([percent]))

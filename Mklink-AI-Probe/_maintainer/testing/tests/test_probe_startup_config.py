@@ -128,9 +128,18 @@ def test_led_new_file_race_preserves_external_config(tmp_path, monkeypatch):
     assert path.read_bytes() == external and list(tmp_path.iterdir()) == [path]
 
 
-def test_led_live_and_file_operations_are_independent_on_a_targetless_probe(probe, settings):
+@pytest.mark.parametrize('product', ['V3', 'V4', 'HPMLink'])
+def test_led_live_and_file_operations_are_independent_on_a_targetless_probe(probe, settings, product):
     client, _, state, bridge, _, _, selected = probe
     startup, _, _, _, disk, _ = settings
+    v4 = product != 'V3'
+    if v4:
+        vendor = 'HPMLINK' if product == 'HPMLink' else 'MKLINK'
+        bridge._firmware_version_response = f'V4.7.6\nPROBE_PRODUCT={vendor}\nSTARTUP_CONFIG_JSON_V1=1'
+        bridge._firmware_capabilities = frozenset(bridge._firmware_version_response.splitlines())
+        selected.update(vid=0xd28, pid=0x202, serial_number='V4-TEST')
+        bridge._command_usb_identity = (selected['vid'], selected['pid'], 'v4-test')
+    state['device'] = SimpleNamespace(connected=False, probe_connected=True, port=selected['port'], _bridge=bridge)
     key = selected['probe_id']
     headers = {'X-MKLink-Probe': key, 'X-MKLink-Device-Generation': str(state.get('device_generation', 0))}
     def post(action, body=None, **extra):
@@ -153,9 +162,15 @@ def test_led_live_and_file_operations_are_independent_on_a_targetless_probe(prob
     assert post('read-saved').json() == {'source': 'missing', 'led_brightness_pct': 100, 'revision': None}
     path = disk / 'MKLINK.CFG'
     assert post('save', {**apply, 'expected_revision': None}).json()['led_brightness_pct'] == 17
-    assert json.loads(path.read_bytes())['startup'] == {'auto_scan': False, 'vout_mv': 3300, 'led_brightness_pct': 17}
+    assert json.loads(path.read_bytes())['startup'] == {'auto_scan': v4, 'vout_mv': 3300, 'led_brightness_pct': 17}
     assert post('save', {**apply, 'expected_revision': None}).status_code == 409
     original = codecs.BOM_UTF8 + b'{\r\n "format_version":1,"startup":{"auto_scan":true, "vout_mv":3333,"x":1e+9}}\r\n'
+    if v4:
+        original = original.replace(b'"x":', b'"auto_follow_vref":false,"x":')
+        invalid = original.replace(b'vref":false', b'vref":0')
+        path.write_bytes(invalid)
+        assert post('read-saved').status_code == post('save', {**apply, 'expected_revision': None}).status_code == 409
+        assert path.read_bytes() == invalid
     path.write_bytes(original)
     assert post('apply', {**apply, 'led_brightness_pct': True}).status_code == 422
     assert post('apply', {**apply, 'vout_mv': 5000}).status_code == 422

@@ -588,7 +588,7 @@ def build_server():
     def probe_led_brightness(action: Literal['read', 'apply', 'read-saved', 'save'], expected_probe_id: str,
                              device_generation: StrictInt, led_brightness_pct: StrictInt | None = None,
                              expected_revision: str | None = '') -> dict:
-        """Read or apply V3 indicator brightness now, or read/save its next-start value (0..100%).
+        """Read/apply V3 indicator or V4/HPMLink LCD backlight brightness, or read/save its startup value (0..100%).
 
         Select probe ID and generation from runtime_status. Save uses the whole-file revision from
         read-saved, including explicit null for a missing file. Apply changes the physical indicators immediately.

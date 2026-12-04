@@ -34,7 +34,7 @@ def cached_settings(bridge):
     json_config = 'STARTUP_CONFIG_JSON_V1=1' in features
     result = {'product': 'HPMLink' if family == 'hpmlink' else model, 'firmware_version': str(version),
               'startup': json_config, 'startup_record': json_config or 'STARTUP_CONFIG_V1=1' in features}
-    if model == 'V3' and NATIVE_LED_BRIGHTNESS in features:
+    if model in ('V3', 'V4') and NATIVE_LED_BRIGHTNESS in features:
         result['led_brightness'] = True
     if model == 'V2':
         result.update(power_control=False, power_read=False, buzzer=False)
@@ -51,7 +51,7 @@ def register_probe_settings(api, control):
     @api.post('/led-brightness/{action}')
     async def led_brightness(action: str, request: Request, body: dict):
         if action not in ('read', 'apply', 'read-saved', 'save'):
-            raise HTTPException(404, 'Unknown indicator brightness action')
+            raise HTTPException(404, 'Unknown probe brightness action')
         return await operate(action, request, body, led=True)
 
     @api.post('/startup-config/{action}')
@@ -144,7 +144,7 @@ def register_probe_settings(api, control):
                     return capabilities
                 if led:
                     if capabilities.get('led_brightness') is not True:
-                        raise HTTPException(409, 'Probe firmware does not advertise four-LED brightness')
+                        raise HTTPException(409, 'Probe firmware does not advertise brightness control')
                     if not disk:
                         value = (bridge.read_led_brightness() if action == 'read' else
                                  bridge.set_led_brightness(body['led_brightness_pct']))
@@ -153,7 +153,7 @@ def register_probe_settings(api, control):
                     if capabilities.get('startup') is not True:
                         raise HTTPException(409, 'Connected firmware has not advertised JSON startup configuration')
                     return access_led_config(key, check, body.get('led_brightness_pct'),
-                                             expected_revision=body.get('expected_revision'))
+                                             expected_revision=body.get('expected_revision'), v4=v4)
                 if action == 'boot-record':
                     if capabilities.get('startup_record') is not True:
                         raise HTTPException(409, 'Connected firmware has not advertised a startup record')

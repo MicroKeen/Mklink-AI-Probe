@@ -179,9 +179,10 @@ def test_bound_open_reuses_only_the_post_open_inventory(cold_probe, monkeypatch,
 
 
 @pytest.mark.parametrize('percent', [0, 37, 100])
-def test_led_is_a_single_probe_command_with_no_target_access(cold_probe, percent):
+@pytest.mark.parametrize('product,major', [(1, 3), (2, 4), (3, 4)])
+def test_led_is_a_single_probe_command_with_no_target_access(cold_probe, percent, product, major):
     bridge, link = cold_probe
-    link.info = b'\0' + struct.pack('<8BI3B', 1, 1, 3, 7, 3, 2, 1, 0, 1 << 22, 0, 0, 0)
+    link.info = b'\0' + struct.pack('<8BI3B', 1, product, major, 7, 3, 2, 1, 0, 1 << 22, 0, 0, 0)
     assert bridge.connect(recover_stream=False)
     assert bridge.read_led_brightness() == 100
     assert [op for op, _, _ in link.frames[-4:]] == [1, 4, 0x26, 3]
@@ -196,7 +197,7 @@ def test_led_is_a_single_probe_command_with_no_target_access(cold_probe, percent
     assert len(link.frames) == before
 
 
-@pytest.mark.parametrize('product,major,features', [(1, 3, 0), (2, 4, 1 << 22), (3, 4, 1 << 22)])
+@pytest.mark.parametrize('product,major,features', [(1, 3, 0), (2, 4, 1 << 23), (3, 4, 1 << 15)])
 def test_unsupported_led_never_sends_a_command(cold_probe, product, major, features):
     bridge, link = cold_probe
     link.info = b'\0' + struct.pack('<8BI3B', 1, product, major, 7, 3, 2, 1, 0, features, 0, 0, 0)

@@ -1561,13 +1561,13 @@ class Device:
         return read_power(self._bridge)
 
     def read_led_brightness(self) -> int:
-        """Read the current four-LED brightness from the connected probe."""
+        """Read current V3 indicator or V4/HPMLink LCD backlight brightness."""
         if not self.probe_connected:
             raise DeviceNotConnectedError("Probe not connected")
         return self._bridge.read_led_brightness()
 
     def set_led_brightness(self, percent: int) -> int:
-        """Change the current four-LED brightness without saving startup settings."""
+        """Apply current indicator or LCD backlight brightness to the probe."""
         if not self.probe_connected:
             raise DeviceNotConnectedError("Probe not connected")
         return self._bridge.set_led_brightness(percent)
