@@ -1,11 +1,70 @@
-"""Write bounds for the identified S32K3 Code FLMs in pyOCD's live memory map."""
+"""Write bounds for Flash algorithms in pyOCD's memory map."""
 
 import hashlib
 import io
+import struct
 from pathlib import Path
 
 from . import s32k3_flm
 from .errors import FlashError, FlashErrorCode
+
+
+_H743_OVERERASE_SHA256 = "fd8d2fa2542be87e46c4511aa2a1eb83a19713fe31626b662f551518bf35162c"
+
+
+def has_unsafe_sector_erase(algorithm):
+    """Identify the exact 346-word loader whose EraseSector includes the next sector."""
+    words = algorithm.get("instructions") if isinstance(algorithm, dict) else None
+    return (words is not None and len(words) == 346
+            and hashlib.sha256(struct.pack("<346I", *words)).hexdigest() == _H743_OVERERASE_SHA256)
+
+
+def unsafe_sector_erase_error(region_start):
+    return FlashError(
+        FlashErrorCode.TARGET_NOT_SUPPORTED,
+        "该 pyOCD 内置算法会多擦除相邻的 128 KiB 扇区。请选择实际芯片料号和 "
+        "Keil STM32H7xx_DFP 的厂商 FLM 后重试。",
+        {"reason": "unsafe_sector_erase", "algorithm_sha256": _H743_OVERERASE_SHA256,
+         "region_start": region_start},
+    )
+
+
+def check_sector_erase_algorithms(target, spans):
+    """Check every affected bank before pyOCD can start its first erase or program."""
+    pname = getattr(getattr(target, "selected_core", None), "node_name", None)
+    memory_map = getattr(target, "memory_map", ())
+    blocked = set()
+    for region in memory_map:
+        if not getattr(region, "is_flash", False):
+            continue
+        if pname is not None and getattr(region, "pname", None) not in (None, pname):
+            continue
+        flash = getattr(region, "flash", None)
+        algorithm = getattr(flash, "flash_algo", getattr(region, "algo", None))
+        if not has_unsafe_sector_erase(algorithm):
+            continue
+        # FlashEraser uses EraseAll directly when available for a whole-chip request.
+        if spans is None:
+            if getattr(flash, "is_erase_all_supported", False):
+                continue
+            raise unsafe_sector_erase_error(region.start)
+        blocked.add(id(region))
+    if not blocked:
+        return
+    # Use the same core and address lookup as FlashEraser and MemoryLoader.
+    # Overlapping regions can have different loaders after a Pack override.
+    lookup = getattr(memory_map, "get_region_for_address", None)
+    for address, end in spans:
+        while address < end:
+            if lookup is not None:
+                region = lookup(address, pname) if pname is not None else lookup(address)
+            else:
+                region = next((r for r in memory_map if r.start <= address < r.start + r.length), None)
+            if region is None:
+                break
+            if id(region) in blocked:
+                raise unsafe_sector_erase_error(region.start)
+            address = region.start + region.length
 
 
 def validate_algorithm_erase_range(path, digest, start, end):

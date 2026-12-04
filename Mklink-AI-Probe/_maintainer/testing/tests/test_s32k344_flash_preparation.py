@@ -24,7 +24,7 @@ def test_workspace_reset_is_only_a_preflight_operation(monkeypatch, scenario):
 
     backend = PyOcdBackend()
     profile = resolve_attach_profile("S32K314" if scenario == "other_model" else "S32K344")
-    target = Mock()
+    target = Mock(memory_map=())
     core = target.selected_core
     core.ap.address.apsel = 4
     core.get_state.return_value = Target.State.HALTED

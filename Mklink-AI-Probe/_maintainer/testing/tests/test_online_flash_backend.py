@@ -2105,6 +2105,40 @@ def test_operations_require_a_connected_session() -> None:
         assert_error(FlashErrorCode.CONNECT_FAIL, operation)
 
 
+@pytest.mark.parametrize("operation", ["erase", "program", "chip-sector-fallback"])
+def test_overerasing_h743_algorithm_is_rejected_before_first_bank_or_reset(tmp_path, operation):
+    from pyocd.target.builtin.target_STM32H743xx import FLASH_ALGO
+
+    bank1 = FakeRegion(0x08000000, 0x100000, blocksize=0x20000)
+    bank2 = FakeRegion(0x08100000, 0x100000, blocksize=0x20000)
+    # The first bank was rebound to a different loader. Its stale catalog descriptor
+    # must not hide the actual second-bank algorithm or prevent first-bank-only use.
+    bank1.algo = FLASH_ALGO
+    words = list(FLASH_ALGO["instructions"])
+    words[-1] ^= 1
+    bank1.flash.flash_algo = {"instructions": words}
+    bank2.flash.flash_algo = FLASH_ALGO
+    target = FakeTarget([bank1, bank2])
+    backend = PyOcdBackend(eraser_factory=lambda *_: pytest.fail("erase started"),
+                           programmer_factory=lambda *a, **kw: pytest.fail("program started"))
+    backend._session = FakeSession(target)
+    backend._prepare_algorithm_execution(target, ((bank1.start, bank1.start + bank1.length),))
+    backend._algorithm_reset_required = True
+    if operation == "erase":
+        run = lambda: backend.erase_sectors([bank1.start, bank2.start])
+    elif operation == "program":
+        path = tmp_path / "boundary.bin"
+        path.write_bytes(b"ab")
+        image = ImageInspection("test", file_path=str(path), format="bin", base_address=bank2.start - 1)
+        run = lambda: backend.program(image)
+    else:
+        run = backend.erase_chip
+    error = assert_error(FlashErrorCode.TARGET_NOT_SUPPORTED, run)
+    assert error.details["reason"] == "unsafe_sector_erase"
+    assert error.details["region_start"] == bank2.start
+    assert not target.reset_and_halt_calls
+
+
 def test_chip_and_sector_erase_use_exact_modes_and_sorted_unique_addresses() -> None:
     events = []
 

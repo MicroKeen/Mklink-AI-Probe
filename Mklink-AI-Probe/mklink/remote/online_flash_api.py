@@ -27,6 +27,7 @@ from starlette.concurrency import iterate_in_threadpool, run_in_threadpool
 
 from mklink.cmsis_dap.backend import _pack_flm_address_offset
 from mklink.cmsis_dap.errors import FlashError, FlashErrorCode
+from mklink.cmsis_dap.flash_bounds import has_unsafe_sector_erase, unsafe_sector_erase_error
 from mklink.cmsis_dap.models import JobRequest, JobState, MemoryRegion, TargetRecord
 from mklink.cmsis_dap.probes import filter_mklink_probes
 from mklink.cmsis_dap.pyocd_runtime import import_pyocd_attr
@@ -743,6 +744,10 @@ def _selected_flash_algorithms(services, part_number, algorithm_ids):
             if not region.is_flash or region.length <= 0:
                 continue
             key = "pyocd-builtin:{}:{:08x}".format(part_number.casefold(), region.start)
+            if region.unsafe_sector_erase:
+                if key in ids:
+                    raise unsafe_sector_erase_error(region.start)
+                continue
             records[key] = FlashAlgorithm(key, part_number, part_number + " · " + region.name,
                 region.start, region.length, 0, 0, False, "pyocd-builtin", "pyOCD", key,
                 sector_sizes=((0, region.sector_size),) if region.sector_size else ())
@@ -1547,7 +1552,7 @@ def _image_algorithm_plan(services, target, inspection, regions, algorithm_id, a
             if target.source == "builtin" and not algorithm_ids:
                 covered = [pair for item in selections for pair in item.ranges]
                 for region in regions:
-                    if not region.is_flash:
+                    if not region.is_flash or region.unsafe_sector_erase:
                         continue
                     native_ranges = []
                     for segment in segments:
@@ -1792,7 +1797,7 @@ def create_online_flash_router(services: OnlineFlashServices) -> APIRouter:
                     "source_name": "pyOCD",
                 }
                 for index, region in enumerate(regions)
-                if region.is_flash and region.length > 0
+                if region.is_flash and region.length > 0 and not region.unsafe_sector_erase
             ]
             payload = builtin + payload
         return payload
@@ -2353,7 +2358,8 @@ def _memory_map_regions(memory_map: object) -> List[MemoryRegion]:
                 sector_size = getattr(region, "blocksize", None)
             if not isinstance(sector_size, int) or isinstance(sector_size, bool) or sector_size <= 0:
                 sector_size = None
-            result.append(MemoryRegion(name, start, length, True, True, sector_size))
+            result.append(MemoryRegion(name, start, length, True, True, sector_size,
+                                       unsafe_sector_erase=has_unsafe_sector_erase(getattr(region, "algo", None))))
     return result
 
 

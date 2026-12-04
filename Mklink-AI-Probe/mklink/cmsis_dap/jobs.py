@@ -223,11 +223,8 @@ class OnlineFlashJobManager:
             backend.connect(**connect_options)
             regions = tuple(backend.memory_regions())
             end = address + size
-            if end < address or not any(
-                address >= region.start and end <= region.end
-                for region in regions
-                if region.is_flash or region.is_ram
-            ):
+            # memory_regions() already filters the live map to Flash and RAM.
+            if not any(region.start <= address and end <= region.end for region in regions):
                 raise FlashError(
                     FlashErrorCode.IMAGE_OUT_OF_RANGE,
                     "requested memory range is outside the target memory map",

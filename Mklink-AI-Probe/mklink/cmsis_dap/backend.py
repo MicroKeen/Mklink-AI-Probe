@@ -19,7 +19,10 @@ from typing import Any, Callable, Iterator, Mapping, Optional, Tuple
 from mklink.profiles import TargetProfileError, resolve_attach_profile
 
 from .errors import FlashError, FlashErrorCode
-from .flash_bounds import check_chip_erase, check_flash_span, check_flm_model, check_flm_override, limit_pack_code_regions
+from .flash_bounds import (
+    check_chip_erase, check_flash_span, check_flm_model, check_flm_override,
+    check_sector_erase_algorithms, limit_pack_code_regions,
+)
 from .flash_launch import install_flash_launch_checks
 from .flash_interrupts import mask_flash_interrupts
 from .flash_workspace import check_flash_workspace
@@ -2440,7 +2443,7 @@ class PyOcdBackend:
         # A standalone lock may follow read-only verification of a running
         # RTOS. It needs the same privileged MSP context as main-Flash work,
         # before erasing any option bytes.
-        self._prepare_algorithm_execution(session.target)
+        self._prepare_algorithm_execution(session.target, ((address, address + len(desired)),))
         try:
             flash.init(flash.Operation.ERASE)
             flash.erase_sector(address)
@@ -2718,6 +2721,7 @@ class PyOcdBackend:
         remain non-resetting; erase/program need a deterministic execution state.
         """
 
+        check_sector_erase_algorithms(target, spans)
         if not self._algorithm_reset_required:
             return
         if self._flash_profile is not None and self._flash_profile.flash_prepare == "halt":

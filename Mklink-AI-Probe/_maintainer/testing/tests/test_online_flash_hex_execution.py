@@ -16,6 +16,29 @@ def record(address, kind, data=b""):
     return ":" + (raw + bytes((-sum(raw) & 255,))).hex().upper()
 
 
+def test_sparse_hex_preflights_all_selected_flash_algorithms(tmp_path):
+    from pyocd.core.memory_map import FlashRegion, MemoryMap
+    from pyocd.target.builtin.target_STM32H743xx import FLASH_ALGO
+
+    bank1 = FlashRegion(start=0x08000000, length=0x100000, blocksize=0x20000)
+    bank2 = FlashRegion(start=0x08100000, length=0x100000, blocksize=0x20000, algo=FLASH_ALGO)
+    path = tmp_path / "two-banks.hex"
+    path.write_text("\n".join((record(0, 4, bytes.fromhex("0800")), record(0, 0, b"A"),
+                               record(0, 4, bytes.fromhex("0810")), record(0, 0, b"B"),
+                               record(0, 1))), encoding="ascii")
+    backend = PyOcdBackend(programmer_factory=lambda *a, **kw: pytest.fail("programmer opened"))
+    backend._session = SimpleNamespace(target=SimpleNamespace(memory_map=MemoryMap(bank1, bank2)), close=lambda: None)
+    inspector = ImageInspector(tmp_path / "snapshots")
+    try:
+        image = inspector.inspect(path, (MemoryRegion("flash", bank1.start, 0x200000, True),))
+        with pytest.raises(FlashError) as error:
+            backend.program(image)
+    finally:
+        inspector.close()
+    assert error.value.details["reason"] == "unsafe_sector_erase"
+    assert error.value.details["region_start"] == bank2.start
+
+
 @pytest.mark.parametrize("entries", [(5, 5), (3, 3), (3, 5)])
 def test_combined_hex_entry_points_preserve_data_and_gaps(tmp_path, monkeypatch, entries):
     path = tmp_path / "combined.hex"
