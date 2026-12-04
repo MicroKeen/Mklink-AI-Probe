@@ -6,10 +6,10 @@
 
 - 更新时间：`2026-12-04`
 - 分支：`codex/v3-native-flash-jobs`
-- HEAD：`ed9f4e65`
-- 远端 HEAD：`ed9f4e65`
+- HEAD：`2f4e5edf`
+- 远端 HEAD：`2f4e5edf`
 - 工作树：HPMLink 已验 F103/HPM5301。桌面与 Skill 已覆盖，738 份 SVD 可检索。
-- 当前任务：[0.5.3 外设 SVD 索引与本地覆盖安装](../verification/v053-svd-index.md)。
+- 当前任务：[H743 扇区擦除与读取](../verification/v053-h743-sector-erase.md)。
 - 状态：`线上 0.5.2，0.5.3 按版本号提示升级。V3 使用 MKP 和原生出厂设置。`
 
 ## 里程碑
