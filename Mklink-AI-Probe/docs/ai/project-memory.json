@@ -5,8 +5,8 @@
     "url": "https://github.com/MicroKeen/Mklink-AI-Probe",
     "project_root": "Mklink-AI-Probe",
     "branch": "codex/v3-native-flash-jobs",
-    "head": "d92d4654",
-    "remote_head": "d92d4654",
+    "head": "a37413a4",
+    "remote_head": "a37413a4",
     "working_tree": "桌面与完整 Skill 已覆盖至 d92d4654。738 份 SVD 可检索。"
   },
   "mission": {
@@ -14,7 +14,7 @@
   },
   "current_session": {
     "status": "线上 0.5.2，0.5.3 按版本号提示升级。V3 使用 MKP 和原生出厂设置。",
-    "current_task": "[普通 V4 背光实板通过，HPMLink 待实测](../verification/v053-v4-backlight.md)。"
+    "current_task": "[Memory 多地址验收](../verification/v053-memory-addresses.md)。普通 V4 背光已验，HPMLink 待验。"
   },
   "milestones": [
     {
