@@ -23,3 +23,7 @@ GET 使用已认领的 MUX 0x27、空命令体。SET 携带字段掩码、上次
 本机候选目录为 `F:/MKLink-Build/artifacts/host-v4-private-625e740f/`，桌面入口 `Open-Desktop.cmd`，Web 入口 `Open-Web.cmd`。两种入口已实际启动，分别以普通 V4 和 HPMLink 模型验证读取、取消、仅保存 VREF、保留屏幕修改、单独保存背光、冲突后重新读取。后台进程与生产页面均来自该目录。交付清单包含 554 个文件，SHA256SUMS.txt 摘要为 `1e7c9f80474cc548d6192bd5e76cf05d3928904cfa39f86e49f592beca741ded`。截图和操作记录位于 `F:/MKLink-Build/reports/v053-v4-private-startup/`。
 
 上一次图表改动的验收见 [SuperWatch 分组、采样历史与光标](v053-superwatch-groups.md)。
+
+## Windows 本地覆盖安装
+
+以同一源码构建的本地 NSIS 安装包已覆盖原桌面版，3487 个安装文件与包清单逐项一致。原快捷方式启动成功，桌面与内置后台均从原目录运行。安装态验证覆盖 Web 仪表盘、模拟 V4 私有设置保存与冲突、冻结 MCP 和 STM32F103RC 外设索引。安装回执与界面记录在 `F:/MKLink-Build/reports/v053-install-625e740f/`。
