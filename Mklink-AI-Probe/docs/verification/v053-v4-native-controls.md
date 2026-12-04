@@ -70,6 +70,18 @@ HPMLink 的三轮并发各传输 2 MiB RTT，两个 SRAM 变量的 Watch 请求�
 
 固件侧验收文档提交为 `c09e411`。原始回执、屏幕照片与 USB 事件分别见 `F:/MKLink-Build/v4-screen-f103-20261204-1114` 中的 `acceptance.json`、`hpmlink-screen.png` 和 `usb-transitions.jsonl`。
 
+## 12 月 4 日 HPM5301 的 JTAG 只读预检
+
+HPMLink V4.7.6（`cfc4a684`）与上位机 `4f3f632d` 在 JTAG 10 MHz 下两次得到 IDCODE `0x1000563D`，另读得目标芯片标识 `0x11705142`。Flash 偏移 `0x400` 处的前三个配置字为 `0xFCF90002`、`0x00000005`、`0x00001000`，与上位机的 EVK Lite 配方相符。
+
+| 依据 | 地址范围与结论 |
+| --- | --- |
+| 上位机通用型号目录 | `mklink/mcu_profiles.json` 中 hpm5301 的 Flash 基址为 `0x80000000`，容量字段为 `2MB`。 |
+| HPM SDK 1.13.0 板级配置 | `boards/hpm5301evklite/board.h` 定义相同基址及 `BOARD_FLASH_SIZE = SIZE_1MB`。 |
+| 本次现场读回 | `0x80000000–0x800FFFFF` 的两份 1 MiB 快照逐字节一致。首次通过 JTAG SBA 读下一地址 `0x80100000` 时返回 `target access failed`。 |
+
+这项结果确认了该板已读取的 1 MiB 映射。实际 Flash 容量仍待该板的 ROM 几何回执确认，当前通用型号目录继续按原配置使用。HPM JTAG/ISP 擦写验收另行记录。身份及预检依据见 `F:/MKLink-Build/hpmlink-hpm5301-jtag-20261204-1149/identity.json` 和同目录的 `preflight.json`。
+
 ## F7 外部 QSPI 算法模型
 
 固件组复核了五个 Keil F7 QSPI FLM。按当前编译器布局，算法镜像、页缓冲、栈和对齐合计需要 6,136 至 18,040 字节。五个算法都超过了各自 PDSC 声明的 4 KiB 目标 SRAM 窗口，编译器均拒绝生成。显式指定 32 KiB 模拟目标 SRAM 后，五个均通过上位机编译和固件 C 模型的解码、分块上传。真实 F7 板的可用 SRAM 区域及外部 QSPI 擦写仍待实测。逐算法记录见同一目录的 `heap-model.json`。

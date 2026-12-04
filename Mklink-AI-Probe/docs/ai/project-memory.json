@@ -7,7 +7,7 @@
     "branch": "codex/v3-native-flash-jobs",
     "head": "4f3f632d",
     "remote_head": "4f3f632d",
-    "working_tree": "HPMLink/F103 已验满载采集、槽 1 和旋钮烧录，普通 V4 待测。"
+    "working_tree": "HPMLink/F103 已验；HPM5301 已读 1 MiB，待 ROM 几何。"
   },
   "mission": {
     "product": "维护 MKLink 烧录、调试、桌面/Web、Skill/CLI/MCP。"
