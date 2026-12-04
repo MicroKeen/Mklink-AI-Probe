@@ -5,9 +5,9 @@
     "url": "https://github.com/MicroKeen/Mklink-AI-Probe",
     "project_root": "Mklink-AI-Probe",
     "branch": "codex/v3-native-flash-jobs",
-    "head": "4f3f632d",
-    "remote_head": "4f3f632d",
-    "working_tree": "HPMLink 已验 F103、HPM5301 JTAG 在线及屏幕烧录。"
+    "head": "30067823",
+    "remote_head": "30067823",
+    "working_tree": "HPMLink 已验 F103、HPM5301 在线及屏幕；EVK Lite 的 1 MiB 板界实测通过。"
   },
   "mission": {
     "product": "维护 MKLink 烧录、调试、桌面/Web、Skill/CLI/MCP。"

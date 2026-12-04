@@ -6,9 +6,9 @@
 
 - 更新时间：`2026-12-04`
 - 分支：`codex/v3-native-flash-jobs`
-- HEAD：`4f3f632d`
-- 远端 HEAD：`4f3f632d`
-- 工作树：HPMLink 已验 F103、HPM5301 JTAG 在线及屏幕烧录。
+- HEAD：`30067823`
+- 远端 HEAD：`30067823`
+- 工作树：HPMLink 已验 F103、HPM5301 在线及屏幕；EVK Lite 的 1 MiB 板界实测通过。
 - 当前任务：[V4/HPMLink 原生控制与脱机烧录](../verification/v053-v4-native-controls.md)。
 - 状态：`线上 0.5.2，0.5.3 按版本号提示升级。V3 使用 MKP 和原生出厂设置。`
 
