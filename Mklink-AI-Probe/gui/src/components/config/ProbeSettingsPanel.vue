@@ -201,7 +201,7 @@ function measured(value: number | null, unit: string) {
           <h3>{{ tr('下次启动配置', 'Next startup') }}</h3>
           <PrivateStartupPanel v-if="probeSettings?.startup_storage === 'private' && generation !== undefined" :key="identity || probeId"
             :probe-id="probeId" :probe-name="probeName" :available="ready" :writable="stable === true"
-            :standalone-brightness="!probeSettings.led_brightness" :request="request" @busy="startupPending = $event" />
+            :v3="probeSettings.product === 'V3'" :standalone-brightness="!probeSettings.led_brightness" :request="request" @busy="startupPending = $event" />
           <StartupConfigPanel v-else-if="(probeSettings?.startup === true || probeSettings?.startup_record === true) && generation !== undefined" :key="`${identity}:${probeSettings?.startup}:${probeSettings?.startup_record}`"
             :probe-id="probeId" :generation="generation" :probe-name="probeName" :writable="stable === true"
             :supports-config="probeSettings?.startup === true" :supports-record="probeSettings?.startup_record === true"

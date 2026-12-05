@@ -8,6 +8,7 @@ const props = defineProps<{
   probeName: string
   available: boolean
   writable: boolean
+  v3: boolean
   standaloneBrightness: boolean
   request: (path: string, body: Record<string, unknown>) => Promise<unknown>
 }>()
@@ -33,10 +34,11 @@ const changes = computed(() => {
   if (!old) return next
   if (Number(voltage.value) !== old.vout_mv) next.vout_mv = Number(voltage.value)
   if (scan.value !== old.auto_scan) next.auto_scan = scan.value
-  if (follow.value !== old.auto_follow_vref) next.auto_follow_vref = follow.value
+  if (!props.v3 && follow.value !== old.auto_follow_vref) next.auto_follow_vref = follow.value
   if (props.standaloneBrightness && brightness.value !== old.led_brightness_pct) next.led_brightness_pct = brightness.value
   return next
 })
+const brightnessLabel = computed(() => props.v3 ? tr('启动灯光亮度', 'Startup LED brightness') : tr('启动背光亮度', 'Startup backlight'))
 const high = computed(() => (changes.value.vout_mv ?? 0) >= 5000)
 const ready = computed(() => props.available && !pending.value)
 const canSave = computed(() => ready.value && props.writable && /^\d{1,4}$/.test(voltage.value) && validVoltage(Number(voltage.value)) &&
@@ -49,7 +51,7 @@ const summary = computed(() => {
   if (fields.vout_mv !== undefined) items.push(tr('供电', 'Power') + ' ' + fields.vout_mv + ' mV')
   if (fields.auto_scan !== undefined) items.push(tr('自动扫描', 'Auto scan') + ' ' + onOff(fields.auto_scan))
   if (fields.auto_follow_vref !== undefined) items.push('VREF ' + onOff(fields.auto_follow_vref))
-  if (fields.led_brightness_pct !== undefined) items.push(tr('背光', 'Backlight') + ' ' + fields.led_brightness_pct + '%')
+  if (fields.led_brightness_pct !== undefined) items.push(brightnessLabel.value + ' ' + fields.led_brightness_pct + '%')
   return tr('保存到下载器，下次开机生效？', 'Save on the probe for its next startup?') + ' ' + props.probeName + ' · ' + items.join(' · ')
 })
 async function run(save: boolean) {
@@ -65,7 +67,7 @@ async function run(save: boolean) {
     const result = await props.request('/api/runtime/control/startup-config/' + (save ? 'save' : 'read'), body) as Snapshot
     if (!active) return
     if (!result || !['device_private','factory_default'].includes(result.source) || !/^private-v1:[0-9a-f]{16}$/.test(result.revision) ||
-      !validVoltage(result.vout_mv) || typeof result.auto_scan !== 'boolean' || typeof result.auto_follow_vref !== 'boolean' ||
+      !validVoltage(result.vout_mv) || typeof result.auto_scan !== 'boolean' || typeof result.auto_follow_vref !== 'boolean' || (props.v3 && result.auto_follow_vref) ||
       !Number.isInteger(result.led_brightness_pct) || result.led_brightness_pct < 0 || result.led_brightness_pct > 100 ||
       (save && (result.source !== 'device_private' || Object.entries(patch).some(([k,v]) => result[k as keyof Values] !== v)))) {
       throw new Error(tr('下载器开机设置回执无效，请重新读取。', 'Invalid startup settings reply. Read the settings again.'))
@@ -96,8 +98,8 @@ function answer(ok: boolean) {
         <label>{{ tr('启动电压（mV）', 'Startup voltage (mV)') }} <input v-model="voltage" class="form-input" inputmode="numeric" data-testid="startup-voltage" @input="highConfirmed = false" /></label>
         <small v-if="!/^\d{1,4}$/.test(voltage) || !validVoltage(Number(voltage))">{{ tr('请输入 0（关闭）或 1201–5499 mV。', 'Enter 0 (off) or 1201–5499 mV.') }}</small>
         <label><input type="checkbox" v-model="scan" data-testid="startup-scan" /> {{ tr('启动时自动扫描', 'Auto scan at startup') }}</label>
-        <label><input type="checkbox" v-model="follow" data-testid="startup-vref" /> {{ tr('启动时跟随 VREF', 'Follow VREF at startup') }}</label>
-        <label v-if="standaloneBrightness">{{ tr('启动背光亮度', 'Startup backlight') }} <input type="number" v-model.number="brightness" min="0" max="100" /> %</label>
+        <label v-if="!v3"><input type="checkbox" v-model="follow" data-testid="startup-vref" /> {{ tr('启动时跟随 VREF', 'Follow VREF at startup') }}</label>
+        <label v-if="standaloneBrightness">{{ brightnessLabel }} <input type="number" v-model.number="brightness" min="0" max="100" /> %</label>
         <label v-if="high"><input type="checkbox" v-model="highConfirmed" data-testid="startup-high" /> {{ tr('已确认目标可承受', 'Target supports') }} {{ voltage }} mV</label>
       </fieldset>
       <button type="button" class="btn btn-sm" data-testid="startup-save" :disabled="!canSave" @click="confirming = true">{{ tr('保存开机设置', 'Save startup settings') }}</button>

@@ -31,8 +31,8 @@ def test_product_is_independent_of_jtag_and_rs485(product, name):
             'RS485_BAUDS=115200', 'RS485_BAUD_PROFILE=1', 'DUMP_WRITE_HPM=1'} <= lines
 
 
-def test_zero_length_arrays_and_v4_only_bits_do_not_invent_options():
-    data = struct.pack('<8BI', 1, 1, 3, 7, 2, 0, 0, 0, (1 << 23) | (1 << 24)) + bytes(3)
+def test_zero_length_arrays_and_v4_only_clock_do_not_invent_options():
+    data = struct.pack('<8BI', 1, 1, 3, 7, 2, 0, 0, 0, 1 << 23) + bytes(3)
     assert decode_probe_info(data).splitlines() == ['V3.7.2', 'PROBE_PRODUCT=MKLINK']
 
 

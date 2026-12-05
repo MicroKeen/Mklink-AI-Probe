@@ -612,8 +612,8 @@ def build_server():
 
         Copy the physical probe_id and device_generation from runtime_status.
         For save, pass the complete result of the last read as expected_config
-        and the desired fields with user consent. On private V4 storage, only supplied fields are
-        compared and saved. Omit fields you did not change. File storage requires voltage and scan.
+        and the desired fields with user consent. On private probe storage, only supplied fields are
+        compared and saved. V3 accepts vout_mv, auto_scan and led_brightness_pct. Only V4/HPMLink can change auto_follow_vref. File storage requires voltage and scan.
         If the saved file changes, read it again and reconfirm your changes.
         Supply 0 (off) or 1201..5499 mV. From 5000 mV, require a separate
         confirm_5v=true. A successful save changes the next startup configuration.

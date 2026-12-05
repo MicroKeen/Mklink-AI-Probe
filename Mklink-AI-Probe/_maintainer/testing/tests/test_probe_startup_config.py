@@ -377,26 +377,27 @@ def test_v4_startup_saves_only_host_fields_on_the_bound_probe(settings, probe, p
             assert client.get('/api/runtime/control/status').json()['probe_settings'] == {}
     assert not calls and not bridge.commands
 
-@pytest.mark.parametrize('product', ['MKLINK', 'HPMLINK'])
-def test_private_settings_no_volume_and_masked_cas(probe, settings, monkeypatch, product):
+@pytest.mark.parametrize('model,product', [('V3', 'MKLINK'), ('V4', 'MKLINK'), ('V4', 'HPMLINK')])
+def test_private_settings_no_volume_and_masked_cas(probe, settings, monkeypatch, model, product):
     from mklink.mux import MuxTargetError
     from mklink.private_startup import decode_snapshot, encode_update
     client, _, state, bridge, _, _, selected = probe
     post, _, _, _, _, _ = settings
     key = selected['probe_id']
-    bridge._firmware_version_response = f'V4.7.6\nPROBE_PRODUCT={product}\nPRIVATE_STARTUP_CONFIG_V1=1\nNATIVE_LED_BRIGHTNESS_V1=1'
+    bridge._firmware_version_response = f'{model}.7.6\nPROBE_PRODUCT={product}\nSTARTUP_CONFIG_V1=1\nPRIVATE_STARTUP_CONFIG_V1=1\nNATIVE_LED_BRIGHTNESS_V1=1'
     bridge._firmware_capabilities = frozenset(bridge._firmware_version_response.splitlines())
     selected.update(vid=0xd28, pid=0x202, serial_number='test-v4')
     bridge._command_usb_identity = (selected['vid'], selected['pid'], 'test-v4')
     state['device'] = SimpleNamespace(connected=False, probe_connected=True, port=selected['port'], _bridge=bridge)
     monkeypatch.setattr('mklink.startup_config.resolve_volume', lambda *a: pytest.fail('Private storage accessed a volume'))
-    raw = bytearray.fromhex('01070101050d5000')  # 3333 mV, brightness 80
+    v3 = model == 'V3'
+    raw = bytearray.fromhex('01070000e40c6400' if v3 else '01070101050d5000')
     calls = []
 
     def operate(*, expected_revision=None, changes=None):
         calls.append(changes)
         if changes:
-            encoded = encode_update(expected_revision, changes)
+            encoded = encode_update(expected_revision, changes, v3=v3)
             old, new = encoded[1:9], encoded[9:]
             if raw == old == new:
                 return decode_snapshot(raw)
@@ -409,17 +410,22 @@ def test_private_settings_no_volume_and_masked_cas(probe, settings, monkeypatch,
         return decode_snapshot(raw)
 
     bridge.private_startup_config = operate
-    assert post('identity').json()['startup_storage'] == 'private'
+    identity = post('identity').json()
+    assert identity['startup_storage'] == 'private' and identity['startup_record']
     initial = post('read').json()
-    assert (initial['source'], initial['vout_mv'], initial['led_brightness_pct']) == ('factory_default',3333,80)
+    assert (initial['source'], initial['vout_mv'], initial['led_brightness_pct']) == ('factory_default',3300 if v3 else 3333,100 if v3 else 80)
     binding = {'expected_probe_id':key,'confirm_user':True,'expected_config':initial}
-    same = post('save', {**binding, 'led_brightness_pct': 80})
+    if v3:
+        for value in (False, True):
+            assert post('save', {**binding, 'auto_follow_vref': value}).status_code == 422
+        assert calls == [None]
+    same = post('save', {**binding, 'led_brightness_pct': initial['led_brightness_pct']})
     assert same.status_code == 200 and same.json() == initial
     raw[6] = 60
-    saved = post('save', {**binding,'auto_scan':False})
+    saved = post('save', {**binding,'auto_scan':v3})
     assert saved.status_code == 200 and saved.json()['led_brightness_pct'] == 60
-    assert calls[-1] == {'auto_scan':False}
-    assert post('save', {**binding,'auto_scan':False}).status_code == 409
+    assert calls[-1] == {'auto_scan':v3}
+    assert post('save', {**binding,'auto_scan':v3}).status_code == 409
     assert post('save', {**binding,'vout_mv':5000}).status_code == 422
     headers = {'x-mklink-probe': key, 'x-mklink-device-generation': str(state.get('device_generation',0))}
     led = '/api/runtime/control/led-brightness/'

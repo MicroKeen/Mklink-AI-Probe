@@ -263,3 +263,26 @@ it('exposes the private boot record only when the probe advertises it', async ()
   expect(wrapper.get(id('boot-result')).text()).toContain('Used startup settings saved on the probe')
   expect(wrapper.text()).not.toContain('MKLINK.CFG')
 })
+
+it('shows only supported private V3 fields and sends only the changed startup value', async () => {
+  const initial = {source:'factory_default', revision:'private-v1:01070000e40c6400', vout_mv:3300,
+    auto_scan:false, auto_follow_vref:false, led_brightness_pct:100}
+  const request = vi.fn().mockResolvedValueOnce(reply(initial))
+    .mockResolvedValueOnce(reply({...initial, source:'device_private', auto_scan:true, revision:'private-v1:01010100e40c6400'}))
+  vi.stubGlobal('fetch', request)
+  const wrapper = mount(ProbeSettingsPanel, {props:{probeId:'usb-1', generation:8, stable:true, present:true,
+    connected:true, busy:false, remote:false, settings:{startup:true, startup_record:true, startup_storage:'private', product:'V3'}}})
+  await wrapper.get(id('startup-read')).trigger('click')
+  await flushPromises()
+  expect(wrapper.find(id('startup-vref')).exists()).toBe(false)
+  expect(wrapper.text()).toContain('Startup LED brightness')
+  expect(wrapper.text()).not.toContain('backlight')
+  expect(wrapper.text()).not.toContain('MKLINK.CFG')
+  await wrapper.get(id('startup-scan')).setValue(true)
+  await wrapper.get(id('startup-save')).trigger('click')
+  await wrapper.get(id('confirmation-accept')).trigger('click')
+  await flushPromises()
+  expect(JSON.parse(request.mock.calls[1][1].body)).toEqual({expected_probe_id:'usb-1',expected_config:initial,
+    confirm_user:true,auto_scan:true})
+  expect(wrapper.find(id('boot-read')).exists()).toBe(true)
+})

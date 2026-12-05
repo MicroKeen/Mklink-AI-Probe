@@ -1153,7 +1153,7 @@ def test_private_startup_claim_mask_and_no_retry(cold_probe, product):
             bridge.private_startup_config(expected_revision=first['revision'], changes={'auto_scan':False})
         assert error.value.status == status and [op for op, _, _ in link.frames[before:]].count(0x27) == 1
 
-@pytest.mark.parametrize('product,major,features', [(1, 3, 1 << 24), (2, 4, 1 << 15), (3, 4, 0)])
+@pytest.mark.parametrize('product,major,features', [(1, 3, 1 << 15), (2, 4, 1 << 15), (3, 4, 0)])
 def test_private_startup_requires_product_and_capability(cold_probe, product, major, features):
     bridge, link = cold_probe
     link.info = bytes(1) + struct.pack('<8BI3B', 1, product, major, 7, 6, 2, 1, 0, features, 0, 0, 0)
@@ -1207,3 +1207,38 @@ def test_private_startup_rejects_changed_factory_value_even_if_it_echoes_the_req
     with pytest.raises(MuxError, match='factory acknowledgement'):
         bridge.private_startup_config(expected_revision='private-v1:01070101050d5000',
                                       changes={'led_brightness_pct': 70})
+
+
+def test_v3_private_startup_masks_and_reserved_vref(cold_probe):
+    bridge, link = cold_probe
+    link.info = bytes(1) + struct.pack('<8BI3B', 1, 1, 3, 7, 4, 2, 1, 0, (1 << 24) | (1 << 14), 0, 0, 0)
+    link.startup = bytes(1) + struct.pack('<BBBBH', 1, 7, 0, 0, 3300)
+    factory = struct.pack('<BBBBHBB', 1, 7, 0, 0, 3300, 100, 0)
+    link.private_reply = bytes(1) + factory
+    assert bridge.connect(recover_stream=False)
+    old = bridge.private_startup_config()
+    assert old == dict(source='factory_default', revision='private-v1:' + factory.hex(), vout_mv=3300,
+                       auto_scan=False, auto_follow_vref=False, led_brightness_pct=100)
+    assert bridge.read_startup_record() == dict(source='factory_default', auto_scan=False, vout_mv=3300)
+    for mask, changes, scan, level, mv in ((1, {'auto_scan':True}, 1, 100, 3300),
+            (2, {'led_brightness_pct':0}, 0, 0, 3300), (4, {'vout_mv':3333}, 0, 100, 3333),
+            (7, {'auto_scan':True, 'led_brightness_pct':25, 'vout_mv':0}, 1, 25, 0)):
+        requested = struct.pack('<BBBBHBB', 1, 7, scan, 0, mv, level, 0)
+        link.private_reply = bytes(1) + requested[:1] + bytes([1]) + requested[2:]
+        result = bridge.private_startup_config(expected_revision=old['revision'], changes=changes)
+        assert all(result[k] == v for k, v in changes.items())
+        assert link.frames[-2][0] == 0x27
+        assert link.frames[-2][2] == link.frames[-3][2] + bytes([mask]) + factory + requested
+    before = len(link.frames)
+    for change in (False, True):
+        with pytest.raises(ValueError, match='VREF'):
+            bridge.private_startup_config(expected_revision=old['revision'], changes={'auto_follow_vref':change})
+    bad = bytearray(factory)
+    bad[3] = 1
+    with pytest.raises(ValueError, match='revision'):
+        bridge.private_startup_config(expected_revision='private-v1:' + bad.hex(), changes={'auto_scan':True})
+    assert len(link.frames) == before
+    link.private_reply = bytes(1) + bad
+    with pytest.raises(MuxError, match='VREF'):
+        bridge.private_startup_config()
+    assert [op for op, _, _ in link.frames[before:]].count(0x27) == 1

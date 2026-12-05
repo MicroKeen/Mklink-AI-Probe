@@ -112,3 +112,28 @@ def test_api_invalid_request_does_not_write(shared_serial, payload):
     http, _, _, factory = shared_serial
     response = http.post('/api/dash/serial/exchange', json={'port': 'TEST', 'data': '51', **payload})
     assert response.status_code in (400, 422) and not factory.instances
+
+def test_gui_uart_start_uses_pyserial_default_dtr(shared_serial, monkeypatch):
+    import serial
+    from mklink.serial._port import SerialPort
+
+    http, _, _, _ = shared_serial
+    handles = []
+
+    def open_loopback(*, port, **kwargs):
+        assert port == 'TEST'
+        handle = serial.serial_for_url('loop://', **kwargs)
+        handles.append(handle)
+        return handle
+
+    monkeypatch.setattr('mklink.serial._monitor.SerialPort', SerialPort)
+    monkeypatch.setattr(serial.tools.list_ports, 'comports', lambda: [])
+    monkeypatch.setattr(serial, 'Serial', open_loopback)
+    try:
+        response = http.post('/api/dash/serial/start', json={'ports': [{'port': 'TEST'}]})
+        assert response.status_code == 200, response.text
+        assert len(handles) == 1 and handles[0].is_open
+        assert handles[0].dtr is True and handles[0].dsrdtr is False
+    finally:
+        http.post('/api/dash/serial/stop')
+    assert not handles[0].is_open

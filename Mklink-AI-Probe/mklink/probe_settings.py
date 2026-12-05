@@ -36,7 +36,7 @@ def cached_settings(bridge):
     json_config = 'STARTUP_CONFIG_JSON_V1=1' in features
     result = {'product': 'HPMLink' if family == 'hpmlink' else model, 'firmware_version': str(version),
               'startup': json_config, 'startup_record': json_config or 'STARTUP_CONFIG_V1=1' in features}
-    if model == 'V4' and PRIVATE_STARTUP_CONFIG in features:
+    if model in ('V3', 'V4') and PRIVATE_STARTUP_CONFIG in features:
         result.update(startup=True, startup_storage='private')
     if model in ('V3', 'V4') and NATIVE_LED_BRIGHTNESS in features:
         result['led_brightness'] = True
@@ -138,11 +138,12 @@ def register_probe_settings(api, control):
                 capabilities = cached_settings(bridge)
                 check()
                 v4 = capabilities.get('product') in ('V4', 'HPMLink')
-                if not matches_settings_probe(bridge, selected, require_handle=bool(v4 and disk and capabilities.get('startup'))):
+                private = capabilities.get('startup_storage') == 'private'
+                require_handle = disk and capabilities.get('startup') and (v4 or private)
+                if not matches_settings_probe(bridge, selected, require_handle=bool(require_handle)):
                     raise HTTPException(409, 'Probe command connection and selected USB identity differ')
                 if action == 'identity':
                     return capabilities
-                private = capabilities.get('startup_storage') == 'private'
                 expected = None
                 if disk and action == 'save':
                     expected = body.get('expected_revision') if led else body['expected_config']['revision']
@@ -152,6 +153,8 @@ def register_probe_settings(api, control):
                     if led and capabilities.get('led_brightness') is not True:
                         raise HTTPException(409, 'Probe firmware does not advertise brightness control')
                     changes = ({'led_brightness_pct': body['led_brightness_pct']} if led else settings) if action == 'save' else None
+                    if changes and capabilities.get('product') == 'V3' and 'auto_follow_vref' in changes:
+                        raise HTTPException(422, 'V3 不支持单独设置 VREF 跟随 / V3 has no configurable VREF follow')
                     result = bridge.private_startup_config(expected_revision=expected, changes=changes)
                     check()
                     return result

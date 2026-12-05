@@ -86,7 +86,7 @@ def decode_probe_info(payload: bytes) -> str:
         lines.append(NATIVE_LED_BRIGHTNESS)
     if product in (2, 3) and features & (1 << 23):
         lines.append(NATIVE_JTAG_CLOCK)
-    if product in (2, 3) and features & (1 << 24):
+    if features & (1 << 24):
         lines.append(PRIVATE_STARTUP_CONFIG)
     if features & (1 << 25):
         lines.append(JOB_COUNTER)

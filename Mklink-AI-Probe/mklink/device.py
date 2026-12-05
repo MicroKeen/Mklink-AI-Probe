@@ -1561,7 +1561,7 @@ class Device:
         return read_power(self._bridge)
 
     def read_private_startup_config(self) -> dict:
-        """Read the private V4/HPMLink startup record without accessing a target or volume."""
+        """Read private startup settings without accessing a target or volume. V3 reports the reserved VREF field as false."""
         if not self.probe_connected:
             raise DeviceNotConnectedError("Probe not connected")
         return self._bridge.private_startup_config()
