@@ -127,10 +127,13 @@ def test_native_deployment_and_trigger_preserve_probe_id_and_CRC(project, native
                                               jobs=SimpleNamespace(record_deployment=record))
     client = TestClient(app)
     path = '/api/offline-download'
+    assert client.post(path + '/counter', json={'probe_id': 'wrong', 'path': '/MKLINK.MKP'}).status_code == 409
+    assert client.post(path + '/counter', json={'probe_id': row['probe_id'], 'path': '../bad'}).status_code == 422
+    assert client.post(path + '/counter-packages', json={'probe_id': row['probe_id']}).status_code == 409
     capability = client.post(path + '/package-capability', json={'probe_id': 'wrong'})
     assert capability.status_code == 409
     capability = client.post(path + '/package-capability', json={'probe_id': row['probe_id']})
-    assert capability.json() == {'probe_id': row['probe_id'], 'mkp_v1': True, 'hpm_v1': False}
+    assert capability.json() == {'probe_id': row['probe_id'], 'mkp_v1': True, 'hpm_v1': False, 'counter_v1': False}
     config['expected_package_sha256'] = '0' * 64
     result = client.post(path + '/deploy', data={'config_json': json.dumps(config), 'request_id': 'bad'}, files=files)
     assert result.status_code == 422 and not (disk / 'MKLINK.MKP').exists()

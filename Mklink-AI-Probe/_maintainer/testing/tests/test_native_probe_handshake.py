@@ -125,6 +125,7 @@ class ProbeSerial:
             payload = {1: b'\0' + self.hello, 5: self.info, 6: self.startup, 3: b'\0',
                        4: b'\0' + data[16:16 + size], 0x25: b'\0',
                        POWER_GET_COMMAND: self.power_get, POWER_SET_COMMAND: self.power_set,
+                       0x28: getattr(self, 'counter_reply', b''),
                        0x27: getattr(self, 'private_reply', b''),
                        0x26: getattr(self, 'led_reply', b'\0\x64'),
                        0x1c: getattr(self, 'job_result', b'\0' + struct.pack('<III', 0xffffffff, 0, 0)),

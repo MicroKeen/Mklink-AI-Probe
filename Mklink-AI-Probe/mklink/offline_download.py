@@ -455,6 +455,8 @@ def parse_offline_config(
     if not firmwares and (security or erase_all_before_download):
         raise OfflineDownloadError('Configuration-only scripts cannot erase firmware or change read protection')
 
+    if 'max_success_count' in payload and (model != 'V4' or hpm_target or payload.get('task_format') != 'mkp_v1'):
+        raise OfflineDownloadError('成功次数跟踪仅适用于 V4 的 ARM 原生 MKP 作业')
     native_hpm = payload.get('task_format') == 'hpm_v1'
     if native_hpm and (model != 'V4' or not hpm_target or hpm_user_otp or not firmwares):
         raise OfflineDownloadError('HPMJOB1 requires a V4 HPM target and firmware images. JTAG OTP is unavailable in this file format.')

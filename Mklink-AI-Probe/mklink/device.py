@@ -1573,6 +1573,12 @@ class Device:
         startup_update(expected_config, changes, confirm_user, confirm_5v)
         return self._bridge.private_startup_config(expected_revision=expected_config['revision'], changes=changes)
 
+    def read_offline_job_counter(self, path: str) -> dict:
+        """Read the selected V4 offline package's on-device production count."""
+        if not self.probe_connected:
+            raise DeviceNotConnectedError("Probe not connected")
+        return self._bridge.read_offline_job_counter(path)
+
     def read_led_brightness(self) -> int:
         """Read current V3 indicator or V4/HPMLink LCD backlight brightness."""
         if not self.probe_connected:

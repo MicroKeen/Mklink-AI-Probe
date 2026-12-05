@@ -6,6 +6,7 @@ from pathlib import Path
 import struct
 import tempfile
 
+from mklink import job_counter
 from mklink._types import DeviceState, FLM_LOAD_TIMEOUT
 from mklink.file_content import sha256_file, sync_directory, sync_file
 from mklink.mux import MuxError, MuxTargetError, NATIVE_JOB_COMMAND
@@ -109,7 +110,12 @@ def _submit(bridge, manifest, slot):
         raise
 
 
-def _check_job_capabilities(bridge, manifest):
+def _check_job_capabilities(bridge, manifest, slot):
+    if 'max_success_count' in manifest:
+        if slot != 1:
+            raise ValueError('Tracked offline jobs cannot execute in the online temporary slot')
+        if not job_counter.supported(bridge):
+            raise ValueError('下载器固件不支持烧录次数记录 (PACKAGE_COUNTER_V1)。请选择兼容模式重新制包。')
     if manifest['uses_cm7_flash'] and 'OFFLINE_H7_DUALCORE=1' not in (bridge._firmware_capabilities or ()):
         raise ValueError('This job requires the STM32H7 dual-core flash guard (OFFLINE_H7_DUALCORE=1)')
 
@@ -141,11 +147,28 @@ def deploy_job(bridge, payload: bytes, *, slot: int, execute=False, probe_id=Non
     # replacement and submission by multiple clients of that same handle.
     with bridge._native_command_slot(NATIVE_JOB_COMMAND):
         key, root = bound_disk(bridge, probe_id)
-        _check_job_capabilities(bridge, manifest)
+        _check_job_capabilities(bridge, manifest, slot)
         folder = checked_job_folder(root, directory) if directory else root
         if directory:
             folder.mkdir(exist_ok=True)
         path = _active_file(folder, slot)
+        result = {'probe_id': key, 'filename': name, 'slot': None if directory else slot, 'package_crc': crc, 'sha256': digest}
+        tracked = 'max_success_count' in manifest
+        state_path = path.with_name(path.name + '.STA')
+        if tracked:
+            result['max_success_count'] = manifest['max_success_count']
+            if job_counter.existing_deployment(bridge, path, '/' + name.lstrip('/'), manifest):
+                if execute:
+                    result['receipt'] = _submit(bridge, manifest, slot)
+                return result
+        elif slot == 1:
+            if os.path.lexists(state_path):
+                raise ValueError('该位置已有计数记录，请使用新的目录。')
+            if path.exists():
+                with path.open('rb') as stream:
+                    header = stream.read(32)
+                if len(header) >= 20 and header[:4] == b'MKP1' and header[16] & 0x10:
+                    raise ValueError('原任务的计数文件缺失，请保留原任务并使用新的目录。')
         temporary = None
         try:
             with tempfile.NamedTemporaryFile(dir=folder, prefix='MKJ', suffix='.TMP', delete=False) as out:
@@ -157,6 +180,10 @@ def deploy_job(bridge, payload: bytes, *, slot: int, execute=False, probe_id=Non
                 raise OSError('Native job file or selected volume changed during staging')
             if directory:
                 checked_job_folder(root, directory)
+            if tracked:
+                job_counter.create_record(state_path, manifest)
+                if bound_disk(bridge, key)[1] != root:
+                    raise OSError('Probe volume changed before offline package activation')
             os.replace(temporary, _active_file(folder, slot))
             temporary = None
             sync_directory(folder)
@@ -167,7 +194,6 @@ def deploy_job(bridge, payload: bytes, *, slot: int, execute=False, probe_id=Non
                 # Never unlink a similarly named file on a replacement volume.
                 if bound_disk(bridge, key)[1] == root:
                     temporary.unlink(missing_ok=True)
-        result = {'probe_id': key, 'filename': name, 'slot': None if directory else slot, 'package_crc': crc, 'sha256': digest}
         if execute:
             result['receipt'] = _submit(bridge, manifest, slot)
         return result
@@ -182,7 +208,7 @@ def run_deployed_job(bridge, expected_crc: int, *, slot: int, probe_id=None):
         key, root = bound_disk(bridge, probe_id)
         path = _active_file(root, slot)
         manifest = inspect_package(path.read_bytes())
-        _check_job_capabilities(bridge, manifest)
+        _check_job_capabilities(bridge, manifest, slot)
         if manifest['crc32'] != expected_crc or bound_disk(bridge, key)[1] != root:
             raise MuxError('Native job slot or volume changed before execution')
         return {'probe_id': key, 'filename': name, 'slot': slot, 'package_crc': expected_crc,

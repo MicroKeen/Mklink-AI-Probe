@@ -1013,6 +1013,7 @@ def create_offline_download_router(
                     version = cached[1]
         else:
             version_cache.clear()
+        counter_support = None
         package_support = None
         hpm_jobs = None
         if root and version and version.major in (3, 4) and runtime is not None and choices.get('probe_id') == runtime.info.get('probe_id'):
@@ -1020,10 +1021,13 @@ def create_offline_download_router(
             current = _connected_bridge(selected['port'])
             if current is not None and getattr(current, 'live_connection_token', None):
                 from mklink.native_hpm import enabled
+                from mklink import job_counter
+                counter_support = job_counter.supported(current)
                 hpm_jobs = enabled(current)
                 package_support = supports_mkp(current)
         return {
             "mkp_v1": package_support,
+            "counter_v1": counter_support,
             "hpm_v1": hpm_jobs,
             "model": f"V{version.major}" if version and version.major in (2, 3, 4) else None,
             "version": str(version) if version else None,
@@ -1100,11 +1104,47 @@ def create_offline_download_router(
         if runtime is None or not payload.get('probe_id') or payload.get('probe_id') != runtime.info.get('probe_id'):
             raise HTTPException(409, 'Select the matching shared probe before checking its package capability')
         try:
+            from mklink import job_counter
             from mklink.native_hpm import enabled
             return await asyncio.to_thread(native_operation, runtime, lambda bridge, probe_id, supported:
-                                           {'probe_id': probe_id, 'mkp_v1': supported, 'hpm_v1': enabled(bridge)})
+                                           {'probe_id': probe_id, 'mkp_v1': supported, 'hpm_v1': enabled(bridge),
+                                            'counter_v1': job_counter.supported(bridge)})
         except (ValueError, RuntimeError, OSError) as error:
             raise HTTPException(409, str(error)) from error
+
+    async def counter_operation(request, payload, *, listing):
+        from mklink import job_counter
+        from mklink.mkp_transport import bound_disk
+        runtime = getattr(request.app.state, 'shared_runtime', None)
+        if runtime is None or not payload.get('probe_id') or payload['probe_id'] != runtime.info.get('probe_id'):
+            raise HTTPException(409, 'Select the matching shared probe before reading package counters')
+        try:
+            path = None if listing else job_counter.counter_path(payload.get('path'))
+        except ValueError as error:
+            raise HTTPException(422, str(error)) from error
+
+        def read(bridge, probe_id, supported):
+            if not supported or not job_counter.supported(bridge):
+                raise HTTPException(409, '当前下载器固件不支持读取烧录次数 (PACKAGE_COUNTER_V1)。')
+            if listing:
+                _, root = bound_disk(bridge, probe_id)
+                paths = job_counter.deployed_packages(root)
+                if bound_disk(bridge, probe_id)[1] != root:
+                    raise ValueError('Probe volume changed during package enumeration')
+                return {'probe_id': probe_id, 'paths': paths}
+            return {'probe_id': probe_id, 'path': path, **bridge.read_offline_job_counter(path)}
+        try:
+            return await asyncio.to_thread(native_operation, runtime, read)
+        except (RuntimeError, ValueError, OSError) as error:
+            raise HTTPException(409, str(error)) from error
+
+    @router.post("/counter-packages")
+    async def counter_packages(request: Request, payload: dict = Body(...)):
+        return await counter_operation(request, payload, listing=True)
+
+    @router.post("/counter")
+    async def package_counter(request: Request, payload: dict = Body(...)):
+        return await counter_operation(request, payload, listing=False)
 
     def compile_mkp(payload, config, firmware_sources, algorithm_sources, *, for_use=True):
         from mklink.cmsis_dap.errors import FlashError

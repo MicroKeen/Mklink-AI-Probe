@@ -173,7 +173,7 @@ def _valid_v3_clock(clock):
     return type(clock) is int and (0 <= clock <= 10_000_000 or clock in (20_000_000, 30_000_000))
 
 
-def _pack(records, clock_hz, verify, reset_run, connect_under_reset=False, uses_cm7_flash=False):
+def _pack(records, clock_hz, verify, reset_run, connect_under_reset=False, uses_cm7_flash=False, max_success_count=None):
     if not _valid_v3_clock(clock_hz):
         raise ValueError('Invalid SWD clock for the V3 job executor')
     if any(type(item) is not bool for item in (verify, reset_run, connect_under_reset, uses_cm7_flash)):
@@ -190,7 +190,11 @@ def _pack(records, clock_hz, verify, reset_run, connect_under_reset=False, uses_
     total = base + len(data)
     _range(0, total)
     flags = verify | reset_run << 1 | connect_under_reset << 2 | uses_cm7_flash << 3
-    header = _HEADER.pack(b'MKP1', 1, _HEADER.size, total, len(records), flags, clock_hz, 0, 0)
+    if max_success_count is not None:
+        if type(max_success_count) is not int or not 0 <= max_success_count <= 999999:
+            raise ValueError('Maximum successful runs must be an integer from 0 to 999999')
+        flags |= 0x10
+    header = _HEADER.pack(b'MKP1', 1, _HEADER.size, total, len(records), flags, clock_hz, 0, max_success_count or 0)
     packed = bytearray(header) + table + data
     struct.pack_into('<I', packed, 24, _crc(packed))
     return bytes(packed)
@@ -218,7 +222,7 @@ def _policy_record(policy):
 
 def build_offline_groups(groups, *, erase_mode='sector', clock_hz=0, verify=True, reset_run=True,
                          attach_profile=None, checks=(), before_actions=(), after_actions=(), connect_under_reset=False,
-                         policy=None, uses_cm7_flash=False):
+                         policy=None, uses_cm7_flash=False, max_success_count=None):
     from .mux import encode_attach_profile
     rows = []
     if attach_profile is not None:
@@ -241,21 +245,21 @@ def build_offline_groups(groups, *, erase_mode='sector', clock_hz=0, verify=True
                 rows.append(active)
             rows.extend(plan[phase])
     rows.extend(_action_records(after_actions, {1, 2}))
-    result = _pack(rows, clock_hz, verify, reset_run, connect_under_reset, uses_cm7_flash)
+    result = _pack(rows, clock_hz, verify, reset_run, connect_under_reset, uses_cm7_flash, max_success_count)
     inspect_package(result)
     return result
 
 
 def build_offline_job(algorithm, segments, *, erase_mode='sector', clock_hz=0, verify=True,
                       reset_run=True, attach_profile=None, checks=(), option_algorithm=None, option_action=None,
-                      connect_under_reset=False, policy=None, uses_cm7_flash=False):
+                      connect_under_reset=False, policy=None, uses_cm7_flash=False, max_success_count=None):
     if (option_algorithm is None) != (option_action is None):
         raise ValueError('An option operation requires its own algorithm and action')
     actions = () if option_action is None else ((option_algorithm, option_action),)
     return build_offline_groups([(algorithm, segments)], erase_mode=erase_mode, clock_hz=clock_hz,
                                 verify=verify, reset_run=reset_run, attach_profile=attach_profile,
                                 checks=checks, after_actions=actions, connect_under_reset=connect_under_reset,
-                                policy=policy, uses_cm7_flash=uses_cm7_flash)
+                                policy=policy, uses_cm7_flash=uses_cm7_flash, max_success_count=max_success_count)
 
 
 def build_online_job(algorithm, segments=(), *, action, address=None, clock_hz=0,
@@ -292,13 +296,13 @@ def _read_header(payload):
     if not isinstance(payload, (bytes, bytearray)) or len(payload) < _HEADER.size:
         raise ValueError('Truncated MKP1 package')
     magic, version, header_size, total, count, flags, clock, crc, reserved = _HEADER.unpack_from(payload)
-    if ((magic, version, header_size, reserved) != (b'MKP1', 1, _HEADER.size, 0)
-            or flags & ~15 or not _valid_v3_clock(clock) or total != len(payload) or not 1 <= count <= MAX_RECORDS
+    if ((magic, version, header_size) != (b'MKP1', 1, _HEADER.size)
+            or reserved > (999999 if flags & 0x10 else 0) or flags & ~31 or not _valid_v3_clock(clock) or total != len(payload) or not 1 <= count <= MAX_RECORDS
             or _HEADER.size + count * _RECORD.size > total):
         raise ValueError('Invalid MKP1 header, flags, length or record count')
     if _crc(payload) != crc:
         raise ValueError('MKP1 CRC mismatch')
-    return count, flags, clock, crc
+    return count, flags, clock, crc, reserved
 
 
 def package_crc(payload):
@@ -351,12 +355,14 @@ def _nonoverlapping(ranges, name):
 
 def inspect_package(payload):
     """Validate the complete record table and report exact, half-open flash ranges."""
-    count, flags, clock, crc = _read_header(payload)
+    count, flags, clock, crc, maximum = _read_header(payload)
     manifest = {'format': 'MKP1', 'version': 1, 'size': len(payload), 'crc32': crc,
                 'sha256': hashlib.sha256(payload).hexdigest(), 'record_count': count,
                 'swd_clock_hz': clock, 'verify': bool(flags & 1), 'reset_run': bool(flags & 2),
                 'connect_under_reset': bool(flags & 4), 'uses_cm7_flash': bool(flags & 8),
                 'algorithms': [], 'records': []}
+    if flags & 0x10:
+        manifest['max_success_count'] = maximum
     algorithm = None
     algorithms = {}
     erase_ranges = []

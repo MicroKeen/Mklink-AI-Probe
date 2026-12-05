@@ -537,7 +537,7 @@ class MKLinkSerialBridge:
 
     def _read_native_probe_info(self, recovered=None) -> None:
         from mklink.mux import MuxError, PROBE_INFO_CAPABILITY, PROBE_INFO_COMMAND
-        from mklink.probe_info import NATIVE_BOOTLOADER, NATIVE_JTAG_CLOCK, NATIVE_LED_BRIGHTNESS, NATIVE_TARGET_RESET, PIKA_FREE, PRIVATE_STARTUP_CONFIG, decode_probe_info
+        from mklink.probe_info import NATIVE_BOOTLOADER, NATIVE_JTAG_CLOCK, NATIVE_LED_BRIGHTNESS, NATIVE_TARGET_RESET, PIKA_FREE, PRIVATE_STARTUP_CONFIG, JOB_COUNTER, decode_probe_info
 
         with self._cmd_lock:
             transport = recovered if recovered is not None else self._enter_mux_transport()
@@ -563,7 +563,7 @@ class MKLinkSerialBridge:
                     self._native_probe_info_verified = True
                     token = (self._diagnostic_id, id(self._serial), self._port.casefold())
                     self._native_control_tokens = {
-                        name: token for name in (NATIVE_BOOTLOADER, NATIVE_TARGET_RESET, PIKA_FREE, NATIVE_LED_BRIGHTNESS, NATIVE_JTAG_CLOCK, PRIVATE_STARTUP_CONFIG)
+                        name: token for name in (NATIVE_BOOTLOADER, NATIVE_TARGET_RESET, PIKA_FREE, NATIVE_LED_BRIGHTNESS, NATIVE_JTAG_CLOCK, PRIVATE_STARTUP_CONFIG, JOB_COUNTER)
                         if name in self._firmware_capabilities
                     }
                     self._native_closing = False
@@ -604,6 +604,13 @@ class MKLinkSerialBridge:
             return reply[0]
 
         return self._claimed_probe_request(LED_BRIGHTNESS_COMMAND, body, native_control_token(self, NATIVE_LED_BRIGHTNESS), decode)
+
+    def read_offline_job_counter(self, path: str) -> dict:
+        from mklink.job_counter import counter_path, decode_counter
+        from mklink.mux import JOB_COUNTER_COMMAND
+        from mklink.probe_info import JOB_COUNTER, native_control_token
+        return self._claimed_probe_request(JOB_COUNTER_COMMAND, counter_path(path).encode('ascii'),
+                                           native_control_token(self, JOB_COUNTER), decode_counter)
 
     def private_startup_config(self, *, expected_revision=None, changes=None) -> dict:
         """Read saved probe settings, or compare and update selected fields once."""

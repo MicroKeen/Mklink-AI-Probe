@@ -36,7 +36,7 @@ def is_host_package_preview(payload):
 
 def validate_project(payload, config):
     known = {
-        'task_format', 'model', 'target_part', 'board', 'port', 'script_name', 'package_directory',
+        'task_format', 'model', 'target_part', 'board', 'port', 'script_name', 'package_directory', 'max_success_count',
         'auto_download_count', 'wait_idcode_timeout_ms', 'swd_clock_hz',
         'erase_all_before_download', 'unlock_before_download', 'lock_after_download',
         'security_voltage_mv', 'option_bytes', 'programming_protocol', 'algorithms',
@@ -44,6 +44,9 @@ def validate_project(payload, config):
         'verify_after_download', 'reset_mode', 'reset_voltage_mv', 'hpm_flash_cfg',
         'hpm_user_otp', 'connect_under_reset', 'confirm_restore_voltage_mv', 'expected_package_sha256',
     }
+    if 'max_success_count' in payload and (config.model != 'V4' or type(payload['max_success_count']) is not int
+            or not 0 <= payload['max_success_count'] <= 999999):
+        raise OfflineDownloadError('原生 V4 ARM 烧录包的成功次数上限须为 0 至 999999 的整数')
     if type(payload.get('connect_under_reset', False)) is not bool:
         raise OfflineDownloadError('connect_under_reset must be a boolean')
     unknown = set(payload) - known
@@ -158,7 +161,7 @@ def compile_project(payload, config, firmware_sources, algorithm_sources, servic
         clock_hz=config.swd_clock_hz, verify=config.verify_after_download,
         reset_run=False, attach_profile=profile, checks=checks, policy=policy,
         before_actions=before, after_actions=after, uses_cm7_flash=uses_cm7_flash(target.part_number),
-        connect_under_reset=payload.get('connect_under_reset', False),
+        connect_under_reset=payload.get('connect_under_reset', False), max_success_count=payload.get('max_success_count'),
     )
     if 'expected_package_sha256' in payload and hashlib.sha256(package).hexdigest() != payload['expected_package_sha256']:
         raise OfflineDownloadError('Package inputs changed since preview; preview and confirm the new package')

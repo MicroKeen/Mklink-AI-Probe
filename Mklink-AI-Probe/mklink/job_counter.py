@@ -1,0 +1,148 @@
+"""V4 offline success accounting. Only the probe advances a deployed record."""
+from __future__ import annotations
+
+import os
+from pathlib import Path
+import re
+import stat
+import struct
+import sys
+import zlib
+
+from mklink.file_content import sha256_file, sync_directory, sync_file
+from mklink.probe_info import JOB_COUNTER, native_control_token
+
+_RECORD = struct.Struct('<4sHH5I')
+_REPLY = struct.Struct('<5I')
+_LIMIT = 999999
+
+
+def supported(bridge):
+    token = native_control_token(bridge, JOB_COUNTER)
+    return bool(token and token == getattr(bridge, 'live_connection_token', None))
+
+
+def counter_path(path):
+    if (not isinstance(path, str) or not path.startswith('/') or not path.isascii() or len(path) > 63
+            or not path.casefold().endswith('.mkp')):
+        raise ValueError('Select an absolute ASCII .MKP path of at most 63 bytes')
+    for component in path[1:].split('/'):
+        if (not re.fullmatch(r'[A-Za-z0-9_. -]+', component) or component != component.strip(' .')
+                or re.fullmatch(r'CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9]', component.partition('.')[0].rstrip(), re.I)):
+            raise ValueError('Invalid FAT package path')
+    return path
+
+
+def decode_counter(payload):
+    from mklink.mux import MuxError
+    if len(payload) != _REPLY.size:
+        raise MuxError('Invalid offline counter reply length')
+    state, crc, used, maximum, pending = _REPLY.unpack(payload)
+    if (state > 5 or maximum > _LIMIT or (maximum and used > maximum) or pending != int(state == 4)
+            or (state in (1, 2, 3, 5) and used) or (state in (1, 5) and maximum) or (state == 5 and crc)):
+        raise MuxError('Invalid offline counter response')
+    return dict(state=state, package_crc=crc, used=used, maximum=maximum, pending=pending)
+
+
+def initial_record(manifest):
+    data = bytearray(512)
+    _RECORD.pack_into(data, 0, b'MKST', 1, len(data), manifest['crc32'], manifest['size'],
+                      manifest['max_success_count'], 0, 0)
+    struct.pack_into('<I', data, 508, zlib.crc32(data[:508]))
+    return bytes(data)
+
+
+def read_record(path, manifest):
+    if path.is_symlink() or not path.is_file():
+        raise ValueError('计数文件缺失或无效，请检查原任务。')
+    with path.open('rb') as stream:
+        data = stream.read(513)
+    if len(data) == 512:
+        magic, version, size, crc, length, maximum, used, pending = _RECORD.unpack_from(data)
+        if ((magic, version, size, crc, length, maximum) ==
+                (b'MKST', 1, 512, manifest['crc32'], manifest['size'], manifest['max_success_count'])
+                and (not maximum or used <= maximum) and pending in (0, 1)
+                and not any(data[_RECORD.size:508]) and zlib.crc32(data[:508]) == struct.unpack_from('<I', data, 508)[0]):
+            return used, pending
+    raise ValueError('计数文件损坏或与烧录包不匹配，请检查原任务。')
+
+
+def hide_record(path):
+    if os.name == 'nt':
+        import ctypes
+        attr = path.stat().st_file_attributes
+        if not ctypes.windll.kernel32.SetFileAttributesW(str(path), attr | stat.FILE_ATTRIBUTE_HIDDEN):
+            raise ctypes.WinError()
+        hidden = path.stat().st_file_attributes & stat.FILE_ATTRIBUTE_HIDDEN
+    elif sys.platform == 'darwin':
+        os.chflags(path, path.stat().st_flags | stat.UF_HIDDEN)
+        hidden = path.stat().st_flags & stat.UF_HIDDEN
+    elif sys.platform.startswith('linux'):
+        import fcntl
+        # FAT_IOCTL_{GET,SET}_ATTRIBUTES on the supported x86/ARM Linux hosts.
+        with path.open('r+b') as stream:
+            attrs = bytearray(4)
+            fcntl.ioctl(stream, 0x80047210, attrs)
+            fcntl.ioctl(stream, 0x40047211, struct.pack('=I', struct.unpack('=I', attrs)[0] | 2))
+            fcntl.ioctl(stream, 0x80047210, attrs)
+            hidden = struct.unpack('=I', attrs)[0] & 2
+    else:
+        raise OSError('FAT Hidden attributes are unavailable on this host')
+    if not hidden:
+        raise OSError('Failed to verify FAT Hidden on the counter file')
+
+
+def create_record(path, manifest):
+    # Exclusive creation also preserves an interrupted or externally changed record.
+    with path.open('xb') as stream:
+        if stream.write(initial_record(manifest)) != 512:
+            raise OSError('Incomplete offline counter write')
+        sync_file(stream)
+    hide_record(path)
+    read_record(path, manifest)
+    sync_directory(path.parent)
+
+
+def existing_deployment(bridge, path, probe_path, manifest):
+    """Inspect both files before publication. Never turn existing media into a fresh counter."""
+    state_file = Path(str(path) + '.STA')
+    if not os.path.lexists(state_file):
+        if path.exists() and sha256_file(path) == manifest['sha256']:
+            raise ValueError('同一烧录包的计数文件缺失，无法重新部署。')
+        if path.exists():
+            from mklink.mkp import inspect_package
+            previous = inspect_package(path.read_bytes())
+            if 'max_success_count' in previous:
+                raise ValueError('原任务计数文件缺失，请选择新目录。')
+        return False
+    if not path.is_file() or sha256_file(path) != manifest['sha256']:
+        raise ValueError('此目录已有其他任务的计数记录，请选择新目录。')
+    _, pending = read_record(state_file, manifest)
+    live = bridge.read_offline_job_counter(probe_path)
+    if pending or live['state'] == 4:
+        raise ValueError('上次烧录未完成，已保留计数记录。')
+    if live['state'] != 0 or live['package_crc'] != manifest['crc32'] or live['maximum'] != manifest['max_success_count']:
+        raise ValueError('下载器未确认此包的计数记录，请检查原任务。')
+    return True
+
+
+def deployed_packages(root):
+    found = []
+    def visit(folder):
+        for entry in folder.iterdir():
+            if entry.is_symlink() or entry.resolve() != root.resolve() / entry.relative_to(root):
+                continue
+            name = '/' + entry.relative_to(root).as_posix()
+            if entry.is_dir():
+                try:
+                    counter_path(name + '/X.MKP')
+                except ValueError:
+                    continue
+                visit(entry)
+            elif entry.is_file() and name.upper() != '/MKLJOB.MKP' and entry.suffix.upper() == '.MKP':
+                try:
+                    found.append(counter_path(name))
+                except ValueError:
+                    continue
+    visit(root)
+    return sorted(found, key=str.casefold)

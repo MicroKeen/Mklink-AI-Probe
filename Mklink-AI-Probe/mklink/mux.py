@@ -29,6 +29,7 @@ POWER_SET_COMMAND = 0x1B
 NATIVE_JOB_COMMAND = 0x1C
 LED_BRIGHTNESS_COMMAND = 0x26
 PRIVATE_STARTUP_COMMAND = 0x27
+JOB_COUNTER_COMMAND = 0x28
 _POWER_TELEMETRY = struct.Struct('<BBHIIII')
 SLEEP_ACCESS_COMMAND = 0x17
 SLEEP_COMMAND_TIMEOUT = 12.0
@@ -404,7 +405,7 @@ class MuxTransport:
         with self._commands, self._condition:
             self._check()
             if self._profile_failed and op >= 0x10 and op not in (
-                    POWER_GET_COMMAND, POWER_SET_COMMAND, LED_BRIGHTNESS_COMMAND, PRIVATE_STARTUP_COMMAND, 0x22, 0x31, 0x35):
+                    POWER_GET_COMMAND, POWER_SET_COMMAND, LED_BRIGHTNESS_COMMAND, PRIVATE_STARTUP_COMMAND, JOB_COUNTER_COMMAND, 0x22, 0x31, 0x35):
                 raise MuxError('Profile AP binding is unavailable; reconnect explicitly')
             if self.attach_profile is not None and op in (1, 4, 0x13, PROFILE_ATTACH_COMMAND):
                 raise MuxError('Changing a profile AP binding requires an explicit reconnect')
@@ -429,7 +430,7 @@ class MuxTransport:
                 raise MuxError('Empty command response')
             if answer[0] in (3, 4):
                 self.fail('Claim expired or request duplicated; reconnect explicitly')
-                if op in (PROFILE_ATTACH_COMMAND, POWER_GET_COMMAND, POWER_SET_COMMAND, LED_BRIGHTNESS_COMMAND, PRIVATE_STARTUP_COMMAND, NATIVE_JOB_COMMAND):
+                if op in (PROFILE_ATTACH_COMMAND, POWER_GET_COMMAND, POWER_SET_COMMAND, LED_BRIGHTNESS_COMMAND, PRIVATE_STARTUP_COMMAND, JOB_COUNTER_COMMAND, NATIVE_JOB_COMMAND):
                     raise MuxTargetError(answer[0], op, payload, response=answer[1:])
                 self._check()
             if answer[0]:
@@ -636,7 +637,7 @@ class MuxTransport:
                         # the requesting thread after request() returns.
                         self.transfer_quantum = self._pending_quantum
                     if (self.attach_profile is not None and payload[:1] == b'\x05'
-                            and self._pending[0] not in (POWER_GET_COMMAND, POWER_SET_COMMAND, LED_BRIGHTNESS_COMMAND, PRIVATE_STARTUP_COMMAND)):
+                            and self._pending[0] not in (POWER_GET_COMMAND, POWER_SET_COMMAND, LED_BRIGHTNESS_COMMAND, PRIVATE_STARTUP_COMMAND, JOB_COUNTER_COMMAND)):
                         self.invalidate_target_binding()
                     heartbeat = self._pending[3]
                     self._last_reply = time.monotonic()
