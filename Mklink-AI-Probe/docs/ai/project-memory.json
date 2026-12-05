@@ -4,8 +4,8 @@
   "repository": {
     "url": "https://github.com/MicroKeen/Mklink-AI-Probe",
     "project_root": "Mklink-AI-Probe",
-    "branch": "codex/v3-fixed-offline",
-    "head": "5e8634b8",
+    "branch": "codex/v3-private-startup",
+    "head": "553927a8",
     "remote_head": "本地候选",
     "working_tree": "Windows 13494cbe，Skill d92d4654，SVD 738 份。"
   },
@@ -14,7 +14,7 @@
   },
   "current_session": {
     "status": "线上 0.5.2，0.5.3 按版本号提示升级。V3 使用 MKP 和原生出厂设置。",
-    "current_task": "[V3 固定槽、计数和无蜂鸣验收](../verification/v053-v3-fixed-offline.md)。"
+    "current_task": "[V3 内部开机设置与 UART DTR 验收](../verification/v053-v3-private-startup.md)。"
   },
   "milestones": [
     {

@@ -5,11 +5,11 @@
 ## 当前断点
 
 - 更新时间：`2026-12-05`
-- 分支：`codex/v3-fixed-offline`
-- HEAD：`5e8634b8`
+- 分支：`codex/v3-private-startup`
+- HEAD：`553927a8`
 - 远端 HEAD：`本地候选`
 - 工作树：Windows 13494cbe，Skill d92d4654，SVD 738 份。
-- 当前任务：[V3 固定槽、计数和无蜂鸣验收](../verification/v053-v3-fixed-offline.md)。
+- 当前任务：[V3 内部开机设置与 UART DTR 验收](../verification/v053-v3-private-startup.md)。
 - 状态：`线上 0.5.2，0.5.3 按版本号提示升级。V3 使用 MKP 和原生出厂设置。`
 
 ## 里程碑
