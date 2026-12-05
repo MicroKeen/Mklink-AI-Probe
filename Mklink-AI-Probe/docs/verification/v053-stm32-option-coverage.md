@@ -96,3 +96,5 @@ L0/L1 后续 USER 单字事务另行验证。已按 9 个芯片 ID 整理 CubeMX
 U0 的两个容量地址见 [ST U031 器件头](https://github.com/STMicroelectronics/cmsis-device-u0/blob/main/Include/stm32u031xx.h) 和 [OpenOCD 器件表](https://github.com/openocd-org/openocd/blob/master/src/flash/nor/stm32l4x.c)。U3、WBA 各自使用 ST 定义的非安全 Flash 控制寄存器。[ST U3 HAL](https://github.com/STMicroelectronics/stm32u3xx-hal-driver/blob/main/Src/stm32u3xx_hal_flash_ex.c)；[ST WBA HAL](https://github.com/STMicroelectronics/stm32wbaxx-hal-driver/blob/main/Src/stm32wbaxx_hal_flash_ex.c)。
 
 本机 268 个目录条目各从公开接口导出两份独立字段包，共 536 份，全部通过生产固件 C 解析器预检。此项为软件验证。本轮没有在这三类芯片上写选项字节。WBA23/25 的容量签名未核准，WBA50 没有此配方要求的 TZEN 条件；省略容量的 WBA 简称请改选完整订货号。
+
+桌面和 Web 均用同一生产后台预览 STM32U031C6Tx、STM32U375CETx 和 STM32WBA6MOIHx 三份普通字段包。缺主算法时，输入完整、已审核的订货号后可以选择“配置选项字节”。三个型号在两端的包摘要逐项一致。候选源码 b94baf1e，生产前端 1576dba0。测试记录见构建盘 v4-stm32-options-beep-20261205/host-control/u0-u3 下 verified.json 和 entrypoints.json。

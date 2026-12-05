@@ -6,7 +6,7 @@
 
 - 更新时间：`2026-12-05`
 - 分支：`codex/v3-native-flash-jobs`
-- HEAD：`0f337a8a`
+- HEAD：`b94baf1e`
 - 远端 HEAD：`0cd20587`
 - 工作树：Windows 82614ce6，Skill d92d4654，SVD 738 份。
 - 当前任务：[STM32 选项与覆盖](../verification/v053-stm32-option-coverage.md)。
