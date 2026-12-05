@@ -1332,7 +1332,9 @@ def create_offline_download_router(
                 )
                 if native:
                     package = await asyncio.to_thread(compile_mkp, payload, config, firmware_sources, algorithm_sources)
-                    fingerprint = hashlib.sha256(package).hexdigest()
+                    # The same package in two directories has two independent production counters.
+                    identity = (config.package_directory.encode('ascii') + b'\0' if config.package_directory else b'') + package
+                    fingerprint = hashlib.sha256(identity).hexdigest()
                 # Validate the frozen bytes, not a source file that can change while preparing.
                 await asyncio.to_thread(_validate_bin_firmware_ranges, config, online_services, firmware_sources)
                 job = await runtime.jobs.record_deployment(request_id, fingerprint, perform)

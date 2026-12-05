@@ -1491,8 +1491,10 @@ onBeforeUnmount(() => {
             <fieldset :disabled="operationBusy" class="shared-controls">
         <label v-if="effectiveModel === 'V4' && nativePackage" class="setting-row"><span>{{ tr('运行方式', 'Run from') }}</span>
           <select v-model="fixedSlot" class="form-input" data-testid="offline-job-mode"><option :value="false">{{ tr('下载器屏幕选择', 'Probe screen') }}</option><option :value="true">{{ tr('固定任务槽（可触发测试）', 'Fixed slot (Run Test)') }}</option></select></label>
+        <label v-if="screenJob" class="setting-row"><span>{{ tr('U 盘目录', 'USB folder') }}</span><input v-model="packageDirectory" class="form-input" data-testid="offline-job-folder"></label>
+        <small v-if="folderError" class="folder-hint bad" role="alert" data-testid="offline-folder-error">{{ folderError }}</small>
         <template v-if="counterEligible">
-          <label class="security-option"><input v-model="trackPackage" type="checkbox" data-testid="offline-count-track">{{ tr('记录累计成功次数', 'Track successful boards') }}</label>
+          <label class="security-option count-toggle"><input v-model="trackPackage" type="checkbox" data-testid="offline-count-track">{{ tr('记录累计成功次数', 'Track successful boards') }}</label>
           <label v-if="trackPackage" class="setting-row"><span>{{ tr('累计成功上限（0 为不限）', 'Success limit (0 = unlimited)') }}</span>
             <input v-model.number="maxSuccessCount" @input="trackOverride = true" class="form-input" type="number" min="0" max="999999" step="1" data-testid="offline-count-limit"></label>
           <p v-if="!validCount" class="warning" role="alert">{{ tr('请输入 0 到 999999 的整数。', 'Enter a whole number from 0 to 999999.') }}</p>
@@ -1500,8 +1502,6 @@ onBeforeUnmount(() => {
         </template>
         <OfflinePackageCounter v-if="disk?.available && disk.probe_id && counterSupport"
           :key="disk.probe_id" :probe-id="disk.probe_id" :preferred="deployedScriptName" />
-        <label v-if="screenJob" class="setting-row"><span>{{ tr('U 盘目录', 'USB folder') }}</span><input v-model="packageDirectory" class="form-input" data-testid="offline-job-folder"></label>
-        <small v-if="folderError" class="folder-hint bad" role="alert" data-testid="offline-folder-error">{{ folderError }}</small>
         <label v-if="!nativePackage && !nativeHpmJob" class="setting-row script-name-row"><span>{{ tr('脚本文件名', 'Script File Name') }}</span><input v-model="scriptFieldName" class="form-input mono" data-testid="offline-script-name" :disabled="effectiveModel !== 'V4'"></label>
         <div v-if="!ispMode">
         <details class="security-settings">
@@ -1600,6 +1600,8 @@ onBeforeUnmount(() => {
 .shared-device-panel .target-results{top:100%;margin-top:5px}.shared-device-panel .target-search .btn{min-width:88px}
 .production-panel .setting-row{grid-template-columns:1fr;align-items:start;gap:6px;margin-bottom:0}.production-panel .setting-row>span{text-align:left}
 .production-panel .form-input{min-height:36px;box-sizing:border-box}.deployment-toolbar .deploy-actions{margin:10px 0 0}
+.production-panel .count-toggle{align-self:center}
+.production-panel .package-counter{grid-column:1/-1}
 .production-panel .script-name-row{grid-column:1/-1}
 .package-summary { padding: 0.7rem 1rem; overflow: auto; }
 .package-summary p { margin: 0 0 0.45rem; }

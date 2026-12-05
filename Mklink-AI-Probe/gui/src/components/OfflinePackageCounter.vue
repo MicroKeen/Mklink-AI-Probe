@@ -79,6 +79,7 @@ watch(() => props.probeId, () => {
     <div v-if="result && (result.state === 0 || result.state === 4)" class="counter-reading" data-testid="offline-counter-reading">
       {{ tr('已成功', 'Successful') }} <b>{{ result.used }}</b> / {{ result.maximum || tr('不限', 'Unlimited') }}
     </div>
+    <div v-if="result && (result.state === 2 || result.state === 3)">{{ tr('累计成功上限', 'Success limit') }} {{ result.maximum || tr('不限', 'Unlimited') }}</div>
     <p v-if="status" role="status">{{ status }}</p>
     <p v-if="error" role="alert">{{ error }}</p>
   </section>

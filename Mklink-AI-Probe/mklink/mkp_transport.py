@@ -106,7 +106,17 @@ def _submit(bridge, manifest, slot):
     except MuxTargetError as exc:
         if len(exc.response) == _RECEIPT.size:
             record, detail, address = _RECEIPT.unpack(exc.response)
-            exc.args = (f'{exc}; record={record:#x}, detail={detail}, address={address:#010x}',)
+            reason = None
+            if exc.status == 5 and record == 0xffffffff and address == 0 and detail >> 16 == 0x5354:
+                reason = {
+                    1: '此包未启用计数 / Untracked package',
+                    2: '计数文件缺失 / Counter file missing',
+                    3: '计数文件损坏或与包不符 / Counter file invalid or mismatched',
+                    4: '上次烧录未完成，请核查 / Previous run incomplete',
+                    5: '烧录包或计数文件读取失败 / Package or counter I/O failed',
+                    6: '已达累计成功上限 / Success limit reached',
+                }.get(detail & 0xffff)
+            exc.args = (f'{reason or exc}; record={record:#x}, detail={detail}, address={address:#010x}',)
         raise
 
 

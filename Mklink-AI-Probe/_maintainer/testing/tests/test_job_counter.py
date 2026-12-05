@@ -151,3 +151,32 @@ def test_independent_product_gate(cold_probe, product, major, feature, enabled):
         with pytest.raises(MuxError):
             bridge.read_offline_job_counter('/MKLINK.MKP')
         assert not any(op == 0x28 for op,_,_ in link.frames)
+
+
+@pytest.mark.parametrize('status,detail,reason',[(5,0x53540002,'文件缺失'),(5,0x53540003,'文件损坏'),
+    (5,0x53540004,'未完成'),(5,0x53540005,'读取失败'),(5,0x53540006,'已达累计成功上限'),
+    (6,0x53540006,'record='),(5,0x11220006,'record=')])
+def test_fixed_slot_refusal_preserves_receipt_and_does_not_replay(probe, algorithm, status, detail, reason):
+    bridge, link, _ = probe
+    raw = package(algorithm, 1)
+    jobs.deploy_job(bridge, raw, slot=1)
+    link.job_result = bytes([status]) + struct.pack('<III', 0xffffffff, detail, 0)
+    with pytest.raises(MuxTargetError, match=reason) as rejected:
+        jobs.run_deployed_job(bridge, inspect_package(raw)['crc32'], slot=1)
+    assert rejected.value.status == status and len(rejected.value.response) == 12
+    assert sum(op == 0x1c for op,_,_ in link.frames) == 1
+
+
+def test_mcp_lists_and_reads_through_the_bound_runtime():
+    from mklink.mcp_workflows import register_workflow_tools
+    from mklink.runtime_capabilities import CAPABILITIES, UART_CAPABILITIES
+    functions = {}
+    server = SimpleNamespace(tool=lambda: lambda func: functions.setdefault(func.__name__, func))
+    client = SimpleNamespace(call=lambda name, args: (name, args))
+    register_workflow_tools(server, lambda: client)
+    for action, args, endpoint in (
+        ('counter-packages', {'probe_id':'usb-a'}, 'counter-packages'),
+        ('counter', {'probe_id':'usb-a','path':'/A.MKP'}, 'counter')):
+        name, forwarded = functions['offline_download'](action, config=args)
+        assert forwarded == args and name not in UART_CAPABILITIES
+        assert CAPABILITIES[name] == ('POST', '/api/offline-download/'+endpoint)

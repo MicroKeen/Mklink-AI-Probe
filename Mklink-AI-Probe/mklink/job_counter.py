@@ -27,7 +27,8 @@ def counter_path(path):
             or not path.casefold().endswith('.mkp')):
         raise ValueError('Select an absolute ASCII .MKP path of at most 63 bytes')
     for component in path[1:].split('/'):
-        if (not re.fullmatch(r'[A-Za-z0-9_. -]+', component) or component != component.strip(' .')
+        if (not component or any(not ch.isprintable() or ch in '<>:"\\|?*' for ch in component)
+                or component.endswith((' ', '.'))
                 or re.fullmatch(r'CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9]', component.partition('.')[0].rstrip(), re.I)):
             raise ValueError('Invalid FAT package path')
     return path
@@ -117,9 +118,9 @@ def existing_deployment(bridge, path, probe_path, manifest):
         return False
     if not path.is_file() or sha256_file(path) != manifest['sha256']:
         raise ValueError('此目录已有其他任务的计数记录，请选择新目录。')
-    _, pending = read_record(state_file, manifest)
+    read_record(state_file, manifest)
     live = bridge.read_offline_job_counter(probe_path)
-    if pending or live['state'] == 4:
+    if live['state'] == 4:
         raise ValueError('上次烧录未完成，已保留计数记录。')
     if live['state'] != 0 or live['package_crc'] != manifest['crc32'] or live['maximum'] != manifest['max_success_count']:
         raise ValueError('下载器未确认此包的计数记录，请检查原任务。')
