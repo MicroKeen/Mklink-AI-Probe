@@ -8,8 +8,8 @@
 - 分支：`codex/v3-native-flash-jobs`
 - HEAD：`13494cbe`
 - 远端 HEAD：`0cd20587`
-- 工作树：Windows 82614ce6，Skill d92d4654，SVD 738 份。
-- 当前任务：[L0/L1、H503 普通选项及蜂鸣验收](../verification/v053-stm32-option-coverage.md)，候选 13494cbe。
+- 工作树：Windows 13494cbe，Skill d92d4654，SVD 738 份。
+- 当前任务：[L0/L1、H503 普通选项及蜂鸣验收](../verification/v053-stm32-option-coverage.md)，本机 13494cbe。
 - 状态：`线上 0.5.2，0.5.3 按版本号提示升级。V3 使用 MKP 和原生出厂设置。`
 
 ## 里程碑

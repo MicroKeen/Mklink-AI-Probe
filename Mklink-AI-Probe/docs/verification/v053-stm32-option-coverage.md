@@ -122,3 +122,5 @@ U0 的两个容量地址见 [ST U031 器件头](https://github.com/STMicroelectr
 本机可运行候选位于 F:/MKLink-Build/artifacts/host-stm32-options-13494cbe。双击 Open-Desktop.cmd 或 Open-Web.cmd，在“脱机烧录 → V4 → 原生 MKP → 选项字节配置”选择字段。源码 13494cbe，生产 Web 资源 446d815a。两种入口分别生成 L010K4Tx、L151RCTxA 和 H503RBTx 预览包，三个摘要按型号一致。CLI 与 stdio MCP 独立生成的三份样包也逐一匹配，对 H503 产品状态的修改请求被拒绝。实际窗口和 Web 回执见 entrypoints.json，命令行及 MCP 对照见 cli-mcp.json。
 
 固件侧独立复跑源码 13494cbe 和通用固件 ed37f20 的全部 4,475 个目录条目（含别名）。默认环境导出了 3,542 份普通字段包、2,365 份独立解锁包和 2,308 份含主镜像与烧后保护的组合包。57 个条目在该环境缺匹配主区算法，其中 20 个 G4 完整料号在另装 Keil G4 DFP 2.2.0 后通过。记录见构建盘同轮 catalog-validation/13494cbe/qualified.json。H743 已独立核对原程序全片及选项并恢复运行。
+
+Windows 本机已从 82614ce6 覆盖安装 13494cbe（0.5.3）。标准 NSIS 退出码为 0，3,498 个安装文件与清单哈希一致。原桌面快捷方式和设置校验文件保留。以安装目录的桌面程序和后台实际生成 L010K4Tx、L151RCTxA、H503RBTx 预览包，桌面、Web 及此前候选的包摘要按型号逐项一致。记录在构建盘 reports/v053-install-13494cbe/desktop-installed.json、running.json 和 installed-check.json。
