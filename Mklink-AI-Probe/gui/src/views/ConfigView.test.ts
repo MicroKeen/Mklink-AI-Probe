@@ -241,9 +241,9 @@ describe('ConfigView', () => {
     wrapper.unmount()
   })
 
-  it('opens firmware settings from the clock prompt without starting an upgrade', async () => {
+  it('opens firmware settings from navigation without starting an upgrade', async () => {
     const wrapper = await mountView()
-    wrapper.findComponent({ name: 'ConnectionClockControl' }).vm.$emit('firmwareUpdate')
+    await wrapper.get('[data-testid="config-section-firmware"]').trigger('click')
     await flushPromises()
     expect(wrapper.get('[data-testid="firmware-upgrade-panel"]').exists()).toBe(true)
     expect(wrapper.vm.$route.query.section).toBe('firmware')

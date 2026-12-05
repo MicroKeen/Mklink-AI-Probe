@@ -68,7 +68,7 @@
       :error="updateError"
       :blocked="updateBlocked"
       :firmware-busy="firmwareBusy"
-      :firmware-pending="['available', 'unrecognized'].includes(deviceStatus.firmware_update?.status || '')"
+      :firmware-pending="hasNewerProbeFirmware(deviceStatus.firmware_update)"
       @install="installAndRelaunch"
       @cancel="cancelQueuedInstall"
       @retry="retryUpdate"
@@ -83,8 +83,7 @@
       <button class="btn" data-testid="backend-recheck" @click="refreshHealth">{{ tr('重新检查', 'Check Again') }}</button>
     </div>
     <FirmwareCompatibilityBanner v-if="backendState === 'alive' && deviceStatus.connected"
-      :compatibility="deviceStatus.firmware_compatibility" :remote="IS_REMOTE"
-      @open-firmware="router.push({ name: 'config', query: { section: 'firmware' } })" />
+      :compatibility="deviceStatus.firmware_compatibility" />
     <FirmwareUpdatePrompt v-if="!IS_REMOTE"
       :deferred="clientPending || clientInstalling || firmwareBusy"
       :notice="backendState === 'alive' && deviceStatus.connected ? deviceStatus.firmware_update : null"
@@ -146,7 +145,7 @@ import { themePreference, setTheme, type ThemePreference } from './composables/u
 import { startBrowserSessionLease } from './lib/browserSessionLease'
 import { startSharedRuntimeView } from './lib/sharedRuntimeView'
 import { createGuiAutomation } from './lib/guiAutomation'
-import { updateCoordinationKey } from './lib/updateCoordination'
+import { hasNewerProbeFirmware, updateCoordinationKey } from './lib/updateCoordination'
 
 const router = useRouter()
 // Stream viewers use persistent DOM references while sampling in the background.

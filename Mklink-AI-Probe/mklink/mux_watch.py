@@ -82,7 +82,7 @@ class MuxWatchSession:
         # Negotiate units only after the real firmware capabilities are known.
         capabilities = getattr(self.transport, 'capabilities', 0)
         if capabilities & self.REQUIRED_CAPABILITIES != self.REQUIRED_CAPABILITIES:
-            raise RuntimeError('SuperWatch requires MUX sampling capabilities 0x618; update the probe firmware and host together')
+            raise RuntimeError('SuperWatch requires MUX sampling capabilities 0x618')
         self.timing = None
         self._narrow_batch = False
         # Select before any target command. HELLO support alone must never
@@ -228,6 +228,15 @@ class MuxWatchSession:
         boundary = self._break_before
         self._break_before = 0
         return boundary
+
+    @property
+    def last_sample_clock(self):
+        return None if self._last_clock is None else self._clock_high + self._last_clock
+
+    def resume_sample_clock(self, last):
+        # The probe's microsecond clock wraps independently of a WATCH subscription.
+        self._last_clock = last & 0xffffffff
+        self._clock_high = last - self._last_clock
 
     def _timestamp(self, timestamp):
         if self._last_clock is not None and timestamp < self._last_clock:

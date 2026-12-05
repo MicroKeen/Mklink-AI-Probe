@@ -4,9 +4,11 @@ export interface ProbeSettings {
   firmware_version?: string
   power_control?: boolean
   power_read?: boolean
+  startup_storage?: string
   startup?: boolean
   startup_record?: boolean
   brightness?: boolean
+  led_brightness?: boolean
   buzzer?: boolean
   light?: boolean
 }
@@ -19,6 +21,8 @@ import { frontendFetch } from '../../lib/frontendControl'
 import { API_BASE } from '../../lib/runtimeEndpoint'
 import ConfirmationDialog from '../ConfirmationDialog.vue'
 import StartupConfigPanel from './StartupConfigPanel.vue'
+import PrivateStartupPanel from './PrivateStartupPanel.vue'
+import LedBrightnessPanel from './LedBrightnessPanel.vue'
 
 const props = defineProps<{
   probeId: string; generation?: number; stable?: boolean; present: boolean; connected: boolean; busy: boolean
@@ -33,6 +37,7 @@ const fiveVolts = ref(false)
 const prompt = ref<'on' | 'off' | null>(null)
 const pending = ref(false)
 const startupPending = ref(false)
+const ledPending = ref(false)
 const receipt = ref('')
 const error = ref('')
 interface Measurement { current_supported: boolean; voltage_mv: number | null; current_ma: number | null; power_mw: number | null }
@@ -47,6 +52,7 @@ function clearSelection() {
   prompt.value = null
   pending.value = false
   startupPending.value = false
+  ledPending.value = false
   receipt.value = ''
   error.value = ''
   measurement.value = null
@@ -55,7 +61,7 @@ watch(identity, clearSelection, { flush: 'sync' })
 watch(voltage, () => { fiveVolts.value = false; prompt.value = null })
 onUnmounted(() => { revision++ })
 
-const ready = computed(() => !!identity.value && !props.remote && !props.busy && !pending.value && !startupPending.value)
+const ready = computed(() => !!identity.value && !props.remote && !props.busy && !pending.value && !startupPending.value && !ledPending.value)
 const canWrite = computed(() => ready.value && props.stable === true && probeSettings.value?.power_control === true)
 const canRead = computed(() => ready.value && probeSettings.value?.power_read === true)
 const canEnable = computed(() => canWrite.value && ['1800', '3300', '5000'].includes(voltage.value)
@@ -76,7 +82,7 @@ function availability(value?: boolean) {
   return value === false ? tr('当前固件不支持', 'Unsupported by this firmware') : tr('固件未报告能力', 'Capability not reported')
 }
 const accessories = computed(() => [
-  { name: tr('亮度', 'Brightness'), value: probeSettings.value?.brightness },
+  { name: tr('亮度', 'Brightness'), value: !probeSettings.value?.led_brightness && probeSettings.value?.brightness },
   { name: tr('蜂鸣器', 'Buzzer'), value: probeSettings.value?.buzzer },
   { name: tr('灯光', 'Lighting'), value: probeSettings.value?.light },
 ].filter(row => probeSettings.value?.product !== 'V3' && row.value === true))
@@ -193,11 +199,17 @@ function measured(value: number | null, unit: string) {
       <div v-if="connected || queriedSettings" class="settings-panes">
         <section class="pane" data-testid="startup-section">
           <h3>{{ tr('下次启动配置', 'Next startup') }}</h3>
-          <StartupConfigPanel v-if="(probeSettings?.startup === true || probeSettings?.startup_record === true) && generation !== undefined" :key="`${identity}:${probeSettings?.startup}:${probeSettings?.startup_record}`"
+          <PrivateStartupPanel v-if="probeSettings?.startup_storage === 'private' && generation !== undefined" :key="identity || probeId"
+            :probe-id="probeId" :probe-name="probeName" :available="ready" :writable="stable === true"
+            :standalone-brightness="!probeSettings.led_brightness" :request="request" @busy="startupPending = $event" />
+          <StartupConfigPanel v-else-if="(probeSettings?.startup === true || probeSettings?.startup_record === true) && generation !== undefined" :key="`${identity}:${probeSettings?.startup}:${probeSettings?.startup_record}`"
             :probe-id="probeId" :generation="generation" :probe-name="probeName" :writable="stable === true"
             :supports-config="probeSettings?.startup === true" :supports-record="probeSettings?.startup_record === true"
-            :available="!remote && !busy && !pending" @busy="startupPending = $event" />
+            :available="!remote && !busy && !pending && !ledPending" @busy="startupPending = $event" />
           <p v-else>{{ availability(probeSettings?.startup) }}</p>
+          <StartupConfigPanel v-if="probeSettings?.startup_storage === 'private' && probeSettings.startup_record && generation !== undefined"
+            :key="`private-boot:${identity}`" :probe-id="probeId" :generation="generation" :probe-name="probeName"
+            :available="ready" :writable="false" :supports-config="false" supports-record private-record @busy="startupPending = $event" />
         </section>
         <section class="pane" data-testid="live-power-section">
           <h3>{{ tr('即时供电', 'Live target power') }}</h3>
@@ -233,6 +245,10 @@ function measured(value: number | null, unit: string) {
           <p v-else>{{ tr('供电测量', 'Power measurement') }} · {{ availability(probeSettings?.power_read) }}</p>
         </section>
       </div>
+      <LedBrightnessPanel v-if="probeSettings?.led_brightness === true && ['V3', 'V4', 'HPMLink'].includes(probeSettings.product || '')"
+        :key="identity + ':' + probeSettings.product" :backlight="probeSettings.product !== 'V3'"
+        :probe-id="probeId" :available="!remote && !busy && !pending && !startupPending" :writable="stable === true"
+        :private-storage="probeSettings.startup_storage === 'private'" :supports-config="probeSettings.startup === true" :request="request" @busy="ledPending = $event" />
       <details v-if="accessories.length">
         <summary>{{ tr('灯光与声音', 'Lights and sound') }}</summary>
         <dl><template v-for="row in accessories" :key="row.name"><dt>{{ row.name }}</dt><dd>{{ availability(row.value) }}</dd></template></dl>

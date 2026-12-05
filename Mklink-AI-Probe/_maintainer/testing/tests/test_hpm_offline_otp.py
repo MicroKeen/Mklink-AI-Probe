@@ -4,7 +4,8 @@ from types import SimpleNamespace
 import pytest
 
 from mklink.hpm_offline_otp import resolve
-from mklink.offline_download import parse_offline_config, generate_offline_script
+from hpm_recipe_fixture import render_recipe
+from mklink.offline_download import parse_offline_config
 
 
 def recipe():
@@ -52,7 +53,7 @@ def test_generated_recipe_stops_before_any_following_operation(monkeypatch, fail
                           cmd=SimpleNamespace(set_swd_clock=lambda _: 0,
                                               set_beep_on=lambda: None, set_beep_off=lambda: None)).items():
         monkeypatch.setitem(sys.modules, name, obj)
-    script = generate_offline_script(parse_offline_config(payload()))
+    script = render_recipe(parse_offline_config(payload()))
     namespace = {}
     if failure == 'missing-api':
         with pytest.raises(AttributeError):

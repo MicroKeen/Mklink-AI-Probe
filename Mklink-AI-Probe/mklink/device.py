@@ -32,6 +32,7 @@ from typing import Any
 from mklink._types import DeviceState, DEFAULT_BAUDRATE
 from mklink.profiles import MuxAttachProfile, resolve_attach_profile
 from mklink.transport_factory import file_transfer_hook
+from mklink.mkp_transport import supports_mkp
 from mklink.sleep_debug import memory_transport, preserve_access_clock, selected_clock, set_mode
 
 
@@ -267,11 +268,19 @@ def initialize_target(
     from mklink.profiles import load_mcu_profiles, match_mcu_by_idcode
     from mklink.project_config import load_config
 
-    try:
-        idcode = flash.get_idcode(timeout=timeout)
-    except Exception:
-        # No target / broken SWD / timeout / mock bridge: stay connected, idcode 0.
-        return 0
+    from mklink.capture_clock import uses_native_target_identity
+    if uses_native_target_identity(bridge):
+        # Hardware discovery on this connection already read DPIDR or target STATUS.
+        # Zero means unconfirmed: keep probe-only configuration available.
+        idcode = bridge.idcode
+        if not idcode:
+            return 0
+    else:
+        try:
+            idcode = flash.get_idcode(timeout=timeout)
+        except Exception:
+            # No target / broken SWD / timeout / mock bridge: stay connected, idcode 0.
+            return 0
 
     bridge._ctx.idcode = idcode
 
@@ -381,7 +390,7 @@ class Device:
     # ------------------------------------------------------------------
     # Connection
     # ------------------------------------------------------------------
-    def _connect(self) -> None:
+    def _connect(self, *, load_symbols=True, apply_configured_clock=True) -> None:
         from mklink.discovery import find_mklink_cdc_port
         from mklink.flash import MKLinkFlash, FlashError
         from mklink.mux import MuxProfileError
@@ -422,6 +431,8 @@ class Device:
             if not opened:
                 reason = getattr(bridge, 'last_connect_error', None) or 'Command-port handshake failed'
                 raise DeviceNotConnectedError(f'Failed to connect to selected MKLink port {candidate}: {reason}; no fallback attempted')
+            from mklink.connection_diagnostics import connection_phase
+            connection_phase('probe_ready', candidate)
             if hardware_discovery:
                 expected = self._attach_profile.name if self._attach_profile else None
                 self._hardware_target = identify(bridge, expected)
@@ -442,7 +453,7 @@ class Device:
             self.clock_warning = None
             if self._attach_profile is not None:
                 # Legacy identity/clock commands would leave the verified MUX binding.
-                if self._axf:
+                if self._axf and load_symbols:
                     self._load_dwarf_info()
                 return
         except BaseException as error:
@@ -476,7 +487,7 @@ class Device:
         # connections. Previously it was only consumed by flash(), so a new
         # connection silently inherited whatever clock the probe last used.
         split_clocks = config.get('clock_interface') in ('SWD', 'JTAG')
-        if not split_clocks and (config.get("swd_clock") or config.get("debug_speed")):
+        if apply_configured_clock and not split_clocks and (config.get("swd_clock") or config.get("debug_speed")):
             try:
                 from mklink.debug_speed import profile_clock
                 clock = config.get("swd_clock") or profile_clock(config["debug_speed"])
@@ -497,7 +508,8 @@ class Device:
         # this does not initialize or switch the target's debug transport.
         # Missing identity keeps USB connected without applying either clock.
         detected_idcode = 0
-        if self._initialize_target_now or split_clocks:
+        from mklink.capture_clock import uses_native_target_identity
+        if self._initialize_target_now or (split_clocks and not uses_native_target_identity(bridge)):
             detected_idcode = initialize_target(
                 self._bridge,
                 self._flash,
@@ -505,16 +517,16 @@ class Device:
                 project_root=self._project_root,
             )
 
-        if self._axf:
+        if self._axf and load_symbols:
             self._load_dwarf_info()
 
         # A new connection uses the configuration page's default 10 MHz for
         # both ARM and HPM, rather than inheriting the probe's previous clock.
-        if split_clocks or not (config.get("swd_clock") or config.get("debug_speed")):
+        if apply_configured_clock and (split_clocks or not (config.get("swd_clock") or config.get("debug_speed"))):
             try:
                 if split_clocks:
-                    from mklink.capture_clock import active_clock_interface, requested_clock
-                    interface = active_clock_interface(bridge)
+                    from mklink.capture_clock import resolve_clock_interface, requested_clock
+                    interface = resolve_clock_interface(bridge)
                     if interface == 'unknown':
                         raise ValueError('下载器接口尚未确认，已保留 SWD/JTAG 时钟配置；连接目标后重新应用。')
                     self.set_debug_clock(requested_clock(config, interface), interface=interface)
@@ -530,6 +542,8 @@ class Device:
                 raise
 
     def _deploy_flash_algorithm(self, algorithm):
+        if supports_mkp(self._bridge):
+            return algorithm  # Native jobs consume the catalog payload on the host.
         provider = file_transfer_hook(self._bridge, 'upload_algorithm')
         if provider is not None:
             return provider(algorithm)
@@ -557,23 +571,23 @@ class Device:
     def set_debug_clock(self, clock_hz: int, *, interface: str | None = None) -> dict:
         """Configure the shared acquisition clock while captures are stopped.
 
-        New V3 firmware distinguishes saved application timing from applied
+        Native SWD and JTAG distinguish configured application timing from applied
         timing. Neither acknowledgement promises electrical calibration.
         """
-        from mklink.capture_clock import active_clock_interface, clock_options, clock_snapshot, prepare_clock_capabilities
+        from mklink.capture_clock import resolve_clock_interface, clock_options, clock_snapshot, prepare_clock_capabilities, supports_native_swd_clock
         from mklink.debug_speed import validate_clock_hz
         from mklink.flash import FlashError
         self._require_connected()
-        if interface is not None:
-            active = active_clock_interface(self._bridge)
-            if interface not in ('SWD', 'JTAG') or interface != active:
-                raise ValueError(f'当前下载器接口为 {active}，不能应用 {interface} 时钟；请连接匹配的目标后重新应用。')
         validate_clock_hz(clock_hz)
         if self._bridge.state != DeviceState.READY:
             raise ValueError('Stop acquisition before changing the shared clock; no stream was stopped')
         prepare_clock_capabilities(self._bridge)
+        active = resolve_clock_interface(self._bridge)
+        if interface is not None and (interface not in ('SWD', 'JTAG') or interface != active):
+            raise ValueError(f'当前下载器接口为 {active}，不能应用 {interface} 时钟；请连接匹配的目标后重新应用。')
         options = clock_options(self._bridge, hpm=str(self._mcu_hint or '').upper().startswith('HPM'), interface=interface)
-        if options['clock_source'] != 'legacy' and clock_hz not in options['clocks_hz']:
+        custom_swd = options['interface'] == 'SWD' and supports_native_swd_clock(self._bridge)
+        if not custom_swd and options['clock_source'] != 'legacy' and clock_hz not in options['clocks_hz']:
             raise ValueError('Unsupported acquisition clock for this probe/interface; choose an advertised clock')
         try:
             self._flash.set_swd_clock(clock_hz)
@@ -830,10 +844,15 @@ class Device:
         """Parse new symbols without changing the active target layout."""
         return self._prepare_axf_catalog()[-1]
 
-    def reparse_axf_atomically(self, axf_path: str | None = None, elf_backend: str | None = None):
-        candidate, requested, effective, info, catalog = self._prepare_axf_catalog(axf_path, elf_backend)
+    def prepare_symbol_source(self, axf_path=None, elf_backend=None):
         from mklink.image_target import resolve_image_target
-        identity = resolve_image_target(candidate)
+        prepared = self._prepare_axf_catalog(axf_path, elf_backend)
+        return (*prepared, resolve_image_target(prepared[0]))
+
+    def activate_symbol_source(self, prepared, *, check_fresh=False):
+        candidate, requested, effective, info, catalog, identity = prepared
+        if check_fresh and catalog.is_stale():
+            raise DeviceError('AXF changed during background loading; reload symbols.')
         with self._symbol_lock:
             self._image_target = identity
             self._axf = candidate
@@ -843,6 +862,9 @@ class Device:
             self._elf_backend = effective
             self._axf_error = None
         return catalog
+
+    def reparse_axf_atomically(self, axf_path: str | None = None, elf_backend: str | None = None):
+        return self.activate_symbol_source(self.prepare_symbol_source(axf_path, elf_backend))
 
     @staticmethod
     def _catalog_with_c_definition(
@@ -1175,7 +1197,7 @@ class Device:
             if address < 0:
                 raise DeviceError("HPM BIN base address must be nonnegative")
             if not resolved_board:
-                resolved_board = default_hpm_board(resolved_target) or ""
+                resolved_board = default_hpm_board(resolved_target or resolved_key or self._mcu_hint) or ""
             resolved_flash_cfg = hpm_flash_cfg or project_info.get("hpm_flash_cfg")
             if not resolved_board and not resolved_flash_cfg:
                 raise DeviceError("HPM target requires a board or flash configuration")
@@ -1241,7 +1263,7 @@ class Device:
                             algorithm_flash_base,
                             _fmt_hex(selected_ram),
                         ):
-                            raise DeviceError(f"FLM load failed: {flm_path}")
+                            raise DeviceError(getattr(self._flash, 'last_flm_error', '') or f"FLM load failed: {flm_path}")
                 elif not (
                     mcu_profile
                     and resolved_key not in (None, "custom")
@@ -1259,7 +1281,7 @@ class Device:
                 OSError,
                 RuntimeError,
             ):
-                if getattr(self._bridge, 'allow_algorithm_fallback', True) is False:
+                if supports_mkp(self._bridge) or getattr(self._bridge, 'allow_algorithm_fallback', True) is False:
                     raise  # An unconfirmed upload must not select an older FLM.
                 # A verified profile remains a conservative compatibility
                 # fallback when a standalone package omits the catalog or a
@@ -1289,8 +1311,9 @@ class Device:
                 if resolved_key not in (None, "custom") and not explicit_custom
                 else flash_base
             )
-            if not self._flash.load_flm(flm_path, legacy_flash_base, ram_base):
-                raise DeviceError(f"FLM load failed: {flm_path}")
+            geometry = {'target_profile': mcu_profile, 'target_part': resolved_target} if supports_mkp(self._bridge) else {}
+            if not self._flash.load_flm(flm_path, legacy_flash_base, ram_base, **geometry):
+                raise DeviceError(getattr(self._flash, 'last_flm_error', '') or f"FLM load failed: {flm_path}")
         elif catalog_algorithm is None and (
             mcu_profile
             and resolved_key != "custom"
@@ -1307,6 +1330,8 @@ class Device:
         guarded = not atomic_flash and selected_clock(self._bridge) is not None
 
         def program(burn, *args, **kwargs):
+            if supports_mkp(self._bridge):
+                kwargs['verify'] = verify
             with halted(self, release_on_error=False) if guarded else nullcontext():
                 try:
                     programmed = burn(*args, **kwargs)
@@ -1330,7 +1355,7 @@ class Device:
                         _fmt_hex(algorithm.flash_start),
                         _fmt_hex(selected_ram),
                     ):
-                        raise DeviceError(f"FLM load failed: {flm_path}")
+                        raise DeviceError(getattr(self._flash, 'last_flm_error', '') or f"FLM load failed: {flm_path}")
                     region_image = IntelHex()
                     for start, end in selection.ranges:
                         region_image.puts(
@@ -1456,6 +1481,11 @@ class Device:
         from mklink.mux import MuxTransport, SLEEP_COMMAND_TIMEOUT
         from mklink.sleep_debug import advertised_atomic_sleep, slow_control
         from mklink.capture_clock import active_clock_interface
+        from mklink.probe_info import NATIVE_TARGET_RESET, native_control_token, pika_free
+        if (native_control_token(self._bridge, NATIVE_TARGET_RESET) is not None
+                and (active_clock_interface(self._bridge) != 'JTAG' or pika_free(self._bridge))):
+            self._bridge.native_target_reset()
+            return
         mux = getattr(self._bridge, '_mux', None)
         if getattr(self._bridge, '_sleep_debug_atomic', False) is True:
             mux = memory_transport(self)
@@ -1530,6 +1560,37 @@ class Device:
         self._require_connected()
         return read_power(self._bridge)
 
+    def read_private_startup_config(self) -> dict:
+        """Read the private V4/HPMLink startup record without accessing a target or volume."""
+        if not self.probe_connected:
+            raise DeviceNotConnectedError("Probe not connected")
+        return self._bridge.private_startup_config()
+
+    def save_private_startup_config(self, expected_config, changes, *, confirm_user=False, confirm_5v=False) -> dict:
+        from mklink.private_startup import startup_update
+        if not self.probe_connected:
+            raise DeviceNotConnectedError("Probe not connected")
+        startup_update(expected_config, changes, confirm_user, confirm_5v)
+        return self._bridge.private_startup_config(expected_revision=expected_config['revision'], changes=changes)
+
+    def read_offline_job_counter(self, path: str) -> dict:
+        """Read the selected V4 offline package's on-device production count."""
+        if not self.probe_connected:
+            raise DeviceNotConnectedError("Probe not connected")
+        return self._bridge.read_offline_job_counter(path)
+
+    def read_led_brightness(self) -> int:
+        """Read current V3 indicator or V4/HPMLink LCD backlight brightness."""
+        if not self.probe_connected:
+            raise DeviceNotConnectedError("Probe not connected")
+        return self._bridge.read_led_brightness()
+
+    def set_led_brightness(self, percent: int) -> int:
+        """Apply current indicator or LCD backlight brightness to the probe."""
+        if not self.probe_connected:
+            raise DeviceNotConnectedError("Probe not connected")
+        return self._bridge.set_led_brightness(percent)
+
     def set_power_on(self, voltage_mv: int, *, confirm_5v: bool = False) -> None:
         """Enable probe VCC output at one supported voltage.
 
@@ -1564,6 +1625,16 @@ class Device:
         after the probe enumerates again.
         """
         self._require_connected()
+        from mklink.probe_info import pika_free
+        if pika_free(self._bridge):
+            from mklink.probe_reboot import reboot_native
+            bridge = self._bridge
+            try:
+                reboot_native(bridge)
+            finally:
+                if bridge.state is DeviceState.DISCONNECTED:
+                    self.close()
+            return
         self._stop_active_probe_streams()
         bridge = self._bridge
         try:
@@ -1571,17 +1642,24 @@ class Device:
         finally:
             self.close()
 
-    def enter_bootloader(self) -> None:
+    def enter_bootloader(self, *, volumes=None, timeout=20.0):
         """Ask the probe to enumerate its UF2 bootloader drive.
 
-        The command intentionally has no trailing prompt: entering UF2 mode
-        tears down the CDC connection.  Close the bridge immediately so the
-        caller can observe the drive re-enumeration without holding the serial
-        resource lock.
+        A probe advertising native entry returns its verified UF2 volume path.
+        Older firmware retains its no-prompt request and immediate disconnect.
         """
         self._require_connected()
-        self._stop_active_probe_streams()
+        from mklink.probe_info import NATIVE_BOOTLOADER, native_control_token, pika_free
         bridge = self._bridge
+        if native_control_token(bridge, NATIVE_BOOTLOADER) is not None:
+            try:
+                return bridge.enter_bootloader(volumes=volumes, timeout=timeout)
+            finally:
+                if bridge.state is DeviceState.DISCONNECTED:
+                    self.close()
+        if pika_free(bridge):
+            raise ValueError('This probe does not advertise NATIVE_BOOTLOADER_V1')
+        self._stop_active_probe_streams()
         try:
             bridge.send_command_nowait("cmd.enter_bootloader()")
         finally:
@@ -2192,8 +2270,8 @@ class Device:
         multiplex = self._bridge.supports_multiplex() is True if hasattr(self._bridge, 'supports_multiplex') else False
         if not multiplex and (selected != [channel] or channel > 2):
             raise DeviceError(
-                '当前固件仅支持单个 RTT 通道（0、1 或 2），请选择一个通道或更新探针固件。 '
-                'This firmware supports one RTT channel (0, 1 or 2); select one channel or update the probe firmware.'
+                '当前固件仅支持单个 RTT 通道（0、1 或 2），请选择一个通道。 '
+                'This firmware supports one RTT channel (0, 1 or 2); select one channel.'
             )
 
     @_with_ram_snapshot
@@ -2507,10 +2585,10 @@ class Device:
             source_path=self._axf,
         )
         if not self._prepare_rtt_transport():
-            raise DeviceError('SystemView requires shared MUX firmware; update the probe firmware')
+            raise DeviceError('SystemView requires shared MUX firmware')
         from mklink.mux import MuxTransport
         if not self._bridge._mux.capabilities & MuxTransport.RTT_UPDATE_CAPABILITY:
-            raise DeviceError('SystemView requires incremental RTT firmware support; update the probe firmware')
+            raise DeviceError('SystemView requires incremental RTT firmware support')
         old_systemview_session = self._systemview_session
         if old_systemview_session is not None:
             try:

@@ -602,11 +602,25 @@ var spaceHeld = false;
 var draggingTrigger = false;
 var draggingTriggerPanel = null;
 var probeDownPos = null;
+var focusedCurve = '', curvePick = null;
+function curveRank(name) { return name === focusedCurve ? 2 : Number(!!signalStyle(name).emphasis); }
+function pickStroke(ctx, name, top, height) {
+  if (!curvePick || curvePick.y < top || curvePick.y > top + height) return;
+  var m = ctx.getTransform();
+  ctx.lineWidth = 10;
+  if (ctx.isPointInStroke(curvePick.x * m.a + m.e, curvePick.y * m.d + m.f)) curvePick.name = name;
+}
+function drawCurvePoint(ctx, name, x, y, size, top, height) {
+  ctx.fillRect(x-size/2,y-size/2,size,size);
+  if (curvePick && curvePick.y >= top && curvePick.y <= top+height && Math.hypot(curvePick.x-x,curvePick.y-y) <= 6) curvePick.name = name;
+}
 var cursorState = {
   enabled: false,
   a: null,    // { t: timestamp } or null
   b: null,    // { t: timestamp } or null
-  dragging: null,  // 'a', 'b', or null
+  levels: new Map(),
+  levelPanel: null,
+  dragging: null,
   mode: 'time',    // 'time' or 'value'
 };
 var cursorReadout = document.getElementById('cursor-readout');
@@ -690,13 +704,25 @@ function visibleChartChannelNames(includeHidden) {
     if (!meta || (!includeHidden && !meta.visible) || (CHANNEL_METADATA[name] && CHANNEL_METADATA[name].source === 'struct')) continue;
     names.push(name);
   }
+  if (IS_SUPERWATCH_MODE && watchWorkspace) {
+    var groups = new Map((watchWorkspace.groups || []).map(function(group, index) { return [group.id, index]; }));
+    names.sort(function(a, b) {
+      var sa = signalStyle(a), sb = signalStyle(b);
+      return (groups.get(sa.group || watchWorkspace.defaultGroup) ?? 0) - (groups.get(sb.group || watchWorkspace.defaultGroup) ?? 0)
+        || (sa.order ?? Infinity) - (sb.order ?? Infinity);
+    });
+  }
   return names;
 }
 
 function updateChartLegend() {
   if (!chartLegend) return;
+  if (focusedCurve && !FIELDS[focusedCurve]?.visible) {
+    focusedCurve = '';
+    canvas.dataset.focusedCurve = '';
+  }
   var names = visibleChartChannelNames(true);
-  var signature = (IS_SUPERWATCH_MODE ? 'superwatch:' : 'vofa:') + splitChannelName + ':' + names.map(function(name) { return name + ':' + FIELDS[name].visible + ':' + signalLabel(name) + ':' + (signalStyle(name).color || FIELDS[name].color); }).join('|');
+  var signature = (IS_SUPERWATCH_MODE ? 'superwatch:' : 'vofa:') + splitChannelName + ':' + focusedCurve + ':' + names.map(function(name) { return name + ':' + FIELDS[name].visible + ':' + signalLabel(name) + ':' + (signalStyle(name).color || FIELDS[name].color); }).join('|');
   if (chartLegend.dataset.signature === signature) return;
   chartLegend.dataset.signature = signature;
   chartLegend.textContent = '';
@@ -716,7 +742,7 @@ function updateChartLegend() {
     swatch.style.background = signalStyle(name).color || meta.color;
     var label = document.createElement('span');
     label.className = 'chart-legend-name';
-    label.textContent = signalLabel(name); label.title = name; if (signalStyle(name).emphasis) label.style.fontWeight = 'bold';
+    label.textContent = signalLabel(name); label.title = name; if (curveRank(name)) label.style.fontWeight = 'bold';
     var eye = document.createElement('button');
     eye.type = 'button'; eye.className = 'chart-legend-eye'; eye.dataset.channel = name;
     eye.setAttribute('aria-pressed', String(meta.visible));
@@ -1426,11 +1452,12 @@ function saveTextContent(filename, content, mimeType) {
       return false;
     }
     if (nativeResult && typeof nativeResult.catch === 'function') {
-      nativeResult.catch(function(error) {
+      return nativeResult.catch(function(error) {
         showControlError('Save failed: ' + (error && error.message ? error.message : String(error)));
+        return false;
       });
     }
-    return true;
+    return nativeResult !== false;
   }
   var blob = new Blob([content], { type: mimeType });
   var url = URL.createObjectURL(blob);
@@ -3287,7 +3314,7 @@ function discardPausedBinarySnapshot() {
   }
 }
 
-function configureBinaryChannels(channels) {
+function configureBinaryChannels(channels, continuing) {
   if (!IS_BINARY_WAVEFORM_MODE || !Array.isArray(channels)) return;
   if (replaySession) { replayLiveChannels = channels; return; }
   replayLiveChannels = channels;
@@ -3313,6 +3340,18 @@ function configureBinaryChannels(channels) {
   var nextSignature = JSON.stringify(signatureRows);
   if (nextSignature === binaryChannelSignature) return;
 
+  if (continuing && IS_SUPERWATCH_MODE) {
+    nextNames.forEach(function(name) { delete _removedChannels[name]; });
+    binaryChannelNames = nextNames;
+    binaryChannelIndex = Object.fromEntries(nextNames.map(function(name, i) { return [name, i]; }));
+    binaryChannelSignature = nextSignature;
+    binaryEnvelope = null;
+    applyChannelMetadata(metadata, true);
+    updateTriggerSourceOptions();
+    updateChartLegend();
+    requestBinaryVisibleRangeAfterTimelineChange();
+    return;
+  }
   // VOFA channel status is a complete ordered snapshot. Replace it in one
   // synchronous step so a same-count rename cannot leave stale rings or
   // metadata paired with the new binary column order.
@@ -3348,6 +3387,8 @@ function configureBinaryChannels(channels) {
   if (triggerSource) triggerSource.value = '';
 
   cursorState.enabled = false;
+  cursorState.levels.clear();
+  cursorState.levelPanel = null;
   cursorState.a = null;
   cursorState.b = null;
   cursorState.dragging = null;
@@ -4268,7 +4309,9 @@ function zoomTimelineAt(clientX, deltaY) {
   var current = getVisibleTimeRange();
   var rect = canvas.getBoundingClientRect();
   var pointerX = Number.isFinite(clientX) ? clientX : rect.left + rect.width / 2;
-  var ratio = Math.max(0, Math.min(1, (pointerX - rect.left) / Math.max(1, rect.width)));
+  var left = IS_SUPERWATCH_MODE && chartPanelLayout ? chartPanelLayout.left : 0;
+  var width = IS_SUPERWATCH_MODE && chartPanelLayout ? chartPanelLayout.width : rect.width;
+  var ratio = clampAxisOffset((pointerX - rect.left - left) / Math.max(1, width));
   var anchor = current.tMin + ratio * (current.tMax - current.tMin);
   var factor = deltaY > 0 ? 0.8 : 1.25;
   var nextZoom = Math.max(1, Math.min(MAX_TIMELINE_ZOOM, timelineView.zoom * factor));
@@ -4724,7 +4767,7 @@ function drawChart() {
     ctx.restore();
   }
 
-  var names = sortedFieldNames().slice().sort(function(a,b){return Number(!!signalStyle(a).emphasis)-Number(!!signalStyle(b).emphasis);});
+  var names = sortedFieldNames().slice().sort(function(a,b){return curveRank(a)-curveRank(b);});
   for (var ni = 0; ni < names.length; ni++) {
     var name = names[ni];
     var meta = FIELDS[name];
@@ -4742,9 +4785,9 @@ function drawChart() {
     if (/^#[0-9a-fA-F]{6}$/.test(signalStyle(name).color || '')) meta.color = signalStyle(name).color;
     ctx.strokeStyle = meta.color;
     var pointsOnly = signalStyle(name).renderMode === 'points';
-    var pointSize = signalStyle(name).emphasis ? 5 : 3;
+    var pointSize = curveRank(name) ? 5 : 3;
     ctx.fillStyle = meta.color;
-    ctx.lineWidth = signalStyle(name).emphasis ? 3 : 1.5;
+    ctx.lineWidth = name === focusedCurve ? 4 : signalStyle(name).emphasis ? 3 : 1.5;
     ctx.beginPath();
     var started = false;
     var ring = meta.ringBuf;
@@ -4754,11 +4797,11 @@ function drawChart() {
         var arrayX = ml + (arrayIndex / Math.max(1, arrayValues.length - 1)) * pw;
         var arrayY = tyForChannel(arrayValues[arrayIndex], name);
         if (!Number.isFinite(arrayY)) { started = false; continue; }
-        if (pointsOnly) ctx.fillRect(arrayX-pointSize/2,arrayY-pointSize/2,pointSize,pointSize);
+        if (pointsOnly) drawCurvePoint(ctx,name,arrayX,arrayY,pointSize,curveTop,curveHeight);
         else if (arrayIndex === 0) { ctx.moveTo(arrayX, arrayY); started = true; }
         else ctx.lineTo(arrayX, arrayY);
       }
-      if (!pointsOnly) ctx.stroke();
+      if (!pointsOnly) { ctx.stroke(); if (curvePick) pickStroke(ctx,name,curveTop,curveHeight); }
       ctx.restore();
       continue;
     }
@@ -4779,7 +4822,7 @@ function drawChart() {
         var envelopeY = tyForChannel(binaryEnvelope.values[envelopePoint], name);
         if (!Number.isFinite(envelopeY)) { started = false; continue; }
         if (envelopeX < ml - 10 || envelopeX > ml + pw + 10) continue;
-        if (pointsOnly) ctx.fillRect(envelopeX-pointSize/2,envelopeY-pointSize/2,pointSize,pointSize);
+        if (pointsOnly) drawCurvePoint(ctx,name,envelopeX,envelopeY,pointSize,curveTop,curveHeight);
         else if (!started) {
           // Keep isolated observed points visible between two unknown spans.
           if (binaryEnvelope.sampleTiming) ctx.fillRect(envelopeX-1,envelopeY-1,2,2);
@@ -4800,12 +4843,12 @@ function drawChart() {
         var sx = tx(ring.timeAt(i)), sy = tyForChannel(ring.valueAt(i), name);
         if (!Number.isFinite(sy)) { started = false; continue; }
         if (sx < ml - 10 || sx > ml + pw + 10) continue;
-        if (pointsOnly) ctx.fillRect(sx-pointSize/2,sy-pointSize/2,pointSize,pointSize);
+        if (pointsOnly) drawCurvePoint(ctx,name,sx,sy,pointSize,curveTop,curveHeight);
         else if (!started) { ctx.moveTo(sx, sy); started = true; }
         else ctx.lineTo(sx, sy);
       }
     }
-    if (!pointsOnly) ctx.stroke();
+    if (!pointsOnly) { ctx.stroke(); if (curvePick) pickStroke(ctx,name,curveTop,curveHeight); }
     ctx.restore();
   }
 
@@ -4899,7 +4942,37 @@ function drawChart() {
     ctx.restore();
   }
 
-  // Measurement cursors A/B (Task 5I)
+  // Level cursors use the units of each Y axis, including split panes.
+  var levelLines = [];
+  if (IS_SUPERWATCH_MODE && cursorState.enabled) {
+    var panels = workspacePanels || [{id: 'main', top: mainTop, height: mainHeight, range: mainYRange}];
+    if (!workspacePanels && splitActive) panels.push({id: splitChannelName, top: splitTop, height: splitHeight, range: splitYRange});
+    var paneIds = new Set(panels.map(function(p) { return p.id; }));
+    cursorState.levels.forEach(function(_, id) { if (!paneIds.has(id)) cursorState.levels.delete(id); });
+    if (!paneIds.has(cursorState.levelPanel)) cursorState.levelPanel = panels[0].id;
+    ctx.save();
+    panels.forEach(function(p) {
+      var min = p.range.yMin, span = p.range.yMax - min;
+      if (!(span > 0)) return;
+      if (!cursorState.levels.has(p.id)) cursorState.levels.set(p.id, [min + span * 0.7, min + span * 0.3]);
+      cursorState.levels.get(p.id).forEach(function(value, index) {
+        var y = p.top + p.height * (1 - (value - min) / span);
+        if (y < p.top || y > p.top + p.height) return;
+        levelLines.push({panel: p, index: index, y: y});
+        ctx.strokeStyle = ctx.fillStyle = index ? '#c96442' : '#3898ec';
+        ctx.setLineDash([2, 4]);
+        ctx.beginPath();
+        ctx.moveTo(ml, y);
+        ctx.lineTo(ml + pw, y);
+        ctx.stroke();
+        ctx.textAlign = 'right';
+        ctx.fillText('Y' + (index + 1) + '  ' + formatYAxisValue(value, span), ml + pw - 5, Math.max(p.top + 10, y - 3));
+      });
+    });
+    ctx.restore();
+  }
+
+  // Measurement cursors A/B
   if (cursorState.enabled && cursorState.a !== null) {
     var cax = tx(cursorState.a.t);
     if (cax >= ml && cax <= ml + pw) {
@@ -4954,6 +5027,7 @@ function drawChart() {
 
     // Cursor dragging
     if (cursorState.dragging) {
+      if (typeof cursorState.dragging === 'object') return;
       var hoverT = tMin + (mx - ml) / pw * (tMax - tMin);
       hoverT = Math.max(tMin, Math.min(tMax, hoverT));
       if (cursorState.dragging === 'a') cursorState.a = { t: hoverT };
@@ -4963,7 +5037,8 @@ function drawChart() {
       return;
     }
 
-    // Update hover probe position
+    // Follow a picked SuperWatch trace even after the pointer leaves and returns.
+    if (focusedCurve && FIELDS[focusedCurve]?.visible) hoverProbe.active = true;
     if (hoverProbe.active) {
       hoverProbe.mx = mx;
       hoverProbe.my = my;
@@ -4977,9 +5052,10 @@ function drawChart() {
     var hoverT = tMin + (mx - ml) / pw * (tMax - tMin);
     var lines = ['<span class="tooltip-row" style="color:var(--dim);font-size:11px">' + escapeHtml(formatTimeAxisValue(hoverT)) + '</span>'];
     for (var k in FIELDS) {
+      if (focusedCurve && k !== focusedCurve) continue;
       var hoverRing = FIELDS[k].ringBuf;
       if (!FIELDS[k].visible || (hoverRing.count < 1 && !binaryEnvelope)) continue;
-      var hoverSample = IS_SUPERWATCH_MODE
+      var hoverSample = IS_SUPERWATCH_MODE && binaryEnvelope
         ? nearestBinaryEnvelopeSample(k, hoverT)
         : hoverRing.nearestSample(hoverT);
       var bestY = hoverSample ? hoverSample.value : null;
@@ -5124,6 +5200,13 @@ function drawChart() {
       if (cursorState.b && Math.abs(tx(cursorState.b.t) - mx) < 6) {
         cursorState.dragging = 'b'; e.preventDefault(); return;
       }
+      var level = levelLines.find(function(line) { return Math.abs(line.y - my) < 6; });
+      if (level && e.button === 0) {
+        cursorState.dragging = {panel: level.panel, index: level.index};
+        cursorState.levelPanel = level.panel.id;
+        e.preventDefault();
+        return;
+      }
     }
 
     // Trigger level line dragging
@@ -5208,6 +5291,7 @@ function drawChart() {
     return function(e) {
       if (axisDrag && axisDrag.mode === 'plot-panel') return;
       if (cursorState.dragging) {
+        if (typeof cursorState.dragging === 'object') return;
         var rect = canvas.getBoundingClientRect();
         var mx = e.clientX - rect.left;
         var hoverT = tMin + (mx - ml) / pw * (tMax - tMin);
@@ -5255,7 +5339,10 @@ function drawChart() {
         var nearCursor = false;
         if (cursorState.a && Math.abs(tx(cursorState.a.t) - mx2) < 6) nearCursor = true;
         if (cursorState.b && Math.abs(tx(cursorState.b.t) - mx2) < 6) nearCursor = true;
-        canvas.style.cursor = nearCursor ? 'ew-resize' : (spaceHeld ? 'grab' : '');
+        var nearLevel = mx2 >= ml && mx2 <= ml + pw && levelLines.some(function(line) {
+          return Math.abs(e.clientY - r2.top - line.y) < 6;
+        });
+        canvas.style.cursor = nearCursor ? 'ew-resize' : nearLevel ? 'ns-resize' : (spaceHeld ? 'grab' : '');
       }
       origFn.call(this, e);
     };
@@ -5265,6 +5352,17 @@ function drawChart() {
 // ============================================================
 // Module-scope event listeners (extracted from drawChart to prevent leak)
 // ============================================================
+addViewerGlobalListener(window, 'mousemove', function(e) {
+  var drag = cursorState.dragging;
+  if (!drag || typeof drag !== 'object') return;
+  var panel = drag.panel;
+  var values = cursorState.levels.get(panel.id);
+  if (!values) return;
+  var ratio = clampAxisOffset((e.clientY - canvas.getBoundingClientRect().top - panel.top) / panel.height);
+  values[drag.index] = panel.range.yMax - ratio * (panel.range.yMax - panel.range.yMin);
+  drawChart();
+});
+
 function isEditableKeyboardTarget(target) {
   if (!(target instanceof Element)) return false;
   return !!target.closest(
@@ -5293,7 +5391,15 @@ addViewerGlobalListener(window, 'mouseup', function(e) {
     var my = e.clientY - rect.top;
     var dist = Math.sqrt(Math.pow(mx - probeDownPos.x, 2) + Math.pow(my - probeDownPos.y, 2));
     if (dist < 5) {
-      if (probeDownPos.wasActive) {
+      if (IS_SUPERWATCH_MODE) {
+        curvePick = { x: mx, y: my, name: '' };
+        drawChart();
+        focusedCurve = curvePick.name === focusedCurve ? '' : curvePick.name;
+        curvePick = null;
+        canvas.dataset.focusedCurve = focusedCurve;
+        updateChartLegend();
+      }
+      if (probeDownPos.wasActive && !focusedCurve) {
         hoverProbe.active = false;
         tooltip.style.display = 'none';
       } else {
@@ -5301,7 +5407,8 @@ addViewerGlobalListener(window, 'mouseup', function(e) {
         hoverProbe.mx = mx;
         hoverProbe.my = my;
       }
-      drawChart();
+      if (focusedCurve && canvas.onmousemove) canvas.onmousemove(e);
+      else drawChart();
     }
   }
   probeDownPos = null;
@@ -5313,7 +5420,10 @@ addViewerGlobalListener(window, 'mouseup', function(e) {
 });
 
 addViewerGlobalListener(window, 'keydown', function(e) {
-  if (e.key === 'Escape' && hoverProbe.active) {
+  if (e.key === 'Escape' && (hoverProbe.active || focusedCurve)) {
+    focusedCurve = '';
+    canvas.dataset.focusedCurve = '';
+    updateChartLegend();
     hoverProbe.active = false;
     tooltip.style.display = 'none';
     drawChart();
@@ -5341,6 +5451,12 @@ function updateCursorReadout() {
 
   // Minimap compact readout
   var lines = ['dT=' + dt.toFixed(4) + 's', 'f=' + freq + 'Hz'];
+  var levels = cursorState.levels.get(cursorState.levelPanel);
+  if (levels) {
+    var difference = Math.abs(levels[1] - levels[0]);
+    lines.unshift('X1=' + cursorState.a.t.toFixed(4) + 's', 'X2=' + cursorState.b.t.toFixed(4) + 's');
+    lines.push('ΔY=' + formatYAxisValue(difference, difference));
+  }
   var deltaCount = 0;
   for (var i = 0; i < names.length; i++) {
     var name = names[i];
@@ -5361,6 +5477,16 @@ function updateCursorReadout() {
   // Floating measurement panel
   if (cursorMeasurePanel) {
     var html = '';
+    if (IS_SUPERWATCH_MODE) {
+      var measures = [['X1', cursorState.a.t.toFixed(4) + 's'], ['X2', cursorState.b.t.toFixed(4) + 's']];
+      if (levels) {
+        measures.push(['Y1', formatYAxisValue(levels[0], difference)], ['Y2', formatYAxisValue(levels[1], difference)],
+          ['ΔY', formatYAxisValue(difference, difference)]);
+      }
+      measures.forEach(function(entry) {
+        html += '<div class="cm-row"><span class="cm-label">' + entry[0] + '</span><span class="cm-value">' + entry[1] + '</span></div>';
+      });
+    }
     if (cursorState.mode === 'value') {
       // Value mode: emphasize per-channel V@A, V@B, dV
       html += '<div class="cm-row"><span class="cm-label">dT</span><span class="cm-value">' + dt.toFixed(4) + 's</span></div>';
@@ -5540,7 +5666,7 @@ function drawMinimap() {
   var vis = getVisibleTimeRange();
   var vpLeft = mtx(vis.tMin);
   var vpRight = mtx(vis.tMax);
-  var vpWidth = Math.max(8, vpRight - vpLeft);
+  var vpWidth = Math.max(1, vpRight - vpLeft);
 
   var vpEl = document.getElementById('minimap-viewport');
   vpEl.style.left = vpLeft + 'px';
@@ -5549,34 +5675,63 @@ function drawMinimap() {
 
 // Minimap events — registered once (outside drawMinimap to avoid listener leak)
 (function initMinimapEvents() {
-  var vpDragging = false;
-  var vpDragStartX = 0;
-  var vpDragStartOffset = 0;
+  var drag = null;
   var vpEl = document.getElementById('minimap-viewport');
 
-  vpEl.onmousedown = function(e) {
-    vpDragging = true;
-    vpDragStartX = e.clientX;
-    vpDragStartOffset = timelineView.offset;
-    e.preventDefault();
-    e.stopPropagation();
-  };
-
-  addViewerGlobalListener(window, 'mousemove', function(e) {
-    if (!vpDragging) return;
-    var mmRect = document.getElementById('minimap-wrap').getBoundingClientRect();
-    var dx = (e.clientX - vpDragStartX) / mmRect.width;
-    timelineView.offset = Math.max(0, Math.min(1, vpDragStartOffset + dx));
+  function fractions() {
+    var full = getFullTimeRange(), visible = getVisibleTimeRange(), total = full.tMax - full.tMin;
+    if (!(total > 0)) return null;
+    return {start: clampAxisOffset((visible.tMin - full.tMin) / total), end: clampAxisOffset((visible.tMax - full.tMin) / total)};
+  }
+  function moveViewport(bounds, edge, dx) {
+    var start = bounds.start, end = bounds.end, minSpan = 1 / MAX_TIMELINE_ZOOM;
+    if (edge === 'start') start = Math.max(0, Math.min(end - Math.min(minSpan, end), start + dx));
+    else if (edge === 'end') end = Math.min(1, Math.max(start + Math.min(minSpan, 1 - start), end + dx));
+    else {
+      dx = Math.max(-start, Math.min(1 - end, dx));
+      start += dx;
+      end += dx;
+    }
+    var span = end - start;
+    if (!(span > 0)) return;
+    if (IS_SUPERWATCH_MODE && edge) {
+      var full = getFullTimeRange();
+      superwatchTimelineUserAdjusted = true;
+      superwatchTimelineSpan = span >= 1 ? Infinity : span * (full.tMax - full.tMin);
+    }
+    timelineView.zoom = 1 / span;
+    timelineView.offset = span >= 1 ? 1 : clampAxisOffset(start / (1 - span));
     captureSuperwatchTimelineLag();
     drawChart();
     drawMinimap();
     requestBinaryVisibleRangeAfterTimelineChange();
-  });
+  }
 
-  addViewerGlobalListener(window, 'mouseup', function() { vpDragging = false; });
+  vpEl.onmousedown = function(e) {
+    var bounds = fractions();
+    if (!bounds || e.button !== 0) return;
+    drag = {bounds: bounds, x: e.clientX, edge: e.target.dataset.edge};
+    e.preventDefault();
+    e.stopPropagation();
+  };
+  vpEl.onkeydown = function(e) {
+    if (!e.target.dataset.edge || (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight')) return;
+    var bounds = fractions();
+    if (!bounds) return;
+    e.preventDefault();
+    var step = (bounds.end - bounds.start) / (e.shiftKey ? 10 : 100);
+    moveViewport(bounds, e.target.dataset.edge, e.key === 'ArrowLeft' ? -step : step);
+  };
+
+  addViewerGlobalListener(window, 'mousemove', function(e) {
+    if (!drag) return;
+    var width = minimapCanvas.getBoundingClientRect().width;
+    if (width > 0) moveViewport(drag.bounds, drag.edge, (e.clientX - drag.x) / width);
+  });
+  addViewerGlobalListener(window, 'mouseup', function() { drag = null; });
 
   minimapCanvas.onclick = function(e) {
-    if (vpDragging) return;
+    if (drag || timelineView.zoom <= 1) return;
     var rect = minimapCanvas.getBoundingClientRect();
     var mx = e.clientX - rect.left;
     var full = getFullTimeRange();
@@ -6074,6 +6229,8 @@ function validPreTriggerSamples(value) {
       cursorState.a = { t: tr.tMin + range * 0.3 };
       cursorState.b = { t: tr.tMin + range * 0.7 };
     } else {
+      cursorState.levels.clear();
+      cursorState.levelPanel = null;
       cursorState.a = null;
       cursorState.b = null;
       cursorReadout.textContent = '';

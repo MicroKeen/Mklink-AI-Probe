@@ -128,7 +128,8 @@ it('blocks other power changes during file I/O and discards delayed reads after 
 
 it.each([
   ['pending', '启动记录尚未就绪'], ['new', '已使用 MKLINK.CFG'], ['legacy_py', '已执行旧版启动脚本'],
-  ['legacy_default', '已使用旧版缺省设置'], ['invalid', '故障安全设置'], ['io_error', '故障安全设置'],
+  ['legacy_default', '已使用旧版缺省设置'], ['invalid', 'MKLINK.CFG 损坏，已关闭供电和自动扫描'],
+  ['io_error', 'MKLINK.CFG 读取失败，已关闭供电和自动扫描'],
   ['legacy_vm_unavailable', '旧版启动脚本解释器不可用'],
 ])('renders boot source %s for a Chinese operator', async (source, label) => {
   setLanguage('zh')
@@ -137,6 +138,26 @@ it.each([
   await wrapper.get(id('boot-read')).trigger('click'); await flushPromises()
   expect(wrapper.get(id('boot-result')).text()).toContain(label)
   expect(wrapper.get(id('boot-result')).text()).toContain('未报告')
+})
+
+it.each([
+  ['zh', '已使用固件出厂默认设置', '自动扫描 关闭', '保存将创建该文件'],
+  ['en', 'Used firmware factory defaults', 'Auto scan Off', 'Saving creates the file'],
+] as const)('shows the reported factory settings separately from the absent file in %s', async (language, source, scan, absentText) => {
+  setLanguage(language)
+  const fetch = vi.fn().mockResolvedValueOnce(reply({ ...absent, source: 'missing' }))
+    .mockResolvedValueOnce(reply({ source: 'factory_default', vout_mv: 3300, auto_scan: false }))
+  vi.stubGlobal('fetch', fetch)
+  const wrapper = await connected()
+  await wrapper.get(id('startup-read')).trigger('click'); await flushPromises()
+  expect(wrapper.get(id('startup-absent')).text()).toContain(absentText)
+  expect(wrapper.get(id('startup-absent')).text()).not.toMatch(/\.py|script|factory|脚本|出厂/i)
+  expect(wrapper.find(id('boot-result')).exists()).toBe(false)
+  await wrapper.get(id('boot-read')).trigger('click'); await flushPromises()
+  expect(wrapper.get(id('boot-result')).text()).toBe(`${source} · 3300 mV · ${scan}`)
+  expect(wrapper.get<HTMLInputElement>(id('startup-voltage')).element.value).toBe('')
+  expect(wrapper.get(id('startup-save')).attributes('disabled')).toBeDefined()
+  expect(fetch).toHaveBeenCalledTimes(2)
 })
 
 it('requires a new read and confirmation after another client replaces the saved configuration', async () => {
@@ -194,3 +215,51 @@ it.each([{ ...saved, revision: undefined }, { ...saved, revision: 'invalid' }, {
     expect(wrapper.get('[role=alert]').text()).toContain('Could not verify')
   },
 )
+
+it.each(['V4','HPMLink'])('saves only edited private startup fields for %s and accepts an independent screen edit', async product => {
+  const initial = {source:'factory_default', revision:'private-v1:01070101050d5000', vout_mv:3333,
+    auto_scan:true, auto_follow_vref:true, led_brightness_pct:80}
+  const result = {...initial, source:'device_private', vout_mv:3300, auto_follow_vref:false, led_brightness_pct:30,
+    revision:'private-v1:01010100e40c1e00'}
+  const request = vi.fn().mockResolvedValueOnce(reply(initial)).mockResolvedValueOnce(reply(result))
+    .mockResolvedValueOnce(reply({detail:'Startup field conflict (status 9)'}, false))
+  vi.stubGlobal('fetch', request)
+  const wrapper = mount(ProbeSettingsPanel, {props:{probeId:'usb-1', generation:8, stable:true, present:true, connected:true,
+    busy:false, remote:false, settings:{startup:true,startup_storage:'private',product}}})
+  await wrapper.get(id('startup-read')).trigger('click')
+  await flushPromises()
+  expect(wrapper.text()).not.toContain('MKLINK.CFG')
+  expect(wrapper.text()).toContain('Factory startup settings')
+  expect((wrapper.get(id('startup-voltage')).element as HTMLInputElement).value).toBe('3333')
+  await wrapper.get(id('startup-vref')).setValue(false)
+  await wrapper.get(id('startup-save')).trigger('click')
+  await wrapper.get(id('confirmation-accept')).trigger('click')
+  await flushPromises()
+  expect(JSON.parse(request.mock.calls[1][1].body)).toEqual({expected_probe_id:'usb-1',expected_config:initial,confirm_user:true,auto_follow_vref:false})
+  expect((wrapper.get(id('startup-voltage')).element as HTMLInputElement).value).toBe('3300')
+  await wrapper.get(id('startup-voltage')).setValue('5000')
+  expect(wrapper.get(id('startup-save')).attributes('disabled')).toBeDefined()
+  await wrapper.get(id('startup-high')).setValue(true)
+  await wrapper.get(id('startup-save')).trigger('click')
+  await wrapper.get(id('confirmation-accept')).trigger('click')
+  await flushPromises()
+  expect(wrapper.get('[role=alert]').text()).toContain('conflict')
+  expect(wrapper.find(id('startup-save')).exists()).toBe(false)
+  expect(request).toHaveBeenCalledTimes(3)
+})
+
+it('exposes the private boot record only when the probe advertises it', async () => {
+  const request = vi.fn().mockResolvedValue(reply({source: 'new', vout_mv: 3333, auto_scan: true}))
+  vi.stubGlobal('fetch', request)
+  const settings = {startup: true, startup_storage: 'private', product: 'V4'}
+  const wrapper = mount(ProbeSettingsPanel, {props: {
+    probeId: 'usb-1', generation: 8, stable: true, present: true, connected: true,
+    busy: false, remote: false, settings,
+  }})
+  expect(wrapper.find(id('boot-read')).exists()).toBe(false)
+  await wrapper.setProps({settings: {...settings, startup_record: true}})
+  await wrapper.get(id('boot-read')).trigger('click')
+  await flushPromises()
+  expect(wrapper.get(id('boot-result')).text()).toContain('Used startup settings saved on the probe')
+  expect(wrapper.text()).not.toContain('MKLINK.CFG')
+})

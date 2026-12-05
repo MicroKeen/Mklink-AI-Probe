@@ -65,16 +65,21 @@ def validate_bundle(root: Path) -> dict:
     for source in sorted({Path(record.pack_path) for record in records}):
         with ZipFile(source) as archive:
             members = set(archive.namelist())
+            indexed = set()
             for name in sorted(members):
                 if not name.lower().endswith('.pdsc'):
                     continue
-                for target in pdsc_targets(archive.read(name), source, archive=True):
+                for target in pdsc_targets(archive.read(name), source, archive=True, descriptor_member=name):
                     # Runtime uses this exact member, so do not merely count PDSC entries.
                     if target.svd not in members:
                         raise ValueError(f"missing SVD for {target.target}: {target.svd}")
                     if not archive.getinfo(target.svd).file_size:
                         raise ValueError(f"empty SVD: {target.svd}")
                     targets.add(target.target)
+                    indexed.add(target.svd)
+            missing = {name for name in members if name.lower().endswith('.svd')} - indexed
+            if missing:
+                raise ValueError(f"unindexed SVD in {source.name}: {sorted(missing)}")
     if not any(name.upper().startswith("STM32F407VE") for name in targets):
         raise ValueError("built-in peripherals must include STM32F407VE")
     return {**manifest, "svd_target_count": len(targets)}

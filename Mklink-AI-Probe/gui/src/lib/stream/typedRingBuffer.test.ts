@@ -2,6 +2,18 @@ import { describe, expect, it } from 'vitest'
 import { TypedRingBuffer } from './typedRingBuffer'
 
 describe('TypedRingBuffer', () => {
+  it('restores only retained rows after wrap, resize and a paused display', () => {
+    const ring = new TypedRingBuffer(3, 2)
+    ring.appendBatch(Float64Array.of(0, 1, 2), Float32Array.of(10, 20, 11, 21, 12, 22))
+    const active = ring.remapChannels([1], ['A', 'B'], ['B'])
+    const frozen = active.frozenCopy()
+    active.append(3, Float32Array.of(23))
+    const resumed = active.resized(5).remapChannels([-1, 0], ['B'], ['A', 'B'])
+    expect([0, 1, 2].map(i => resumed.valueAt(i, 0))).toEqual([11, 12, NaN])
+    const paused = frozen.remapChannels([-1, 0], ['B'], ['A', 'B'])
+    expect([0, 1, 2].map(i => paused.valueAt(i, 0))).toEqual([10, 11, 12])
+  })
+
   it('never infers loss from elapsed time and distinguishes unknown continuity', () => {
     const ring = new TypedRingBuffer(5, 1)
     ring.appendBatch(Float64Array.of(0, 9, 10), Float32Array.of(0, 1, 0), Uint8Array.of(0, 0, 2))

@@ -14,7 +14,7 @@ def test_legacy_rtt_rejects_unsupported_channels_without_touching_stream(channel
     device = object.__new__(Device)
     device._bridge = SimpleNamespace(supports_multiplex=lambda: False)
     device._rtt_session = Mock()
-    with pytest.raises(DeviceError, match='select one channel or update'):
+    with pytest.raises(DeviceError, match='select one channel'):
         device.validate_rtt_channels(channel, channels)
     device._rtt_session.stop.assert_not_called()
 
@@ -41,7 +41,8 @@ def test_http_legacy_failure_keeps_health_and_existing_capture(tmp_path, monkeyp
         try:
             response = client.post('/api/dash/rtt/start', json={'addr': '0x20000000', 'channels': [0, 1]})
             assert response.status_code == 422
-            assert 'select one channel or update' in response.json()['detail']
+            assert 'select one channel' in response.json()['detail']
+            assert 'update' not in response.json()['detail'].lower()
             assert client.get('/api/health').status_code == 200
             start.assert_not_called()
         finally:

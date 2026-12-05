@@ -129,6 +129,17 @@ def test_launch_ack_is_separate_and_pending_open_is_not_replayed(launch):
     assert gui.open(client)['window_id'] == 'late' and browser.call_count == 1
 
 
+def test_web_is_preferred_without_displacing_an_explicit_desktop(launch):
+    gui, client, windows, requests, clock, browser = launch
+    windows.append({'window_id': 'd', 'kind': 'desktop'})
+    assert gui.open(client)['status'] == 'awaiting_window'
+    gui.open(client)
+    assert browser.call_count == 1
+    windows.append({'window_id': 'w', 'kind': 'web'})
+    assert gui.open(client)['window_id'] == 'w'
+    assert gui.open(client, window_id='d')['window_id'] == 'd'
+
+
 def test_headless_link_can_be_opened_once_and_explicitly_renewed(launch):
     gui, client, windows, requests, clock, browser = launch
     first = gui.open(client, open_browser=False)

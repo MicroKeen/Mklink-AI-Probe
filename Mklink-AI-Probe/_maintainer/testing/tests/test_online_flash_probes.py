@@ -959,6 +959,21 @@ def test_probe_reboot_api_clears_disconnected_device_and_releases_lease():
     assert state["resource_manager"].get_status() == {}
 
 
+@pytest.mark.parametrize('busy,status', [(True, 409), (False, 503)])
+def test_probe_reboot_api_reports_busy_or_unconfirmed(busy, status):
+    from mklink.probe_commands import ProbeDiagnosticBusy
+    managers = {name: SimpleNamespace(running=False, start=MagicMock(), stop=MagicMock())
+                for name in ("rtt", "systemview", "superwatch", "vofa", "serial", "modbus")}
+    client, state = _dashboard_client(managers)
+    device = MagicMock(connected=True)
+    state["device"] = device
+    device.reboot.side_effect = ProbeDiagnosticBusy('Probe busy') if busy else ConnectionError('USB unconfirmed')
+    response = client.post("/api/device/reboot")
+    assert response.status_code == status
+    assert state["device"] is device and state["resource_manager"].get_status() == {}
+    device.reboot.assert_called_once()
+
+
 def test_native_api_preempts_and_stops_dashboard_before_target_access():
     from mklink.remote.resource_manager import ResourceGroup
 

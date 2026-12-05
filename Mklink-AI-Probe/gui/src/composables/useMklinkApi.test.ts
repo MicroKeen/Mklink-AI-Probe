@@ -29,6 +29,30 @@ describe('RTT API contracts', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1)
   })
 
+  it('receives the handshake while the background connect request is still preparing symbols', async () => {
+    vi.useFakeTimers()
+    try {
+      let finish!: (value: unknown) => void
+      const response = (data: unknown) => ({ ok: true, json: async () => data })
+      fetchMock.mockImplementation(async (url: string) => {
+        if (url === '/api/device/connect') return new Promise(resolve => { finish = resolve })
+        if (url.includes('wait_probe')) return response({ connected: false, probe_connected: true, port: 'COM9' })
+        return response({ connected: true, port: 'COM9' })
+      })
+      const api = useMklinkApi()
+      const done = api.connectDevice({ port: 'COM9' })
+      await vi.advanceTimersByTimeAsync(50)
+      expect(api.deviceStatus.value).toMatchObject({ connected: false, probe_connected: true })
+      await vi.advanceTimersByTimeAsync(1500)
+      expect(fetchMock).toHaveBeenCalledTimes(2)
+      finish(response({ port: 'COM9' }))
+      await done
+      expect(api.deviceStatus.value.connected).toBe(true)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('connects the current probe without navigating or restarting the page', async () => {
     sharedRuntime.value = true
     const navigate = vi.spyOn(window.location, 'replace').mockImplementation(() => {})
@@ -46,9 +70,9 @@ describe('RTT API contracts', () => {
     fetchMock.mockResolvedValueOnce({ ok: true, json: async () => ({ same_runtime: true }) })
     await useMklinkApi().connectDevice({ probe: 'usb-selected', port: 'COM9' })
     expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({
-      probe: 'usb-selected', port: 'COM9', connect: { port: 'COM9', reuse_connected: true },
+      probe: 'usb-selected', port: 'COM9', connect: { port: 'COM9', defer_symbols: true, reuse_connected: true },
     })
-    expect(JSON.parse(fetchMock.mock.calls[1][1].body)).toEqual({ reuse_connected: true })
+    expect(JSON.parse(fetchMock.mock.calls[1][1].body)).toEqual({ defer_symbols: true, reuse_connected: true })
   })
 
   it('switches in place and refreshes target generation without navigation or duplicate connect', async () => {
@@ -81,7 +105,7 @@ describe('RTT API contracts', () => {
     }) })
     fetchMock.mockResolvedValueOnce({ ok: true, json: async () => ({ connected: true, port: 'COM10' }) })
     const result = await useMklinkApi().connectDevice({ restore_last: true })
-    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({ connect: { restore_last: true, reuse_connected: true } })
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({ connect: { restore_last: true, defer_symbols: true, reuse_connected: true } })
     expect(fetchMock.mock.calls.map(call => call[0])).toEqual(['/api/runtime/select', '/api/device/status'])
     expect(result.port).toBe('COM10')
     expect(useMklinkApi().deviceStatus.value.connected).toBe(true)

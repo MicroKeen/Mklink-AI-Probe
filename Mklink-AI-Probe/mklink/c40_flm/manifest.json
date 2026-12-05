@@ -1,0 +1,639 @@
+{
+  "schema": 1,
+  "targets": [
+    {
+      "part_number": "S32K310",
+      "manufacturer": "NXP",
+      "series": "S32K3",
+      "ram_start": 541065216,
+      "ram_size": 16384,
+      "algorithms": [
+        {
+          "file_name": "S32K310_Code.FLM",
+          "blob": "S32K310_Code.FLM",
+          "sha256": "149e61f6f2827f09df05c88297aa089a3acbd6f4fc2ee781848a3ab07a2dc725",
+          "flash_start": 4194304,
+          "flash_size": 524288,
+          "page_size": 1024,
+          "sector_sizes": [
+            [
+              0,
+              8192
+            ]
+          ]
+        },
+        {
+          "file_name": "S32K310_Data.FLM",
+          "blob": "S32K310_Data.FLM",
+          "sha256": "8d7526818f16180d984ed19842d7bb45e1f00501f8f217dfd7ac0a0ef8f44ba8",
+          "flash_start": 268435456,
+          "flash_size": 65536,
+          "page_size": 1024,
+          "sector_sizes": [
+            [
+              0,
+              8192
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "part_number": "S32K311",
+      "manufacturer": "NXP",
+      "series": "S32K3",
+      "ram_start": 541065216,
+      "ram_size": 32768,
+      "algorithms": [
+        {
+          "file_name": "S32K311_Code.FLM",
+          "blob": "S32K311_Code.FLM",
+          "sha256": "d6171f0ef9b06c5e32a32453d7615beb5aaf780d16bb32172ec6b137ddb6c433",
+          "flash_start": 4194304,
+          "flash_size": 999424,
+          "page_size": 1024,
+          "sector_sizes": [
+            [
+              0,
+              8192
+            ]
+          ]
+        },
+        {
+          "file_name": "S32K311_Data.FLM",
+          "blob": "S32K311_Data.FLM",
+          "sha256": "6a53c107acc961665e655efc4a4b68365804920472e8cf6dfc09049bc6940921",
+          "flash_start": 268435456,
+          "flash_size": 65536,
+          "page_size": 1024,
+          "sector_sizes": [
+            [
+              0,
+              8192
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "part_number": "S32K341",
+      "manufacturer": "NXP",
+      "series": "S32K3",
+      "ram_start": 541065216,
+      "ram_size": 65536,
+      "algorithms": [
+        {
+          "file_name": "S32K341_Code.FLM",
+          "blob": "S32K341_Code.FLM",
+          "sha256": "37165f56e1f0ab7e22d26f088081bd62864dce65d62cb93b02b0cd2f55774ada",
+          "flash_start": 4194304,
+          "flash_size": 999424,
+          "page_size": 1024,
+          "sector_sizes": [
+            [
+              0,
+              8192
+            ]
+          ]
+        },
+        {
+          "file_name": "S32K341_Data.FLM",
+          "blob": "S32K341_Data.FLM",
+          "sha256": "2d64a445e2a8d4178100c264b20d3f009a7c53d64a9ec98af7566d2a94eeb368",
+          "flash_start": 268435456,
+          "flash_size": 131072,
+          "page_size": 1024,
+          "sector_sizes": [
+            [
+              0,
+              8192
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "part_number": "S32K328",
+      "manufacturer": "NXP",
+      "series": "S32K3",
+      "ram_start": 541065216,
+      "ram_size": 65536,
+      "algorithms": [
+        {
+          "file_name": "S32K328_Code.FLM",
+          "blob": "S32K328_Code.FLM",
+          "sha256": "99fd3c923401134a119426d7c0290e3be9e6ecc641c56e4252c26d98a1b36ab9",
+          "flash_start": 4194304,
+          "flash_size": 8339456,
+          "page_size": 1024,
+          "sector_sizes": [
+            [
+              0,
+              8192
+            ]
+          ]
+        },
+        {
+          "file_name": "S32K328_Data.FLM",
+          "blob": "S32K328_Data.FLM",
+          "sha256": "fddba6b5cc70cb81dae28740964e268ef89e32bfc52298bc85141bc44dae683a",
+          "flash_start": 268435456,
+          "flash_size": 131072,
+          "page_size": 1024,
+          "sector_sizes": [
+            [
+              0,
+              8192
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "part_number": "S32K338",
+      "manufacturer": "NXP",
+      "series": "S32K3",
+      "ram_start": 541065216,
+      "ram_size": 65536,
+      "algorithms": [
+        {
+          "file_name": "S32K338_Code.FLM",
+          "blob": "S32K338_Code.FLM",
+          "sha256": "957bc945929e15a22c27588fc62af36c4c4b4e976bc286669e80befe38626bf7",
+          "flash_start": 4194304,
+          "flash_size": 8339456,
+          "page_size": 1024,
+          "sector_sizes": [
+            [
+              0,
+              8192
+            ]
+          ]
+        },
+        {
+          "file_name": "S32K338_Data.FLM",
+          "blob": "S32K338_Data.FLM",
+          "sha256": "7b284909c2a837a15bb42ecb14acdc6729c7701433a49881364f474d88155ad0",
+          "flash_start": 268435456,
+          "flash_size": 131072,
+          "page_size": 1024,
+          "sector_sizes": [
+            [
+              0,
+              8192
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "part_number": "S32K348",
+      "manufacturer": "NXP",
+      "series": "S32K3",
+      "ram_start": 541065216,
+      "ram_size": 65536,
+      "algorithms": [
+        {
+          "file_name": "S32K348_Code.FLM",
+          "blob": "S32K348_Code.FLM",
+          "sha256": "094ab88e0162fa11b22011ad6b0b38dad44493803f96cefa433c002264b9c15c",
+          "flash_start": 4194304,
+          "flash_size": 8339456,
+          "page_size": 1024,
+          "sector_sizes": [
+            [
+              0,
+              8192
+            ]
+          ]
+        },
+        {
+          "file_name": "S32K348_Data.FLM",
+          "blob": "S32K348_Data.FLM",
+          "sha256": "9bb76a3fccb9f6fb7f08800ee315824741e23a2506b12685bf94760c1e432f9f",
+          "flash_start": 268435456,
+          "flash_size": 131072,
+          "page_size": 1024,
+          "sector_sizes": [
+            [
+              0,
+              8192
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "part_number": "S32K358",
+      "manufacturer": "NXP",
+      "series": "S32K3",
+      "ram_start": 541065216,
+      "ram_size": 65536,
+      "algorithms": [
+        {
+          "file_name": "S32K358_Code.FLM",
+          "blob": "S32K358_Code.FLM",
+          "sha256": "c5f205f06847f21f25023b53d23ed307215a4b4a07021e5443aa900a77d4f4ba",
+          "flash_start": 4194304,
+          "flash_size": 8339456,
+          "page_size": 1024,
+          "sector_sizes": [
+            [
+              0,
+              8192
+            ]
+          ]
+        },
+        {
+          "file_name": "S32K358_Data.FLM",
+          "blob": "S32K358_Data.FLM",
+          "sha256": "726b4ac8b752d1b4be341dc9807e2397928e0b0f8374c8c301a6d7c44414a4a2",
+          "flash_start": 268435456,
+          "flash_size": 131072,
+          "page_size": 1024,
+          "sector_sizes": [
+            [
+              0,
+              8192
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "part_number": "S32K388",
+      "manufacturer": "NXP",
+      "series": "S32K3",
+      "ram_start": 541065216,
+      "ram_size": 65536,
+      "algorithms": [
+        {
+          "file_name": "S32K388_Code.FLM",
+          "blob": "S32K388_Code.FLM",
+          "sha256": "2eac1bc94b91d0c28a96916c2c3d4e15c68698dab324f3c50de3069817f6480d",
+          "flash_start": 4194304,
+          "flash_size": 8339456,
+          "page_size": 1024,
+          "sector_sizes": [
+            [
+              0,
+              8192
+            ]
+          ]
+        },
+        {
+          "file_name": "S32K388_Data.FLM",
+          "blob": "S32K388_Data.FLM",
+          "sha256": "eaf6119fa8cc15a841c09b77098ae6cef1fe755de6107027a1b5d393af4b2c32",
+          "flash_start": 268435456,
+          "flash_size": 131072,
+          "page_size": 1024,
+          "sector_sizes": [
+            [
+              0,
+              8192
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "part_number": "S32K356",
+      "manufacturer": "NXP",
+      "series": "S32K3",
+      "ram_start": 541065216,
+      "ram_size": 65536,
+      "algorithms": [
+        {
+          "file_name": "S32K356_Code.FLM",
+          "blob": "S32K356_Code.FLM",
+          "sha256": "baa91bc12e73d63d77ce6392656e42f465d5bdbb450eb8fce4110e4aa995cfdf",
+          "flash_start": 4194304,
+          "flash_size": 6291456,
+          "page_size": 1024,
+          "sector_sizes": [
+            [
+              0,
+              8192
+            ]
+          ]
+        },
+        {
+          "file_name": "S32K356_Data.FLM",
+          "blob": "S32K356_Data.FLM",
+          "sha256": "128ee18e1dd8aa2078b64e80560a147cbefaa0c9411226abf63a2d7aff873c4d",
+          "flash_start": 268435456,
+          "flash_size": 131072,
+          "page_size": 1024,
+          "sector_sizes": [
+            [
+              0,
+              8192
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "part_number": "S32K389",
+      "manufacturer": "NXP",
+      "series": "S32K3",
+      "ram_start": 541065216,
+      "ram_size": 65536,
+      "algorithms": [
+        {
+          "file_name": "S32K389_Code.FLM",
+          "blob": "S32K389_Code.FLM",
+          "sha256": "a5bdd938aa1481c3bbc0160ae281a81345c3dd221016d3dab0bc4b819874abe1",
+          "flash_start": 4194304,
+          "flash_size": 12517376,
+          "page_size": 1024,
+          "sector_sizes": [
+            [
+              0,
+              8192
+            ]
+          ]
+        },
+        {
+          "file_name": "S32K389_Data.FLM",
+          "blob": "S32K389_Data.FLM",
+          "sha256": "b9e0c508cbbb06ab7a27baddb4dfd953846f391f7482350a0647ea325a5cf619",
+          "flash_start": 268435456,
+          "flash_size": 262144,
+          "page_size": 1024,
+          "sector_sizes": [
+            [
+              0,
+              8192
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "part_number": "S32K364",
+      "manufacturer": "NXP",
+      "series": "S32K3",
+      "ram_start": 541065216,
+      "ram_size": 65536,
+      "algorithms": [
+        {
+          "file_name": "S32K364_Code.FLM",
+          "blob": "S32K364_Code.FLM",
+          "sha256": "130e67f5c8b9afc39878fea27c40a3e5cd50e3c8e4b932b82c4b22b3808eb854",
+          "flash_start": 4194304,
+          "flash_size": 4145152,
+          "page_size": 1024,
+          "sector_sizes": [
+            [
+              0,
+              8192
+            ]
+          ]
+        },
+        {
+          "file_name": "S32K364_Data.FLM",
+          "blob": "S32K364_Data.FLM",
+          "sha256": "ed82e20495e59efdca94a5c0aa9a842a585259bb2f21c9f995b97c22bb0ad0a5",
+          "flash_start": 268435456,
+          "flash_size": 131072,
+          "page_size": 1024,
+          "sector_sizes": [
+            [
+              0,
+              8192
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "part_number": "S32K374",
+      "manufacturer": "NXP",
+      "series": "S32K3",
+      "ram_start": 541065216,
+      "ram_size": 65536,
+      "algorithms": [
+        {
+          "file_name": "S32K374_Code.FLM",
+          "blob": "S32K374_Code.FLM",
+          "sha256": "1f41bb4782e44d0defb8d501f9fa17b8270e93e50047bda7eca8b8f85eb1f591",
+          "flash_start": 4194304,
+          "flash_size": 4145152,
+          "page_size": 1024,
+          "sector_sizes": [
+            [
+              0,
+              8192
+            ]
+          ]
+        },
+        {
+          "file_name": "S32K374_Data.FLM",
+          "blob": "S32K374_Data.FLM",
+          "sha256": "0c6d15451f5448b4d1c8576b2868f8d868edbd40308f5e32b2305bd626fcea4e",
+          "flash_start": 268435456,
+          "flash_size": 131072,
+          "page_size": 1024,
+          "sector_sizes": [
+            [
+              0,
+              8192
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "part_number": "S32K394",
+      "manufacturer": "NXP",
+      "series": "S32K3",
+      "ram_start": 541065216,
+      "ram_size": 65536,
+      "algorithms": [
+        {
+          "file_name": "S32K394_Code.FLM",
+          "blob": "S32K394_Code.FLM",
+          "sha256": "1a89182d3742f6ee012f776d721e549b4a231f204ac7333e3737ad81ca992614",
+          "flash_start": 4194304,
+          "flash_size": 4145152,
+          "page_size": 1024,
+          "sector_sizes": [
+            [
+              0,
+              8192
+            ]
+          ]
+        },
+        {
+          "file_name": "S32K394_Data.FLM",
+          "blob": "S32K394_Data.FLM",
+          "sha256": "b736417de4acd8d3be61ed5a1cdb61f84c8ac33efe752fbc569e10551cc0092e",
+          "flash_start": 268435456,
+          "flash_size": 131072,
+          "page_size": 1024,
+          "sector_sizes": [
+            [
+              0,
+              8192
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "part_number": "S32K366",
+      "manufacturer": "NXP",
+      "series": "S32K3",
+      "ram_start": 541065216,
+      "ram_size": 65536,
+      "algorithms": [
+        {
+          "file_name": "S32K366_Code.FLM",
+          "blob": "S32K366_Code.FLM",
+          "sha256": "8da2410b93fbf95f9cec6c0b2313251ad3d3657479aa2a3a5135ef118f155dfe",
+          "flash_start": 4194304,
+          "flash_size": 4186112,
+          "page_size": 1024,
+          "sector_sizes": [
+            [
+              0,
+              8192
+            ]
+          ]
+        },
+        {
+          "file_name": "S32K366_Code2.FLM",
+          "blob": "S32K366_Code2.FLM",
+          "sha256": "2417a73552853e5f76f949e209122cf9580fe5b4c8db97006b8e4846f3d14437",
+          "flash_start": 8388608,
+          "flash_size": 2048000,
+          "page_size": 1024,
+          "sector_sizes": [
+            [
+              0,
+              8192
+            ]
+          ]
+        },
+        {
+          "file_name": "S32K366_Data.FLM",
+          "blob": "S32K366_Data.FLM",
+          "sha256": "b084931d3bb1c896de85d16d7350660e38580b707ab108b68a803ad3f2aba981",
+          "flash_start": 268435456,
+          "flash_size": 131072,
+          "page_size": 1024,
+          "sector_sizes": [
+            [
+              0,
+              8192
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "part_number": "S32K376",
+      "manufacturer": "NXP",
+      "series": "S32K3",
+      "ram_start": 541065216,
+      "ram_size": 65536,
+      "algorithms": [
+        {
+          "file_name": "S32K376_Code.FLM",
+          "blob": "S32K376_Code.FLM",
+          "sha256": "878adbff6f035dc1bee2f50228f330f6ab63bbae23acb86f451d286834cfa710",
+          "flash_start": 4194304,
+          "flash_size": 4186112,
+          "page_size": 1024,
+          "sector_sizes": [
+            [
+              0,
+              8192
+            ]
+          ]
+        },
+        {
+          "file_name": "S32K376_Code2.FLM",
+          "blob": "S32K376_Code2.FLM",
+          "sha256": "e3340060de047b7f214b01d83a76b5a54403aa84c8f58f90a0f7bcaef984bf66",
+          "flash_start": 8388608,
+          "flash_size": 2048000,
+          "page_size": 1024,
+          "sector_sizes": [
+            [
+              0,
+              8192
+            ]
+          ]
+        },
+        {
+          "file_name": "S32K376_Data.FLM",
+          "blob": "S32K376_Data.FLM",
+          "sha256": "a011ad68bc855287650ada1d9be32520c23ce43c986af46c553306aebb503dd7",
+          "flash_start": 268435456,
+          "flash_size": 131072,
+          "page_size": 1024,
+          "sector_sizes": [
+            [
+              0,
+              8192
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "part_number": "S32K396",
+      "manufacturer": "NXP",
+      "series": "S32K3",
+      "ram_start": 541065216,
+      "ram_size": 65536,
+      "algorithms": [
+        {
+          "file_name": "S32K396_Code.FLM",
+          "blob": "S32K396_Code.FLM",
+          "sha256": "6756e63d4800cdd30af74e849f1ad6968713e93f27cc47df8daecccf65ac7cfc",
+          "flash_start": 4194304,
+          "flash_size": 4186112,
+          "page_size": 1024,
+          "sector_sizes": [
+            [
+              0,
+              8192
+            ]
+          ]
+        },
+        {
+          "file_name": "S32K396_Code2.FLM",
+          "blob": "S32K396_Code2.FLM",
+          "sha256": "4468a4621bd7a469af5d588100027e8619376c2af0bd37edb081877faf989fce",
+          "flash_start": 8388608,
+          "flash_size": 2048000,
+          "page_size": 1024,
+          "sector_sizes": [
+            [
+              0,
+              8192
+            ]
+          ]
+        },
+        {
+          "file_name": "S32K396_Data.FLM",
+          "blob": "S32K396_Data.FLM",
+          "sha256": "0abd52a87b2abf8adefda2deaf0161d8923ecdc2c2805248fd8982fb3187f060",
+          "flash_start": 268435456,
+          "flash_size": 131072,
+          "page_size": 1024,
+          "sector_sizes": [
+            [
+              0,
+              8192
+            ]
+          ]
+        }
+      ]
+    }
+  ]
+}

@@ -48,7 +48,7 @@ class HpmIspConfig:
     completion: IspCompletion
 
 
-def parse_config(raw: object) -> HpmIspConfig:
+def parse_config(raw: object, *, target_part=None, board=None) -> HpmIspConfig:
     if not isinstance(raw, Mapping):
         raise ValueError("USART ISP configuration is required")
     # Host presets match V4 UART clock dividers. Firmware still accepts numeric
@@ -69,18 +69,17 @@ def parse_config(raw: object) -> HpmIspConfig:
     if options[0] & 0xFFFFFF00 != 0xFCF90000 or (options[0] & 0xFF) != len(options) - 1:
         raise ValueError("NOR option header length does not match the supplied option words")
     flash_base = integer(raw.get("flash_base", 0x80000000), "ISP Flash base", 0, 0xFFFFFFFF)
+    from mklink.hpm_config import hpm_flash_region
+    region = hpm_flash_region(target_part, board)
     if "flash_size" in raw:
         flash_size_value = raw["flash_size"]
     else:
-        # Retain the existing 2 MiB default when opening other HPM targets for
-        # testing. This is not a measurement of the selected chip or board;
-        # callers can supply flash_size for their board's external NOR.
-        from mklink.profiles import load_mcu_profiles
-        flash = next(region for region in load_mcu_profiles()["hpm5301"]["regions"]
-                     if region["name"] == "flash")
-        flash_size_value = flash["size"]
+        # ISP also supports a separately configured NOR geometry.
+        flash_size_value = region.length if region.sector_size else 0x200000
     flash_size = integer(flash_size_value, "ISP Flash size", 1, 0x10000000)
     sector_size = integer(raw.get("sector_size", 4096), "ISP erase sector size", 256, 65536)
+    if region.sector_size and (flash_size > region.length or sector_size != region.sector_size):
+        raise ValueError(f"{region.name}: ISP Flash must fit {region.length} bytes with {region.sector_size}-byte sectors")
     if sector_size & (sector_size - 1) or flash_size % sector_size or flash_base % sector_size:
         raise ValueError("Flash size/base must align to a power-of-two erase sector size")
     if flash_base + flash_size > 0x100000000:
@@ -137,7 +136,7 @@ OTP_JOB_CAPABILITY_COMMAND = 'print("MKLINK_HPM_ISP_OTP_JOB_API", hpm.isp_otp_jo
 
 def require_otp_job_capability(response: str) -> None:
     if re.findall(r'(?m)^\s*MKLINK_HPM_ISP_OTP_JOB_API\s+(\d+)\s*$', response) != ['1']:
-        raise ValueError('Upgrade HPMLINK V4 firmware for combined image and OTP offline jobs')
+        raise ValueError('This probe does not advertise combined image and OTP offline jobs')
 
 # hpm_isp_wire.h return codes. Keep screen text short; machine result events
 # retain the numeric code independently of the generated script's output.
@@ -151,10 +150,10 @@ ISP_ERROR_TEXT = {
 
 def require_capability(response: str) -> None:
     if not re.search(r"(?m)^\s*MKLINK_HPM_ISP_API\s+1\s*$", response):
-        raise ValueError("Upgrade to HPMLINK V4 firmware with USART ISP API v1; JTAG fallback is disabled")
+        raise ValueError("USART ISP API v1 required. JTAG fallback is disabled.")
 
 
-def generate_script(config) -> str:
+def generate_script(config, *, native=False) -> str:
     isp = config.hpm_isp
     # Each deployment gets a fresh identifier, even when replacing a BIN at
     # the same name/address. Trigger reads the identifier from the saved script.
@@ -172,7 +171,7 @@ def generate_script(config) -> str:
         # The offline runner mounts SD as the current volume. FatFS 0: is USB
         # on V4, so root paths must not hard-code a drive number.
         path_lines.append(f'        path{index} = {json.dumps("/" + image.file_name)}')
-        program_args.extend((f"path{index}", str(image.base_address)))
+        program_args.extend((json.dumps("/" + config.job_path(image.file_name), ensure_ascii=False) if native else f"path{index}", str(image.base_address)))
     # Emit simple branches supported by the embedded interpreter, without
     # requiring dict lookup or a new firmware helper for error reporting.
     error_lines = []
@@ -188,6 +187,17 @@ def generate_script(config) -> str:
         capabilities.append('hpm.isp_otp_job_supported() == 1')
     if timed_beep:
         args.append(isp.completion.beep_duration_ms)
+    if native:
+        calls = [f"hpm.isp_config({', '.join(map(str, args))})"]
+        if otp:
+            calls += ['hpm.isp_otp_job_clear()',
+                      f'hpm.isp_otp_job_config("{otp.profile}",{otp.chip_id},{otp.rom_version},{otp.soc_revision})']
+            calls.extend(f'hpm.isp_otp_job_add({word},{expected},{desired})' for word, expected, desired in otp.words)
+        calls.append(f"hpm.isp_program({', '.join(program_args)})")
+        if otp:
+            calls.append('hpm.isp_otp_job_clear()')
+        from mklink.native_hpm import recipe
+        return recipe(calls)
     otp_lines = []
     if otp is not None:
         otp_lines = [
@@ -204,7 +214,7 @@ def generate_script(config) -> str:
         '    isp_label = "USART ISP config:"',
         f"    rc = hpm.isp_config({', '.join(map(str, args))})",
         *(['    if rc == -1:',
-           '        print("USART ISP config: Upgrade HPMLINK firmware for configurable beep duration")'] if timed_beep else []),
+           '        print("USART ISP config: Beep duration unsupported")'] if timed_beep else []),
         *otp_lines,
         "    if rc == 0:",
         '        isp_label = "USART ISP"',
@@ -216,7 +226,7 @@ def generate_script(config) -> str:
         "        else:",
         '            print(isp_label, "Unknown ISP error")',
         "else:",
-        '    print("Upgrade HPMLINK firmware: USART ISP API v1 required")',
+        '    print("USART ISP API v1 required")',
         "",
     ])
 

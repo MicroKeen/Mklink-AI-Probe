@@ -13,8 +13,7 @@ def parse_power_response(response: str) -> dict:
                if line.strip().startswith("MKLINK_POWER ")]
     if not records:
         raise ValueError(
-            "No VCC telemetry response. Firmware must support cmd.get_power(); "
-            "upgrade the matching V3/V4 firmware. Missing data is not zero."
+            "No VCC telemetry response. A voltage reading requires cmd.get_power() telemetry."
         )
     if len(records) != 1:
         raise ValueError("Ambiguous VCC telemetry response")

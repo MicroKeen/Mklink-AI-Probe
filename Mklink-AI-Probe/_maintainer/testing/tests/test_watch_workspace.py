@@ -11,7 +11,9 @@ def test_workspace_roundtrip_and_isolation(tmp_path):
     workspace['groups']=[{'id':'motor','name':'电机'}]
     workspace['panes'] += [{'id':'current','name':'电流'},{'id':'voltage','name':'电压'}]
     workspace['signals']={'motor.rpm':{'alias':'转速','emphasis':True,'group':'motor','pane':'current','address':1234}}
+    workspace['peripheralFavorites'] = {'chip-a.svd': ['GPIO.IDR', 'GPIO.IDR']}
     saved=save_workspace(root,workspace,initial['revision'])
+    assert saved['workspace']['peripheralFavorites'] == {'chip-a.svd':['GPIO.IDR']}
     assert load_workspace(root)==saved
     assert saved['workspace']['signals']['motor.rpm']=={'alias':'转速','emphasis':True,'group':'motor','pane':'motor','renderMode':'line','formula':'','color':''}
     assert load_workspace(str(tmp_path/'two'))['workspace']['signals']=={}
@@ -123,3 +125,18 @@ def test_formula_and_color_persist_and_reject_invalid_color(tmp_path):
     assert load_workspace(str(tmp_path))['workspace']['signals']['adc']['formula'] == 'x * 3.3 / 4095'
     saved['workspace']['signals']['adc']['color']='red;bad'
     with pytest.raises(ValueError): save_workspace(str(tmp_path),saved['workspace'],saved['revision'])
+
+
+def test_signal_display_order_roundtrip_and_legacy_defaults(tmp_path):
+    from mklink.watch_workspace import normalize_workspace
+    first = load_workspace(tmp_path)
+    workspace = first['workspace']
+    workspace['signals'] = {'raw': {'order': 1}, 'GPIO.IN': {'order': 0}, 'legacy': {}}
+    saved = save_workspace(tmp_path, workspace, first['revision'])
+    assert load_workspace(tmp_path) == saved
+    assert saved['workspace']['signals']['GPIO.IN']['order'] == 0
+    assert 'order' not in saved['workspace']['signals']['legacy']
+    for bad in (-1, 1024, True, '3'):
+        workspace['signals']['raw']['order'] = bad
+        with pytest.raises(ValueError):
+            normalize_workspace(workspace)

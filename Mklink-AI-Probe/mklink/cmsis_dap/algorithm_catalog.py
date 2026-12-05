@@ -48,6 +48,7 @@ class FlashAlgorithm:
     processor: Optional[str] = None
     page_size: int = 0
     sector_sizes: Tuple[Tuple[int, int], ...] = ()
+    payload_sha256: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -173,18 +174,16 @@ def _pack_algorithms(record: TargetRecord, part_number: str) -> list[FlashAlgori
                 ram_size = int(raw_ram_size, 0) if isinstance(raw_ram_size, str) else int(raw_ram_size)
             except (TypeError, ValueError):
                 continue
-            if geometry is not None:
-                try:
-                    with device.get_file(str(name)) as source:
-                        payload_digest = hashlib.sha256(source.read()).hexdigest()
-                except (KeyError, OSError, BadZipFile, EOFError, RuntimeError, ZlibError):
-                    # Older or partial Packs may list an unavailable member.
-                    # Keep independently usable algorithms on the same target.
+            try:
+                with device.get_file(str(name)) as source:
+                    payload_digest = hashlib.sha256(source.read()).hexdigest()
+            except (KeyError, OSError, BadZipFile, EOFError, RuntimeError, ZlibError):
+                # A missing Pack member cannot serve as a flash algorithm.
+                continue
+            if geometry is not None and payload_digest == geometry.code_sha:
+                flash_start, flash_size = code_range(flash_start, flash_size, geometry.code_end)
+                if not flash_size:
                     continue
-                if payload_digest == geometry.code_sha:
-                    flash_start, flash_size = code_range(flash_start, flash_size, geometry.code_end)
-                    if not flash_size:
-                        continue
             identity = "|".join((
                 record.source,
                 record.pack_id,
@@ -220,6 +219,7 @@ def _pack_algorithms(record: TargetRecord, part_number: str) -> list[FlashAlgori
                 source_token=token,
                 pack_path=str(pack_path),
                 pack_sha256=pack_digest,
+                payload_sha256=payload_digest,
                 pack_algorithm_index=index,
                 algorithm_path=str(name),
                 processor=element.attrib.get("Pname"),

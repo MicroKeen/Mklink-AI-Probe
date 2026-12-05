@@ -10,7 +10,7 @@ from mklink.runtime_api import install_runtime
 from mklink.runtime_capabilities import CAPABILITIES, validate_arguments
 
 
-def discovery_device(tmp_path, *, mux, jtag=False, read_status=0, counts=(1, 1)):
+def discovery_device(tmp_path, *, mux, jtag=False, read_status=0, counts=(1, 1), version='V3.7.3'):
     """Real bridge/framing and Device parser, with bounded target RAM replies."""
     from mklink._types import DeviceState
     from mklink.bridge import MKLinkSerialBridge
@@ -33,7 +33,7 @@ def discovery_device(tmp_path, *, mux, jtag=False, read_status=0, counts=(1, 1))
     def text(command, **kwargs):
         commands.append(command)
         if command == 'cmd.get_version()':
-            return 'MUX_TARGET=1' if mux else 'legacy firmware'
+            return version + ('\nMUX_TARGET=1' if mux else '')
         # A MUX-capable fresh HPM connection must not take the old read path.
         assert not mux, command
         assert command.startswith('cmd.read_ram('), command
@@ -77,7 +77,8 @@ def discovery_device(tmp_path, *, mux, jtag=False, read_status=0, counts=(1, 1))
     ('V4 ARM MUX', True, False), ('V4 HPM JTAG MUX', True, True),
 ])
 def test_fresh_connection_inspect_reads_channels_without_capture(tmp_path, model, mux, jtag):
-    device, base, commands = discovery_device(tmp_path, mux=mux, jtag=jtag)
+    version = {'V2': 'V2.9.5', 'V3': 'V3.7.3', 'V4': 'V4.7.4'}[model.split()[0]]
+    device, base, commands = discovery_device(tmp_path, mux=mux, jtag=jtag, version=version)
     info = device.rtt_inspect(base)
     assert info['channels'] == [0]
     assert info['up_buffers'][0]['size'] == 64

@@ -5,6 +5,30 @@ from mklink.mux import MuxError
 
 
 _HEADER = struct.Struct('<8BI')
+NATIVE_JTAG_CLOCK = 'NATIVE_JTAG_CLOCK_V1=1'
+NATIVE_BOOTLOADER = 'NATIVE_BOOTLOADER_V1=1'
+NATIVE_TARGET_RESET = 'NATIVE_TARGET_RESET_V1=1'
+PIKA_FREE = 'PIKA_FREE_V1=1'
+NATIVE_LED_BRIGHTNESS = 'NATIVE_LED_BRIGHTNESS_V1=1'
+PRIVATE_STARTUP_CONFIG = 'PRIVATE_STARTUP_CONFIG_V1=1'
+JOB_COUNTER = 'PACKAGE_COUNTER_V1=1'
+
+
+def validate_led_brightness(percent):
+    if type(percent) is not int or not 0 <= percent <= 100:
+        raise ValueError('LED brightness must be an integer from 0 to 100 percent')
+
+
+def native_control_token(bridge, feature):
+    """Only binary INFO on this CDC handle may authorize native controls."""
+    tokens = getattr(bridge, '_native_control_tokens', None)
+    return tokens.get(feature) if isinstance(tokens, dict) else None
+
+
+def pika_free(bridge):
+    return native_control_token(bridge, PIKA_FREE) is not None
+
+
 _FEATURES = (
     'DUMP_WRITE', 'DUMP_MEMORY', 'DUMP_STOP', 'MUX_FRAME', 'MUX_TARGET',
     'MUX_ATOMIC_SLEEP', 'SWD_CLOCK_ACK', 'OFFLINE_BIN_VERIFY', 'OFFLINE_HEX_VERIFY',
@@ -31,6 +55,24 @@ def decode_probe_info(payload: bytes) -> str:
         lines.append('STARTUP_CONFIG_JSON_V1=1')
     if features & (1 << 16):
         lines.append('NATIVE_POWER_V1=1')
+    if features & (1 << 17):
+        lines.append('NATIVE_JOB_V1=1')
+    if features & (1 << 18):
+        lines.append('NATIVE_SWD_CLOCK_V1=1')
+    if features & (1 << 19):
+        lines.append(NATIVE_BOOTLOADER)
+    if features & (1 << 20):
+        lines.append(NATIVE_TARGET_RESET)
+    if features & (1 << 21):
+        lines.append(PIKA_FREE)
+    if features & (1 << 22):
+        lines.append(NATIVE_LED_BRIGHTNESS)
+    if product in (2, 3) and features & (1 << 23):
+        lines.append(NATIVE_JTAG_CLOCK)
+    if product in (2, 3) and features & (1 << 24):
+        lines.append(PRIVATE_STARTUP_CONFIG)
+    if product in (2, 3) and features & (1 << 25):
+        lines.append(JOB_COUNTER)
     for name, value in [('WATCH_TIMING', watch), ('UART_BAUD_PROFILE', uart), ('RS485_BAUD_PROFILE', rs485)]:
         if value:
             lines.append(f'{name}={value}')

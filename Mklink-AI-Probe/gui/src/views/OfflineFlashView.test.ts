@@ -1,3 +1,4 @@
+import { hpmFlashPreset } from '../lib/hpmFlashConfig'
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { readFileSync } from 'node:fs'
@@ -11,6 +12,9 @@ enableAutoUnmount(afterEach)
 
 const offlineMocks = vi.hoisted(() => ({
   getStatus: vi.fn(),
+  packageCapability: vi.fn(),
+  counterPackages: vi.fn(),
+  readCounter: vi.fn(),
   listAlgorithms: vi.fn(),
   getSecurityStatus: vi.fn(),
   preview: vi.fn(),
@@ -41,10 +45,55 @@ vi.mock('../composables/useOnlineFlashApi', () => ({
 }))
 
 describe('OfflineFlashView', () => {
-  it('shows the firmware upgrade reason and keeps verification unchecked after a confirmed rejection', async () => {
+  it('prepares a tracked V4 offline and validates the cumulative limit independently of the batch size', async () => {
+    offlineMocks.getStatus.mockResolvedValue({ available: false })
+    const wrapper = mount(OfflineFlashView)
+    await flushPromises()
+    await wrapper.get('[data-testid="offline-model"]').setValue('V4')
+    expect(wrapper.get('[data-testid="offline-format"]').element).toHaveProperty('value', 'mkp_v1')
+    const limit = wrapper.get('[data-testid="offline-count-limit"]')
+    expect(limit.element).toHaveProperty('value', '0')
+    await limit.setValue('1000000')
+    expect(wrapper.text()).toContain('999999')
+    await limit.setValue('17')
+    expect(wrapper.get('[data-testid="offline-automatic-count"]').element).toHaveProperty('value', '1')
+    await wrapper.get('[data-testid="offline-count-track"]').setValue(false)
+    expect(wrapper.find('[data-testid="offline-count-limit"]').exists()).toBe(false)
+  })
+
+  it('reads the selected MKP only on demand, distinguishing exhausted, pending and corrupt counters', async () => {
+    offlineMocks.getStatus.mockResolvedValue({ available: true, model: 'V4', probe_id: 'p', mkp_v1: true, counter_v1: true })
+    const paths = ['/LineA/MKLINK.MKP','/LineB/MKLINK.MKP']
+    offlineMocks.counterPackages.mockResolvedValue({ probe_id: 'p', paths })
+    offlineMocks.readCounter.mockImplementation(async (id, path) => ({probe_id:id, path, state:path===paths[0]?0:4, used:1, maximum:1}))
+    const wrapper = mount(OfflineFlashView)
+    await flushPromises()
+    expect(offlineMocks.readCounter).not.toHaveBeenCalled()
+    await wrapper.get('[data-testid="offline-counter-refresh"]').trigger('click'); await flushPromises()
+    expect(wrapper.text()).toContain('已达上限')
+    await wrapper.get('[data-testid="offline-counter-package"]').setValue(paths[1]); await flushPromises()
+    expect(wrapper.text()).toContain('上次烧录未完成')
+    offlineMocks.readCounter.mockResolvedValue({probe_id:'p',path:paths[1],state:3,used:0,maximum:1})
+    await wrapper.get('[data-testid="offline-counter-refresh"]').trigger('click'); await flushPromises()
+    expect(wrapper.text()).toContain('损坏或不匹配')
+    expect(wrapper.find('[data-testid="offline-counter-reading"]').exists()).toBe(false)
+    expect(offlineMocks.deploy).not.toHaveBeenCalled()
+  })
+
+  it('shows the untracked package choice when V4 firmware lacks the counter capability', async () => {
+    offlineMocks.getStatus.mockResolvedValue({ available:true, model:'V4', probe_id:'old', mkp_v1:true, counter_v1:false })
+    const wrapper = mount(OfflineFlashView)
+    await flushPromises()
+    expect(wrapper.get('[data-testid="offline-count-track"]').element).toHaveProperty('checked',false)
+    expect(wrapper.text()).toContain('无计数的兼容包')
+    expect(wrapper.find('[data-testid="offline-counter-refresh"]').exists()).toBe(false)
+  })
+
+  it('reports unsupported verification control and keeps verification unchecked after a confirmed rejection', async () => {
     pickerMocks.pickFlmFile.mockResolvedValue(new File(['algorithm'], 'Device.FLM'))
-    offlineMocks.deploy.mockRejectedValueOnce(Error('请升级下载器固件后再关闭烧录后校验'))
-    offlineMocks.deploymentStatus.mockResolvedValueOnce({ state: 'failed', result: null, error: '请升级下载器固件后再关闭烧录后校验' })
+    const reason = '该下载器不支持关闭烧录后校验'
+    offlineMocks.deploy.mockRejectedValueOnce(Error(reason))
+    offlineMocks.deploymentStatus.mockResolvedValueOnce({ state: 'failed', result: null, error: reason })
     const wrapper = mount(OfflineFlashView)
     try {
       await flushPromises()
@@ -57,7 +106,8 @@ describe('OfflineFlashView', () => {
       await wrapper.get('[data-testid="offline-verify"]').setValue(false)
       await wrapper.get('[data-testid="offline-deploy"]').trigger('click')
       await flushPromises()
-      expect(wrapper.text()).toContain('请升级下载器固件后再关闭烧录后校验')
+      expect(wrapper.text()).toContain(reason)
+      expect(wrapper.text()).not.toContain('升级')
       expect(wrapper.get<HTMLInputElement>('[data-testid="offline-verify"]').element.checked).toBe(false)
       expect(wrapper.find('[data-testid="deployment-query"]').exists()).toBe(false)
       expect(wrapper.get('[data-testid="offline-trigger"]').attributes('disabled')).toBeDefined()
@@ -77,7 +127,7 @@ describe('OfflineFlashView', () => {
       Object.defineProperty(input.element, 'files', { configurable: true, value: [new File(['data'], `firmware.${format}`)] })
       await input.trigger('change')
       await wrapper.get('[data-testid="offline-verify"]').setValue(false)
-      expect(wrapper.text()).toContain('HEX 格式检查仍保留')
+      expect(wrapper.text()).toContain('仍会检查 HEX 格式')
       await wrapper.get('[data-testid="offline-preview"]').trigger('click')
       await flushPromises()
       expect(offlineMocks.preview.mock.lastCall?.[0]).toMatchObject({ verify_after_download: false, reset_after_download: true })
@@ -261,7 +311,7 @@ describe('OfflineFlashView', () => {
     await wrapper.get('[data-testid="offline-deploy"]').trigger('click'); await flushPromises()
     expect(offlineMocks.deploy).toHaveBeenCalledOnce()
     const payload = offlineMocks.deploy.mock.calls[0][0]
-    expect(payload.board).toBeNull()
+    expect(payload.board).toBe('hpm5301evklite')
     expect(payload.hpm_flash_cfg).toEqual(['0xfcf90002U', '0x00000005U', '0x00001000U', '0xf3000000U'])
     expect(payload.firmwares).toHaveLength(1)
     expect(payload.hpm_user_otp).toEqual({ words: [{ word: 69, expected: '0x00000005', desired: '0x00000007' }],
@@ -397,13 +447,18 @@ describe('OfflineFlashView', () => {
     expect(route?.path).toBe('/offline-flash')
   })
 
-  it('allows manual selection when detection is unavailable and forces the V2/V3 script name', async () => {
+  it('offers native MKP and the fixed legacy V3 script when selecting a probe manually', async () => {
     const wrapper = mount(OfflineFlashView)
     await flushPromises()
 
     expect(wrapper.text()).not.toContain('识别版本')
     expect(wrapper.get('[data-testid="offline-model"]').element).toHaveProperty('value', '')
     await wrapper.get('[data-testid="offline-model"]').setValue('V3')
+    expect(wrapper.text()).toContain('offline_download.py')
+    await wrapper.get('[data-testid="offline-format"]').setValue('mkp_v1')
+    expect(wrapper.text()).toContain('MKLINK.MKP')
+    expect(wrapper.find('[data-testid="offline-export"]').exists()).toBe(true)
+    await wrapper.get('[data-testid="offline-format"]').setValue('script')
     expect(wrapper.text()).toContain('offline_download.py')
     expect(wrapper.get<HTMLInputElement>('[data-testid="offline-script-name"]').element.value).toBe('offline_download.py')
     expect(wrapper.get('[data-testid="offline-script-name"]').attributes('disabled')).toBeDefined()
@@ -422,6 +477,62 @@ describe('OfflineFlashView', () => {
     expect(offlineMocks.deploy).not.toHaveBeenCalled()
     expect(offlineMocks.trigger).not.toHaveBeenCalled()
     expect(vi.mocked(fetch).mock.calls.some(([url]) => /runtime\/select|device\/connect/.test(String(url)))).toBe(false)
+  })
+
+  it.each([['V3', false], ['V3', true], ['V4', false], ['V4', true]] as const)(
+    'explicitly checks the selected %s without a target, capability %s', async (model, supported) => {
+    offlineMocks.getStatus.mockResolvedValue({ available: true, probe_id: 'probe-a', model, mkp_v1: null })
+    offlineMocks.packageCapability.mockResolvedValue({ probe_id: 'probe-a', mkp_v1: supported })
+    const wrapper = mount(OfflineFlashView)
+    await flushPromises()
+    expect(wrapper.get<HTMLSelectElement>('[data-testid="offline-format"]').element.value).toBe('script')
+    expect(offlineMocks.packageCapability).not.toHaveBeenCalled()
+    await wrapper.get('[data-testid="offline-format-detect"]').trigger('click')
+    await flushPromises()
+    expect(offlineMocks.packageCapability).toHaveBeenCalledWith('probe-a', {})
+    expect(wrapper.get<HTMLSelectElement>('[data-testid="offline-format"]').element.value).toBe(supported ? 'mkp_v1' : 'script')
+    expect(wrapper.get('[data-testid="offline-format"]').attributes('disabled')).toBeDefined()
+    expect(wrapper.get('[data-testid="offline-format"]').findAll('option').map(option => option.element.value))
+      .toEqual([supported ? 'mkp_v1' : 'script'])
+    expect(wrapper.find('[data-testid="offline-script-name"]').exists()).toBe(!supported)
+    if (model === 'V3') expect(wrapper.text().includes('offline_download.py')).toBe(!supported)
+    expect(wrapper.find('[data-testid="offline-export"]').exists()).toBe(supported)
+    expect(offlineMocks.trigger).not.toHaveBeenCalled()
+    expect(vi.mocked(fetch).mock.calls.some(([url]) => String(url).includes('/device/connect'))).toBe(false)
+  })
+
+  it('keeps a confirmed native format on the same probe and forgets it after the volume is lost', async () => {
+    const probe = { available: true, probe_id: 'a', model: 'V3', version: 'V3.7.3' }
+    offlineMocks.getStatus.mockResolvedValue({ ...probe, mkp_v1: true })
+    const wrapper = mount(OfflineFlashView)
+    await flushPromises()
+    const refresh = async () => { await wrapper.get('[data-testid="offline-refresh-probe"]').trigger('click'); await flushPromises() }
+    expect(wrapper.find('option[value="script"]').exists()).toBe(false)
+    offlineMocks.getStatus.mockResolvedValue({ ...probe, mkp_v1: null })
+    await refresh()
+    expect(wrapper.find('option[value="script"]').exists()).toBe(false)
+    expect(wrapper.text()).toContain('MKLINK.MKP')
+    expect(offlineMocks.packageCapability).not.toHaveBeenCalled()
+    offlineMocks.getStatus.mockRejectedValueOnce(Error('Volume unavailable'))
+    await refresh()
+    await refresh()
+    expect(wrapper.find('[data-testid="offline-format-detect"]').exists()).toBe(true)
+    expect(wrapper.find('option[value="script"]').exists()).toBe(true)
+  })
+
+  it('ignores a delayed capability response after probing different firmware under the same USB ID', async () => {
+    const probe = { available: true, probe_id: 'a', model: 'V3', version: 'first', mkp_v1: null }
+    offlineMocks.getStatus.mockResolvedValue(probe)
+    let finish!: (value: { probe_id: string; mkp_v1: boolean }) => void
+    offlineMocks.packageCapability.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    const wrapper = mount(OfflineFlashView)
+    await flushPromises()
+    await wrapper.get('[data-testid="offline-format-detect"]').trigger('click'); await flushPromises()
+    offlineMocks.getStatus.mockResolvedValue({ ...probe, version: 'replacement' })
+    await wrapper.get('[data-testid="offline-refresh-probe"]').trigger('click'); await flushPromises()
+    finish({ probe_id: 'a', mkp_v1: false }); await flushPromises()
+    expect(wrapper.find('[data-testid="offline-format-detect"]').exists()).toBe(true)
+    expect(wrapper.get('[data-testid="offline-format"]').attributes('disabled')).toBeUndefined()
   })
 
   it('detects a newly inserted probe and clears its inferred model after unplugging', async () => {
@@ -576,7 +687,7 @@ describe('OfflineFlashView', () => {
     await wrapper.get('[data-testid="offline-model"]').setValue('V2')
     expect(clock.element).toHaveProperty('value', '30000000')
     expect(clock.find('option[value="20000000"]').exists()).toBe(true)
-    expect(wrapper.text()).toContain('新版固件')
+    expect(wrapper.text()).toContain('高速时序')
     wrapper.unmount()
   })
 
@@ -1227,6 +1338,51 @@ describe('OfflineFlashView', () => {
     expect(log.element.scrollTop).toBe(500)
   })
 
+  it('validates the V4 screen directory and groups equal algorithm bytes across target RAM layouts', async () => {
+    offlineMocks.getStatus.mockResolvedValue({available: true, model: 'V4', mkp_v1: true})
+    onlineMocks.searchTargets.mockResolvedValue([{part_number: 'STM32H743IITx', installed: true}])
+    const base = {file_name: 'H7.FLM', flash_base: '0x08000000', flash_size: 2097152, available: true,
+      content_sha256: '1'.repeat(64), source_kind: 'pack', default: true}
+    offlineMocks.listAlgorithms.mockResolvedValue([
+      {...base, id: 'axi', source_token: 'axi', ram_base: '0x24000000', ram_size: 524288, catalog_source: 'daplink-builtin'},
+      {...base, id: 'vendor', source_token: 'vendor', ram_base: '0x20000000', ram_size: 32768, catalog_source: 'installed-pack'},
+    ])
+    const wrapper = mount(OfflineFlashView)
+    await flushPromises()
+    await wrapper.get('.target-result').trigger('click')
+    await flushPromises()
+    expect(wrapper.findAll('[data-testid="offline-algorithm-row"]')).toHaveLength(1)
+    const select = wrapper.get<HTMLSelectElement>('[data-testid="offline-algorithm-workspace"]')
+    expect(select.element.value).toBe('vendor')
+    await select.setValue('axi')
+    expect(select.element.value).toBe('axi')
+    const folder = wrapper.get<HTMLInputElement>('[data-testid="offline-job-folder"]')
+    expect(folder.element.value).toBe('STM32H743IITx')
+    await folder.setValue('产线')
+    expect(wrapper.get('[data-testid="offline-folder-error"]').exists()).toBe(true)
+    await folder.setValue('Board Rev 1')
+    expect(wrapper.find('[data-testid="offline-folder-error"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="offline-trigger"]').exists()).toBe(false)
+    await wrapper.get('[data-testid="offline-job-mode"]').setValue('true')
+    expect(wrapper.find('[data-testid="offline-trigger"]').exists()).toBe(true)
+  })
+
+  it('selects the HPM screen job for a native V4 HPM target', async () => {
+    offlineMocks.getStatus.mockResolvedValue({ available: true, model: 'V4', probe_id: 'hpmlink', mkp_v1: true, hpm_v1: true })
+    onlineMocks.searchTargets.mockResolvedValue([{ part_number: 'HPM5301', vendor: 'HPMicro', installed: true, source: 'builtin' }])
+    const wrapper = mount(OfflineFlashView)
+    await flushPromises()
+    await wrapper.get('.target-result').trigger('click')
+    await flushPromises()
+    expect(wrapper.get<HTMLSelectElement>('[data-testid="offline-format"]').element.value).toBe('hpm_v1')
+    expect(wrapper.get<HTMLInputElement>('[data-testid="offline-job-folder"]').element.value).toBe('HPM5301')
+    expect(wrapper.find('[data-testid="offline-trigger"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="offline-clock"]').exists()).toBe(false)
+    await wrapper.get('[data-testid="offline-job-folder"]').setValue('Line A')
+    await wrapper.get('[data-testid="offline-protocol"]').setValue('hpm_rom_isp_uart')
+    expect(wrapper.get<HTMLInputElement>('[data-testid="offline-job-folder"]').element.value).toBe('Line A')
+  })
+
   it.each(['HPM5301xEGx', 'HPM5300', 'HPM5E31', 'HPM6280', 'HPM6E80', 'HPM6750', 'HPM6880', 'HPM6P81'])('previews and deploys %s ISP images with offset addresses and voltage presets', async part => {
     onlineMocks.searchTargets.mockResolvedValue([{
       part_number: part, vendor: 'HPMicro', installed: true, source: 'builtin',
@@ -1308,7 +1464,7 @@ describe('OfflineFlashView', () => {
     const config = offlineMocks.deploy.mock.calls[0][0]
     expect(config.programming_protocol).toBe('hpm_rom_isp_uart')
     expect(config.target_part).toBe(part)
-    expect(config.board).toBeNull()
+    expect(config.board).toBe(hpmFlashPreset(part).board || null)
     expect(config.hpm_isp.flash_size).toBeUndefined()
     expect(config.hpm_isp.baud_rate).toBe(10000000)
     expect(config.hpm_isp.nor_options).toEqual(['0xFCF90002', '0x6', '0x1000'])
@@ -1427,7 +1583,7 @@ describe('OfflineFlashView', () => {
     const payload = offlineMocks.deploy.mock.calls[0][0]
     expect(payload.target_part).toBe('HPM5301xEGx')
     expect(payload.swd_clock_hz).toBe(hz)
-    expect(payload.board).toBeNull()
+    expect(payload.board).toBe('hpm5301evklite')
     expect(payload.hpm_flash_cfg).toEqual(['0xfcf90002U', '0x00000005U', '0x00001000U', '0xf3000000U'])
     expect(payload.algorithms).toEqual([])
     expect(payload.firmwares[0].algorithm_id).toBe('')

@@ -27,6 +27,7 @@ from starlette.concurrency import iterate_in_threadpool, run_in_threadpool
 
 from mklink.cmsis_dap.backend import _pack_flm_address_offset
 from mklink.cmsis_dap.errors import FlashError, FlashErrorCode
+from mklink.cmsis_dap.flash_bounds import has_unsafe_sector_erase, unsafe_sector_erase_error
 from mklink.cmsis_dap.models import JobRequest, JobState, MemoryRegion, TargetRecord
 from mklink.cmsis_dap.probes import filter_mklink_probes
 from mklink.cmsis_dap.pyocd_runtime import import_pyocd_attr
@@ -149,6 +150,7 @@ class PackInstallBody(BaseModel):
 
 
 class LocalImageBody(BaseModel):
+    board: Optional[str] = None
     path: str
     part_number: str = ""
     base_address: Optional[Union[str, int]] = None
@@ -742,6 +744,10 @@ def _selected_flash_algorithms(services, part_number, algorithm_ids):
             if not region.is_flash or region.length <= 0:
                 continue
             key = "pyocd-builtin:{}:{:08x}".format(part_number.casefold(), region.start)
+            if region.unsafe_sector_erase:
+                if key in ids:
+                    raise unsafe_sector_erase_error(region.start)
+                continue
             records[key] = FlashAlgorithm(key, part_number, part_number + " · " + region.name,
                 region.start, region.length, 0, 0, False, "pyocd-builtin", "pyOCD", key,
                 sector_sizes=((0, region.sector_size),) if region.sector_size else ())
@@ -779,6 +785,7 @@ def _target_flash_configuration(
     part_number: str,
     algorithm_id: Optional[str] = None,
     algorithm_ids: Sequence[str] = (),
+    board: Optional[str] = None,
 ) -> tuple[tuple[MemoryRegion, ...], tuple[str, ...], tuple[str, ...]]:
     from mklink.hpm_config import is_hpm_target
 
@@ -786,11 +793,8 @@ def _target_flash_configuration(
     if is_hpm_target(part_number):
         if algorithm_ids or algorithm_id:
             raise FlashError(FlashErrorCode.TARGET_NOT_SUPPORTED, "HPM uses ROM API, not FLM")
-        return (
-            (MemoryRegion("hpm-xpi", 0x80000000, 0x10000000, True, True, None),),
-            (),
-            (),
-        )
+        from mklink.hpm_config import hpm_flash_region
+        return (hpm_flash_region(part_number, board),), (), ()
     target = _exact_installed_target(services.catalog, part_number)
     if algorithm_ids:
         chosen = _selected_flash_algorithms(services, part_number, algorithm_ids)
@@ -1238,10 +1242,9 @@ def _start_job_with_configuration(
                 "reset_voltage_mv is only valid for power-cycle reset"
             )
         hpm_target = is_hpm_target(target.part_number)
-        from mklink.s32k3 import MODELS
+        from mklink.s32k3 import MODELS, permits_flash_prepare_reset
         algorithm_erase = body.algorithm_erase_range
-        if body.flash_prepare_reset and (target.part_number not in MODELS or "erase" not in body.actions or
-                                         body.reset_mode not in ("default", "software", "system", "hardware")):
+        if body.flash_prepare_reset and not permits_flash_prepare_reset(target.part_number, body.actions, body.reset_mode):
             raise FlashError(FlashErrorCode.TARGET_NOT_SUPPORTED, "烧录准备复位需要 S32K3 擦写作业和受支持的复位方式。")
         if algorithm_erase is not None:
             if (target.part_number not in MODELS or
@@ -1269,7 +1272,7 @@ def _start_job_with_configuration(
                 target.part_number, board=board, flash_cfg=hpm_flash_cfg
             )
         regions, fingerprint, configured_flm_paths = _target_flash_configuration(
-            services, target.part_number, body.algorithm_id, body.algorithm_ids
+            services, target.part_number, body.algorithm_id, body.algorithm_ids, board=board
         )
         job_pack = target.pack_path
         custom_flm_paths = ()
@@ -1347,6 +1350,13 @@ def _start_job_with_configuration(
                     detail="program and verify require image_id",
                 )
             inspection = services.image_inspector.validate_unchanged(body.image_id)
+            if hpm_target:
+                from mklink.hpm_image import checked_erase_ranges
+                from mklink.cmsis_dap.models import ImageSegment
+                try:
+                    checked_erase_ranges(regions[0], inspection.segments or (ImageSegment(inspection.start, inspection.end),))
+                except ValueError as error:
+                    raise FlashError(FlashErrorCode.IMAGE_OUT_OF_RANGE, str(error)) from error
             if services.image_targets.get(body.image_id) != (
                 target.part_number.casefold(),
                 fingerprint,
@@ -1542,7 +1552,7 @@ def _image_algorithm_plan(services, target, inspection, regions, algorithm_id, a
             if target.source == "builtin" and not algorithm_ids:
                 covered = [pair for item in selections for pair in item.ranges]
                 for region in regions:
-                    if not region.is_flash:
+                    if not region.is_flash or region.unsafe_sector_erase:
                         continue
                     native_ranges = []
                     for segment in segments:
@@ -1558,7 +1568,7 @@ def _image_algorithm_plan(services, target, inspection, regions, algorithm_id, a
         except FlashAlgorithmError as error:
             raise FlashError(FlashErrorCode.TARGET_NOT_SUPPORTED, str(error)) from error
     elif target:
-        plan = [{"algorithm_id": "hpm-rom-api", "file_name": "HPM ROM API", "source_kind": "hpm-rom-api", "source_name": "HPM ROM API", "flash_start": 0x80000000, "flash_size": 0x10000000, "ranges": [{"start": item.start, "end": item.end} for item in segments]}]
+        plan = [{"algorithm_id": "hpm-rom-api", "file_name": "HPM ROM API", "source_kind": "hpm-rom-api", "source_name": "HPM ROM API", "flash_start": regions[0].start, "flash_size": regions[0].length, "ranges": [{"start": item.start, "end": item.end} for item in segments]}]
     return plan, identity
 
 
@@ -1572,6 +1582,7 @@ def create_online_flash_router(services: OnlineFlashServices) -> APIRouter:
         captured_from_target: bool = False,
         algorithm_id: Optional[str] = None,
         algorithm_ids: Sequence[str] = (),
+        board: Optional[str] = None,
     ) -> object:
         from mklink.hpm_config import is_hpm_target
 
@@ -1583,7 +1594,7 @@ def create_online_flash_router(services: OnlineFlashServices) -> APIRouter:
             ))
         if target:
             regions, fingerprint, _paths = await _blocking(
-                _target_flash_configuration, services, target.part_number, algorithm_id, algorithm_ids
+                _target_flash_configuration, services, target.part_number, algorithm_id, algorithm_ids, board=board
             )
         else:
             regions = await _blocking(services.custom_flms.regions, "__flm_preview__") if services.custom_flms else ()
@@ -1609,6 +1620,12 @@ def create_online_flash_router(services: OnlineFlashServices) -> APIRouter:
         segments = inspection.segments or (ImageSegment(inspection.start, inspection.end),)
         uncovered = [segment for segment in segments
                      if not ImageInspector._segment_is_covered(segment, regions)]
+        if target and is_hpm_target(target.part_number):
+            from mklink.hpm_image import checked_erase_ranges
+            try:
+                checked_erase_ranges(regions[0], segments)
+            except ValueError as error:
+                _raise_http(FlashError(FlashErrorCode.IMAGE_OUT_OF_RANGE, str(error)))
         preview_only = target is None or bool(uncovered)
         if preview_only or is_hpm_target(target.part_number):
             from mklink.cmsis_dap.images import SectorCoverage
@@ -1695,14 +1712,14 @@ def create_online_flash_router(services: OnlineFlashServices) -> APIRouter:
         return _json_primitive(result, hide_paths=True)
 
     @router.get("/targets/{part_number}/memory-map")
-    async def target_memory_map(part_number: str, algorithm_id: Optional[str] = None, algorithm_ids: List[str] = Query(default=[], max_length=32)) -> object:
+    async def target_memory_map(part_number: str, board: Optional[str] = None, algorithm_id: Optional[str] = None, algorithm_ids: List[str] = Query(default=[], max_length=32)) -> object:
         target = await _blocking(_resolved_target, services.catalog, part_number)
         if target.source == "daplink-builtin" and not algorithm_id and not algorithm_ids and await _blocking(
             _builtin_geometry_is_ambiguous, target.part_number
         ):
             return []
         regions, _fingerprint, _paths = await _blocking(
-            _target_flash_configuration, services, target.part_number, algorithm_id, algorithm_ids
+            _target_flash_configuration, services, target.part_number, algorithm_id, algorithm_ids, board=board
         )
         return [
             {
@@ -1726,17 +1743,19 @@ def create_online_flash_router(services: OnlineFlashServices) -> APIRouter:
         return security_capability(target.part_number).public()
 
     @router.get("/targets/{part_number}/algorithms")
-    async def target_flash_algorithms(part_number: str) -> object:
+    async def target_flash_algorithms(part_number: str, board: Optional[str] = None) -> object:
         target = await _blocking(_resolved_target, services.catalog, part_number)
         from mklink.hpm_config import is_hpm_target
 
         if is_hpm_target(target.part_number):
+            from mklink.hpm_config import hpm_flash_region
+            region = await _blocking(hpm_flash_region, target.part_number, board)
             return [{
                 "algorithm_id": "hpm-rom-api",
                 "target_part": target.part_number,
                 "file_name": "HPM ROM API",
-                "flash_start": 0x80000000,
-                "flash_size": 0x10000000,
+                "flash_start": region.start,
+                "flash_size": region.length,
                 "default": True,
                 "source_kind": "hpm-rom-api",
                 "source_name": "HPM ROM API",
@@ -1778,7 +1797,7 @@ def create_online_flash_router(services: OnlineFlashServices) -> APIRouter:
                     "source_name": "pyOCD",
                 }
                 for index, region in enumerate(regions)
-                if region.is_flash and region.length > 0
+                if region.is_flash and region.length > 0 and not region.unsafe_sector_erase
             ]
             payload = builtin + payload
         return payload
@@ -2073,6 +2092,7 @@ def create_online_flash_router(services: OnlineFlashServices) -> APIRouter:
         part_number: str = Form(""),
         base_address: Optional[str] = Form(None),
         captured_from_target: bool = Form(False),
+        board: Optional[str] = Form(None),
         algorithm_id: Optional[str] = Form(None),
         algorithm_ids: List[str] = Form(default=[], max_length=32),
     ) -> object:
@@ -2088,6 +2108,7 @@ def create_online_flash_router(services: OnlineFlashServices) -> APIRouter:
                 captured_from_target,
                 algorithm_id,
                 algorithm_ids,
+                board,
             )
         finally:
             await run_in_threadpool(_unlink, temporary)
@@ -2101,7 +2122,7 @@ def create_online_flash_router(services: OnlineFlashServices) -> APIRouter:
             )
         except (OSError, ValueError) as error:
             raise HTTPException(status_code=422, detail=str(error))
-        return await inspect_source(source, body.part_number, body.base_address, algorithm_id=body.algorithm_id, algorithm_ids=body.algorithm_ids)
+        return await inspect_source(source, body.part_number, body.base_address, algorithm_id=body.algorithm_id, algorithm_ids=body.algorithm_ids, board=body.board)
 
     @router.get("/images/source-status")
     async def image_source_status(path: str = Query(...)) -> object:
@@ -2337,7 +2358,8 @@ def _memory_map_regions(memory_map: object) -> List[MemoryRegion]:
                 sector_size = getattr(region, "blocksize", None)
             if not isinstance(sector_size, int) or isinstance(sector_size, bool) or sector_size <= 0:
                 sector_size = None
-            result.append(MemoryRegion(name, start, length, True, True, sector_size))
+            result.append(MemoryRegion(name, start, length, True, True, sector_size,
+                                       unsafe_sector_erase=has_unsafe_sector_erase(getattr(region, "algo", None))))
     return result
 
 

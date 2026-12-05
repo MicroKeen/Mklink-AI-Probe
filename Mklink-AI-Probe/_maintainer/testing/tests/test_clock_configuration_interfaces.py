@@ -28,6 +28,19 @@ def test_new_interface_settings_default_to_ten_megahertz():
     assert requested_clock(config, 'JTAG') == 10000000
 
 
+def test_native_swd_range_is_passive_and_interface_specific(api_clock, tmp_path):
+    client, dev, _ = api_clock
+    dev._bridge._native_swd_clock_token = ('connection', 1, 'probe')
+    modes = client.get('/api/device/debug-speed').json()['interfaces']
+    assert modes['SWD']['custom_range_hz'] == [1, 10_000_000]
+    assert 'custom_range_hz' not in modes['JTAG']
+    assert client.put('/api/config', json={'clock_interface': 'SWD', 'clock_hz': 1234567}).status_code == 200
+    for iface, hz in [('SWD', 10000001), ('SWD', 0), ('JTAG', 1234567)]:
+        assert client.put('/api/config', json={'clock_interface': iface, 'clock_hz': hz}).status_code == 422
+    assert requested_clock(load_config(str(tmp_path)), 'SWD') == 1234567
+    dev._bridge.send_command.assert_not_called()
+
+
 @pytest.mark.parametrize('mode', ['SWD', 'JTAG'])
 @pytest.mark.parametrize('hz', CONFIGURATION_CLOCKS)
 def test_disconnected_full_catalog_is_saved_without_claiming_hardware_support(api_clock, tmp_path, mode, hz):

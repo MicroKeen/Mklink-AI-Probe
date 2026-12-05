@@ -110,11 +110,11 @@ class GuiLaunch:
         if health.get('instance_id') != info.get('instance_id'):
             raise runtime.RuntimeErrorResponse('GUI backend instance changed; reconnect explicitly')
         windows = runtime.request(info, 'GET', '/api/runtime/control/windows')['windows']
-        if windows:
+        if any(item.get('kind') in (None, 'web') for item in windows):
             self.pending = None
         return {**public_runtime({**info, 'probe_id': health.get('probe_id'),
                                  'project_root': health.get('project_root')}),
-                'status': 'ready' if windows else 'awaiting_window', 'windows': windows,
+                'status': 'ready' if windows and self.pending is None else 'awaiting_window', 'windows': windows,
                 'url': f"http://127.0.0.1:{info['port']}/",
                 'gui_launch_supported': health.get('gui_launch') == 1}
 
@@ -123,10 +123,13 @@ class GuiLaunch:
         windows = result['windows']
         if window_id is not None and not any(item['window_id'] == window_id for item in windows):
             raise runtime.RuntimeErrorResponse('Selected GUI window is unavailable; inspect windows again')
+        if window_id is None and any('kind' in item for item in windows):
+            windows = [item for item in windows if item.get('kind') == 'web']
         if windows:
             if len(windows) > 1 and window_id is None:
                 result['status'] = 'select_window'
             else:
+                result['status'] = 'ready'
                 result['window_id'] = window_id or windows[0]['window_id']
             return result
         if not result['gui_launch_supported']:
@@ -142,7 +145,7 @@ class GuiLaunch:
             except Exception:
                 # Browser handlers can include the URL in their exception text.
                 pending['browser_requested'] = False
-        return {**result, 'open_url': pending['url'],
+        return {**result, 'status': 'awaiting_window', 'open_url': pending['url'],
                 'url_expires_in': max(0, int(pending['expires'] - time.monotonic())),
                 'browser_requested': pending.get('browser_requested', False),
                 'guidance': 'Open open_url on this computer, then check gui_open(action="status"). The MCP attachment keeps the backend alive until detach; this one-use login link expires separately. Do not publish the link.'}

@@ -23,7 +23,7 @@ def test_old_firmware_rejected_before_copy_or_setup(tmp_path, capability):
             return capability
     flash = MKLinkFlash(Bridge())
     flash._copy_to_microkeen = lambda *args: pytest.fail('must not stage for old firmware')
-    with pytest.raises(FlashError, match='requires downloader firmware'):
+    with pytest.raises(FlashError, match='requires hpm.program_hex'):
         flash.burn_hpm_hex(str(source(tmp_path)), board='hpm6e00evk')
     assert calls == ['hpm.program_hex()']
 

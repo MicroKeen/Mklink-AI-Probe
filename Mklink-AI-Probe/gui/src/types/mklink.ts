@@ -57,6 +57,7 @@ export interface ConfigStatus {
 }
 
 export interface AxlStatus {
+  loading?: boolean
   image_target?: { status: 'identified' | 'unknown' | 'conflict'; device: string | null; hardware_model?: string; matches_hardware?: boolean }
   loaded: boolean
   axf_path?: string | null
@@ -78,10 +79,12 @@ export interface AxlStatus {
 export interface FirmwareCompatibility {
   checked: boolean
   version: string | null
-  warnings: readonly { code: string; feature: string; feature_zh: string; required: string; message: string; action: string }[]
+  warnings: readonly { code: string; feature: string; feature_zh: string; required: string; message: string }[]
 }
 
 export interface DeviceStatus {
+  probe_connected?: boolean
+  connecting?: { phase: 'opening' | 'probe_ready'; port: string | null }
   target_binding_lost?: boolean
   disconnect_generation?: number
   probe_id?: string | null

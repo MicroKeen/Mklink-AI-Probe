@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from functools import lru_cache
+from importlib.util import find_spec
 import hashlib
 import io
 import json
@@ -41,6 +42,28 @@ def _member(value: str) -> str:
     return str(path)
 
 
+@lru_cache(maxsize=1)
+def _stm32_references():
+    data = json.loads(Path(__file__).with_name("stm32_svd_order_codes.json").read_text(encoding="utf-8"))
+    return {ref: model for model, refs in data["models"].items() for ref in refs}
+
+
+@lru_cache(maxsize=256)
+def _order_models(value):
+    if not value.startswith("STM32"):
+        return frozenset()
+    references = _stm32_references()
+    names = set()
+    # ST's RefName has a lowercase x at the temperature-grade position. Keep
+    # every other character literal, including package and revision suffixes.
+    for index, char in enumerate(value):
+        if char in "0123456789X":
+            ref = value[:index] + "x" + value[index + 1:]
+            if ref in references:
+                names.update((ref.upper(), references[ref].upper()))
+    return frozenset(names)
+
+
 @dataclass(frozen=True)
 class SvdTarget:
     target: str
@@ -53,13 +76,13 @@ class SvdTarget:
 
     def matches_chip(self, chip: str) -> bool:
         value = chip.strip().upper()
-        return value == self.target.upper() or bool(
+        return value == self.target.upper() or self.target.upper() in _order_models(value) or bool(
             self.series and re.fullmatch(re.escape(self.series[:-2]) + r"[A-Z0-9]{2,}", value)
         )
 
     def matches_query(self, query: str) -> bool:
         value = query.strip().upper()
-        return value in self.target.upper() or bool(
+        return value in self.target.upper() or self.target.upper() in _order_models(value) or bool(
             self.series and re.fullmatch(re.escape(self.series[:-2]) + r"[A-Z0-9]+", value)
         )
 
@@ -127,7 +150,7 @@ def builtin_hpm_targets() -> list[SvdTarget]:
 
 
 def pdsc_targets(
-    data: bytes, source: Path, *, archive: bool = False
+    data: bytes, source: Path, *, archive: bool = False, descriptor_member: str = ""
 ) -> list[SvdTarget]:
     root = _xml(data)
     pack = f"{root.findtext('vendor', '')}.{root.findtext('name', '')}"
@@ -136,55 +159,89 @@ def pdsc_targets(
         pack += "@" + version.get("version", "")
     results = []
 
-    def visit(element, inherited_svd=""):
-        svd = inherited_svd
+    def visit(element, inherited):
+        # CMSIS-Pack debug properties inherit per processor. A child can
+        # override one core while retaining the other core's description.
+        descriptions = inherited.copy()
         for debug in element.findall("debug"):
             if debug.get("svd"):
-                svd = debug.get("svd")
-                break
+                descriptions[debug.get("Pname", "")] = debug.get("svd")
         target = element.get("Dvariant") or element.get("Dname")
-        if target and svd:
-            try:
-                results.append(SvdTarget(target, pack, source, _member(svd), archive))
-            except ValueError:
-                pass
+        if target:
+            for svd in dict.fromkeys(descriptions.values()):
+                try:
+                    member = PurePosixPath(_member(descriptor_member)).parent / _member(svd)
+                    results.append(SvdTarget(target, pack, source, str(member), archive))
+                except ValueError:
+                    continue
         for child in element:
             if child.tag in {"devices", "family", "subFamily", "device", "variant"}:
-                visit(child, svd)
+                visit(child, descriptions)
 
-    visit(root)
+    visit(root, {})
     return results
+
+
+def pyocd_svd_targets() -> list[SvdTarget]:
+    # pyOCD stores SVDs in its own archive, without Pack descriptors. Read its
+    # directory only; the (potentially large) XML is opened on selection.
+    spec = find_spec("pyocd")
+    if not spec or not spec.submodule_search_locations:
+        return []
+    source = Path(next(iter(spec.submodule_search_locations))) / "debug/svd/svd_data.zip"
+    if not source.is_file():
+        return []
+    aliases = json.loads(Path(__file__).with_name("pyocd_svd_aliases.json").read_text(encoding="utf-8"))["members"]
+    targets = []
+    with ZipFile(source) as archive:
+        for entry in archive.infolist():
+            path = PurePosixPath(entry.filename)
+            if path.suffix.lower() not in {".svd", ".xml"} or entry.file_size > MAX_XML_BYTES:
+                continue
+            member = _member(entry.filename)
+            models = {name.upper(): name for name in aliases.get(member, [])}
+            models.setdefault(path.stem.upper(), path.stem)
+            targets.extend(SvdTarget(name, "pyOCD", source, member, archive=True) for name in models.values())
+    return targets
+
+
+def matching_svd_targets(targets, query):
+    matches = [target for target in targets if target.matches_query(query)]
+    pack_models = {target.target.casefold() for target in matches if target.pack != "pyOCD"}
+    # Preserve exact Pack choices and their existing IDs after an import.
+    # The fallback IDs remain resolvable for previously saved selections.
+    visible = [target for target in matches if target.pack != "pyOCD" or target.target.casefold() not in pack_models]
+    exact = query.strip().casefold()
+    return sorted(visible, key=lambda t: t.target.casefold() != exact)
 
 
 def list_svd_targets(project_root: str = ".", query: str = "") -> dict:
     """Offline installed-description index; does not select or open a probe."""
-    return {"targets": [target.public() for target in discover_svd_targets(project_root)
-                        if target.matches_query(query)]}
+    return {"targets": [target.public() for target in matching_svd_targets(discover_svd_targets(project_root), query)]}
 
 
 def svd_index_revision(project_root: str):
-    """Invalidate the GUI index after online Pack imports/removals or project changes."""
+    """Include externally installed Pack descriptors as well as MKLink's Pack state."""
     from mklink.cmsis_dap.paths import PackPaths
     paths = PackPaths()
     revision = []
-    for path in (paths.state_file, paths.index_file, Path(project_root) / ".mklink/project_info.json"):
+    for path in (paths.state_file, paths.index_file, Path(project_root) / ".mklink/project_info.json",
+                 *_local_descriptors(project_root)):
         try:
             stat = path.stat()
             revision.append((str(path.resolve()), stat.st_mtime_ns, stat.st_size))
-        except FileNotFoundError:
+        except OSError:
             revision.append((str(path.resolve()), None, None))
     return tuple(revision)
 
 
-def discover_svd_targets(project_root: str) -> list[SvdTarget]:
-    """Inspect installed Packs and bundled HPM series; never download descriptions."""
+def _local_descriptors(project_root):
     from mklink.project_config import load_project_info
-    from mklink.cmsis_dap.paths import PackPaths
-    from mklink.cmsis_dap.algorithm_catalog import _installed_pack_records
-    from mklink.cmsis_dap.builtin_pack_bundle import load_builtin_pack_records
 
     info = load_project_info(project_root) or {}
     roots = {Path.home() / "AppData/Local/Arm/Packs", Path.home() / ".cache/arm/packs"}
+    if os.environ.get("LOCALAPPDATA"):
+        roots.add(Path(os.environ["LOCALAPPDATA"]) / "Arm/Packs")
     for name in ("CMSIS_PACK_ROOT", "ARM_PACK_ROOT"):
         if os.environ.get(name):
             roots.add(Path(os.environ[name]))
@@ -192,7 +249,7 @@ def discover_svd_targets(project_root: str) -> list[SvdTarget]:
     descriptors = set()
     if flm:
         for parent in list(Path(flm).parents)[:4]:
-            matches = list(parent.glob("*.pdsc"))
+            matches = list(parent.glob("*.[pP][dD][sS][cC]"))
             if matches:
                 descriptors.update(matches)
                 if len(parent.parents) >= 3:
@@ -200,9 +257,18 @@ def discover_svd_targets(project_root: str) -> list[SvdTarget]:
                 break
     for root in roots:
         if root.is_dir():
-            descriptors.update(root.glob("*/*/*/*.pdsc"))
+            descriptors.update(root.glob("*/*/*/*.[pP][dD][sS][cC]"))
+    return sorted(descriptors)
+
+
+def discover_svd_targets(project_root: str) -> list[SvdTarget]:
+    """Index installed Packs and shipped descriptions without opening a probe."""
+    from mklink.cmsis_dap.paths import PackPaths
+    from mklink.cmsis_dap.algorithm_catalog import _installed_pack_records
+    from mklink.cmsis_dap.builtin_pack_bundle import load_builtin_pack_records
+
     targets = builtin_hpm_targets()
-    for descriptor in sorted(descriptors):
+    for descriptor in _local_descriptors(project_root):
         try:
             if descriptor.stat().st_size <= MAX_XML_BYTES:
                 targets.extend(pdsc_targets(descriptor.read_bytes(), descriptor))
@@ -217,11 +283,11 @@ def discover_svd_targets(project_root: str) -> list[SvdTarget]:
                 archive_members[source] = set(archive.namelist())
                 for item in archive.infolist():
                     if (
-                        item.filename.endswith(".pdsc")
+                        item.filename.lower().endswith(".pdsc")
                         and item.file_size <= MAX_XML_BYTES
                     ):
                         targets.extend(
-                            pdsc_targets(archive.read(item), source, archive=True)
+                            pdsc_targets(archive.read(item), source, archive=True, descriptor_member=item.filename)
                         )
         except (OSError, ValueError, ET.ParseError, BadZipFile):
             continue
@@ -234,6 +300,7 @@ def discover_svd_targets(project_root: str) -> list[SvdTarget]:
             else (target.source.parent / target.svd).is_file()
         )
     ]
+    available.extend(pyocd_svd_targets())
     unique = {}
     for target in available:
         unique.setdefault((target.target, target.pack, target.svd), target)
@@ -419,10 +486,10 @@ def load_catalog(project_root=".", *, target_id=None, chip=None, svd=None, targe
             matches = (
                 [t for t in targets if target_id in (t.key, t.legacy_key)]
                 if target_id
-                else [t for t in targets if t.target.casefold() == chip.casefold()]
+                else [t for t in matching_svd_targets(targets, chip) if t.target.casefold() == chip.casefold()]
             )
             if not matches and chip:
-                matches = [t for t in targets if t.series and t.matches_chip(chip)]
+                matches = [t for t in matching_svd_targets(targets, chip) if t.matches_chip(chip)]
             if len(matches) != 1:
                 if target_id:
                     raise ValueError("Saved peripheral target is unavailable or ambiguous; select the chip and Pack again")

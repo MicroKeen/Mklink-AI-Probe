@@ -19,7 +19,10 @@ from typing import Any, Callable, Iterator, Mapping, Optional, Tuple
 from mklink.profiles import TargetProfileError, resolve_attach_profile
 
 from .errors import FlashError, FlashErrorCode
-from .flash_bounds import check_chip_erase, check_flash_span, check_flm_model, check_flm_override, limit_pack_code_regions
+from .flash_bounds import (
+    check_chip_erase, check_flash_span, check_flm_model, check_flm_override,
+    check_sector_erase_algorithms, limit_pack_code_regions,
+)
 from .flash_launch import install_flash_launch_checks
 from .flash_interrupts import mask_flash_interrupts
 from .flash_workspace import check_flash_workspace
@@ -806,7 +809,8 @@ class HpmRomBackend:
 
     def memory_regions(self) -> Tuple[MemoryRegion, ...]:
         self._require_device()
-        return (MemoryRegion("hpm-xpi", 0x80000000, 0x10000000, True, True, None),)
+        from mklink.hpm_config import hpm_flash_region
+        return (hpm_flash_region(self._target, self._board),)
 
     def reset_run(self, reset_mode: Optional[str] = None) -> None:
         try:
@@ -837,22 +841,30 @@ class HpmRomBackend:
             raise FlashError(FlashErrorCode.CONNECT_FAIL, "HPM backend is not connected")
         return self._device
 
-    @staticmethod
-    def _validated_image(image: ImageInspection) -> Tuple[Path, int | None]:
+    def _validated_image(self, image: ImageInspection) -> Tuple[Path, int | None]:
         if image.format.casefold() not in ("bin", "hex"):
             raise FlashError(FlashErrorCode.FILE_FORMAT_ERROR, "HPM ROM API supports BIN and HEX firmware")
         path = Path(image.file_path)
         if not path.is_file():
             raise FlashError(FlashErrorCode.FILE_NOT_FOUND, "firmware snapshot file was not found")
+        from mklink.hpm_config import hpm_flash_region
+        from mklink.hpm_image import file_erase_ranges
+        region = hpm_flash_region(self._target, self._board)
         if image.format.casefold() == "hex":
-            from mklink.hpm_image import decode_hpm_hex
-            decode_hpm_hex(path)
+            try:
+                file_erase_ranges(region, path, "hex", None)
+            except ValueError as error:
+                raise FlashError(FlashErrorCode.IMAGE_OUT_OF_RANGE, str(error)) from error
             return path, None
         if image.base_address is None:
             raise FlashError(FlashErrorCode.BIN_ADDRESS_MISSING, "HPM BIN firmware requires a base address")
         from mklink.hpm_config import normalize_hpm_address
 
         base, _formatted = normalize_hpm_address(image.base_address)
+        try:
+            file_erase_ranges(region, path, "bin", base)
+        except ValueError as error:
+            raise FlashError(FlashErrorCode.IMAGE_OUT_OF_RANGE, str(error)) from error
         return path, base
 
 
@@ -2431,7 +2443,7 @@ class PyOcdBackend:
         # A standalone lock may follow read-only verification of a running
         # RTOS. It needs the same privileged MSP context as main-Flash work,
         # before erasing any option bytes.
-        self._prepare_algorithm_execution(session.target)
+        self._prepare_algorithm_execution(session.target, ((address, address + len(desired)),))
         try:
             flash.init(flash.Operation.ERASE)
             flash.erase_sector(address)
@@ -2709,13 +2721,26 @@ class PyOcdBackend:
         remain non-resetting; erase/program need a deterministic execution state.
         """
 
+        check_sector_erase_algorithms(target, spans)
         if not self._algorithm_reset_required:
             return
         if self._flash_profile is not None and self._flash_profile.flash_prepare == "halt":
             algorithms = tuple(self._profile_flash_algorithms(target, spans, program=program))
             self._prepare_profile_flash(target, destructive=True)
-            for flash in algorithms:
-                self._check_profile_workspace(target, flash)
+            try:
+                for flash in algorithms:
+                    self._check_profile_workspace(target, flash)
+            except FlashError as exc:
+                details = exc.details or {}
+                if (self._flash_profile.name != "S32K344" or details.get("reason") != "dcache"
+                        or not self._flash_prepare_reset_allowed or self._algorithm_reset_done):
+                    raise
+                # Only preflight is repeated. No ECC initialization, FLM upload or erase
+                # has been submitted. Recheck every allocation against the new MPU state.
+                self._catch_profile_flash_reset(details)
+                self._prepare_profile_flash(target)
+                for flash in algorithms:
+                    self._check_profile_workspace(target, flash)
             if self._flash_profile.name == "S32K344":
                 from .s32k344_workspace import prepare_workspace
                 for flash in algorithms:
@@ -2755,7 +2780,7 @@ class PyOcdBackend:
 
     def _prepare_profile_flash(self, target: Any, *, destructive=False) -> None:
         """Confirm the live profile core without changing debug grants or MPU/cache settings."""
-        from .flash_thread import acquire_flash_thread, catch_flash_reset
+        from .flash_thread import acquire_flash_thread
 
         allow_resume = self._profile_started_running
         self._profile_started_running = False
@@ -2776,15 +2801,7 @@ class PyOcdBackend:
                 valid_context = (ipsr in (0, 11, 14, 15) or 16 <= ipsr <= 255) and (
                     details["xpsr"] & (1 << 24) and not details["control"] & ~7)
                 if valid_context and self._flash_prepare_reset_allowed and not self._algorithm_reset_done:
-                    self._flash_prepare_reset_allowed = False
-                    try:
-                        catch_flash_reset(self._session, profile, self._reset_mode, {**evidence, **details})
-                    except Exception:
-                        from .profile_reset import close_reset_transport
-                        failed_session, self._session = self._session, None
-                        self._profile_core = None
-                        close_reset_transport(failed_session.probe)
-                        raise
+                    self._catch_profile_flash_reset({**evidence, **details})
                     return
                 if valid_context:
                     raise FlashError(exc.code, f"{profile.name}: IPSR={ipsr}, CONTROL=0x{details['control']:X}. "
@@ -2794,6 +2811,19 @@ class PyOcdBackend:
         except Exception as exc:
             raise FlashError(FlashErrorCode.CONNECT_FAIL,
                              f"Could not confirm the halted profile core before Flash execution: {exc}", evidence) from exc
+
+    def _catch_profile_flash_reset(self, evidence):
+        from .flash_thread import catch_flash_reset
+        from .profile_reset import close_reset_transport
+
+        self._flash_prepare_reset_allowed = False
+        try:
+            catch_flash_reset(self._session, self._flash_profile, self._reset_mode, evidence)
+        except Exception:
+            failed_session, self._session = self._session, None
+            self._profile_core = None
+            close_reset_transport(failed_session.probe)
+            raise
 
     def _flash_core_name(self, target):
         if self._flash_profile is not None and self._flash_profile.flash_prepare == "halt":

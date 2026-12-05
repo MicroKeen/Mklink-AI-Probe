@@ -39,13 +39,12 @@ def repair(monkeypatch, tmp_path):
     return disk, boot, info
 
 
-@pytest.mark.parametrize('stamp,status', [('Oct 23 2026 12:00:00', 'upgrade_required'),
-    ('unknown', 'revision_unknown'), ('Oct 24 2026 23:23:05', 'ok')])
-def test_same_version_check_uses_build_identity(repair, stamp, status):
+@pytest.mark.parametrize('stamp', ['Oct 23 2026 12:00:00', 'unknown', 'Oct 24 2026 23:23:05', 'Oct 25 2026 12:00:00'])
+def test_same_version_check_never_prompts_for_a_repair(repair, stamp):
     disk, boot, info = repair
     readme(disk, stamp)
     result = fc.check_probe_firmware(None, boot, disk_reader=lambda: str(disk))
-    assert result.status == status
+    assert result.status == 'ok' and not result.instructions
     assert result.to_dict()['recommended_uf2']['sha256'] == info.sha256
 
 

@@ -61,6 +61,16 @@ def default_hpm_board(part_number: object) -> str | None:
     return None
 
 
+def hpm_flash_region(part_number=None, board=None):
+    """Resolve board geometry independently of the four controller setup words."""
+    from mklink.cmsis_dap.models import MemoryRegion
+    selected = normalize_hpm_board(board) if board else default_hpm_board(part_number)
+    geometry = _DEFAULTS["flash_geometry"].get(selected)
+    if geometry is None:
+        return MemoryRegion("hpm-xpi", 0x80000000, 0x10000000, True, True)
+    return MemoryRegion(selected, geometry["base"], geometry["size"], True, True, geometry["sector"])
+
+
 def normalize_hpm_board(value: object) -> str:
     board = str(value or "").strip().casefold()
     if not board or _HPM_BOARD.fullmatch(board) is None:

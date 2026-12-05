@@ -184,6 +184,7 @@ def upgrade_firmware(state, firmware_root):
         def enter_bootloader(self):
             from mklink.transport_factory import create_bridge
             from mklink.remote.resource_manager import ResourceGroup
+            from mklink.probe_info import NATIVE_BOOTLOADER, native_control_token
             manager = state['resource_manager']
             owner = 'user:api:firmware-upgrade'
             manager.acquire_many((ResourceGroup.MKLINK_BRIDGE, ResourceGroup.TARGET_DEBUG,
@@ -193,16 +194,22 @@ def upgrade_firmware(state, firmware_root):
             try:
                 # Selection may have changed while the firmware was downloading.
                 current = select_probe(state['shared_probe_id'])
-                volumes.begin_update()
+                if current['probe_id'] != selected['probe_id'] or current['port'].casefold() != selected['port'].casefold():
+                    raise RuntimeError('Selected probe changed before firmware upgrade')
                 if device is not None and device.connected:
                     if device.port.casefold() != current['port'].casefold():
                         raise RuntimeError('Probe port changed')
-                    device.enter_bootloader()
+                    target = device
+                    command_bridge = device._bridge
                 else:
                     bridge = create_bridge(current['port'])
                     if not bridge.connect(recover_stream=False):
                         raise RuntimeError('Command port unavailable')
-                    bridge.enter_bootloader()
+                    target = command_bridge = bridge
+                if native_control_token(command_bridge, NATIVE_BOOTLOADER) is not None:
+                    return target.enter_bootloader(volumes=volumes)
+                volumes.begin_update()
+                target.enter_bootloader()
             finally:
                 try:
                     if bridge is not None:
@@ -220,11 +227,12 @@ def create_probe_router(state):
 
     async def execute(capability, arguments=None):
         from mklink.mux import MuxTargetError
+        from mklink.probe_commands import ProbeDiagnosticBusy
         from mklink.remote.resource_manager import ResourceError
         from mklink.runtime import RuntimeErrorResponse
         try:
             return await run_in_threadpool(_query, state, capability, arguments)
-        except (ResourceError, RuntimeErrorResponse) as error:
+        except (ResourceError, RuntimeErrorResponse, ProbeDiagnosticBusy) as error:
             raise HTTPException(409, str(error)) from error
         except MuxTargetError as error:
             raise HTTPException(409 if error.status in (3, 4, 6) else 400, str(error)) from error

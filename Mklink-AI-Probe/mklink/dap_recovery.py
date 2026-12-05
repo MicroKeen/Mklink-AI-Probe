@@ -31,7 +31,7 @@ def _port_identity(port):
     return (*MKLINK_USB_VID_PID, serial.casefold())
 
 
-def reconcile_dap_owner(port):
+def reconcile_dap_owner(port, *, usb_identity=None):
     """Best effort; an active IDE or unverifiable interface is left untouched.
 
     Called only after owning the selected CDC port, before starting its reader.
@@ -40,7 +40,7 @@ def reconcile_dap_owner(port):
     if sys.platform != 'win32':
         return 'unsupported'
     try:
-        identity = _port_identity(port)
+        identity = usb_identity if usb_identity is not None else _port_identity(port)
         if identity is None:
             return 'unverified'
         return _reconcile(identity, _WindowsDap())

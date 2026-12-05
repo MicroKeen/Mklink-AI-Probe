@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from functools import lru_cache
 import os
 from dataclasses import dataclass
 from pathlib import Path
@@ -31,6 +32,7 @@ class BuiltinOptionAlgorithm:
 
 
 _SHA256 = re.compile(r"[0-9a-f]{64}")
+_C40_ROOT = Path(__file__).resolve().parents[1] / "c40_flm"
 _PY32F030_ORDER_CODE = re.compile(
     r"^(PY32F030)[A-Z][A-Z0-9]([4678])[A-Z][67](?:-[A-Z0-9]+)?$",
     re.IGNORECASE,
@@ -144,6 +146,13 @@ def _target_records(root: Path) -> list[Mapping[str, object]]:
     return records
 
 
+@lru_cache(maxsize=1)
+def c40_algorithm_parts() -> dict[str, str]:
+    """Identify exact, shipped MKLink C40 images for both host and MKP preflight."""
+    return {item["sha256"]: row["part_number"] for row in _target_records(_C40_ROOT)
+            for item in row["algorithms"]}
+
+
 def _programming_signature(raw: Mapping[str, object]) -> tuple[object, ...]:
     algorithms = raw.get("algorithms")
     if not isinstance(algorithms, list):
@@ -249,6 +258,8 @@ def resolve_builtin_flm_parts(
         canonical = _resolve_part_from_index(part_number, direct, generic)
         if canonical is not None:
             resolved[str(part_number).casefold()] = canonical
+    if root is None:
+        resolved.update(resolve_builtin_flm_parts(part_numbers, _C40_ROOT))
     return resolved
 
 
@@ -285,6 +296,8 @@ def load_builtin_flm_targets(root: Optional[Path] = None) -> List[TargetRecord]:
                 raw.get("subfamily"),
             ),
         ))
+    if root is None:
+        records.extend(load_builtin_flm_targets(_C40_ROOT))
     return records
 
 
@@ -299,6 +312,8 @@ def discover_builtin_flm_algorithms(part_number: str, root: Optional[Path] = Non
         return []
     from .algorithm_catalog import FlashAlgorithm, _encode_target
 
+    if root is None and resolve_builtin_flm_part(target, _C40_ROOT):
+        root = _C40_ROOT
     bundle_root = Path(root) if root is not None else _default_bundle_root()
     bundle_target = resolve_builtin_flm_part(target, bundle_root)
     if bundle_target is None:
@@ -352,7 +367,7 @@ def discover_builtin_flm_algorithms(part_number: str, root: Optional[Path] = Non
                 ram_size=_integer(item.get("ram_size", ram_size), "builtin FLM RAM size"),
                 default=index == 0,
                 source_kind="daplink-builtin",
-                source_name="常用型号内置算法",
+                source_name="MKLink C40 (HSE off)" if bundle_root == _C40_ROOT else "常用型号内置算法",
                 source_token="catalog:daplink:{}:{}".format(_encode_target(target), algorithm_id),
                 builtin_blob_path=str(path),
                 builtin_blob_sha256=digest,

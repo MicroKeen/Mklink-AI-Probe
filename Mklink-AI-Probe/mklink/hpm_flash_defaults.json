@@ -61,6 +61,9 @@
       "0xf3000000U"
     ]
   },
+  "flash_geometry": {
+    "hpm5301evklite": {"base": 2147483648, "size": 1048576, "sector": 4096}
+  },
   "targets": [
     [
       "hpm5301",

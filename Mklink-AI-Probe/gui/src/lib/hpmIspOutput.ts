@@ -8,7 +8,7 @@ const errors: Record<number, string> = {
 }
 const errorText = (code: number) => `ISP: ${errors[code] ?? 'Unknown ISP error'}`
 const reasons = new Set([...Object.values(errors), 'Unknown ISP error',
-  'Upgrade HPMLINK firmware for configurable beep duration'])
+  'Beep duration unsupported'])
 // Keep these labels aligned with firmware otp_error_text() on the LCD.
 const otpErrors: Record<string, string> = {
   identity_mismatch: 'Target ID mismatch', expected_mismatch: 'Value changed',
@@ -45,6 +45,8 @@ export function hpmIspOutput(lines: string[]): string[] {
   let otpFailure = false
   for (const raw of lines) {
     const line = raw.trim()
+      .replace(/Upgrade HPMLINK firmware for configurable beep duration/i, 'Beep duration unsupported')
+      .replace(/^Upgrade HPMLINK firmware: USART ISP API v1 required$/i, 'USART ISP API v1 required')
     let text = ''
     if (line.startsWith('HPM_ISP ')) {
       try {
@@ -78,7 +80,8 @@ export function hpmIspOutput(lines: string[]): string[] {
       const reason = /^ISP(?: config)?: (.+)$/.exec(line)
       const scriptReason = /^USART ISP (config: )?(.+)$/.exec(line)
       const otpReason = /^ISP OTP: (.+)$/.exec(line)
-      if (otpReason && otpReasons.has(otpReason[1]!)) text = line
+      if (line === 'USART ISP API v1 required') text = line
+      else if (otpReason && otpReasons.has(otpReason[1]!)) text = line
       else if (line === 'Timeout' && output.at(-1)?.startsWith('ISP OTP: ')) text = line
       else if (legacy && !otpFailure) text = errorText(Number(legacy[1] ?? legacy[2]))
       else if (scriptReason && !otpFailure) {
@@ -90,8 +93,7 @@ export function hpmIspOutput(lines: string[]): string[] {
         || /^ISP (?:BIN [1-8](?:-[1-8])?\/[1-8]|next \d+\/\d+: reconnect|reset; wait ROM)$/.test(line)
         || /^ISP (?:wait|reconnect|prepare|baud|config|write|baud restore|reset|reset reconnect|UART) timeout$/.test(line)
         || line === 'Check BOOT/UART after reset'
-        || line === 'Reconnect target' || line === 'Check UART/BOOT/power'
-        || line === 'Upgrade HPMLINK firmware: USART ISP API v1 required') text = line
+        || line === 'Reconnect target' || line === 'Check UART/BOOT/power') text = line
     }
     if (text && output[output.length - 1] !== text) output.push(text)
   }

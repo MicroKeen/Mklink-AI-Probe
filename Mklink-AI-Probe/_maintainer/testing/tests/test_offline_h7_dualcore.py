@@ -41,7 +41,7 @@ def test_other_targets_do_not_enable_dualcore_by_device_id_or_family_prefix(part
 def test_dualcore_capability_is_required_even_with_default_verification():
     config = parse_offline_config(dict(_config(), target_part='STM32H745ZITx'))
     for version in ['', 'V4.99.99', 'OFFLINE_H7_DUALCORE=0', 'prefix OFFLINE_H7_DUALCORE=1']:
-        with pytest.raises(OfflineDownloadError, match='Upgrade downloader firmware.*OFFLINE_H7_DUALCORE'):
+        with pytest.raises(OfflineDownloadError, match='Required probe capabilities.*OFFLINE_H7_DUALCORE'):
             require_verify_capabilities(config, version)
     require_verify_capabilities(config, 'V4.7.2\r\nOFFLINE_H7_DUALCORE=1\r\n')
 

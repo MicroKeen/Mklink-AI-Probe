@@ -104,7 +104,7 @@ _STM32F1_DENSITIES = {
 }
 
 
-def _stm32f1_bundle_part(part_number: str) -> Optional[str]:
+def stm32f1_bundle_part(part_number: str) -> Optional[str]:
     part = part_number.strip().upper()
     if _STM32F1.fullmatch(part) is None:
         return None
@@ -131,7 +131,7 @@ def _stm32g474_bundle_part(part_number: str) -> Optional[str]:
     return "STM32G474xE"
 
 
-def _stm32h743_bundle_part(part_number: str) -> Optional[str]:
+def stm32h743_bundle_part(part_number: str) -> Optional[str]:
     part = part_number.strip()
     if _STM32H743_2M.fullmatch(part) is None:
         return None
@@ -172,10 +172,10 @@ def security_capability(part_number: str) -> SecurityCapability:
             unlock_erases_flash=True,
             reversible_lock=True,
         )
-    bundle_part = _stm32f1_bundle_part(part)
+    bundle_part = stm32f1_bundle_part(part)
     f413_bundle_part = _stm32f413_bundle_part(part)
     g474_bundle_part = _stm32g474_bundle_part(part)
-    h743_bundle_part = _stm32h743_bundle_part(part)
+    h743_bundle_part = stm32h743_bundle_part(part)
     l010_bundle_part = _stm32l010_bundle_part(part)
     gd32f303_bundle_part = _gd32f303_bundle_part(part)
     py32f030_bundle_part = _py32f030_bundle_part(part)

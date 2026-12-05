@@ -3,6 +3,7 @@ mod desktop_install;
 use desktop_install::{begin_desktop_install, end_desktop_install, prepare_desktop_overwrite, DesktopInstall};
 mod sidecar_diagnostics;
 mod startup_timing;
+mod version_update;
 use startup_timing::record_startup_timing;
 mod site_agent_config;
 mod site_agent_network;
@@ -1034,7 +1035,7 @@ pub fn run() {
         .manage(startup_timing)
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_shell::init())
-        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(version_update::updater().build())
         .plugin(tauri_plugin_process::init())
         .manage(Sidecar {
             install: DesktopInstall::default(),

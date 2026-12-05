@@ -39,11 +39,14 @@ class LegacyDumpSession:
     def start(self):
         bridge = self.bridge
         with bridge._cmd_lock:
+            from mklink.probe_info import pika_free
+            if pika_free(bridge):
+                raise DumpMemoryUnsupported('This V3 supports MUX sampling. Select protocol=mux for memory capture.')
             if bridge.state is not DeviceState.READY or getattr(getattr(bridge, '_mux', None), 'sampling', False):
                 raise DumpMemoryBusyError('DMPM requires an idle connection; existing streams were not stopped')
             capabilities = bridge._get_firmware_capabilities()
             if not {'DUMP_MEMORY=1', 'DUMP_STOP=1'} <= capabilities:
-                raise DumpMemoryUnsupported('Explicit DMPM capture requires firmware advertising DUMP_MEMORY=1 and DUMP_STOP=1; 请升级匹配的下载器固件 / upgrade the matching probe firmware')
+                raise DumpMemoryUnsupported('当前下载器未声明 DMPM 采集能力。 Explicit DMPM capture requires DUMP_MEMORY=1 and DUMP_STOP=1.')
             bridge._leave_multiplex()
             if not bridge._try_enter_stream(DeviceState.DUMP_STREAM):
                 raise DumpMemoryBusyError('DMPM requires an idle READY bridge')

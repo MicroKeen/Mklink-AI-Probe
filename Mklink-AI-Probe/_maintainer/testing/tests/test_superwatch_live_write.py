@@ -257,7 +257,7 @@ def test_idle_write_acknowledges_without_readback(tmp_path):
 
 @pytest.mark.parametrize('paused', [False, True])
 @pytest.mark.parametrize('hpm', [False, True])
-def test_missing_live_write_capability_preserves_stream_and_requests_upgrade(tmp_path, paused, hpm):
+def test_missing_live_write_capability_preserves_stream_and_reports_limit(tmp_path, paused, hpm):
     from mklink.remote.dashboards import SuperWatchTransactionError
     manager, peer, operations = manager_peer(tmp_path, live=False, hpm=hpm)
     try:
@@ -269,7 +269,7 @@ def test_missing_live_write_capability_preserves_stream_and_requests_upgrade(tmp
             manager.write_symbol('gain', generation=1, value=1.5)
         detail = error.value.to_detail()
         assert detail['code'] == 'firmware_upgrade_required'
-        assert '升级' in detail['message'] and 'upgrade' in detail['message']
+        assert '0x12' in detail['message'] and 'action' not in detail
         assert peer.writes[sent:] == [] and operations == []
         assert (manager._thread, manager._origin_us, manager._metadata_version) == before
         assert manager.get_status()['state'] == ('paused' if paused else 'running')

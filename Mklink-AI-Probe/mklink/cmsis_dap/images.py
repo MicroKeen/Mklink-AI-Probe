@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import binascii
 import hashlib
+import io
 import os
 import secrets
 import shutil
@@ -522,7 +523,7 @@ class ImageInspector:
 
     @staticmethod
     def decode_hex(
-        path: Path,
+        path: Path | bytes,
         *,
         max_records: int = _DEFAULT_MAX_HEX_RECORDS,
         max_decoded_size: int = _DEFAULT_MAX_HEX_DECODED_SIZE,
@@ -537,7 +538,7 @@ class ImageInspector:
         address_base = 0
         seen_eof = False
         try:
-            with path.open("rb") as stream:
+            with (io.BytesIO(path) if isinstance(path, bytes) else path.open("rb")) as stream:
                 while True:
                     raw_line = stream.readline(_MAX_INTEL_HEX_LINE_SIZE + 2)
                     if not raw_line:

@@ -547,7 +547,10 @@ def _wait_for_bootloader_drive(previous: str | None, timeout: float, finder=None
     deadline = time.monotonic() + timeout
     disappeared = False
     while time.monotonic() < deadline:
-        current = (finder or _find_bootloader_disk)()
+        try:
+            current = (finder or _find_bootloader_disk)()
+        except (OSError, RuntimeError):
+            current = None  # A volume can disappear between USB and mount inventory.
         if finder is not None and current and Path(current).is_dir():
             # The shared finder has already checked the dedicated UF2 label,
             # mount and candidate uniqueness. Legacy CHERRYUF2 may omit markers.
@@ -581,6 +584,16 @@ def upgrade_probe_firmware(
 
 def _upgrade_confirmed(device, firmware_root, bootloader_timeout, verify_timeout,
                        disk_reader, bootloader_finder):
+    from mklink.probe_info import NATIVE_BOOTLOADER, native_control_token
+    bridge = getattr(device, '_bridge', device)
+    native_volumes = None
+    if native_control_token(bridge, NATIVE_BOOTLOADER) is not None:
+        try:
+            native_volumes = bridge.native_bootloader_volumes()
+        except (RuntimeError, OSError) as error:
+            return {'status': 'manual_required', 'message': str(error)}
+        disk_reader = native_volumes.find
+        bootloader_finder = lambda: native_volumes.find(bootloader=True)
     disk_reader = disk_reader or _probe_disk
     try:
         disk = disk_reader()
@@ -645,11 +658,14 @@ def _upgrade_confirmed(device, firmware_root, bootloader_timeout, verify_timeout
         }
     try:
         try:
-            enter()
-        except Exception:
-            return {'status': 'manual_required', 'message': '此下载器暂不能自动进入升级模式，请下载固件后按键进入 Bootloader。', **manual_details}
+            boot_disk = (enter(volumes=native_volumes, timeout=bootloader_timeout)
+                         if native_volumes is not None else enter())
+        except Exception as error:
+            return {'status': 'manual_required', 'message': f'自动进入升级模式未确认，请检查所选下载器的升级盘：{error}',
+                    **manual_details}
         try:
-            boot_disk = _wait_for_bootloader_drive(disk, bootloader_timeout, bootloader_finder)
+            if not isinstance(boot_disk, str) or bootloader_finder is None:
+                boot_disk = _wait_for_bootloader_drive(disk, bootloader_timeout, bootloader_finder)
         except (OSError, RuntimeError):
             boot_disk = None
         if not boot_disk:
@@ -927,7 +943,7 @@ class CheckResult:
             "instructions": self.instructions,
             "current_build_id": self.current_build_id,
             "installed_newer": bool(self.current_version and self.recommended_uf2 and
-                                    _installed_is_newer(self.current_version, self.current_build_id, self.recommended_uf2)),
+                                    self.current_version > self.recommended_uf2.version),
         }
 
 
@@ -1128,16 +1144,15 @@ def check_probe_firmware(
     # Step 3: compare against the newest firmware for the exact hardware model.
     recommended = find_recommended_uf2(firmwares, current)
     required = recommended.version if recommended is not None else min_version
-    requires_upgrade = (current is None) or (
-        recommended is not None and current < recommended.version
-    )
-    status = "upgrade_required" if requires_upgrade else "ok"
+    if current is None:
+        status = "skipped"
+    elif recommended is None:
+        status = "no_firmware"
+    elif current < recommended.version:
+        status = "upgrade_required"
+    else:
+        status = "ok"
     current_build = read_microkeen_build_id(disk) if disk else None
-    if recommended is not None and current == recommended.version:
-        if not current_build or not recommended.build_id:
-            status = "revision_unknown"
-        elif current_build < recommended.build_id:
-            status = "upgrade_required"
 
     result = CheckResult(
         status=status,
@@ -1151,6 +1166,4 @@ def check_probe_firmware(
     )
     if status == "upgrade_required":
         result.instructions = build_instructions(result)
-    elif status == "revision_unknown":
-        result.instructions = "版本号相同，但无法确认已安装的修订；可以重新安装该版本的最新修复包。"
     return result

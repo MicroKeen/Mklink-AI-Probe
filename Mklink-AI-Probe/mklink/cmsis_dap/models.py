@@ -142,6 +142,7 @@ class MemoryRegion:
     is_flash: bool
     writable: bool = True
     sector_size: Optional[int] = None
+    unsafe_sector_erase: bool = False
 
     @property
     def end(self) -> int:

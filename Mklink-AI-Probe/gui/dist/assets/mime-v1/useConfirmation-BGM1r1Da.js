@@ -1,0 +1,1 @@
+import{A as e,I as t,Q as n,T as r,j as i}from"./vue-runtime-D0dYzkk-.js";var a=Symbol(`confirmation`);function o(){return r(a,async()=>!1)}function s(){let r=n(null),o;function s(e){let t=o;o=void 0,r.value=null,t?.(e)}let c=e=>o?Promise.resolve(!1):(r.value=e,new Promise(e=>{o=e}));return t(a,c),e(()=>s(!1)),i(()=>s(!1)),{message:r,confirm:c,answer:s}}export{o as n,s as t};

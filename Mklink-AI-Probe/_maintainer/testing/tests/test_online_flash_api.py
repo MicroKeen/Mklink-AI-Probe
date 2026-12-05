@@ -849,6 +849,7 @@ def test_target_algorithm_route_describes_pyocd_builtin_regions(app, services, m
     )
     services.target_memory_provider = lambda _part: (
         MemoryRegion("flash", 0x08000000, 0x80000, True, True, 0x800),
+        MemoryRegion("other-bank", 0x08100000, 0x100000, True, True, 0x20000, unsafe_sector_erase=True),
     )
 
     response = request(app, "GET", "/api/online-flash/targets/DEVICE_A/algorithms")
@@ -864,6 +865,11 @@ def test_target_algorithm_route_describes_pyocd_builtin_regions(app, services, m
         "source_kind": "pyocd-builtin",
         "source_name": "pyOCD",
     }]
+
+    stale = request(app, "GET", "/api/online-flash/targets/DEVICE_A/memory-map",
+                    params={"algorithm_ids": "pyocd-builtin:device_a:08100000"})
+    assert stale.status_code == 422
+    assert "STM32H7xx_DFP" in stale.text
 
 
 def test_custom_flm_routes_store_list_and_remove_without_exposing_paths(app, services):

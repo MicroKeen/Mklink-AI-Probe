@@ -36,9 +36,9 @@ def read_snapshot(bridge, part_number):
     if not _supported(bridge):
         if part_number in ('HPM5301', 'HPM5301XEGX'):
             return dict(legacy.read_snapshot(bridge, part_number), profile=profile, capability='legacy_user',
-                        firmware_warning='当前固件仅支持 HPM5301 用户区 Word 69–79；其他区域请升级匹配的下载器固件。 '
-                        'Upgrade matching probe firmware for UART OTP regions beyond HPM5301 user words 69–79.')
-        raise ValueError('请升级 V4 下载器固件以读取此系列的 UART OTP')
+                        firmware_warning='当前固件仅支持 HPM5301 用户区 Word 69–79。 '
+                        'This probe supports HPM5301 UART OTP user words 69–79 only.')
+        raise ValueError('当前下载器不支持读取此系列的 UART OTP')
     rows, identity = [], None
     # Bounded replies fit the probe's fixed output buffer. A denied word remains
     # unavailable rather than becoming a fabricated zero in a writable snapshot.
@@ -79,7 +79,7 @@ def _change(bridge, part_number, change, commit, target_identity=None):
     if not _supported(bridge):
         if part_number in ('HPM5301', 'HPM5301XEGX') and 69 <= change['word'] <= 79:
             return legacy._user_change(bridge, part_number, change, commit=commit)
-        raise ValueError('请升级 V4 下载器固件以配置此系列或区域的 UART OTP')
+        raise ValueError('当前下载器不支持配置此系列或区域的 UART OTP')
     if not isinstance(target_identity, dict) or set(target_identity) != {'chip_id', 'rom_version', 'soc_revision'}:
         raise ValueError('Refresh the target OTP identity before programming')
     identity = [legacy._u32(target_identity[key]) for key in ('chip_id', 'rom_version', 'soc_revision')]

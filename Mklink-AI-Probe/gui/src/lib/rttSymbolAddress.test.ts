@@ -1,10 +1,12 @@
 import { describe, expect, it, vi } from 'vitest'
+import { nextTick, ref } from 'vue'
+import type { DeviceStatus } from '../types/mklink'
 import {
   loadDesktopSettings,
   saveDesktopSettings,
   type DesktopSettings,
 } from './desktopSettings'
-import { cancelRttAddressRefresh, refreshRttAddressForSymbol } from './rttSymbolAddress'
+import { cancelRttAddressRefresh, onConnectionSymbolsReady, refreshRttAddressForSymbol } from './rttSymbolAddress'
 import type { RttFindResponse } from '../types/mklink'
 
 class MemoryStorage {
@@ -197,5 +199,21 @@ describe('RTT symbol address refresh', () => {
       symbolPath: 'D:\\build\\next.elf',
       rttAddress: '0x20003000',
     })
+  })
+})
+
+
+describe('background symbols on connect', () => {
+  it.each([false, true])('restores RTT only for the original probe (switched=%s)', async switched => {
+    const status = ref<DeviceStatus>({ connected: true, state: 'READY', port: 'A',
+      mcu: null, idcode: null, probe_id: 'a', device_generation: 1,
+      axf: { loading: true, loaded: false, axf_path: 'app.axf' } })
+    const refresh = vi.fn(async () => {})
+    onConnectionSymbolsReady(status, 'app.axf', refresh)
+    expect(refresh).not.toHaveBeenCalled()
+    status.value = { ...status.value, probe_id: switched ? 'b' : 'a',
+      axf: { loaded: true, axf_path: 'app.axf' } }
+    await nextTick()
+    expect(refresh).toHaveBeenCalledTimes(switched ? 0 : 1)
   })
 })

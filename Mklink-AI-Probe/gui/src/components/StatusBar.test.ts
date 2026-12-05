@@ -17,6 +17,16 @@ describe('probe recovery status', () => {
     expect(wrapper.text()).not.toContain('STM32F10x')
     wrapper.unmount()
   })
+  it('shows green at handshake while the target and symbols are still unavailable', async () => {
+    mocks.device = ref({ connected: false, probe_connected: false, connecting: { phase: 'opening', port: 'COM9' } })
+    const wrapper = mount(StatusBar)
+    expect(wrapper.get('[role="status"]').text()).toContain('正在连接下载器')
+    mocks.device.value = { connected: false, probe_connected: true, connecting: { phase: 'probe_ready', port: 'COM9' } }
+    await wrapper.vm.$nextTick()
+    expect(wrapper.get('[role="status"]').classes()).toContain('badge-ok')
+    expect(wrapper.get('[role="status"]').text()).toContain('已连接 COM9')
+    wrapper.unmount()
+  })
   it.each([
     ['waiting', false, '等待下载器恢复'],
     ['reconnecting', false, '正在恢复连接'],

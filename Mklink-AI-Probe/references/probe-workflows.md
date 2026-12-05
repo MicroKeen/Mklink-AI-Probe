@@ -12,20 +12,37 @@
 
 | action | 行为 |
 |---|---|
-| `read` | 读取已绑定下载器卷上的下次启动配置。`source=absent` 表示没有配置文件。 |
+| `read` | 读取已绑定下载器卷上的下次启动配置。`source=missing` 表示没有配置文件，电压、自动扫描和修订值均为 `null`。 |
 | `save` | 先将同一下载器上次 `read` 返回的完整对象作为 `expected_config` 传入，保留 `source`、`vout_mv`、`auto_scan` 和 `revision` 四项。用户确认后传入 `confirm_user=true` 及要保存的 `auto_scan` 和 `vout_mv`。0 表示关闭输出，可设置电压为 1201–5499 mV。从 5000 mV 起还需用户单独确认并传 `confirm_5v=true`。回读校验成功后返回保存值。 |
-| `boot-record` | 下载器声明支持时，读取固件记录的本次启动来源及生效参数。 |
+| `boot-record` | 下载器声明支持时，读取固件记录的本次启动来源及生效参数。`source=factory_default` 表示采用出厂参数，V3 此时报告 3300 mV、关闭自动扫描。 |
 
 `revision` 为读取时整份文件的 SHA-256，缺文件时为 `null`。只在原生固件报告 `STARTUP_CONFIG_JSON_V1` 时读写新文件。格式及手改示例见[后台设置](commands-remote-gui.md)。
 
 保存操作配置下次启动。要立即改变供电，使用下表的电源命令。若其他窗口已改动配置或保存响应丢失，先重新读取同一下载器的配置，核对当前值。仍需修改时，用本次读回的快照重新确认。
+
+<a id="v3-灯光亮度"></a>
+
+## 灯光与屏幕背光亮度
+
+在 **配置 → 后台设置** 中，支持 `NATIVE_LED_BRIGHTNESS_V1` 的 V3 显示“灯光亮度”，可调整四个指示灯。支持该能力的普通 V4 和 HPMLink 显示“屏幕背光亮度”，可在未接目标板时调节 LCD 背光。0% 关闭，100% 为 V3 原灯效亮度或 V4 屏幕最高亮度。拖动滑块选择百分比，点“立即应用”修改当前值，点“保存启动亮度”修改下次上电的值。
+
+共享 Python SDK 的 `mklink.runtime.probe_led_brightness` 和同名 MCP 工具接收所选设备的 `expected_probe_id` 与 `device_generation`。
+
+| action | 参数与结果 |
+|---|---|
+| `read` | 从设备读取当前 `led_brightness_pct`。 |
+| `apply` | 传入整数 `led_brightness_pct`，返回设备确认的当前值。 |
+| `read-saved` | 读取身份绑定卷上的百分比和整份文件的 `revision`。文件缺失时返回 `source=missing`、亮度 100、修订值 `null`。 |
+| `save` | 传入百分比和上次读取的 `expected_revision`。缺文件时显式传 `null`（Python 为 `None`）。新文件沿用 3300 mV 出厂供电；V3 自动扫描关闭，V4 和 HPMLink 自动扫描及 VREF 跟随开启。已有文件仅更新亮度字段。文件被他人修改后，需要重读再保存。 |
+
+持有原生命令连接的 Python 客户端可调用 `read_led_brightness()` 和 `set_led_brightness(percent)`。这两个方法只访问即时亮度。
 
 ## 探针诊断与配置
 
 | 工具 | 参数和结果 |
 |---|---|
 | `probe_presence` | `interface="SWD"` 或 `"JTAG"`。实时查询，不强制切换接口；`present=null` 表示错误/忙/未知，不能判定拔板。缓存 `probe_idcode` 不替代它。 |
-| `probe_diagnostics` | `index=-1` 读探针堆；`-2` 读探针复位报告；`0..31` 读线程栈水位，遇 `MEM_END` 停止。不是目标 MCU 内存；水位不保证不会溢出。当前 V2 固件未提供此接口。 |
+| `probe_diagnostics` | 在下载器空闲时显式调用。`index=-1`（默认）读堆，`-2` 读复位报告，`0..31` 读线程栈水位，遇 `MEM_END` 停止。支持原生文本诊断的 V3 通过命令口执行 `diag heap`、`diag reset`、`diag stack N`。普通 V4 和 HPMLink 沿用原诊断命令。当前 V2 固件未提供此接口。 |
 | `probe_control` | `setting="auto_scan"/"beep"/"auto_follow_vref"`、布尔 `enabled`、`confirm_user=true`。蜂鸣器开启后需明确关闭；扫描开关改变探针发现行为。 |
 | `set_power_on` | `voltage_mv=1800/3300/5000`，每次先获用户具体电压确认，再传 `confirm_user=true`；5 V 另须 `confirm_5v=true`。 |
 | `set_power_off` | 每次确认断电后传 `confirm_user=true`。 |
@@ -44,10 +61,27 @@ ISP link probe 仅观察连接丢失/恢复；成功不等于烧录成功。不�
 ## 离线下载与 ROM UART ISP
 
 按 `offline_download(action="status")` → `preview` → `deploy` → `trigger` 执行。
-预览不写下载器；部署写绑定探针的磁盘，不烧目标；触发才运行已部署脚本。
+预览列出作业内容和擦除范围。部署把作业写入所选下载器，触发或按键启动才会对目标执行作业。
 部署/触发各保存不同的唯一 `request_id`，明确授权后传 `confirm=true`。
 触发返回后台 job，使用 `job_status(job_id=...)` 查终态。响应丢失先按 request_id 查
 保留任务；未知或已不在最近 64 项中都不允许盲目重放。
+
+支持原生烧录包的 V3 在本次握手的 INFO 中报告 `NATIVE_JOB_V1=1`。在桌面或 Web 的「脱机烧录」中选 V3、「原生烧录包 (.MKP)」和准确目标料号，选择实际 FLM 及 BIN 或 HEX。BIN 要填写基址，HEX 使用文件记录地址。点击「生成预览」核对完整物理擦除扇区，尤其是启动区、校准区与应用共用扇区的情况。点击「导出烧录包」可保存到电脑；确认所选下载器和卷后，点击「部署到 U 盘」可安装按键作业。全擦、选项字节和保护动作分别核对。缺少算法 Verify 入口时，启用校验会使用独立读回。
+
+无下载器时也可在主机上导出同一个包：
+
+```text
+python -m mklink offline-package project.json --output MKLINK.MKP
+```
+
+工程使用 UTF-8 JSON，设置 `model` 为 `V3`、`task_format` 为 `mkp_v1`，并提供 `target_part`。本地 `source_path` 相对于工程文件，`firmwares[].algorithm_id` 对应 `algorithms[].id`。板数是单次生产运行的换板次数。密钥绑定、加密、持久配额和自动序列号尚未开放。
+
+可部署的按键作业位于设备根目录 `MKLINK.MKP`。在线 SDK 使用独立的 `MKLJOB.MKP`。每次原生触发都核对目标下载器和包 CRC；收到结果未知时，先查询原作业记录。
+
+普通 V4 和 HPMLink 在原生 INFO 报告 `PACKAGE_COUNTER_V1=1` 时支持 ARM 脱机包的累计烧录次数。桌面和 Web 的「脱机烧录 → 烧录选项」可以设置成功上限。0 表示只记录次数，1 到 999999 表示跨批次累计成功的最大板数。CLI 工程和 MCP 的 `config` 使用整数 `max_success_count`。省略此字段可生成旧固件兼容包。
+
+使用「部署到 U 盘」安装计数包。下载器需要同目录下的隐藏文件 `.MKP.STA` 才能运行。重新部署相同包会保留计数，更换包时请另选目录。在「下载器上的烧录次数」点「刷新」并选择包即可读到下载器的实际值。MCP 的 `offline_download` 支持 `counter-packages` 和 `counter`，前者的 `config` 传 `probe_id`，后者另传返回的绝对 `.MKP` 路径 `path`。SDK 可调用 `Device.read_offline_job_counter("/LineA/MKLINK.MKP")`。达到上限后下载器拒绝再次烧录；如果提示上次未完成，先核查该板的实际状态。
+
 
 HPM JTAG 预览/部署的 `config` 示例（替换为实际工程）：
 
@@ -91,7 +125,7 @@ JTAG 完整读取使用 `action="read", arguments={"part_number":"HPM6E80","mode
 
 HPM6E80（含 IGN、IVM）的 JTAG 用户字写入需要 HPMLink 的 `otp_rom_version() == 1`。宿主按已核对的 CHIP_ID、ROM ABI、暂存 RAM 和 3.3 V 板级供电配置生成参数，固件现场核对电压、保护和原值。Word 69–79 可存应用数据。先确认目标由 Flash 启动、复位后 hart 0 的 ILM 尾部 4 KiB 可临时使用，其他内核和总线主设备不会使用这段 RAM。每块板的业务位分配由用户确认。读出 0 不能证明位置空闲。
 
-桌面和 Web 的脱机 OTP 页刷新后可切到写视图。展开「直接写入当前芯片」可预览并单次写入，下面的编辑器可将用户字加入脱机配方。V4.7.4 能读取 HPM6E80，缺少 ROM v1 能力时预检返回升级提示。CLI 和 MCP 的 `plan` 接受型号、Word、原值和目标值，`program` 只接受同一型号、预览返回的 `plan_id` 和 `confirm_irreversible=true`。凭据绑定探针、连接代次和芯片 UID，60 秒有效，提交时即消耗。其他型号按可信配置逐一接入。
+桌面和 Web 的脱机 OTP 页刷新后可切到写视图。展开「直接写入当前芯片」可预览并单次写入，下面的编辑器可将用户字加入脱机配方。V4.7.4 能读取 HPM6E80，缺少 ROM v1 能力时预检会说明受限操作并停止。CLI 和 MCP 的 `plan` 接受型号、Word、原值和目标值，`program` 只接受同一型号、预览返回的 `plan_id` 和 `confirm_irreversible=true`。凭据绑定探针、连接代次和芯片 UID，60 秒有效，提交时即消耗。其他型号按可信配置逐一接入。
 
 HPM5301 旧接口支持用户字 69..79、锁定组 18/19。以下为旧接口参数。
 

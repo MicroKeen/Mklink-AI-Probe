@@ -327,7 +327,7 @@ def test_firmware_check_filters_v4_candidates_by_probe_family(
 
     result = fc.check_probe_firmware(None, firmware_root)
 
-    assert result.status == "revision_unknown"
+    assert result.status == "ok"
     assert result.recommended_uf2 is not None
     assert result.recommended_uf2.name == hpmlink.name
     assert [item.name for item in result.all_uf2s] == [hpmlink.name]

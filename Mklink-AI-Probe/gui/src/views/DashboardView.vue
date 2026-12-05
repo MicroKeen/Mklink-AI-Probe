@@ -32,16 +32,16 @@
           <button
             type="button"
             class="device-quick-action"
-            :class="{ connected: deviceStatus.connected }"
+            :class="{ connected: deviceStatus.connected || deviceStatus.probe_connected }"
             :disabled="IS_REMOTE || connecting || disconnecting"
             :title="deviceStatus.connected ? tr('断开 MKLink 设备', 'Disconnect MKLink device') : tr('使用上次成功配置连接', 'Connect with the last successful settings')"
             data-testid="device-quick-action"
             @click="deviceStatus.connected ? quickDisconnect() : quickConnect()"
           >
-            <LoaderCircle v-if="connecting || disconnecting" class="spinning" :size="14" aria-hidden="true" />
+            <LoaderCircle v-if="(connecting && !deviceStatus.probe_connected && !deviceStatus.connected) || disconnecting" class="spinning" :size="14" aria-hidden="true" />
             <Unplug v-else-if="deviceStatus.connected" :size="14" aria-hidden="true" />
             <Usb v-else :size="14" aria-hidden="true" />
-            <span>{{ connecting ? tr('连接中', 'Connecting') : disconnecting ? tr('断开中', 'Disconnecting') : deviceStatus.connected ? tr('断开', 'Disconnect') : tr('连接设备', 'Connect Device') }}</span>
+            <span>{{ deviceStatus.probe_connected || (connecting && deviceStatus.connected) ? tr('已连接', 'Connected') : connecting ? tr('连接中', 'Connecting') : disconnecting ? tr('断开中', 'Disconnecting') : deviceStatus.connected ? tr('断开', 'Disconnect') : tr('连接设备', 'Connect Device') }}</span>
           </button>
           <button
             type="button"
@@ -85,7 +85,7 @@
       <RttViewTab :key="'RttViewTab-' + (deviceStatus.device_generation || 0)" v-show="tab === 'rtt'" :active="active && tab === 'rtt'" :device-connected="deviceStatus.connected" />
 
       <HardFaultTab :key="'HardFaultTab-' + (deviceStatus.device_generation || 0)" v-if="tab === 'hardfault'" :device-connected="deviceStatus.connected" :symbol-loaded="deviceStatus.axf?.loaded === true" />
-      <MemoryTab :key="'MemoryTab-' + (deviceStatus.device_generation || 0)" v-if="tab === 'memory'" :device-connected="deviceStatus.connected" />
+      <MemoryTab v-show="tab === 'memory'" :device-connected="deviceStatus.connected" />
       <SuperWatchTab ref="superwatchSurface" :key="'SuperWatchTab-' + (deviceStatus.device_generation || 0)" v-show="tab === 'superwatch'" :active="active && tab === 'superwatch'" :device-connected="deviceStatus.connected" :symbol-loaded="deviceStatus.axf?.loaded === true" :symbol-error="deviceStatus.axf?.error" />
       <WorkbenchTab v-if="workbenchOpened" v-show="tab === 'workbench'" ref="workbenchSurface" :agent-feedback="frontend.feedback.value" :key="'workbench-' + frontend.sessionEpoch.value" :active="active && tab === 'workbench'" :device-connected="deviceStatus.connected" :symbol-loaded="deviceStatus.axf?.loaded === true" :symbol-error="deviceStatus.axf?.error" @intent="askAgent">
         <template #agent-action>

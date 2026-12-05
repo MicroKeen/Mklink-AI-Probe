@@ -6,7 +6,23 @@ import {
   type DesktopSettings,
   type DesktopSettingsStorage,
 } from './desktopSettings'
-import type { RttFindResponse } from '../types/mklink'
+import { watch, type DeepReadonly, type Ref } from 'vue'
+import type { DeviceStatus, RttFindResponse } from '../types/mklink'
+
+/** Refresh RTT only for the same attachment and the symbol file it actually loaded. */
+export function onConnectionSymbolsReady(status: Readonly<Ref<DeepReadonly<DeviceStatus>>>, path: string, refresh: (path: string) => Promise<void>) {
+  const first = status.value
+  const matching = (s: DeepReadonly<DeviceStatus>) => s.connected && s.probe_id === first.probe_id
+    && s.device_generation === first.device_generation && isSameFileSourcePath(path, s.axf?.axf_path)
+  if (!isSymbolFilePath(path) || !matching(first)) return
+  if (first.axf.loaded) return refresh(path)
+  if (!first.axf.loading) return
+  const stop = watch(status, current => {
+    if (matching(current) && current.axf.loading) return
+    stop()
+    if (matching(current) && current.axf.loaded) void refresh(path)
+  })
+}
 
 export interface RttSymbolAddressRefresh {
   settings: DesktopSettings

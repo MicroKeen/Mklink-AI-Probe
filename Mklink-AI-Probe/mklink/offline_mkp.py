@@ -1,0 +1,168 @@
+"""Compile an offline workspace against the exact host target and algorithm catalog."""
+from __future__ import annotations
+
+import hashlib
+
+from mklink.offline_download import OfflineDownloadError
+
+
+def is_package_project(payload):
+    mode = payload.get('task_format', 'script')
+    if mode not in ('script', 'mkp_v1', 'hpm_v1'):
+        raise OfflineDownloadError('Unknown offline task format')
+    if mode == 'mkp_v1' and payload.get('model') not in ('V3', 'V4'):
+        raise OfflineDownloadError('MKP v1 requires a V3 or V4 downloader')
+    return mode == 'mkp_v1'
+
+
+def is_host_package_preview(payload):
+    """A host-only preview may read named host files / Pack assets, never resolve a probe volume."""
+    if (not isinstance(payload, dict) or payload.get('model') not in ('V3', 'V4') or payload.get('task_format') != 'mkp_v1'
+            or payload.get('programming_protocol', 'debug') != 'debug' or payload.get('port')):
+        return False
+    algorithms, firmwares = payload.get('algorithms'), payload.get('firmwares')
+    if not isinstance(algorithms, list) or not isinstance(firmwares, list):
+        return False
+    def local_file(row):
+        return isinstance(row.get('source_path'), str) and bool(row['source_path'].strip()) and row.get('upload_index') is None
+    for row in algorithms:
+        if not isinstance(row, dict):
+            return False
+        kind = str(row.get('source_kind') or 'upload').casefold()
+        if not (kind == 'pack' or (kind == 'upload' and local_file(row))):
+            return False
+    return all(isinstance(row, dict) and local_file(row) for row in firmwares)
+
+
+def validate_project(payload, config):
+    known = {
+        'task_format', 'model', 'target_part', 'board', 'port', 'script_name', 'package_directory', 'max_success_count',
+        'auto_download_count', 'wait_idcode_timeout_ms', 'swd_clock_hz',
+        'erase_all_before_download', 'unlock_before_download', 'lock_after_download',
+        'security_voltage_mv', 'option_bytes', 'programming_protocol', 'algorithms',
+        'firmwares', 'beep_on_completion', 'beep_duration_ms', 'reset_after_download',
+        'verify_after_download', 'reset_mode', 'reset_voltage_mv', 'hpm_flash_cfg',
+        'hpm_user_otp', 'connect_under_reset', 'confirm_restore_voltage_mv', 'expected_package_sha256',
+    }
+    if 'max_success_count' in payload and (config.model != 'V4' or type(payload['max_success_count']) is not int
+            or not 0 <= payload['max_success_count'] <= 999999):
+        raise OfflineDownloadError('原生 V4 ARM 烧录包的成功次数上限须为 0 至 999999 的整数')
+    if type(payload.get('connect_under_reset', False)) is not bool:
+        raise OfflineDownloadError('connect_under_reset must be a boolean')
+    unknown = set(payload) - known
+    if unknown:
+        raise OfflineDownloadError('Unsupported MKP settings: ' + ', '.join(sorted(unknown)))
+    if (config.model not in ('V3', 'V4') or config.programming_protocol != 'debug' or config.is_hpm
+            or not config.target_part or config.board or config.hpm_user_otp):
+        raise OfflineDownloadError('MKP v1 requires an exact ARM/SWD part number and a V3 or V4 downloader')
+
+
+def compile_project(payload, config, firmware_sources, algorithm_sources, services, *, for_use=True):
+    from mklink.cmsis_dap.algorithm_catalog import discover_flash_algorithms
+    from mklink.cmsis_dap.images import ImageInspector
+    from mklink.flm_compiler import compile_flm
+    from mklink.mkp import build_offline_groups
+    from mklink.mkp_target import resolve_job_checks
+    from mklink.cmsis_dap.h7_dualcore import uses_cm7_flash
+    from mklink.profiles import resolve_attach_profile
+    from mklink.remote.offline_download_api import _merged_flash_ranges, _range_is_covered
+    from mklink.remote.online_flash_api import _resolved_target, _target_flash_configuration
+
+    validate_project(payload, config)
+    if for_use and config.reset_after_download and config.reset_mode == 'power_cycle':
+        if type(payload.get('confirm_restore_voltage_mv')) is not int or payload['confirm_restore_voltage_mv'] != config.reset_voltage_mv:
+            raise OfflineDownloadError(f'Confirm this package restore voltage explicitly: {config.reset_voltage_mv} mV')
+    target = _resolved_target(services.catalog, config.target_part)
+    regions, _, _ = _target_flash_configuration(services, target.part_number)
+    flash_ranges = _merged_flash_ranges(regions)
+    catalog = discover_flash_algorithms(target.part_number, paths=services.paths)
+    groups = {}
+    algorithms = {algorithm.id.casefold(): algorithm for algorithm in config.algorithms}
+    for firmware in config.firmwares:
+        selected = algorithms[firmware.algorithm_id.casefold()]
+        if selected.id not in groups:
+            records = [item for item in catalog if item.flash_start == selected.flash_base
+                       and item.ram_start == selected.ram_base]
+            if selected.source_kind == 'pack':
+                records = [item for item in records if item.source_token == selected.source_token]
+            if not records or any(item.ram_size <= 0 for item in records):
+                raise OfflineDownloadError(f'No exact target RAM workspace for {selected.file_name}')
+            algorithm = compile_flm(algorithm_sources[selected.id].read_bytes(), ram_start=selected.ram_base,
+                                    ram_size=min(item.ram_size for item in records))
+            region_end = next((end for start, end in flash_ranges if start <= selected.flash_base < end), None)
+            if region_end is None or not algorithm.flash_base <= selected.flash_base < algorithm.flash_base + algorithm.flash_size:
+                raise OfflineDownloadError(f'Configured FLM region is outside FlashDevice or target: {selected.file_name}')
+            limit = min(region_end, selected.flash_base + min(item.flash_size for item in records),
+                        algorithm.flash_base + algorithm.flash_size)
+            if (selected.flash_base, limit) != (algorithm.flash_base, algorithm.flash_base + algorithm.flash_size):
+                if config.erase_all_before_download:
+                    raise OfflineDownloadError('Chip erase exceeds the selected target or bank capacity')
+                algorithm = algorithm.limit_flash(selected.flash_base, limit - selected.flash_base)
+            groups[selected.id] = (algorithm, [], limit)
+        algorithm, segments, limit = groups[selected.id]
+        source = firmware_sources[firmware.id]
+        if firmware.format == 'hex':
+            _, blocks = ImageInspector.decode_hex(source)
+            additions = [(segment.start, data) for segment, data in blocks]
+        else:
+            additions = [(firmware.base_address, source.read_bytes())]
+        for address, data in additions:
+            if not data or not _range_is_covered(address, address + len(data), flash_ranges):
+                raise OfflineDownloadError(f'Image {firmware.file_name} is outside writable target Flash')
+            first, _ = algorithm.sector_bounds(address)
+            _, last = algorithm.sector_bounds(address + len(data) - 1)
+            if last > limit or not _range_is_covered(first, last, flash_ranges):
+                raise OfflineDownloadError(f'Physical erase range exceeds the selected part or bank: {firmware.file_name}')
+            segments.append((address, data))
+    if config.erase_all_before_download and len(groups) > 1:
+        raise OfflineDownloadError('Select a single Flash bank for chip erase, or use sector erase')
+    before, after = [], []
+    def compile_option(path, digest, ram_start):
+        if path is None:
+            raise OfflineDownloadError('This protection recipe has no qualified native option algorithm')
+        raw = path.read_bytes()
+        if hashlib.sha256(raw).hexdigest() != digest:
+            raise OfflineDownloadError('Option algorithm integrity check failed')
+        sizes = [item.ram_size for item in catalog if item.ram_start == ram_start and item.ram_size > 0]
+        if not sizes:
+            raise OfflineDownloadError('Option algorithm needs the selected target RAM workspace')
+        return compile_flm(raw, ram_start=ram_start, ram_size=min(sizes))
+
+    if config.option_bytes:
+        from mklink.mkp_options import encode_options
+        plan = config.option_bytes
+        algorithm = compile_option(plan.algorithm_path, plan.algorithm_sha256, 0x20000000)
+        after.append((algorithm, encode_options(plan)))
+    if config.security:
+        from mklink.mkp_options import encode_security
+        plan = config.security
+        algorithm = compile_option(plan.algorithm_path, plan.algorithm_sha256, plan.ram_base)
+        if plan.unlock_before_download:
+            before.append((algorithm, encode_security(plan, lock=False)))
+        if plan.lock_after_download:
+            if not config.verify_after_download:
+                raise OfflineDownloadError('Post-program protection requires verified main Flash')
+            after.append((algorithm, encode_security(plan, lock=True)))
+    job_algorithms = [algorithm for algorithm, _, _ in groups.values()]
+    job_algorithms.extend(algorithm for algorithm, _ in before + after)
+    checks = resolve_job_checks(target.part_number, job_algorithms)
+    profile = resolve_attach_profile(target.part_number)
+    mode = {None: 4, 'software': 1, 'hardware': 2, 'power_cycle': 3}[config.reset_mode] if config.reset_after_download else 0
+    if config.security and config.security.lock_after_download:
+        if payload.get('reset_after_download') is True or (payload.get('reset_after_download') is not False and payload.get('reset_mode') is not None):
+            raise OfflineDownloadError('Post-program protection performs its own reload; clear the additional completion reset')
+        mode = 0
+    policy = (config.auto_download_count, config.wait_idcode_timeout_ms,
+              config.beep_duration_ms if config.beep_on_completion else 0,
+              mode, config.reset_voltage_mv if mode == 3 else 0)
+    package = build_offline_groups(
+        [(algorithm, segments) for algorithm, segments, _ in groups.values()],
+        erase_mode='chip' if config.erase_all_before_download else 'sector',
+        clock_hz=config.swd_clock_hz, verify=config.verify_after_download,
+        reset_run=False, attach_profile=profile, checks=checks, policy=policy,
+        before_actions=before, after_actions=after, uses_cm7_flash=uses_cm7_flash(target.part_number),
+        connect_under_reset=payload.get('connect_under_reset', False), max_success_count=payload.get('max_success_count'),
+    )
+    if 'expected_package_sha256' in payload and hashlib.sha256(package).hexdigest() != payload['expected_package_sha256']:
+        raise OfflineDownloadError('Package inputs changed since preview; preview and confirm the new package')
+    return package

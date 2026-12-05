@@ -11,7 +11,7 @@ import subprocess
 import sys
 
 
-def usb_ancestor(instance_id):
+def usb_ancestor(instance_id, *, location_for=None):
     api = ctypes.WinDLL('cfgmgr32')
     number = ctypes.c_ulong
     api.CM_Locate_DevNodeW.argtypes = [ctypes.POINTER(number), ctypes.c_wchar_p, number]
@@ -26,7 +26,19 @@ def usb_ancestor(instance_id):
             return None
         match = re.fullmatch(r'USB\\VID_([0-9A-F]{4})&PID_([0-9A-F]{4})\\([^\\]+)', value.value, re.I)
         if match:
-            return (int(match[1], 16), int(match[2], 16), match[3].casefold())
+            identity = (int(match[1], 16), int(match[2], 16), match[3].casefold())
+            if location_for is None:
+                return identity
+            if identity != location_for:
+                return None
+            # CM_DRP_LOCATION_PATHS is a REG_MULTI_SZ on the physical USB node.
+            paths = ctypes.create_unicode_buffer(4096)
+            length = number(ctypes.sizeof(paths))
+            kind = number()
+            if api.CM_Get_DevNode_Registry_PropertyW(node, 0x24, ctypes.byref(kind),
+                                                    paths, ctypes.byref(length), 0) or kind.value != 7:
+                return None
+            return paths.value.casefold() or None
         parent = number()
         if api.CM_Get_Parent(ctypes.byref(parent), node, 0):
             return None
@@ -124,6 +136,8 @@ class FirmwareVolumes:
         self.identity = ((probe['vid'], probe['pid'], probe['serial_number'].casefold())
                          if probe.get('identity_stable') and probe.get('serial_number') else None)
         self._existing_boot_roots = set()
+        self._native_binding = False
+        self._application_location = None
 
     @staticmethod
     def _boot_root(row):
@@ -153,11 +167,48 @@ class FirmwareVolumes:
             if (root := self._boot_root(row)) is not None
         }
 
+    @staticmethod
+    def _location(row):
+        identity = row.get('usb_identity')
+        if not identity:
+            return None
+        if row.get('platform') in ('linux', 'darwin'):
+            from mklink.posix_probe_volumes import firmware_usb_location
+            return firmware_usb_location(row)
+        if row.get('pnp_id') and os.name == 'nt':
+            return usb_ancestor(row['pnp_id'], location_for=identity)
+        return None
+
+    def begin_native_update(self):
+        rows = volume_inventory(firmware=True)
+        apps = [row for row in rows if self.identity and row.get('usb_identity') == self.identity
+                and (row.get('label') or '').strip().upper() == 'MICROKEEN'
+                and self._boot_root(row) is None]
+        if len(apps) != 1:
+            raise RuntimeError('Native UF2 requires the selected probe application volume')
+        validated_volume_root(apps[0])
+        self._application_location = self._location(apps[0])
+        self._existing_boot_roots = {root for row in rows if (root := self._boot_root(row)) is not None}
+        self._native_binding = True
+
+    def _same_native_probe(self, row):
+        location = self._location(row)
+        if self._application_location and location:
+            # V3 UF2 bootloaders can expose a different serial and VID/PID.
+            return location == self._application_location
+        identity = row.get('usb_identity')
+        return bool(identity and identity[2] and identity[2] == self.identity[2])
+
     def find(self, *, bootloader=False):
         rows = volume_inventory(firmware=True)
         if bootloader:
+            if self._native_binding and any(row.get('usb_identity') == self.identity and
+                    (row.get('label') or '').strip().upper() == 'MICROKEEN' and
+                    self._boot_root(row) is None for row in rows):
+                return None
             roots = [root for row in rows if (root := self._boot_root(row)) is not None
-                     and root not in self._existing_boot_roots]
+                     and root not in self._existing_boot_roots
+                     and (not self._native_binding or self._same_native_probe(row))]
             return roots[0] if len(roots) == 1 else None
         rows = [row for row in rows if (row.get('label') or '').strip().upper() == 'MICROKEEN']
         if self.identity is not None:

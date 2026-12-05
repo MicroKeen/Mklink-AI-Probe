@@ -370,7 +370,7 @@ python -m mklink superwatch TIM2.CNT,ADC1.DR --svd path/to/device.svd --visualiz
 
 采集时钟统一使用配置页“连接设备”的 SWD/JTAG 选项，默认 10 MHz，SuperWatch 不单独配置速率。
 MCP 先查 `gui_call("debug_speed")` 的接口与档位，再传 `set_debug_speed(clock_hz=...)`。
-声明能力的 SWD/JTAG 支持完整 14 档；旧固件仅四档，新档位需更新匹配型号固件，详见
+声明完整时钟能力的 SWD/JTAG 支持 14 档，未声明时使用四个兼容档位。详见
 [共享时钟](shared-runtime.md) 与 [HPM](hpm.md)。HPM 不支持任意 8 MHz。
 兼容 profile 为 low=4 MHz、medium=10 MHz、high=20 MHz、ultra=30 MHz；现代接口
 只有声明相应 `SWD_CLOCKS_EXTRA=4000000` / `JTAG_CLOCKS_EXTRA=4000000` 才在原

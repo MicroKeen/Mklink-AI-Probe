@@ -21,7 +21,7 @@ import {
 } from '../lib/desktopSettings'
 import { pickSymbolFile, type PickedFile } from '../lib/filePicker'
 import { saveBlobFile } from '../lib/downloadTextFile'
-import { refreshRttAddressForSymbol } from '../lib/rttSymbolAddress'
+import { onConnectionSymbolsReady, refreshRttAddressForSymbol } from '../lib/rttSymbolAddress'
 import { IS_TAURI } from '../lib/runtimeEndpoint'
 import { rememberSymbolPath } from '../lib/symbolPathHistory'
 import { sharedRuntime } from '../composables/useBackendHealth'
@@ -30,7 +30,7 @@ import ConfigSectionNav, { type ConfigSection } from '../components/config/Confi
 import FileSourcesPanel from '../components/config/FileSourcesPanel.vue'
 import RuntimePanel from '../components/config/RuntimePanel.vue'
 import ConnectionClockControl from '../components/config/ConnectionClockControl.vue'
-import { idleUpdateCoordination, updateCoordinationKey } from '../lib/updateCoordination'
+import { hasNewerProbeFirmware, idleUpdateCoordination, updateCoordinationKey } from '../lib/updateCoordination'
 const { clientPending, clientInstalling, firmwareBusy: firmwareUpgrading } = inject(updateCoordinationKey, idleUpdateCoordination, true)
 
 const {
@@ -88,6 +88,8 @@ let portRefreshGeneration = 0
 const savingLocal = ref(false)
 const savingClock = ref(false)
 const connecting = ref(false)
+const probeOnline = computed(() => deviceStatus.value.connected || deviceStatus.value.probe_connected)
+const connectedPort = computed(() => deviceStatus.value.connecting?.port || deviceStatus.value.port)
 const disconnecting = ref(false)
 const connectionOwners = ref<string[] | null>(null)
 const occupiedProbe = ref('')
@@ -219,13 +221,7 @@ async function connectLocal() {
       selectedProbeId.value = deviceStatus.value.probe_id || selectedProbe.value?.probe_id || ''
     }
     const symbolPath = settings.value.symbolPath.trim()
-    if (
-      isSymbolFilePath(symbolPath)
-      && deviceStatus.value.axf?.loaded
-      && isSameFileSourcePath(symbolPath, deviceStatus.value.axf.axf_path)
-    ) {
-      await refreshRttForSymbols(symbolPath)
-    }
+    await onConnectionSymbolsReady(deviceStatus, symbolPath, refreshRttForSymbols)
   } catch (error: any) {
     // A failed explicit selection must stay selected for the next attempt.
     if (!localPortExplicit.value) {
@@ -430,7 +426,7 @@ async function recheckFirmware() {
     const catalog = result.recommended_uf2?.catalog_source
     const fallback = catalog === 'bundled' || catalog === 'local'
     if (result.installed_newer) {
-      firmwareCheckStatus.value = tr('当前固件比目录中的版本或构建更新，将保留已安装固件', 'The installed firmware is newer than the catalog version or build and will be kept')
+      firmwareCheckStatus.value = tr('当前固件比目录中的版本更新，将保留已安装固件', 'The installed firmware is newer than the catalog version and will be kept')
     } else if (result.status === 'ok') {
       firmwareCheckStatus.value = fallback
         ? tr('当前固件已满足本地目录要求', 'The installed firmware meets the local catalog requirements')
@@ -568,12 +564,12 @@ onUnmounted(() => {
       >
         <header class="panel-header">
           <h2 :id="guiId('local-device-title')">{{ tr('本地设备', 'Local Device') }}</h2>
-          <span :class="['badge', deviceStatus.connected ? 'badge-ok' : 'badge-err']">
-            {{ deviceStatus.connected ? tr('已连接', 'Connected') : tr('未连接', 'Disconnected') }}
+          <span :class="['badge', probeOnline ? 'badge-ok' : 'badge-err']">
+            {{ probeOnline ? tr('已连接', 'Connected') : tr('未连接', 'Disconnected') }}
           </span>
         </header>
-        <div v-if="deviceStatus.connected && deviceStatus.port" class="connection-detail" data-testid="connected-port">
-          {{ tr('当前串口：', 'Connected port: ') }}{{ deviceStatus.port }}
+        <div v-if="probeOnline && connectedPort" class="connection-detail" data-testid="connected-port">
+          {{ tr('当前串口：', 'Connected port: ') }}{{ connectedPort }}
         </div>
         <div v-if="deviceStatus.connected && deviceStatus.mcu" class="connection-detail" data-testid="connected-mcu">
           {{ tr('当前目标：', 'Connected target: ') }}{{ deviceStatus.mcu }}
@@ -606,7 +602,7 @@ onUnmounted(() => {
         </p>
 
         <ConnectionClockControl :device-connected="deviceStatus.connected" :device-generation="deviceStatus.device_generation"
-          :disabled="savingLocal || connecting || disconnecting || switchingProbe" @busy="savingClock = $event" @firmware-update="activeSection = 'firmware'" />
+          :disabled="savingLocal || connecting || disconnecting || switchingProbe" @busy="savingClock = $event" />
         <p v-if="switchingProbe" class="connection-detail">{{ tr('请先切换下载器，再选择该设备支持的时钟。', 'Switch probes first, then select a clock supported by that device.') }}</p>
 
         <div class="local-actions">
@@ -621,7 +617,7 @@ onUnmounted(() => {
             @click="connectLocal"
           >
             <Usb :size="15" aria-hidden="true" />
-            {{ connecting ? tr('连接中...', 'Connecting...') : switchingProbe && deviceStatus.connected ? tr('切换下载器', 'Switch Probe') : tr('连接设备', 'Connect Device') }}
+            {{ deviceStatus.probe_connected || (connecting && deviceStatus.connected && !switchingProbe) ? tr('已连接', 'Connected') : connecting ? tr('连接中...', 'Connecting...') : switchingProbe && deviceStatus.connected ? tr('切换下载器', 'Switch Probe') : tr('连接设备', 'Connect Device') }}
           </button>
           <button v-if="occupiedProbe" class="btn" type="button" data-testid="open-existing-probe"
             :disabled="openingExisting || connecting" @click="openOccupiedProbe">
@@ -690,16 +686,16 @@ onUnmounted(() => {
         </header>
         <div class="firmware-upgrade-content">
           <p>{{ tr('检查并升级所选下载器。V2 使用 RBL，V3/V4 使用 UF2；升级期间请勿拔掉 USB。', 'Check and update the selected probe. V2 uses RBL; V3/V4 use UF2. Keep USB connected during the update.') }}</p>
-          <p v-if="deviceStatus.connected && deviceStatus.firmware_update?.status === 'available' && (!localPortExplicit || localPort === deviceStatus.port)" data-testid="firmware-cloud-version" role="status">
+          <p v-if="deviceStatus.connected && deviceStatus.firmware_update && hasNewerProbeFirmware(deviceStatus.firmware_update) && (!localPortExplicit || localPort === deviceStatus.port)" data-testid="firmware-cloud-version" role="status">
             {{ tr('当前固件：', 'Installed firmware: ') }}{{ deviceStatus.firmware_update.current_version }} ·
             {{ tr('云端新版本：', 'New cloud version: ') }}{{ deviceStatus.firmware_update.latest_version }}
           </p>
           <p v-if="deviceStatus.connected && deviceStatus.firmware_update?.status === 'unrecognized' && (!localPortExplicit || localPort === deviceStatus.port)" data-testid="firmware-unrecognized" role="status">
-            {{ tr('当前固件信息无法识别，建议升级与下载器型号匹配的固件。', 'The installed firmware could not be identified. Upgrade to firmware matching your probe model.') }}
+            {{ tr('未能识别当前固件版本，无法比较版本号。', 'The installed firmware version is unknown, so versions cannot be compared.') }}
           </p>
           <button class="btn" type="button" data-testid="check-firmware" :disabled="firmwareUpgrading || firmwareChecking" @click="recheckFirmware">{{ firmwareChecking ? tr('检查中...', 'Checking...') : tr('检查固件', 'Check Firmware') }}</button>
           <p v-if="firmwareCheckStatus" role="status" data-testid="firmware-check-status">{{ firmwareCheckStatus }}</p>
-          <p v-if="firmwareCheck?.status === 'revision_unknown'" data-testid="firmware-revision-unknown">{{ tr('版本号相同，但尚未确认已安装的修订。可以重新安装最新修复包。', 'The version matches, but the installed build is unconfirmed. You can reinstall the latest repair package.') }}</p>
+          <p v-if="firmwareCheck?.status === 'revision_unknown'" data-testid="firmware-revision-unknown">{{ tr('版本号相同，但尚未确认已安装的修订。', 'The version matches, but the installed build is unconfirmed.') }}</p>
           <p v-if="firmwareCheck?.current_build_id" data-testid="firmware-build-id">{{ tr('当前构建：', 'Installed build: ') }}{{ firmwareCheck.current_build_id }}</p>
           <p v-if="firmwareCheck?.recommended_uf2?.build_id" data-testid="firmware-recommended-build">{{ tr('目录构建：', 'Catalog build: ') }}{{ firmwareCheck.recommended_uf2.build_id }}</p>
           <p v-if="clientPending" data-testid="firmware-update-order">{{ tr('上位机正在检查或已有更新，建议先完成上位机更新并重启，再检查固件。暂不更新上位机时仍可手动升级固件。', 'The app is checking for updates or has an update available. Update and restart the app before rechecking firmware. If postponing the app update, you can still update firmware manually.') }}</p>

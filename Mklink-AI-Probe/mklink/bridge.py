@@ -27,6 +27,7 @@ from mklink._types import (
     DEFAULT_BAUDRATE,
     FLM_LOAD_TIMEOUT,
     PROMPT,
+    PROBE_VERSION_LINE,
     DeviceContext,
     DeviceState,
     MKLINK_IDENTITY_COMMAND,
@@ -115,11 +116,17 @@ class MKLinkSerialBridge:
         self._firmware_version_response: str | None = None
         self._native_probe_info_verified = False
         self._native_power_token = None
-        self._power_lifetime_lock = threading.RLock()
-        self._power_closing = False
+        self._native_swd_clock_token = None
+        self._native_control_tokens = {}
+        self._native_job_token = None
+        self._command_usb_identity = None
+        self._prepared_flm = None
+        self._native_lifetime_lock = threading.RLock()
+        self._native_closing = False
         self._native_unclaimed = False
         self._native_text_sync = False
         self._first_reply_prefix = None
+        self._version_reply = None
         self._echo_enabled = False
         self._echo_prefix = "[SERIAL] "
         self._echo_offset = 0
@@ -155,6 +162,8 @@ class MKLinkSerialBridge:
 
     def _cache_firmware_version(self, response: str) -> None:
         # The first version is installed; any later versions are changelog entries.
+        if not PROBE_VERSION_LINE.search(response):
+            raise ConnectionError('Probe version response has no complete firmware version line')
         self._firmware_version_response = response
         self._firmware_capabilities = frozenset(line.strip() for line in response.splitlines())
 
@@ -230,9 +239,14 @@ class MKLinkSerialBridge:
         self._firmware_version_response = None
         self._native_probe_info_verified = False
         self._native_power_token = None
+        self._native_swd_clock_token = None
+        self._native_control_tokens = {}
         self._native_unclaimed = False
+        self._native_job_token = self._prepared_flm = None
+        self._command_usb_identity = None
         self._native_text_sync = False
         self._first_reply_prefix = None
+        self._version_reply = None
         self._sleep_debug_previous_clock = None
         self._sleep_debug_atomic = False
         # 进程级互斥：获取文件锁
@@ -259,7 +273,7 @@ class MKLinkSerialBridge:
                 self._serial.write_timeout = 3
             # Opening the Windows worker/serial handle can take time. Recheck
             # before clearing buffers, starting a reader or sending sync/stop.
-            require_runtime_port(self._port)
+            selected = require_runtime_port(self._port)
         except SerialCleanupPending as e:
             self._serial = e.transport
             raise
@@ -277,9 +291,19 @@ class MKLinkSerialBridge:
             return False
         # A closed IDE can leave the probe's logical DAP session reserved.
         # OS-exclusive ownership, never idle time, permits HostStatus cleanup.
+        # The post-open runtime selection already verified this handle's command
+        # interface. Reuse that one inventory result only within this open.
+        selected_usb = isinstance(selected, dict) and selected.get('local_usb') is True
+        if selected_usb:
+            identity = (selected['vid'], selected['pid'], selected['serial_number'].strip().casefold())
+            self._command_usb_identity = identity
         if recover_stream:
             from .dap_recovery import reconcile_dap_owner
-            recovery = reconcile_dap_owner(self._port)
+            if selected_usb:
+                recovery = (reconcile_dap_owner(self._port, usb_identity=identity)
+                            if selected['identity_stable'] else 'unverified')
+            else:
+                recovery = reconcile_dap_owner(self._port)
             logging.getLogger(__name__).info('DAP ownership reconciliation on %s: %s',
                                              self._port, recovery)
         self._ctx.state = DeviceState.CONNECTING
@@ -289,7 +313,7 @@ class MKLinkSerialBridge:
         # the comment probe. A durable framed session follows its own recovery.
         discover = False
         marker = self._mux_marker.exists()
-        known_command_port = self._is_known_command_port()
+        known_command_port = selected_usb or self._is_known_command_port()
         pending = self._serial.in_waiting if known_command_port else None
         can_discover = isinstance(pending, int) and pending >= 0
         if can_discover and not marker and pending <= 64:
@@ -513,7 +537,7 @@ class MKLinkSerialBridge:
 
     def _read_native_probe_info(self, recovered=None) -> None:
         from mklink.mux import MuxError, PROBE_INFO_CAPABILITY, PROBE_INFO_COMMAND
-        from mklink.probe_info import decode_probe_info
+        from mklink.probe_info import NATIVE_BOOTLOADER, NATIVE_JTAG_CLOCK, NATIVE_LED_BRIGHTNESS, NATIVE_TARGET_RESET, PIKA_FREE, PRIVATE_STARTUP_CONFIG, JOB_COUNTER, decode_probe_info
 
         with self._cmd_lock:
             transport = recovered if recovered is not None else self._enter_mux_transport()
@@ -537,9 +561,21 @@ class MKLinkSerialBridge:
                 if response is not None:
                     self._cache_firmware_version(response)
                     self._native_probe_info_verified = True
+                    token = (self._diagnostic_id, id(self._serial), self._port.casefold())
+                    self._native_control_tokens = {
+                        name: token for name in (NATIVE_BOOTLOADER, NATIVE_TARGET_RESET, PIKA_FREE, NATIVE_LED_BRIGHTNESS, NATIVE_JTAG_CLOCK, PRIVATE_STARTUP_CONFIG, JOB_COUNTER)
+                        if name in self._firmware_capabilities
+                    }
+                    self._native_closing = False
+                    if 'NATIVE_SWD_CLOCK_V1=1' in self._firmware_capabilities:
+                        self._native_swd_clock_token = (self._diagnostic_id, id(self._serial), self._port.casefold())
+                        self._native_closing = False
+                    if 'NATIVE_JOB_V1=1' in self._firmware_capabilities:
+                        self._native_job_token = (self._diagnostic_id, id(self._serial), self._port.casefold())
+                        self._native_closing = False
                     if 'NATIVE_POWER_V1=1' in self._firmware_capabilities:
                         self._native_power_token = (self._diagnostic_id, id(self._serial), self._port.casefold())
-                        self._power_closing = False
+                        self._native_closing = False
             except BaseException as error:
                 transport.fail(error)
                 raise
@@ -547,6 +583,56 @@ class MKLinkSerialBridge:
     def supports_native_power(self) -> bool:
         """Keep routing to native after failures, until explicit close or reconnect."""
         return self._native_power_token is not None
+
+    def read_led_brightness(self) -> int:
+        """Read V3 indicator or V4/HPMLink LCD backlight brightness, in percent."""
+        return self._led_brightness_request(b'')
+
+    def set_led_brightness(self, percent: int) -> int:
+        """Apply indicator or LCD backlight brightness without changing startup settings."""
+        from mklink.probe_info import validate_led_brightness
+        validate_led_brightness(percent)
+        return self._led_brightness_request(bytes([percent]))
+
+    def _led_brightness_request(self, body: bytes) -> int:
+        from mklink.mux import LED_BRIGHTNESS_COMMAND, MuxError
+        from mklink.probe_info import NATIVE_LED_BRIGHTNESS, native_control_token
+
+        def decode(reply):
+            if len(reply) != 1 or reply[0] > 100 or (body and reply != body):
+                raise MuxError('Invalid LED brightness acknowledgement; read the current setting before retrying')
+            return reply[0]
+
+        return self._claimed_probe_request(LED_BRIGHTNESS_COMMAND, body, native_control_token(self, NATIVE_LED_BRIGHTNESS), decode)
+
+    def read_offline_job_counter(self, path: str) -> dict:
+        from mklink.job_counter import counter_path, decode_counter
+        from mklink.mux import JOB_COUNTER_COMMAND
+        from mklink.probe_info import JOB_COUNTER, native_control_token
+        return self._claimed_probe_request(JOB_COUNTER_COMMAND, counter_path(path).encode('ascii'),
+                                           native_control_token(self, JOB_COUNTER), decode_counter)
+
+    def private_startup_config(self, *, expected_revision=None, changes=None) -> dict:
+        """Read saved probe settings, or compare and update selected fields once."""
+        from mklink.mux import PRIVATE_STARTUP_COMMAND, MuxError
+        from mklink.private_startup import decode_snapshot, encode_update, snapshot_from_revision
+        from mklink.probe_info import PRIVATE_STARTUP_CONFIG, native_control_token
+
+        body = b'' if changes is None else encode_update(expected_revision, changes)
+
+        def decode(reply):
+            result = decode_snapshot(reply)
+            if changes:
+                if any(result[key] != value for key, value in changes.items()):
+                    raise MuxError('Private startup save was not confirmed; read settings before retrying')
+                if result['source'] == 'factory_default':
+                    # The probe skips flash writes when these factory fields already match.
+                    _, previous = snapshot_from_revision(expected_revision)
+                    if previous['source'] != 'factory_default' or any(previous[k] != v for k, v in changes.items()):
+                        raise MuxError('Unexpected factory acknowledgement; read settings before retrying')
+            return result
+
+        return self._claimed_probe_request(PRIVATE_STARTUP_COMMAND, body, native_control_token(self, PRIVATE_STARTUP_CONFIG), decode)
 
     def native_read_power(self) -> dict:
         from mklink.mux import POWER_GET_COMMAND
@@ -559,27 +645,36 @@ class MKLinkSerialBridge:
         self._native_power_request(POWER_SET_COMMAND, vout_mv.to_bytes(2, 'little'))
 
     @contextmanager
-    def _power_command_slot(self, command):
+    def _native_command_slot(self, command):
         from mklink.mux import MuxError, MuxTargetError
         if not self._cmd_lock.acquire(blocking=False):
             raise MuxTargetError(6, command)
         try:
-            with self._power_lifetime_lock:
-                if self._power_closing:
-                    raise MuxError('Native power connection is closing; reconnect explicitly')
+            with self._native_lifetime_lock:
+                if self._native_closing:
+                    raise MuxError('Native connection is closing; reconnect explicitly')
                 yield
         finally:
             self._cmd_lock.release()
 
     def _native_power_request(self, command, body=b''):
-        from mklink.mux import (MuxError, MuxTargetError, POWER_GET_COMMAND,
-                                PROBE_INFO_CAPABILITY, decode_native_power)
+        from mklink.mux import MuxError, POWER_GET_COMMAND, decode_native_power
 
-        with self._power_command_slot(command):
-            if not self.supports_native_power():
-                raise MuxError('Native power is unavailable on this firmware')
-            if self.live_connection_token != self._native_power_token or not self.transport_healthy:
-                raise MuxError('Native power requires the original live command connection; reconnect explicitly')
+        def decode(reply):
+            if command == POWER_GET_COMMAND:
+                return decode_native_power(reply)
+            if reply:
+                raise MuxError('Invalid native power SET acknowledgement; outcome unknown, do not replay')
+        return self._claimed_probe_request(command, body, self._native_power_token, decode)
+
+    def _claimed_probe_request(self, command, body, token, decode, *, job_timeout=None):
+        from mklink.mux import MuxError, MuxTargetError, PROBE_INFO_CAPABILITY
+
+        with self._native_command_slot(command):
+            if token is None:
+                raise MuxError('Native operation is unavailable on this firmware')
+            if self.live_connection_token != token or not self.transport_healthy:
+                raise MuxError('Native operation requires the original live command connection; reconnect explicitly')
             if self.state is not DeviceState.READY or (self._mux is not None and self._mux.sampling):
                 raise MuxTargetError(6, command)
             fresh = self._mux is None
@@ -589,22 +684,20 @@ class MKLinkSerialBridge:
                 if fresh:
                     caps = transport.hello()
                     if not transport.epoch or caps != self._mux_capabilities or not caps & PROBE_INFO_CAPABILITY:
-                        raise MuxError('Native power capabilities changed; reconnect explicitly')
+                        raise MuxError('Native capabilities changed; reconnect explicitly')
                 if temporary:
                     # Claim only the command link. No target attach, AP selection or transfer tuning.
                     transport.claim(negotiate_transfer=False)
                     self._native_unclaimed = False
                 elif not transport.ready:
-                    raise MuxError('Native power requires a confirmed claim; reconnect explicitly')
+                    raise MuxError('Native operation requires a confirmed claim; reconnect explicitly')
             except Exception as error:
                 transport.fail(error)
                 raise
             try:
-                reply = transport.request(command, body)
-                if command == POWER_GET_COMMAND:
-                    return decode_native_power(reply)
-                if reply:
-                    raise MuxError('Invalid native power SET acknowledgement; outcome unknown, do not replay')
+                reply = (transport.request(command, body) if job_timeout is None else
+                         transport.request(command, body, deadline=time.monotonic() + job_timeout))
+                return decode(reply)
             except MuxTargetError:
                 raise  # A firmware rejection never triggers a retry or a text-mode write.
             except Exception as error:
@@ -666,10 +759,11 @@ class MKLinkSerialBridge:
             for info in list_ports.comports():
                 if str(getattr(info, "device", "")).casefold() != self._port.casefold():
                     continue
-                return (
-                    is_mklink_usb_port(info)
-                    and usb_interface_number(info) == MKLINK_COMMAND_INTERFACE
-                )
+                known = is_mklink_usb_port(info) and usb_interface_number(info) == MKLINK_COMMAND_INTERFACE
+                if known and self._command_usb_identity is None:
+                    serial_number = (getattr(info, 'serial_number', '') or '').strip().casefold()
+                    self._command_usb_identity = (info.vid, info.pid, serial_number)
+                return known
         except Exception:
             pass
         return False
@@ -678,8 +772,8 @@ class MKLinkSerialBridge:
         """关闭串口连接并释放文件锁。"""
         # Drain a previously admitted power transaction before closing its exact serial handle.
         # Release this lock before MUX close, reader join or other command-lock acquisition.
-        with self._power_lifetime_lock:
-            self._power_closing = True
+        with self._native_lifetime_lock:
+            self._native_closing = True
         was_open = self._running or (self._serial is not None and self._serial.is_open)
         if was_open:
             event('connection.closing', connection=self._diagnostic_id, port=self._port,
@@ -712,9 +806,13 @@ class MKLinkSerialBridge:
         self._firmware_version_response = None
         self._native_probe_info_verified = False
         self._native_power_token = None
+        self._native_swd_clock_token = None
+        self._native_control_tokens = {}
+        self._native_job_token = self._prepared_flm = None
         self._native_unclaimed = False
         self._native_text_sync = False
         self._first_reply_prefix = None
+        self._version_reply = None
         self._firmware_capabilities = None
         self._mux_capabilities = None
         self._mux_supported = None
@@ -724,14 +822,74 @@ class MKLinkSerialBridge:
         if was_open:
             event('connection.closed', connection=self._diagnostic_id, port=self._port)
 
-    def enter_bootloader(self) -> None:
-        """Ask the probe to switch to its UF2 bootloader and close CDC."""
+    def native_bootloader_volumes(self):
+        from mklink.probe_volumes import FirmwareVolumes
+        from mklink.probes import select_probe
+        volumes = FirmwareVolumes(select_probe(self._port))
+        if volumes.identity is None or volumes.identity != self._command_usb_identity:
+            raise ConnectionError('Cannot match the original command port to its application volume')
+        return volumes
+
+    def enter_bootloader(self, *, volumes=None, timeout=20.0):
+        """Send exactly once. Native entry returns its verified, re-enumerated UF2 root."""
+        from mklink.probe_info import NATIVE_BOOTLOADER, native_control_token, pika_free
+        token = native_control_token(self, NATIVE_BOOTLOADER)
+        if token is not None:
+            from mklink.firmware_check import _wait_for_bootloader_drive
+            attempted = False
+            write_error = None
+            try:
+                with self.idle_probe_console('UF2 entry'), self._native_lifetime_lock:
+                    if self._native_closing or self.live_connection_token != token:
+                        raise ConnectionError('Native UF2 entry requires the original probe connection')
+                    if volumes is None:
+                        volumes = self.native_bootloader_volumes()
+                    if not self._command_usb_identity or volumes.identity != self._command_usb_identity:
+                        raise ConnectionError('Selected volume identity differs from the connected probe')
+                    volumes.begin_native_update()
+                    self._leave_multiplex()
+                    self.auto_recovery = False
+                    self._native_closing = True
+                    attempted = True
+                    try:
+                        self.send_command_nowait('probe bootloader')
+                    except OSError as error:
+                        # PPOR can remove CDC before flush returns. Observe MSC once.
+                        write_error = error
+                    finally:
+                        self._ctx.state = DeviceState.DISCONNECTED
+            finally:
+                if attempted:
+                    self.close()
+            root = _wait_for_bootloader_drive(None, timeout, lambda: volumes.find(bootloader=True))
+            if root is None:
+                raise ConnectionError('UF2 re-enumeration of the selected probe was not confirmed; do not replay') from write_error
+            return root
+        if pika_free(self):
+            raise ValueError('This probe does not advertise NATIVE_BOOTLOADER_V1')
         if self._ctx.state not in (DeviceState.READY, DeviceState.BUSY):
             raise ConnectionError("设备未就绪，请先连接命令端口")
         try:
             self.send_command_nowait("cmd.enter_bootloader()")
         finally:
             self.close()
+
+    def native_target_reset(self):
+        from mklink.mux import MuxError, MuxTargetError, MuxTransport
+        from mklink.probe_info import NATIVE_TARGET_RESET, native_control_token
+        command = MuxTransport.SOFTWARE_RESET_COMMAND
+        with self._native_command_slot(command):
+            token = native_control_token(self, NATIVE_TARGET_RESET)
+            if token is None or token != self.live_connection_token or not self.transport_healthy:
+                raise MuxError('Native target reset requires the original live probe connection')
+            if not (self._mux_capabilities or 0) & MuxTransport.SOFTWARE_RESET_CAPABILITY:
+                raise MuxError('Native target reset requires software reset support in MUX HELLO')
+            if self.state is not DeviceState.READY and not (self._mux and self._mux.ready):
+                raise MuxTargetError(6, command)
+            transport = self.enable_multiplex()
+            if transport is None or not transport.ready:
+                raise MuxError('Native target reset requires a confirmed MUX claim')
+            transport.software_reset()
 
     # ------------------------------------------------------------------
     # 命令发送
@@ -768,16 +926,29 @@ class MKLinkSerialBridge:
             raise RuntimeError('Hardware discovery requires a fresh command connection')
         required = HARDWARE_ID_CAPABILITY | PROFILE_ATTACH_CAPABILITY
         profile = None
+        from mklink.capture_clock import uses_native_target_identity
+        native_identity = uses_native_target_identity(self)
+        snapshot_needed = False
+        transport = None
+        if native_identity:
+            self._ctx.idcode = 0
         try:
             transport = self.enable_multiplex(identity_only=True)
             if transport is None or transport.capabilities & required != required:
                 if expected:
                     raise FirmwareUpgradeRequired('SWD hardware identification', 'MUX HELLO 0x2000 + 0x4000')
+                snapshot_needed = True
             else:
                 data = transport.request(SWD_IDENTITY_COMMAND)
                 if len(data) != 8:
                     raise MuxError('Invalid SWD identity reply')
                 dpidr, target_id = struct.unpack('<II', data)
+                if native_identity:
+                    if dpidr & 1 and dpidr != 0xffffffff:
+                        self._ctx.idcode = dpidr
+                        self._ctx.clock_interface = 'SWD'
+                    else:
+                        snapshot_needed = True
                 if (dpidr >> 12) & 0xf == 2 and dpidr & 1:
                     profile = hardware_profile(target_id)
         except FirmwareUpgradeRequired:
@@ -787,10 +958,18 @@ class MKLinkSerialBridge:
             # must still support the normal USB configuration and serial tools.
             if expected:
                 raise
+            snapshot_needed = isinstance(error, MuxTargetError) and error.status in (1, 6)
             logging.getLogger(__name__).debug('Optional SWD identification unavailable: %s', error)
         if profile is None:
             if expected:
                 raise TargetProfileError('swd_identity_unconfirmed', f'No documented S32K3 TARGETID for {expected}')
+            if native_identity and snapshot_needed and transport is not None and transport.ready:
+                # Under IDE ownership, read the probe's cached DP ID on this claim.
+                # STATUS neither takes the target lock nor attaches or selects an AP.
+                try:
+                    self._ctx.idcode = self._cache_target_status(transport.request(0x10))
+                except MuxTargetError:
+                    pass  # An unavailable target can still use probe configuration.
             self._finish_read_only_probe()
             return None
 
@@ -831,6 +1010,7 @@ class MKLinkSerialBridge:
                 self._mux._check()
                 self._mux.close()
                 self._mux = None
+                self._native_text_sync = self._native_probe_info_verified
                 self._mux_marker.unlink(missing_ok=True)
             self._mux_selected_profile = None
             self._profile_renewal_required = True
@@ -840,7 +1020,8 @@ class MKLinkSerialBridge:
         """Use a fresh claim on the same CDC and pin the original target before sharing it."""
         import struct
         from dataclasses import replace
-        from mklink.mux import HARDWARE_ID_CAPABILITY, PROFILE_ATTACH_CAPABILITY, SWD_IDENTITY_COMMAND
+        from mklink.mux import HARDWARE_ID_CAPABILITY, PROFILE_ATTACH_CAPABILITY, SWD_IDENTITY_COMMAND, MuxTargetError
+        from mklink.probe_info import pika_free
         from mklink.profiles import TargetProfileError
         from mklink.s32k3 import MIDR1_ADDRESS, MIDR1_MODEL_MASK
 
@@ -853,7 +1034,24 @@ class MKLinkSerialBridge:
                 required = HARDWARE_ID_CAPABILITY | PROFILE_ATTACH_CAPABILITY
                 if mux.capabilities & required != required:
                     raise ConnectionError('SWD hardware identification requires MUX HELLO 0x2000 + 0x4000')
-                identity = mux.request(SWD_IDENTITY_COMMAND)
+                try:
+                    identity = mux.request(SWD_IDENTITY_COMMAND)
+                except MuxTargetError as error:
+                    if error.status != 1 or not pika_free(self) or hardware['profile'] != 'S32K344':
+                        raise
+                    # After target power loss the probe can have no selected SWD
+                    # interface. Only the explicit read-only identity was rejected.
+                    # Never retry a profile write, or displace a live debugger/stream.
+                    from mklink.probe_commands import native_swd_presence
+                    self.release_profile_claim()
+                    observed = native_swd_presence(self, renewing_profile=True)
+                    if observed != hardware['dpidr']:
+                        raise TargetProfileError('hardware_model_mismatch',
+                                                 f'SWD presence did not confirm the previous DPIDR ({observed})') from error
+                    mux = self.enable_multiplex(identity_only=True)
+                    if mux is None or mux.capabilities & required != required:
+                        raise ConnectionError('Cannot confirm profile discovery after SWD presence')
+                    identity = mux.request(SWD_IDENTITY_COMMAND)
                 if identity != struct.pack('<II', hardware['dpidr'], hardware['target_id']):
                     raise TargetProfileError('hardware_model_mismatch', 'SWD identity changed; target binding refused')
                 signature = previous.steps[-1]
@@ -866,7 +1064,8 @@ class MKLinkSerialBridge:
                 self._profile_renewal_required = False
                 return pinned
             except BaseException:
-                mux.invalidate_target_binding()
+                if self._mux is not None:
+                    self._mux.invalidate_target_binding()
                 raise
 
     def _finish_read_only_probe(self):
@@ -982,6 +1181,139 @@ class MKLinkSerialBridge:
             self._native_text_sync = self._native_probe_info_verified
             self._mux_marker.unlink(missing_ok=True)
 
+    @contextmanager
+    def idle_probe_console(self, operation='Probe diagnostics', *, allow_idle_sleep=False, renewing_profile=False):
+        """Hold admission from the idle-state check through the complete text reply."""
+        from mklink.probe_commands import ProbeDiagnosticBusy
+
+        if not self._cmd_lock.acquire(blocking=False):
+            raise ProbeDiagnosticBusy('Probe command port is in use')
+        try:
+            if self.state is not DeviceState.READY:
+                raise ProbeDiagnosticBusy(f'{operation} requires an idle command port')
+            if self.live_connection_token is None or not self.transport_healthy:
+                raise ConnectionError(f'{operation} requires a live command connection')
+            mux = self._mux
+            renewal_presence = renewing_profile and operation == 'probe presence' and mux is None
+            if ((self._profile_renewal_required and not renewal_presence) or self._mux_selected_profile is not None or
+                    (mux is not None and (mux.sampling or (mux.sleep_access and not allow_idle_sleep)
+                                          or mux.attach_profile is not None or mux._profile_failed))):
+                raise ProbeDiagnosticBusy(f'{operation} would interrupt capture or a target profile')
+            yield
+        finally:
+            self._cmd_lock.release()
+
+    @staticmethod
+    def _swd_status_idcode(status):
+        if len(status) != 16:
+            raise ConnectionError('Malformed native target status')
+        value = int.from_bytes(status[:4], 'little')
+        return value if status[15] == 1 and value & 1 and value != 0xffffffff else 0
+
+    def _cache_target_status(self, status):
+        from mklink.capture_clock import uses_v3_native_identity
+        if len(status) != 16:
+            raise ConnectionError('Malformed native target status')
+        if uses_v3_native_identity(self):
+            return self._swd_status_idcode(status)
+        mode = {1: 'SWD', 2: 'JTAG'}.get(status[15], 'unknown')
+        self._ctx.clock_interface = mode
+        value = int.from_bytes(status[:4], 'little')
+        return value if mode != 'unknown' and value & 1 and value != 0xffffffff else 0
+
+    def read_native_target_idcode(self):
+        from mklink.probe_info import PIKA_FREE, native_control_token
+        return self._claimed_probe_request(0x10, b'', native_control_token(self, PIKA_FREE), self._cache_target_status)
+
+    def read_native_swd_idcode(self):
+        from mklink.probe_info import PIKA_FREE, native_control_token
+        token = self._native_swd_clock_token or native_control_token(self, PIKA_FREE)
+        return self._claimed_probe_request(0x10, b'', token, self._swd_status_idcode)
+
+    def read_native_clock_interface(self):
+        from mklink.probe_info import NATIVE_JTAG_CLOCK, native_control_token
+        token = self._native_swd_clock_token or native_control_token(self, NATIVE_JTAG_CLOCK)
+
+        def decode(status):
+            if len(status) != 16:
+                raise ConnectionError('Malformed MUX target status')
+            return {1: 'SWD', 2: 'JTAG'}.get(status[15], 'unknown')
+
+        with self.idle_probe_console('Debug clock interface', allow_idle_sleep=True):
+            mode = self._claimed_probe_request(0x10, b'', token, decode)
+            if mode == 'unknown':
+                raise ValueError('Current probe debug interface is unknown; clock was not changed')
+            self._ctx.clock_interface = mode
+            return mode
+
+    def apply_native_swd_clock(self, hz):
+        return self.apply_native_clock(hz, 'SWD')
+
+    def apply_native_clock(self, hz, interface):
+        from mklink.capture_clock import acknowledge_clock, invalidate_clock, resolve_clock_interface
+        from mklink.debug_speed import validate_clock_hz, validate_hpm_clock_hz
+        from mklink.probe_commands import ProbeDiagnosticBusy
+        from mklink.probe_info import NATIVE_JTAG_CLOCK, native_control_token
+
+        if interface == 'JTAG':
+            validate_hpm_clock_hz(hz, self)
+            token = native_control_token(self, NATIVE_JTAG_CLOCK)
+        elif interface == 'SWD':
+            validate_clock_hz(hz)
+            token = self._native_swd_clock_token
+        else:
+            raise ValueError('Unknown debug interface')
+        try:
+            with self.idle_probe_console(f'{interface} clock change', allow_idle_sleep=True), self._native_lifetime_lock:
+                if self._native_closing or token is None or self.live_connection_token != token:
+                    raise ConnectionError(f'Native {interface} clock requires the original live connection')
+                if resolve_clock_interface(self) != interface:
+                    raise ValueError(f'Current probe interface does not match {interface}')
+                invalidate_clock(self)
+                try:
+                    reply = self.send_command(f'{interface.lower()} clock {hz}')
+                except (OSError, TimeoutError):
+                    # A write/EXIT may have reached USB. Require an explicit new connection.
+                    self.auto_recovery = False
+                    raise
+                return acknowledge_clock(self, hz, reply, native_interface=interface)
+        except ProbeDiagnosticBusy as error:
+            raise ValueError(str(error)) from error
+
+    def _check_console_command(self, command, *, nowait=False):
+        from mklink.probe_info import PIKA_FREE, native_control_token
+        token = native_control_token(self, PIKA_FREE)
+        if token is None:
+            return
+        if self.live_connection_token != token or not self.transport_healthy:
+            raise ConnectionError('Native console requires the original live probe connection')
+        if nowait:
+            permitted = (command == 'probe reboot' or
+                         (command == 'probe bootloader' and 'NATIVE_BOOTLOADER_V1=1' in self._native_control_tokens))
+        else:
+            permitted = re.fullmatch(
+                r'(?:probe (?:presence|(?:beep|scan) [01])|diag (?:heap|reset|startup|stack (?:[0-9]|[12][0-9]|3[01])))',
+                command) is not None
+            if command.startswith('hpm.'):
+                from mklink.native_hpm import enabled, operation
+                permitted = enabled(self) and operation(command) is not None
+                if permitted:
+                    # send_command holds the same RLock through the reply.
+                    with self.idle_probe_console('HPM console command'):
+                        pass
+            if command.startswith('jtag clock ') and self._native_control_tokens.get('NATIVE_JTAG_CLOCK_V1=1') == token:
+                from mklink.debug_speed import validate_hpm_clock_hz
+                permitted = re.fullmatch(r'jtag clock [0-9]{1,8}', command) is not None
+                if permitted:
+                    validate_hpm_clock_hz(int(command.split()[-1]), self)
+            if command.startswith('swd clock ') and self._native_swd_clock_token == token:
+                from mklink.debug_speed import validate_clock_hz
+                permitted = re.fullmatch(r'swd clock [0-9]{1,8}', command) is not None
+                if permitted:
+                    validate_clock_hz(int(command.split()[-1]))
+        if not permitted:
+            raise ValueError('This probe firmware has no Python console. Use its native probe controls, MUX or MKP.')
+
     def send_command(
         self,
         cmd: str,
@@ -994,6 +1326,11 @@ class MKLinkSerialBridge:
         """发送 PikaScript 命令，等待 >>> 提示符后返回完整响应。"""
         timeout = max(timeout, self.command_timeout_floor)
         with self._cmd_lock:
+            from mklink import native_hpm
+            marker = None
+            if native_hpm.enabled(self):
+                cmd, marker = native_hpm.prepare(cmd)
+            self._check_console_command(cmd)
             self._leave_multiplex()
             if self._transport_error is not None:
                 self._ctx.state = DeviceState.ERROR
@@ -1007,10 +1344,15 @@ class MKLinkSerialBridge:
 
             if stream_state is not None:
                 self._arm_stream(stream_state)
-            self._prompt_event.clear()
+            version_query = cmd.strip() == 'cmd.get_version()'
             with self._buffer_lock:
+                self._prompt_event.clear()
                 self._response_buffer.clear()
-                if self._native_text_sync and cmd.strip():
+                self._version_reply = bytearray() if version_query else None
+                if version_query:
+                    self._first_reply_prefix = None
+                    self._native_text_sync = False
+                elif self._native_text_sync and cmd.strip():
                     self._first_reply_prefix = b''
                     self._native_text_sync = False
             self._echo_enabled = echo
@@ -1035,7 +1377,10 @@ class MKLinkSerialBridge:
             deadline = time.monotonic() + timeout
             while True:
                 if self._prompt_event.wait(timeout=0.005):
-                    break
+                    with self._buffer_lock:
+                        if not version_query or self._version_reply is None or self.state is DeviceState.ERROR or not self._running:
+                            break
+                        self._prompt_event.clear()
                 if stream_output:
                     self._flush_echo_buffer()
                 if time.monotonic() >= deadline:
@@ -1063,7 +1408,7 @@ class MKLinkSerialBridge:
                 response = "".join(self._response_buffer)
             self._echo_enabled = False
             self._echo_callback = None
-            return response
+            return native_hpm.label_result(response, marker) if marker else (response.rstrip() if version_query else response)
 
     def send_command_nowait(self, cmd: str) -> None:
         """Send one REPL command without waiting for the next prompt.
@@ -1074,6 +1419,7 @@ class MKLinkSerialBridge:
         immediately close the bridge and release its process/HIL locks.
         """
         with self._cmd_lock:
+            self._check_console_command(cmd, nowait=True)
             self._leave_multiplex()
             if self._ctx.state not in (DeviceState.READY, DeviceState.BUSY):
                 raise ConnectionError(
@@ -1091,6 +1437,9 @@ class MKLinkSerialBridge:
 
     def send_script(self, commands: list[str]) -> list[str]:
         """批量发送命令序列，每条等待完成。"""
+        from mklink.probe_info import pika_free
+        if pika_free(self):
+            raise ValueError('This probe cannot execute Python scripts; use a native MKP job')
         results = []
         for cmd in commands:
             results.append(self.send_command(cmd))
@@ -1145,6 +1494,22 @@ class MKLinkSerialBridge:
         self, mcu_profile: dict | None = None, timeout: float = FLM_LOAD_TIMEOUT
     ) -> bool:
         """检查 FLM 是否已加载，未加载则自动加载。"""
+        from mklink.mkp_transport import supports_mkp
+        if supports_mkp(self):
+            if mcu_profile is None and self._prepared_flm is not None and self.live_connection_token == self._native_job_token:
+                return True
+            if not mcu_profile:
+                raise ValueError('Select an MCU profile before loading the native FLM')
+            from mklink.flash import MKLinkFlash
+            flash = MKLinkFlash(self)
+            if not flash.load_flm(mcu_profile['flm_path'], mcu_profile.get('flash_base', '0x08000000'),
+                                  mcu_profile.get('ram_base', '0x20000000'), target_profile=mcu_profile,
+                                  ram_size=mcu_profile.get('ram_size'), target_part=mcu_profile.get('target_part'),
+                                  connect_under_reset=mcu_profile.get('connect_under_reset', False)):
+                print(f'[FAIL] FLM 加载失败: {flash.last_flm_error}')
+                return False
+            self._ctx.current_mcu = mcu_profile.get('name', '')
+            return True
         if self._ctx.flm_loaded:
             return True
 
@@ -1327,8 +1692,11 @@ class MKLinkSerialBridge:
         earlier stop reply before this method reports READY.
         """
         with self._cmd_lock:
+            from mklink.probe_info import pika_free
+            if pika_free(self):
+                raise RuntimeError('Legacy stream recovery is unavailable on Pika-free firmware')
             if stop_command.startswith(b'cmd.dump_memory('):
-                raise RuntimeError('Legacy dump control was removed; update the probe firmware and host together')
+                raise RuntimeError('Legacy dump control was removed')
             self._cancel_stream_arm()
             if self._transport_error is not None:
                 self._ctx.state = DeviceState.ERROR
@@ -1453,6 +1821,9 @@ class MKLinkSerialBridge:
 
     def _write_raw(self, data: bytes) -> None:
         """直接写入串口（用于 RTT DownBuffer 等场景）。"""
+        from mklink.probe_info import pika_free
+        if pika_free(self):
+            raise RuntimeError('This probe requires framed MUX for binary stream traffic')
         if self._mux is not None:
             raise RuntimeError('Raw writes are forbidden in multiplex mode')
         if self._transport_error is not None:
@@ -1483,6 +1854,24 @@ class MKLinkSerialBridge:
                 return b''
             self._first_reply_prefix = None
             return data
+
+    def _consume_version_reply(self, data: bytes) -> None:
+        # Called under _buffer_lock. The first prompt can be the boot banner
+        # or the delayed discovery comment. Keep bytes after each such prompt.
+        pending = self._version_reply
+        start = max(0, len(pending) - 2)
+        pending.extend(data)
+        while (end := pending.find(b'>>>', start)) >= 0:
+            response = bytes(pending[:end]).strip()
+            debris = response.lstrip(b'> \t\r\n')
+            if not debris or _NATIVE_DISCOVERY_QUERY.rstrip().endswith(debris):
+                del pending[:end + 3]
+                start = 0
+                continue
+            self._response_buffer[:] = [response.decode('utf-8', errors='replace')]
+            self._version_reply = None
+            self._prompt_event.set()
+            return
 
     def _reader_loop(self):
         """后台读线程：持续从串口读取，检测 >>> 提示符。"""
@@ -1520,6 +1909,12 @@ class MKLinkSerialBridge:
             if not data:
                 continue
 
+            if self._version_reply is not None:
+                with self._buffer_lock:
+                    if self._version_reply is not None:
+                        self._consume_version_reply(data)
+                        line_buf = ''
+                        continue
             if self._first_reply_prefix is not None:
                 data = self._skip_precommand_prompts(data)
                 if not data:

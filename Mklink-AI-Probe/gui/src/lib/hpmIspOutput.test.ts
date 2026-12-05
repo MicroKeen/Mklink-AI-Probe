@@ -88,7 +88,9 @@ describe('ISP LCD output', () => {
   it('keeps the duration compatibility error while filtering its script source', () => {
     const message = 'Upgrade HPMLINK firmware for configurable beep duration'
     expect(hpmIspOutput([`print("USART ISP config: ${message}")`, `USART ISP config: ${message}`]))
-      .toEqual([`ISP config: ${message}`])
+      .toEqual(['ISP config: Beep duration unsupported'])
+    expect(hpmIspOutput(['Upgrade HPMLINK firmware: USART ISP API v1 required', 'USART ISP API v1 required']))
+      .toEqual(['USART ISP API v1 required'])
   })
 
   it.each(['HPM_ISP broken', 'HPM_ISP null', event('result', { code: '0' }),

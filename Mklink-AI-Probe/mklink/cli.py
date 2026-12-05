@@ -818,8 +818,7 @@ def _resolve_port(port: str | None) -> str:
 
 import re as _re
 
-# 匹配 "  V4.3.1" 形式的版本号（行首允许空白，版本号严格 V\d+.\d+.\d+）
-_VERSION_LINE_RE = _re.compile(r"^\s*(V\d+\.\d+\.\d+)\s*$", _re.MULTILINE)
+from mklink._types import PROBE_VERSION_LINE
 
 
 def _parse_version_response(text: str) -> tuple[str | None, list[str]]:
@@ -833,7 +832,7 @@ def _parse_version_response(text: str) -> tuple[str | None, list[str]]:
         current_version 为 None 表示未找到版本号。
         history_versions 按时间倒序排列（最新在前）。
     """
-    matches = _VERSION_LINE_RE.findall(text)
+    matches = PROBE_VERSION_LINE.findall(text)
     if not matches:
         return None, []
     current, *history = matches
@@ -1935,6 +1934,14 @@ def _cli_runtime(args):
         elif args.runtime_command == 'firmware':
             from mklink.runtime import probe_firmware
             result = probe_firmware(args.action, probe=args.probe, confirm=args.confirm)
+        elif args.runtime_command == 'startup-config':
+            if args.probe == 'lobby' or args.generation < 0:
+                raise RuntimeErrorResponse('Select a physical probe and its current device generation')
+            info = selected_runtime(args.probe)
+            if not info or info.get('probe_id') != args.probe:
+                raise RuntimeErrorResponse('Select the probe ID of an existing backend')
+            result = request(info, 'POST', '/api/runtime/control/startup-config/' + args.action, {},
+                             device_generation=args.generation)
         elif args.runtime_command == 'jobs':
             info = selected_runtime(args.probe)
             if info is None:
@@ -2104,13 +2111,16 @@ def main():
                                 help="默认 MUX；dmpm 显式选择固件兼容采集，不自动回退")
     config_parser = subparsers.add_parser(
         "configuration",
-        help="Inspect option bytes/OTP and generate option configuration scripts",
+        help="Inspect option bytes/OTP and generate an offline configuration task",
     )
     config_parser.add_argument("action", choices=("describe", "read", "generate"))
     config_parser.add_argument("--set", action="append", default=[], metavar="FIELD=VALUE")
     config_parser.add_argument("--chip", required=True)
     config_parser.add_argument("--otp-words", action="store_true", help="Read HPM JTAG OTP words 0..127")
     config_parser.add_argument("--model", choices=("V2", "V3", "V4"), default="V4")
+    config_parser.add_argument("--task-format", choices=("mkp_v1", "script"),
+                               help="Generate a native V3 MKP task by default. Select script for older V3 firmware.")
+    config_parser.add_argument("--output", help="Write the generated native V3 task to a local .MKP file")
     config_parser.add_argument("--port")
     config_parser.add_argument("--project-root", default=None)
     config_parser.add_argument("--probe", help="共享后台下载器 ID 或别名")
@@ -2126,7 +2136,7 @@ def main():
     rtt_parser.add_argument("path", help=".map 或 .elf 文件路径")
 
     # autostart 子命令
-    auto_parser = subparsers.add_parser("autostart", help="生成上电自动启动 RTT 配置")
+    auto_parser = subparsers.add_parser("autostart", help="生成供旧固件使用的 RTT 启动脚本文本。无 Pika 的 V3 通过 MUX 启动 RTT。")
     auto_parser.add_argument("--addr", required=True)
     auto_parser.add_argument("--size", type=int, default=1024)
     auto_parser.add_argument("--channel", type=int, default=0)
@@ -2802,6 +2812,10 @@ def main():
     runtime_firmware.add_argument('action', choices=['check', 'upgrade'])
     runtime_firmware.add_argument('--probe')
     runtime_firmware.add_argument('--confirm', action='store_true')
+    startup = runtime_sub.add_parser('startup-config', help='读取盘上配置或固件报告的本次开机记录')
+    startup.add_argument('action', choices=['read', 'boot-record'])
+    startup.add_argument('--probe', required=True, help='runtime control 返回的物理下载器 ID')
+    startup.add_argument('--generation', type=int, required=True, help='runtime control 返回的 device_generation')
     runtime_jobs = runtime_sub.add_parser('jobs', help='只查询已保留的独占任务，不连接硬件')
     runtime_jobs.add_argument('--probe')
     runtime_jobs.add_argument('--job')
@@ -2915,7 +2929,19 @@ def main():
         subparsers.choices[name].add_argument('--mcu', help=mcu_help)
     subparsers.add_parser('remote-mcp', help='Existing remote Site Agent MCP over stdio')
     subparsers.add_parser('s3-workbench', help='Private stdio client for the S3 wireless workbench')
+    offline_package = subparsers.add_parser('offline-package', help='Compile and inspect a V3 MKLINK.MKP without connecting hardware')
+    offline_package.add_argument('project', help='UTF-8 offline configuration JSON; source_path is relative to this file')
+    offline_package.add_argument('--output', required=True, help='Output .MKP path')
     args = parser.parse_args()
+    if args.command == 'offline-package':
+        from mklink.remote.offline_download_api import export_local_project
+        from mklink.cmsis_dap.errors import FlashError
+        import json
+        try:
+            print(json.dumps(export_local_project(args.project, args.output), ensure_ascii=False, indent=2))
+        except (ValueError, OSError, RuntimeError, FlashError) as error:
+            parser.exit(2, f'{error}\n')
+        return
     if args.command == 'image-target':
         import json
         from mklink.image_target import resolve_image_target

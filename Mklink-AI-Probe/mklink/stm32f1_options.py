@@ -1,4 +1,4 @@
-"""STM32F103 non-RDP options and a guarded script for the existing probe ABI.
+"""STM32F1 non-RDP options and a guarded script for the existing probe ABI.
 
 PM0075: USER bits 0..2, DATA0/1, and active-low WRP; XL-density parts
 need a separate description. Never accept a raw RDP value in this path.
@@ -11,18 +11,19 @@ import hashlib
 from pathlib import Path
 
 from .offline_security import _stm32f1_geometry
-from .cmsis_dap.security import security_capability
+from .cmsis_dap.security import security_capability, stm32f1_bundle_part
 
 
 def geometry(part: str):
+    bundle = stm32f1_bundle_part(part)
     value = _stm32f1_geometry(part)
-    return (
-        value
-        if part.upper().startswith("STM32F103")
-        and value
-        and value.device_id in (0x410, 0x412, 0x414)
-        else None
-    )
+    if bundle is None or value is None:
+        return None
+    if bundle.startswith(("STM32F101", "STM32F102")) and value.device_id in (0x410, 0x412):
+        return value
+    if bundle.startswith("STM32F103") and value.device_id in (0x410, 0x412, 0x414):
+        return value
+    return None
 
 
 def fields(part: str) -> list[dict]:
@@ -102,7 +103,7 @@ def validate_changes(part: str, model: str, changes: object) -> dict[str, int]:
         return {}
     if geometry(part) is None or model not in ("V3", "V4"):
         raise ValueError(
-            "USER/DATA/WRP configuration supports STM32F103 non-XL parts on V3/V4 only"
+            "USER/DATA/WRP configuration requires a qualified low/medium-density STM32F101/F102 or non-XL STM32F103 on V3/V4"
         )
     descriptors = {field["id"]: field for field in fields(part)}
     result = {}
@@ -151,7 +152,7 @@ def resolve_plan(part: str, model: str, changes: object) -> OptionPlan | None:
     capability = security_capability(part)
     if not capability.supported or capability.algorithm_path is None:
         raise ValueError(
-            capability.reason or "Validated STM32F103 option algorithm unavailable"
+            capability.reason or "Validated STM32F1 option algorithm unavailable"
         )
     path = Path(capability.algorithm_path)
     if hashlib.sha256(path.read_bytes()).hexdigest() != capability.algorithm_sha256:

@@ -34,7 +34,7 @@ def test_every_required_capability_is_checked_before_drain_or_start(missing, fas
     transport.drain = Mock(side_effect=AssertionError('must preserve queued events'))
     session = DumpMemoryStreamSession(bridge_for(transport), [(0x58021010, size)], 0, fastest=fastest)
     before = list(calls)
-    with pytest.raises(RuntimeError, match='0x618.*update'):
+    with pytest.raises(RuntimeError, match='MUX sampling capabilities 0x618'):
         session.start()
     assert calls == before and not session.started and not transport.watch_running
     transport.drain.assert_not_called()
@@ -62,10 +62,10 @@ def test_continuous_capacity_never_falls_back_to_old_bulk(size):
 
 
 @pytest.mark.parametrize('stream', [False, True])
-def test_unsupported_bridge_reports_upgrade_without_legacy_io(stream):
+def test_unsupported_bridge_reports_missing_mux_without_legacy_io(stream):
     bridge = memory_bridge(None)
     bridge.supports_multiplex.return_value = False
-    with pytest.raises(DumpMemoryUnsupported, match='update the probe firmware'):
+    with pytest.raises(DumpMemoryUnsupported, match='requires MUX'):
         if stream:
             DumpMemoryStreamSession(bridge, [(0x20000000, 4)], .001).start()
         else:

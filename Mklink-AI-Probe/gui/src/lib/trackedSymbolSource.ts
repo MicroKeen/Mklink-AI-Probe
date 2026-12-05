@@ -12,17 +12,18 @@ export const trackedSymbolPending = ref(0)
 let revision = 0
 let selection = 0
 let cancel: (() => void) | undefined
-let reload: ((context?: SemanticExecutionContext) => Promise<void>) | undefined
+type ReloadResult = { state?: string; rtt_addr?: string; address_changed?: boolean }
+type ReloadScope = 'symbols' | 'rtt'
+let reload: ((context?: SemanticExecutionContext, scope?: ReloadScope) => Promise<ReloadResult>) | undefined
 
 interface SymbolTrackingActions {
   upload(file: File, context?: SemanticExecutionContext): Promise<UploadedFileSource>
-  reload(path: string, expectedPath: string, context?: SemanticExecutionContext): Promise<{ state?: string; rtt_addr?: string }>
+  reload(path: string, expectedPath: string, context?: SemanticExecutionContext, scope?: ReloadScope): Promise<ReloadResult>
 }
 
-export async function reloadTrackedSymbolSource(context?: SemanticExecutionContext): Promise<boolean> {
+export async function reloadTrackedSymbolSource(context?: SemanticExecutionContext, scope?: ReloadScope): Promise<ReloadResult | false> {
   if (!trackedSymbolPending.value || !reload) return false
-  await reload(context)
-  return true
+  return reload(context, scope)
 }
 
 export async function restoreSymbolSource(actions: SymbolTrackingActions): Promise<void> {
@@ -64,7 +65,7 @@ function startTracking({ handle, source, lastModified }: SavedSymbolHandle, acti
   }
   cancel = () => { stopped = true; if (timer !== undefined) clearTimeout(timer) }
   trackedSymbolPath.value = path
-  reload = async context => {
+  reload = async (context, scope = 'symbols') => {
     if (busy) throw new Error('Symbol reload is already in progress')
     if (!current() || !pending) { clear(); throw new Error('The selected symbol source changed') }
     busy = true
@@ -75,9 +76,10 @@ function startTracking({ handle, source, lastModified }: SavedSymbolHandle, acti
       if (freshStamp !== selected.stamp) throw new Error('文件已再次更新，请等待编译完成后重新解析 / File changed again; retry when the build is complete.')
       const uploaded = await actions.upload(latest, context)
       if (!current()) throw new Error('The selected symbol source changed')
-      const result = await actions.reload(uploaded.path, path, context)
+      const result = await actions.reload(uploaded.path, path, context, scope)
       if (result.state !== 'applied') throw new Error('Symbols were not reloaded')
-      if (!current()) return
+      if (!current()) throw new Error('The selected symbol source changed')
+      if (scope === 'rtt') return result
       const settings = loadDesktopSettings(window.localStorage)
       path = uploaded.path
       saveDesktopSettings(window.localStorage, { ...settings, symbolPath: path,
@@ -87,6 +89,7 @@ function startTracking({ handle, source, lastModified }: SavedSymbolHandle, acti
       stamp = selected.stamp
       if (pending === selected) { pending = undefined; trackedSymbolPending.value = 0 }
       trackedSymbolError.value = ''
+      return result
     } catch (error) {
       if (current()) trackedSymbolError.value = error instanceof Error ? error.message : String(error)
       throw error

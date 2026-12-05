@@ -332,7 +332,7 @@ def connect_gui_target(info: dict, options: dict):
     try:
         client.connect(scope='uart')
         payload = {key: value for key, value in options.items()
-                   if key in {'axf', 'mcu', 'elf_backend', 'restore_last'}}
+                   if key in {'axf', 'mcu', 'elf_backend', 'restore_last', 'defer_symbols'}}
         # Navigating to a probe joins its current workspace. Connection options
         # initialize a fresh target only; they must not reparse another client's
         # live symbols or stop its acquisition when returning to that probe.
@@ -371,6 +371,32 @@ def query_probe(capability, *, info=None, probe=None, port=None):
     if info is None:
         info = ensure_runtime(probe=probe, device_port=port)
     return request(info, 'POST', PROBE_QUERIES[capability], {})
+
+
+def probe_led_brightness(action, *, expected_probe_id, device_generation, led_brightness_pct=None,
+                         expected_revision='', runtime_info=None):
+    """Read/apply live brightness or read-saved/save the single startup field on a selected probe."""
+    from mklink.probe_info import validate_led_brightness
+    if not expected_probe_id or expected_probe_id == 'lobby' or type(device_generation) is not int or device_generation < 0:
+        raise ValueError('Select a physical probe and generation from runtime status')
+    if action not in ('read', 'apply', 'read-saved', 'save'):
+        raise ValueError('Unknown LED brightness action')
+    body = {}
+    if action in ('apply', 'save'):
+        validate_led_brightness(led_brightness_pct)
+        body = {'expected_probe_id': expected_probe_id, 'led_brightness_pct': led_brightness_pct}
+    elif led_brightness_pct is not None:
+        raise ValueError('Brightness reads accept no value')
+    if action == 'save':
+        if expected_revision == '':
+            raise ValueError('Pass the revision from read-saved, including explicit None for a missing file')
+        body['expected_revision'] = expected_revision
+    elif expected_revision not in ('', None):
+        raise ValueError('Only save accepts a saved configuration revision')
+    info = runtime_info if runtime_info is not None else selected_runtime(expected_probe_id)
+    if not info or info.get('probe_id') != expected_probe_id:
+        raise RuntimeErrorResponse('The requested probe is not bound to this backend')
+    return request(info, 'POST', '/api/runtime/control/led-brightness/' + action, body, device_generation=device_generation)
 
 
 def probe_firmware(action='check', *, probe=None, confirm=False):

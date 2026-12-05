@@ -1,0 +1,274 @@
+import struct
+
+import pytest
+
+from mklink.flash import MKLinkFlash
+from mklink.mux import MuxError, MuxTargetError
+from mklink import mkp_transport as jobs
+from mklink.mkp import inspect_package
+from test_flm_compiler import flm_fixture
+from test_native_probe_handshake import cold_probe
+
+
+@pytest.fixture(params=(0x383ff, 0x3827f), ids=('native-with-script-verify', 'native-only-verify'))
+def native(request, cold_probe, tmp_path, monkeypatch):
+    bridge, link = cold_probe
+    link.info = b'\0' + struct.pack('<8BI3B', 1, 1, 3, 7, 3, 2, 1, 0, request.param, 0, 0, 0)
+    assert bridge.connect(recover_stream=False)
+    assert jobs.supports_mkp(bridge)
+    bridge._command_usb_identity = (0x0d28, 0x0204, 'probe-a')
+    disk = tmp_path / 'volume'
+    (disk / 'FLM').mkdir(parents=True)
+    (disk / 'FLM' / 'chip.FLM').write_bytes(flm_fixture())
+    row = {'probe_id': 'usb-id', 'port': bridge._port, 'identity_stable': True,
+           'vid': 0x0d28, 'pid': 0x0204, 'serial_number': 'probe-a'}
+    monkeypatch.setattr(jobs, 'select_probe', lambda port: row.copy())
+    monkeypatch.setattr(jobs, 'bound_probe', lambda: None)
+    monkeypatch.setattr(jobs, 'resolve_volume', lambda key: {'root': str(disk), 'probe_id': key, 'verified': True})
+    return bridge, link, disk, row
+
+
+def test_legacy_path_compiled_on_host_only_and_sdk_bin_preserves_offline_slot(native, tmp_path):
+    bridge, link, disk, _ = native
+    flash = MKLinkFlash(bridge)
+    (disk / 'MKLINK.MKP').write_bytes(b'existing active task')
+    before = list(link.frames)
+    assert flash.load_flm('/FLM/chip.FLM', '0x08000000', '0x20000000', ram_size=8192)
+    assert link.frames == before
+    assert bridge.flm_loaded and not (disk / 'MKLJOB.MKP').exists()
+    source = tmp_path / 'fw.bin'
+    page = bytes(range(128))
+    source.write_bytes(page)
+    progress = []
+    result = flash.burn_bin(str(source), '0x08000000', progress_callback=progress.append)
+    assert result['success'] and result['receipt']['record_index'] is None
+    package = (disk / 'MKLJOB.MKP').read_bytes()
+    assert inspect_package(package)['program_bytes'] == len(page)
+    assert (disk / 'MKLINK.MKP').read_bytes() == b'existing active task'
+    assert not (disk / 'fw.bin').exists()
+    assert progress == [100]
+    frames = [f for f in link.frames if f[0] == 0x1c]
+    assert len(frames) == 1
+    assert struct.unpack('<BBHI', frames[0][2][8:]) == (1, 0, 0, result['package_crc'])
+    with pytest.raises(MuxError, match='changed'):
+        jobs.run_deployed_job(bridge, result['package_crc'] ^ 123, slot=0)
+    assert len([f for f in link.frames if f[0] == 0x1c]) == 1
+    offline = jobs.deploy_job(bridge, package, slot=1)
+    assert 'receipt' not in offline
+    assert jobs.run_deployed_job(bridge, offline['package_crc'], slot=1)['slot'] == 1
+    assert (disk / 'MKLINK.MKP').read_bytes() == package
+    assert not any(w.startswith((b'load.', b'cmd.')) for w in link.writes)
+
+
+def test_wrong_identity_failed_load_and_wrong_address_never_trigger(native):
+    bridge, link, disk, row = native
+    flash = MKLinkFlash(bridge)
+    assert flash.load_flm('FLM/chip.FLM', '0x08000000', '0x20000000', ram_size=8192)
+    with pytest.raises(ValueError, match='sector'):
+        flash.erase_sector('0x08000011')
+    assert not (disk / 'MKLJOB.MKP').exists()
+    row['identity_stable'] = False
+    with pytest.raises(MuxError, match='identity'):
+        flash.erase_sector('0x08000000')
+    assert not (disk / 'MKLJOB.MKP').exists()
+    row['identity_stable'] = True
+    row['serial_number'] = 'different-probe-on-same-port'
+    with pytest.raises(MuxError, match='identity'):
+        flash.erase_sector('0x08000000')
+    row['serial_number'] = 'probe-a'
+    assert not flash.load_flm('FLM/missing.FLM', '0x8000000', '0x20000000', ram_size=8192)
+    assert 'missing.FLM' in flash.last_flm_error
+    assert not bridge.flm_loaded
+    with pytest.raises(ValueError, match='Select a native FLM'):
+        flash.erase_chip()
+    assert not any(f[0] == 0x1c for f in link.frames)
+
+
+@pytest.mark.parametrize('status', [2,3,4,5,6])
+def test_rejection_reports_record_and_never_resubmits(native, status):
+    bridge, link, disk, _ = native
+    flash = MKLinkFlash(bridge)
+    assert flash.load_flm(disk / 'FLM' / 'chip.FLM', '0x08000000', '0x20000000', ram_size=8192)
+    link.job_result = bytes([status]) + struct.pack('<III', 2, 9, 0x8000000)
+    with pytest.raises(MuxTargetError, match='record=0x2.*detail=9') as raised:
+        flash.erase_sector('0x08000000')
+    assert raised.value.status == status
+    assert len([f for f in link.frames if f[0] == 0x1c]) == 1
+
+
+def test_bad_job_reply_is_uncertain_no_text_fallback(native):
+    bridge, link, disk, _ = native
+    flash = MKLinkFlash(bridge)
+    assert flash.load_flm('FLM/chip.FLM', '0x08000000', '0x20000000', ram_size=8192)
+    link.job_result = b'\0bad'
+    with pytest.raises(MuxError, match='receipt'):
+        flash.erase_chip()
+    assert [f[0] for f in link.frames].count(0x1c) == 1 and jobs.supports_mkp(bridge)
+    with pytest.raises(MuxError, match='connection'):
+        jobs.run_deployed_job(bridge, 0, slot=0)
+    assert not any(w.startswith(b'cmd.erase') for w in link.writes)
+
+
+def test_offline_slot_contains_previous_complete_job_if_activation_fails(native, monkeypatch):
+    bridge, link, disk, _ = native
+    flash = MKLinkFlash(bridge)
+    assert flash.load_flm('FLM/chip.FLM', '0x08000000', '0x20000000', ram_size=8192)
+    assert flash.erase_sector(0x08000000)
+    payload = (disk / 'MKLJOB.MKP').read_bytes()
+    previous = disk / 'MKLINK.MKP'
+    previous.write_bytes(b'keep installed task')
+    with pytest.raises(ValueError):
+        jobs.deploy_job(bridge, payload[:-1], slot=1, execute=True)
+    def fail_replace(*_):
+        raise OSError('simulated media write error')
+    monkeypatch.setattr(jobs.os, 'replace', fail_replace)
+    with pytest.raises(OSError, match='simulated'):
+        jobs.deploy_job(bridge, payload, slot=1, execute=True)
+    assert previous.read_bytes() == b'keep installed task'
+    assert not list(disk.glob('MKJ*.TMP'))
+    assert [f[0] for f in link.frames].count(0x1c) == 1
+
+
+def test_command_handle_keeps_algorithm_selection_and_old_clients_cannot_replace_a_newer_one(native):
+    bridge, link, _, _ = native
+    first, second = MKLinkFlash(bridge), MKLinkFlash(bridge)
+    profile = {'flm_path': 'FLM/chip.FLM', 'ram_base': '0x20000000', 'ram_size': 8192}
+    assert bridge.require_flm_loaded(profile)
+    assert bridge.require_flm_loaded()
+    assert first.load_flm('FLM/chip.FLM', '0x8000000', '0x20000000', ram_size=8192)
+    assert second.load_flm('FLM/chip.FLM', '0x8000000', '0x20000000', ram_size=8192)
+    with pytest.raises(ValueError, match='Another caller'):
+        first.erase_sector('0x8000000')
+    assert [f[0] for f in link.frames].count(0x1c) == 0
+    assert second.erase_sector('0x8000000')
+    assert [f[0] for f in link.frames].count(0x1c) == 1
+
+
+@pytest.mark.parametrize('legacy,product,major', [(True, 1, 3), (False, 2, 4), (False, 3, 4)])
+def test_jobs_require_binary_info_on_all_products(cold_probe, legacy, product, major):
+    bridge, link = cold_probe
+    if legacy:
+        link.response = b'>>> '
+        link.version = b'V3.7.2\r\nNATIVE_JOB_V1=1\r\n>>> '
+    else:
+        link.info = b'\0' + struct.pack('<8BI3B', 1, product, major, 7, 2, 2, 1, 0, 0x383ff, 0, 0, 0)
+    assert bridge.connect(recover_stream=False)
+    assert jobs.supports_mkp(bridge) is (not legacy)
+
+
+def test_large_raw_flm_clipped_to_profile_and_selected_catalog_ram_rejects_relocation(native):
+    import hashlib
+    from mklink.cmsis_dap.algorithm_catalog import FlashAlgorithm
+    bridge, link, disk, _ = native
+    algo = disk / 'FLM' / 'chip.FLM'
+    data = flm_fixture(size=1024 * 1024, geometry=((0, 2048),))
+    algo.write_bytes(data)
+    flash = MKLinkFlash(bridge)
+    profile = {'regions': [{'name':'flash', 'start':'0x08000000', 'size':'0x80000'},
+                           {'name':'ram', 'start':'0x20000000', 'size':'0x10000'}]}
+    assert flash.load_flm('FLM/chip.FLM', '0x08000000', '0x20000000', target_profile=profile)
+    selected = bridge._prepared_flm.algorithm
+    assert selected.flash_size == 512 * 1024 and selected.entries['EraseChip'] == 0
+    with pytest.raises(ValueError):
+        flash.erase_chip()
+    with pytest.raises(ValueError):
+        flash.erase_sector('0x08080000')
+    catalog = FlashAlgorithm('a','STM32F103RE',algo.name,0x08000000,512*1024,0x20000000,4096,
+                             True,'custom-flm','test','token',custom_path=str(algo),
+                             custom_sha256=hashlib.sha256(data).hexdigest())
+    for flash_start, ram_start, size in [(0x08000800,0x20000000,None),
+                                         (0x08000000,0x20001000,None), (0x08000000,0x20000000,8192)]:
+        assert not flash.load_flm(catalog, flash_start, ram_start, ram_size=size)
+        assert ('addresses' in flash.last_flm_error or 'RAM size' in flash.last_flm_error)
+        assert not bridge.flm_loaded
+    assert not (disk / 'MKLJOB.MKP').exists() and not any(f[0] == 0x1c for f in link.frames)
+
+
+def test_multi_board_wire_deadline_honors_both_target_waits_and_only_one_request(native, monkeypatch):
+    import time
+    from mklink.mkp import build_offline_job
+    from mklink.mux import MuxTransport
+    from mklink._types import FLM_LOAD_TIMEOUT
+    bridge, link, _, _ = native
+    flash = MKLinkFlash(bridge)
+    assert flash.load_flm('FLM/chip.FLM', '0x08000000', '0x20000000', ram_size=8192)
+    policy = (9999, 600000, 1000, 0, 0)
+    pkg = build_offline_job(bridge._prepared_flm.algorithm, ((0x08000000, bytes(range(128))),),
+                            policy=policy, reset_run=False)
+    args = []
+    original = MuxTransport._send
+    def trace(self, op, *a, **kw):
+        if op == 0x1c:
+            args.append(kw['job_deadline'] - time.monotonic())
+        return original(self, op, *a, **kw)
+    monkeypatch.setattr(MuxTransport, '_send', trace)
+    receipt = jobs.deploy_job(bridge, pkg, slot=1, execute=True)
+    assert receipt['receipt']['detail'] == 0 and len(args) == 1
+    assert args[0] > 9999 * FLM_LOAD_TIMEOUT + (2 * 9999 - 1) * 600
+
+
+def test_sdk_exact_target_density_and_h7_core_selection_precede_erase(native):
+    bridge, _, disk, _ = native
+    algo = disk / 'FLM' / 'chip.FLM'
+    algo.write_bytes(flm_fixture(size=1024 * 1024, geometry=((0, 2048),)))
+    flash = MKLinkFlash(bridge)
+    assert flash.load_flm('FLM/chip.FLM', 0x08000000, 0x20000000,
+                          ram_size=8192, target_part='STM32F103RE')
+    assert bridge._prepared_flm.algorithm.flash_size == 512 * 1024
+    with pytest.raises(ValueError):
+        flash.erase_chip()
+    assert flash.erase_sector(0x08000000)
+    manifest = inspect_package((disk / 'MKLJOB.MKP').read_bytes())
+    assert [r['kind'] for r in manifest['records'][:2]] == ['CHECK32', 'CHECK16']
+    assert not manifest['uses_cm7_flash']
+    assert flash.load_flm('FLM/chip.FLM', 0x08000000, 0x20000000,
+                          ram_size=8192, target_part='STM32H745XIH6', connect_under_reset=True)
+    assert flash.erase_sector(0x08000000)
+    manifest = inspect_package((disk / 'MKLJOB.MKP').read_bytes())
+    assert manifest['uses_cm7_flash'] and manifest['connect_under_reset']
+
+
+@pytest.mark.parametrize('slot', [0, 1])
+def test_h7_packages_require_the_bound_probe_dualcore_capability_before_deploy_and_trigger(native, slot):
+    from mklink.flm_compiler import compile_flm
+    from mklink.mkp import build_online_job, package_crc
+    bridge, link, disk, _ = native
+    algorithm = compile_flm(flm_fixture(), ram_start=0x20000000, ram_size=8192)
+    package = build_online_job(algorithm, action='erase_sector', address=0x08000000, uses_cm7_flash=True)
+    crc = package_crc(package)
+    capabilities = bridge._firmware_capabilities
+    assert 'OFFLINE_H7_DUALCORE=1' in capabilities
+    bridge._firmware_capabilities = capabilities - {'OFFLINE_H7_DUALCORE=1'}
+    path = disk / jobs.slot_name(slot)
+    path.write_bytes(b'previous active task')
+    start_frames = list(link.frames)
+    with pytest.raises(ValueError, match='OFFLINE_H7_DUALCORE=1'):
+        jobs.deploy_job(bridge, package, slot=slot, execute=True)
+    assert path.read_bytes() == b'previous active task'
+    path.write_bytes(package)  # Already installed on a different firmware version.
+    with pytest.raises(ValueError, match='OFFLINE_H7_DUALCORE=1'):
+        jobs.run_deployed_job(bridge, crc, slot=slot)
+    assert link.frames == start_frames
+    bridge._firmware_capabilities = capabilities
+    assert jobs.deploy_job(bridge, package, slot=slot)['package_crc'] == crc
+    assert jobs.run_deployed_job(bridge, crc, slot=slot)['receipt']['detail'] == 0
+    assert [frame[0] for frame in link.frames[len(start_frames):]].count(0x1c) == 1
+
+def test_v4_named_deployment_never_replaces_or_submits_the_root_slot(native):
+    bridge, link, disk, _ = native
+    flash = MKLinkFlash(bridge)
+    assert flash.load_flm('FLM/chip.FLM', '0x08000000', '0x20000000', ram_size=8192)
+    assert flash.erase_sector(0x08000000)
+    payload = (disk / 'MKLJOB.MKP').read_bytes()
+    (disk / 'MKLINK.MKP').write_bytes(b'existing root task')
+    before = len(link.frames)
+    with pytest.raises(ValueError, match='V4 screen'):
+        jobs.deploy_job(bridge, payload, slot=1, directory='Line A')
+    bridge._firmware_capabilities = {'V4.7.6'}
+    result = jobs.deploy_job(bridge, payload, slot=1, directory='Line A')
+    assert result['slot'] is None and result['filename'] == 'Line A/MKLINK.MKP'
+    assert (disk / result['filename']).read_bytes() == payload
+    with pytest.raises(ValueError, match='fixed slot'):
+        jobs.deploy_job(bridge, payload, slot=1, directory='Line A', execute=True)
+    assert (disk / 'MKLINK.MKP').read_bytes() == b'existing root task'
+    assert len(link.frames) == before

@@ -55,7 +55,7 @@ class FirmwareNotice:
                           device_generation=state.get('device_generation', 0))
         identity = cached_identity(device)
         if identity is None:
-            return dict(connection, status='unrecognized', action='upgrade_probe_firmware')
+            return dict(connection, status='unrecognized')
         family, model, current = identity
         result = dict(status='checking', family=family, model=model,
                       current_version=str(current), latest_version=None,
@@ -69,7 +69,8 @@ class FirmwareNotice:
         entries = cached[1]
         if entries is None:
             return {**result, 'status': 'unavailable'}
-        latest = next((item for item in entries if item.family == family and item.model == model), None)
+        latest = max((item for item in entries if item.family == family and item.model == model),
+                     key=lambda item: item.version, default=None)
         if latest is None:
             return {**result, 'status': 'no_firmware'}
         result.update(status='available' if current < latest.version else 'current',

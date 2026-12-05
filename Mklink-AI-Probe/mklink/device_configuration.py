@@ -92,7 +92,9 @@ def _profile(part: str, model: str):
             fields=[],
             source="",
             security=capability,
-            reason=capability["reason"] or "该型号尚无配置读取描述",
+            option_write_supported=False,
+            reason=(f"{part} 尚无已验证的普通选项字写入配方。"
+                    + str(capability["reason"] or "该型号尚无配置读取描述")),
         ), None
     cfg = dict(
         line.split("=", 1)
@@ -106,7 +108,7 @@ def _profile(part: str, model: str):
         writable=True,
         current=None,
         shadow=None,
-        description="通过下方已验证的解锁/加锁选项生成脚本；其他选项字节保持不变。",
+        description="在下方选择解锁或加锁，生成对应的读保护任务。",
     )
     from .stm32f1_options import fields as option_fields
 
@@ -227,17 +229,39 @@ def read_configuration(device, part_number: str, model: str = "V4", otp_words: b
     return result
 
 
-def configuration_script(part_number: str, changes: dict, model: str = "V4") -> dict:
+def configuration_script(part_number: str, changes: dict, model: str = "V4", task_format: str | None = None,
+                         *, package_output=None) -> dict:
     from .offline_download import parse_offline_config, generate_offline_script
+    from .offline_mkp import is_package_project
 
+    model = model.upper()
+    if task_format is None:
+        task_format = "mkp_v1" if model == "V3" or (model == "V4" and package_output) else "script"
     payload = dict(
         model=model,
         target_part=part_number,
-        script_name="option-config.py",
         option_bytes=changes,
         algorithms=[],
         firmwares=[],
     )
+    if is_package_project({**payload, "task_format": task_format}):
+        from .mkp import inspect_package
+        from .remote.offline_download_api import local_package, write_local_package
+        from .stm32f1_options import validate_changes
+
+        payload["task_format"] = task_format
+        payload["option_bytes"] = validate_changes(part_number, model, changes)
+        package = local_package(payload)
+        manifest = inspect_package(package)
+        payload["expected_package_sha256"] = manifest["sha256"]
+        if package_output is not None:
+            write_local_package(package_output, package)
+        return dict(config=payload, task_format=task_format, package_name="MKLINK.MKP", manifest=manifest)
+    if package_output is not None:
+        raise ValueError("--output requires an MKP task")
+    if model == "V3":
+        payload["task_format"] = "script"
+    payload["script_name"] = "option-config.py"
     config = parse_offline_config(payload)
     return dict(
         config=payload,
@@ -259,7 +283,7 @@ def run_offline_cli(args):
             if not separator or name in changes:
                 raise ValueError("Each --set must be a unique FIELD=VALUE")
             changes[name] = value
-        result = configuration_script(args.chip, changes, args.model)
+        result = configuration_script(args.chip, changes, args.model, args.task_format, package_output=args.output)
     else:
         raise ValueError('Offline configuration supports describe or generate only')
     print(json.dumps(result, ensure_ascii=False))

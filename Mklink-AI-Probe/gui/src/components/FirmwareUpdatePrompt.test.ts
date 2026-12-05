@@ -51,14 +51,16 @@ describe('deferred firmware prompt', () => {
     wrapper.unmount()
   })
 
-  it('recommends upgrade for unrecognized legacy replies without inventing a cloud version', async () => {
+  it.each(['V4.7.3', 'V4.7.2', 'V3.9.9', 'unknown', ''])('ignores a stale available flag for %s', latest => {
+    const wrapper = mount(FirmwareUpdatePrompt, { props: { notice: { ...notice, current_version: 'V4.7.3', latest_version: latest } } })
+    expect(wrapper.find('[role="alertdialog"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('keeps unrecognized probes out of the upgrade prompt', () => {
     const wrapper = mount(FirmwareUpdatePrompt, { props: { notice: { status: 'unrecognized', probe_id: 'legacy' } } })
-    expect(wrapper.text()).toContain('建议升级固件')
-    expect(wrapper.text()).toContain('按下载器型号')
-    expect(wrapper.text()).not.toContain('云端版本')
-    expect(wrapper.text()).not.toContain('undefined')
-    await wrapper.get('[data-testid="confirmation-accept"]').trigger('click')
-    expect(wrapper.emitted('openFirmware')).toHaveLength(1)
+    expect(wrapper.find('[role="alertdialog"]').exists()).toBe(false)
+    expect(sessionStorage.length).toBe(0)
     wrapper.unmount()
   })
 

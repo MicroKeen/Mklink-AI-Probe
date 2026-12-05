@@ -14,6 +14,66 @@ from mklink.cmsis_dap.target_attach import ProfileAttachDelegate
 from mklink.profiles import resolve_attach_profile
 
 
+@pytest.mark.parametrize("scenario", [
+    "ready", "cache", "cache_after_reset", "wrong_ap_after_reset", "lost_reset_ack",
+    "not_authorized", "after_erase", "mpu_denied", "other_model",
+])
+def test_workspace_reset_is_only_a_preflight_operation(monkeypatch, scenario):
+    from mklink.cmsis_dap.backend import PyOcdBackend
+    from mklink.cmsis_dap.errors import FlashErrorCode
+
+    backend = PyOcdBackend()
+    profile = resolve_attach_profile("S32K314" if scenario == "other_model" else "S32K344")
+    target = Mock(memory_map=())
+    core = target.selected_core
+    core.ap.address.apsel = 4
+    core.get_state.return_value = Target.State.HALTED
+    core.read_core_registers_raw.return_value = [1 << 24, 0]
+    session = Mock(target=target)
+    backend._session = session
+    backend._flash_profile, backend._profile_core = profile, core
+    backend._reset_mode = "software"
+    backend._algorithm_reset_required = True
+    backend._algorithm_reset_done = scenario == "after_erase"
+    backend._flash_prepare_reset_allowed = scenario != "not_authorized"
+    checks = []
+    reset = []
+    allocations = (object(), object())
+    monkeypatch.setattr(backend, "_profile_flash_algorithms", lambda *a, **kw: iter(allocations))
+    ecc_prepare = Mock()
+    monkeypatch.setattr(ecc, "prepare_workspace", ecc_prepare)
+
+    def check(_, flash):
+        checks.append(flash)
+        if flash is allocations[1] and scenario != "ready" and (not reset or scenario == "cache_after_reset"):
+            reason = "mpu_access" if scenario == "mpu_denied" else "dcache"
+            raise FlashError(FlashErrorCode.CONNECT_FAIL, reason, {"reason": reason, "address": 0x2040e67c})
+
+    def catch(current, selected, mode, details):
+        assert (current, selected, mode) == (session, profile, "software")
+        assert details["reason"] == "dcache" and not backend._flash_prepare_reset_allowed
+        reset.append(mode)
+        if scenario == "lost_reset_ack":
+            raise FlashError(FlashErrorCode.CONNECT_FAIL, "reset unknown")
+        if scenario == "wrong_ap_after_reset":
+            core.ap.address.apsel = 0
+
+    monkeypatch.setattr(backend, "_check_profile_workspace", check)
+    monkeypatch.setattr(flash_thread, "catch_flash_reset", catch)
+    if scenario in ("ready", "cache"):
+        backend._prepare_algorithm_execution(target)
+        assert ecc_prepare.call_count == 2
+        assert checks == list(allocations) * (2 if scenario == "cache" else 1)
+    else:
+        with pytest.raises(FlashError):
+            backend._prepare_algorithm_execution(target)
+        ecc_prepare.assert_not_called()
+    assert len(reset) == int(scenario in ("cache", "cache_after_reset", "wrong_ap_after_reset", "lost_reset_ack"))
+    if scenario == "lost_reset_ack":
+        assert backend._session is None
+        session.probe.close.assert_called_once()
+
+
 @pytest.mark.parametrize("failure", [None, "lost reset ACK", "wrong profile", "handler", "wrong thumb", "PSP"])
 def test_single_reset_catch_and_rebind(monkeypatch, failure):
     core = Mock()

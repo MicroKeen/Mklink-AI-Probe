@@ -25,9 +25,10 @@
             <button :disabled="prefs.busy.value || groups[groups.length-1].id === group.id" title="下移分组" @click="move(group.id,1)">↓</button>
             <button :disabled="prefs.busy.value || groups.length === 1" title="删除分组，信号移入第一个分组" @click="remove(group.id)">×</button>
         </div>
-        <div v-show="!group.collapsed && (!hideRows || !hidden?.has(path))" v-for="path in group.paths" :key="path" class="selected-signal" :class="{ emphasized: prefs.style(path).emphasis }">
+        <div v-show="!group.collapsed && (!hideRows || !hidden?.has(path))" v-for="path in group.paths" :key="path" :data-watch-path="path" class="selected-signal"
+          :class="{ emphasized: prefs.style(path).emphasis, 'insert-before': anchor === path && !after, 'insert-after': anchor === path && after }">
           <div class="signal-heading">
-            <button class="drag-handle" :aria-label="`移动 ${path} 到分组`" :disabled="!prefs.ready.value" :title="tr('按住拖入目标分组', 'Drag into a group')" @pointerdown="startDrag(path,$event)" @pointermove="dragMove" @pointerup="finishDrag" @pointercancel="cancelDrag" @lostpointercapture="cancelDrag" @dragstart.prevent>⠿</button>
+            <button class="drag-handle" :aria-label="tr('移动 ', 'Move ') + path + tr(' 到分组', ' within or between groups')" :disabled="!prefs.ready.value || prefs.busy.value" :title="tr('拖动调整顺序或移入其他分组', 'Drag to reorder or move to another group')" @pointerdown="startDrag(path,$event)" @pointermove="dragMove" @pointerup="finishDrag" @pointercancel="cancelDrag" @lostpointercapture="cancelDrag" @dragstart.prevent>⠿</button>
             <input type="checkbox" :checked="!disabledSampling?.has(path)" :disabled="samplingBusy"
               :aria-label="tr('采集 ', 'Sample ') + path" :title="tr('勾选采集此变量', 'Sample this variable')"
               @change="toggleSampling([path], $event)" />
@@ -90,11 +91,14 @@ async function applyCurve() {
   if (!Object.keys(patch).length || await prefs.setStyle([editing.value], patch)) editing.value = ''
 }
 const workspaceElement = ref<HTMLElement>(), dragTarget = ref('')
+const anchor = ref(''), after = ref(false)
 let drag: {path:string; pointerId:number; x:number; y:number; moved:boolean; handle:HTMLElement} | undefined
+const visiblePaths = computed(() => new Set(props.paths))
 const groups = computed(() => prefs.workspace.value.groups.map(group => {
   const members = (props.allPaths || props.paths).filter(path => prefs.style(path).group === group.id)
+    .sort((a, b) => (prefs.style(a).order ?? Infinity) - (prefs.style(b).order ?? Infinity))
   return { ...group, members, enabled: members.filter(path => !props.disabledSampling?.has(path)).length,
-    paths: props.allPaths ? props.paths.filter(path => prefs.style(path).group === group.id) : members }
+    paths: props.allPaths ? members.filter(path => visiblePaths.value.has(path)) : members }
 }))
 async function toggleSampling(paths: string[], event: Event) {
   const input = event.currentTarget as HTMLInputElement
@@ -139,19 +143,37 @@ function dragMove(event: PointerEvent) {
     if(event.clientY<bounds.top+24 && event.clientY>=bounds.top)root.scrollTop-=12
     if(event.clientY>bounds.bottom-24 && event.clientY<=bounds.bottom)root.scrollTop+=12
   }
-  const target=root.ownerDocument.elementFromPoint(event.clientX,event.clientY)?.closest<HTMLElement>('[data-watch-group]')
-  const id=target && root.contains(target) ? target.dataset.watchGroup || '' : ''
-  dragTarget.value=id !== prefs.style(drag.path).group ? id : ''
+  const hit = root.ownerDocument.elementFromPoint(event.clientX, event.clientY)
+  const target = hit?.closest<HTMLElement>('[data-watch-group]')
+  const row = hit?.closest<HTMLElement>('[data-watch-path]')
+  dragTarget.value = target && root.contains(target) ? target.dataset.watchGroup || '' : ''
+  anchor.value = dragTarget.value && row ? row.dataset.watchPath || '' : ''
+  if (row) {
+    const bounds = row.getBoundingClientRect()
+    after.value = event.clientY >= bounds.top + bounds.height / 2
+  }
 }
 function finishDrag(event: PointerEvent) {
-  if(!drag || drag.pointerId !== event.pointerId) return
+  if (!drag || drag.pointerId !== event.pointerId) return
   dragMove(event)
-  const path=drag.path, group=drag.moved ? dragTarget.value : ''
+  const path = drag.path, id = dragTarget.value, reference = anchor.value, below = after.value
   cancelDrag()
-  if(group && props.paths.includes(path))void prefs.setStyle([path],{group})
+  if (!id || reference === path || !props.paths.includes(path)) return
+  const target = groups.value.find(group => group.id === id)
+  if (!target) return
+  const paths = target.members.filter(member => member !== path)
+  const index = reference ? paths.indexOf(reference) : paths.length
+  if (index < 0) return
+  paths.splice(index + (reference && below ? 1 : 0), 0, path)
+  if (paths.length === target.members.length && paths.every((item, i) => item === target.members[i])) return
+  void prefs.update(w => {
+    paths.forEach((name, order) => {
+      w.signals[name] = { ...prefs.style(name), group: id, pane: id, order }
+    })
+  })
 }
 function cancelDrag() {
-  const previous=drag;drag=undefined;dragTarget.value=''
+  const previous=drag;drag=undefined;dragTarget.value='';anchor.value=''
   if(previous?.handle.hasPointerCapture(previous.pointerId))previous.handle.releasePointerCapture(previous.pointerId)
 }
 function cancelDragKey(event: KeyboardEvent) { if(event.key==='Escape')cancelDrag() }
@@ -242,6 +264,9 @@ input { width:100%; } input[type=checkbox] { width:auto; } fieldset { border:0; 
 .section-editor input { flex:1; } .group-heading { display:flex; align-items:center; gap:6px; padding:4px; background:var(--bg); }
 
 .drag-handle { cursor:grab; user-select:none; touch-action:none; padding:2px; border-color:transparent; }
+.selected-signal { position:relative; }
+.insert-before::before, .insert-after::after { content:''; position:absolute; left:2px; right:2px; height:2px; background:var(--accent); pointer-events:none; }
+.insert-before::before { top:0; } .insert-after::after { bottom:0; }
 .drag-handle:active { cursor:grabbing; }
 .drop-target { outline:2px solid var(--accent); outline-offset:-2px; background:var(--surface); }
 .hint { font-size:12px; color:var(--text-muted); margin:4px; }

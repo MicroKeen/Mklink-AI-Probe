@@ -18,19 +18,24 @@
         <button :class="{ active: source === 'peripherals' }" @click="source = 'peripherals'">{{ tr('芯片外设', 'Peripherals') }}</button>
         <SymbolFileButton class="open-symbol" data-testid="superwatch-open-symbol" />
       </div>
-    <SymbolVariablePanel file-picker-in-toolbar ref="symbolPanel" v-show="!replayChannels && source === 'variables'"
-      :panel-id="panelId" :view-paths="viewPaths"
-      :device-connected="deviceConnected"
-      :symbol-loaded="symbolLoaded"
-      :symbol-error="symbolError"
-      :latest-values="latestValues"
-      :hidden-channels="hiddenChannels"
-      :snapshot-path="snapshotPath"
-      @visibility-change="setChannelVisibility"
-      @selection-removed="clearChannelVisibility"
-      @snapshot-change="snapshotPath = $event"
-    />
-      <PeripheralWatchPanel ref="peripheralPanel" v-show="!replayChannels && source === 'peripherals'" :device-connected="deviceConnected" :latest-values="latestValues" />
+      <SymbolVariablePanel file-picker-in-toolbar ref="symbolPanel" v-show="!replayChannels" :peripheral-catalog="source === 'peripherals'"
+        :panel-id="panelId" :view-paths="viewPaths"
+        :device-connected="deviceConnected"
+        :symbol-loaded="symbolLoaded"
+        :symbol-error="symbolError"
+        :latest-values="latestValues"
+        :hidden-channels="hiddenChannels"
+        :snapshot-path="snapshotPath"
+        @visibility-change="setChannelVisibility"
+        @selection-removed="clearChannelVisibility"
+        @snapshot-change="snapshotPath = $event"
+      >
+        <template #peripherals>
+          <PeripheralWatchPanel ref="peripheralPanel" shared-groups :panel-id="panelId" :hidden-channels="hiddenChannels"
+            :device-connected="deviceConnected" :latest-values="latestValues" @visibility="setChannelVisibility"
+            @selection-change="symbolPanel?.refreshSelection()" />
+        </template>
+      </SymbolVariablePanel>
     </div>
     <div class="workspace-resizer" role="separator" tabindex="0" aria-orientation="vertical"
       :aria-valuenow="panelWidth" :aria-valuemin="280" :aria-valuemax="maxPanelWidth()"
@@ -192,6 +197,7 @@ function setChannelVisibility(path: string, visible: boolean): void {
 }
 
 function clearChannelVisibility(path: string): void {
+  peripheralPanel.value?.forgetSelection(path)
   if (!hiddenChannels.value.has(path)) return
   const next = new Set(hiddenChannels.value)
   next.delete(path)

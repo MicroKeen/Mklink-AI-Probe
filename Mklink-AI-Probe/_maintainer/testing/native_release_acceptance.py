@@ -204,6 +204,7 @@ def qualify():
 
     class Handler(http.server.SimpleHTTPRequestHandler):
         bad = False
+        version = manifest['version']
         requests = []
 
         def log_message(self, *_args):
@@ -219,7 +220,7 @@ def qualify():
                 for key, name in manifest['updater_platforms'].items():
                     signature = (packages / (name + '.sig')).read_text().strip()
                     platforms[key] = {'url': f'{origin}/{name}', 'signature': 'invalid' if self.bad else signature}
-                body = json.dumps({'version': manifest['version'], 'platforms': platforms}).encode()
+                body = json.dumps({'version': self.version, 'platforms': platforms}).encode()
                 self.send_response(200)
                 self.send_header('Content-Type', 'application/json')
                 self.send_header('Content-Length', str(len(body)))
@@ -250,6 +251,20 @@ def qualify():
                 helpers.mkdir()
                 (helpers / 'sudo').symlink_to(shutil.which('sudo'))
                 env['PATH'] = str(helpers)
+        # Version precedence must be decided without fetching an installer.
+        for installed, published, mode in [
+            ('0.5.3', '0.5.2', 'current'), ('0.5.3', '0.5.3+repack.2', 'current'),
+            ('0.5.3+build.1', '0.5.3+build.2', 'current'), ('0.5.3', '0.5.10', 'available'),
+            ('0.5.3-rc.2', '0.5.3', 'available'), ('0.5.3', '0.5.3-rc.3', 'current'),
+        ]:
+            Handler.version = published
+            start = len(Handler.requests)
+            result = run(tool, config, origin, executable, installed, filename, mode,
+                         env=env, capture_output=True, text=True, timeout=180)
+            assert Handler.requests[start:] == ['/unavailable', '/latest.json']
+            report['checks'].append({'kind': kind, 'installed': installed, 'published': published,
+                                     'result': result.stdout.strip()})
+        Handler.version = manifest['version']
         for mode, version in [('bad-signature', '0.4.3'), ('install', '0.4.3'), ('current', manifest['version'])]:
             Handler.bad = mode == 'bad-signature'
             try:

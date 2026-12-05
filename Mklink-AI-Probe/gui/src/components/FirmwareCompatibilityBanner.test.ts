@@ -5,7 +5,7 @@ import { setLanguage } from '../composables/useLanguage'
 
 const compatibility = { checked: true, version: 'V4.7.3', warnings: [{
   code: 'firmware_upgrade_required', feature: 'Live writes', feature_zh: '采集中写入',
-  required: 'MUX_TARGET=1', message: 'upgrade', action: 'upgrade_probe_firmware',
+  required: 'MUX_TARGET=1', message: 'The connected probe does not advertise MUX_TARGET=1.',
 }] }
 
 describe('firmware capability guidance', () => {
@@ -16,22 +16,18 @@ describe('firmware capability guidance', () => {
       wrapper.unmount()
     }
   })
-  it('shows affected features and opens the firmware page only on request', async () => {
+  it('lists affected features in both languages without an update action', async () => {
     setLanguage('zh')
     const wrapper = mount(FirmwareCompatibilityBanner, { props: { compatibility } })
     expect(wrapper.text()).toContain('采集中写入')
     expect(wrapper.emitted()).toEqual({})
-    await wrapper.get('button').trigger('click')
-    expect(wrapper.emitted('openFirmware')).toHaveLength(1)
+    expect(wrapper.find('button, a').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('升级')
     setLanguage('en')
     await wrapper.vm.$nextTick()
     expect(wrapper.text()).toContain('Live writes')
+    expect(wrapper.text()).not.toMatch(/upgrad|updat/i)
     wrapper.unmount()
     setLanguage('zh')
-  })
-  it('directs remote clients to the site operator', () => {
-    const wrapper = mount(FirmwareCompatibilityBanner, { props: { compatibility, remote: true } })
-    expect(wrapper.find('button').exists()).toBe(false)
-    expect(wrapper.text()).toContain('现场用户')
   })
 })

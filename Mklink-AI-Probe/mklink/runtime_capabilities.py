@@ -201,6 +201,8 @@ PROBE_OPERATIONS = {name: '/api/probe/' + name.replace('_', '-') for name in
                     ('probe_presence', 'probe_diagnostics', 'probe_control', 'set_power_on', 'set_power_off', 'isp_link_probe')}
 CAPABILITIES.update({name: ('POST', path) for name, path in PROBE_OPERATIONS.items()})
 CAPABILITIES.update({'offline_status': ('GET', '/api/offline-download/status'),
+                     'offline_counter_packages': ('POST', '/api/offline-download/counter-packages'),
+                     'offline_counter': ('POST', '/api/offline-download/counter'),
                      'offline_preview': ('POST', '/api/offline-download/preview'),
                      'offline_deploy': ('POST', '/api/offline-download/deploy')})
 for transport, route, actions in (
@@ -217,6 +219,7 @@ def is_uart_path(path: str) -> bool:
 
 
 UART_CAPABILITIES = frozenset(name for name, (_, path) in CAPABILITIES.items() if is_uart_path(path)) | {
+    'offline_preview',  # Host-local MKP configurations only. RuntimeControl checks the sources.
     'gui_windows', 'gui_present', 'gui_action', 'gui_snapshot', 'gui_frontend_pages', 'gui_frontend_read', 'gui_frontend_call', 'gui_frontend_receipt',
     'gui_frontend_layout', 'gui_frontend_save_layout', 'gui_frontend_intents', 'gui_frontend_intent', 'gui_frontend_reply', 'gui_frontend_capabilities',
 }

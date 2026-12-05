@@ -397,7 +397,7 @@ def _offline_profile(part_number: str, family: str) -> Optional[_OfflineSecurity
     return None
 
 
-def offline_security_capability(model: str, part_number: str) -> dict[str, object]:
+def offline_security_capability(model: str, part_number: str, task_format: str = "script") -> dict[str, object]:
     """Return the narrower security capability supported by offline firmware."""
 
     normalized_model = str(model or "").strip().upper()
@@ -407,12 +407,13 @@ def offline_security_capability(model: str, part_number: str) -> dict[str, objec
     # alias here so the offline UI uses the same capability as online flash.
     if part.casefold() in {"nrf54l", "nrf54l15"}:
         part = "nRF54L15"
-        supported = normalized_model == "V4"
+        supported = normalized_model == "V4" and task_format != "mkp_v1"
         return {
             "model": normalized_model, "part_number": part,
             "supported": supported, "unlock_supported": supported,
             "lock_supported": False, "family": "nrf54l15-ctrl-ap",
-            "reason": "需要支持 CTRL-AP 恢复命令的 V4 固件；恢复将擦除程序及 UICR。",
+            "reason": ("MKP v1 没有 CTRL-AP 恢复操作。"
+                       if task_format == "mkp_v1" else "需要支持 CTRL-AP 恢复命令的 V4 固件；恢复将擦除程序及 UICR。"),
             "unlock_erases_flash": True, "reversible_lock": False,
             "voltage_options_mv": [], "default_voltage_mv": None,
             "apply_method": "ctrl-ap",
@@ -426,12 +427,18 @@ def offline_security_capability(model: str, part_number: str) -> dict[str, objec
         and base.algorithm_path is not None
         and base.algorithm_sha256 == profile.algorithm_sha256
     )
-    if supported:
+    if (task_format == "mkp_v1" and part.upper().startswith("STM32F103")
+            and (geometry := _stm32f1_geometry(part)) and geometry.device_id == 0x430):
+        supported = False
+        reason = "STM32F103 XL 的原生 MKP 尚无已验证的双 Bank 保护任务。"
+    elif supported:
         reason = ""
     elif normalized_model not in ("V3", "V4"):
         reason = "脱机加锁/解锁仅支持带安全命令的 V3/V4 下载器"
     elif profile is not None and normalized_model not in profile.models:
         reason = "该下载器型号的脱机安全固件尚未支持此配置"
+    elif part.upper().startswith("STM32H743") and base.supported:
+        reason = "此料号的在线 RDP 使用专用寄存器事务；当前脱机格式没有对应的加锁或解锁配方。"
     elif profile is None:
         reason = (
             "该器件已支持在线加锁/解锁，但当前下载器脱机安全配置格式尚未覆盖"
@@ -476,7 +483,7 @@ def resolve_offline_security(
         return None
     if not part_number:
         raise ValueError("offline security operations require target_part")
-    status = offline_security_capability(model, part_number)
+    status = offline_security_capability(model, part_number, str(payload.get("task_format", "script")))
     if not status["supported"]:
         raise ValueError(str(status["reason"]))
     if status.get("apply_method") == "ctrl-ap":
