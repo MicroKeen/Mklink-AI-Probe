@@ -129,7 +129,13 @@ def existing_deployment(bridge, path, probe_path, manifest):
 def deployed_packages(root):
     found = []
     def visit(folder):
-        for entry in folder.iterdir():
+        try:
+            entries = list(folder.iterdir())
+        except PermissionError:
+            if folder == root:
+                raise
+            return  # Windows may create a protected System Volume Information directory.
+        for entry in entries:
             if entry.is_symlink() or entry.resolve() != root.resolve() / entry.relative_to(root):
                 continue
             name = '/' + entry.relative_to(root).as_posix()

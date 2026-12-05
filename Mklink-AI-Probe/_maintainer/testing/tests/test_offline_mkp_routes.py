@@ -39,6 +39,8 @@ def project(tmp_path, monkeypatch):
 def test_gui_form_exports_same_sparse_package_as_preview(project, model):
     app, config, files = project
     config['model'] = model
+    if model == 'V4':
+        config['max_success_count'] = 42
     client = TestClient(app)
     config.update(auto_download_count=3, beep_duration_ms=451, connect_under_reset=True)
     form = {'config_json': json.dumps(config)}
@@ -50,6 +52,7 @@ def test_gui_form_exports_same_sparse_package_as_preview(project, model):
     manifest = inspect_package(result.content)
     assert preview.json()['manifest']['sha256'] == manifest['sha256']
     assert manifest['connect_under_reset'] and manifest['program_bytes'] == 16
+    assert manifest.get('max_success_count') == (42 if model == 'V4' else None)
     assert manifest['erase_bytes'] == 512 + 1024
 
 

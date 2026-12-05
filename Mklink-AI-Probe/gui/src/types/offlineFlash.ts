@@ -1,6 +1,17 @@
 import type { TargetRecord } from './onlineFlash'
 
+export interface PackageCounter {
+  probe_id: string
+  path: string
+  state: number
+  package_crc: number
+  used: number
+  maximum: number
+  pending: number
+}
+
 export interface OfflineDiskStatus {
+  counter_v1?: boolean | null
   mkp_v1?: boolean | null
   hpm_v1?: boolean | null
   flash_clocks_hz?: import('../lib/flashClocks').FlashClocks
@@ -91,6 +102,7 @@ export interface OfflineConfigPayload {
   connect_under_reset?: boolean
   confirm_restore_voltage_mv?: number
   expected_package_sha256?: string
+  max_success_count?: number
   task_format?: 'mkp_v1' | 'hpm_v1'
   programming_protocol?: 'debug' | 'hpm_rom_isp_uart'
   hpm_isp?: HpmIspConfig

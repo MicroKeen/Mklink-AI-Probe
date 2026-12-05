@@ -13,6 +13,8 @@ enableAutoUnmount(afterEach)
 const offlineMocks = vi.hoisted(() => ({
   getStatus: vi.fn(),
   packageCapability: vi.fn(),
+  counterPackages: vi.fn(),
+  readCounter: vi.fn(),
   listAlgorithms: vi.fn(),
   getSecurityStatus: vi.fn(),
   preview: vi.fn(),
@@ -43,6 +45,50 @@ vi.mock('../composables/useOnlineFlashApi', () => ({
 }))
 
 describe('OfflineFlashView', () => {
+  it('prepares a tracked V4 offline and validates the cumulative limit independently of the batch size', async () => {
+    offlineMocks.getStatus.mockResolvedValue({ available: false })
+    const wrapper = mount(OfflineFlashView)
+    await flushPromises()
+    await wrapper.get('[data-testid="offline-model"]').setValue('V4')
+    expect(wrapper.get('[data-testid="offline-format"]').element).toHaveProperty('value', 'mkp_v1')
+    const limit = wrapper.get('[data-testid="offline-count-limit"]')
+    expect(limit.element).toHaveProperty('value', '0')
+    await limit.setValue('1000000')
+    expect(wrapper.text()).toContain('999999')
+    await limit.setValue('17')
+    expect(wrapper.get('[data-testid="offline-automatic-count"]').element).toHaveProperty('value', '1')
+    await wrapper.get('[data-testid="offline-count-track"]').setValue(false)
+    expect(wrapper.find('[data-testid="offline-count-limit"]').exists()).toBe(false)
+  })
+
+  it('reads the selected MKP only on demand, distinguishing exhausted, pending and corrupt counters', async () => {
+    offlineMocks.getStatus.mockResolvedValue({ available: true, model: 'V4', probe_id: 'p', mkp_v1: true, counter_v1: true })
+    const paths = ['/LineA/MKLINK.MKP','/LineB/MKLINK.MKP']
+    offlineMocks.counterPackages.mockResolvedValue({ probe_id: 'p', paths })
+    offlineMocks.readCounter.mockImplementation(async (id, path) => ({probe_id:id, path, state:path===paths[0]?0:4, used:1, maximum:1}))
+    const wrapper = mount(OfflineFlashView)
+    await flushPromises()
+    expect(offlineMocks.readCounter).not.toHaveBeenCalled()
+    await wrapper.get('[data-testid="offline-counter-refresh"]').trigger('click'); await flushPromises()
+    expect(wrapper.text()).toContain('已达上限')
+    await wrapper.get('[data-testid="offline-counter-package"]').setValue(paths[1]); await flushPromises()
+    expect(wrapper.text()).toContain('上次烧录未完成')
+    offlineMocks.readCounter.mockResolvedValue({probe_id:'p',path:paths[1],state:3,used:0,maximum:1})
+    await wrapper.get('[data-testid="offline-counter-refresh"]').trigger('click'); await flushPromises()
+    expect(wrapper.text()).toContain('损坏或不匹配')
+    expect(wrapper.find('[data-testid="offline-counter-reading"]').exists()).toBe(false)
+    expect(offlineMocks.deploy).not.toHaveBeenCalled()
+  })
+
+  it('shows the untracked package choice when V4 firmware lacks the counter capability', async () => {
+    offlineMocks.getStatus.mockResolvedValue({ available:true, model:'V4', probe_id:'old', mkp_v1:true, counter_v1:false })
+    const wrapper = mount(OfflineFlashView)
+    await flushPromises()
+    expect(wrapper.get('[data-testid="offline-count-track"]').element).toHaveProperty('checked',false)
+    expect(wrapper.text()).toContain('无计数的兼容包')
+    expect(wrapper.find('[data-testid="offline-counter-refresh"]').exists()).toBe(false)
+  })
+
   it('reports unsupported verification control and keeps verification unchecked after a confirmed rejection', async () => {
     pickerMocks.pickFlmFile.mockResolvedValue(new File(['algorithm'], 'Device.FLM'))
     const reason = '该下载器不支持关闭烧录后校验'

@@ -297,7 +297,8 @@ def _read_header(payload):
         raise ValueError('Truncated MKP1 package')
     magic, version, header_size, total, count, flags, clock, crc, reserved = _HEADER.unpack_from(payload)
     if ((magic, version, header_size) != (b'MKP1', 1, _HEADER.size)
-            or reserved > (999999 if flags & 0x10 else 0) or flags & ~31 or not _valid_v3_clock(clock) or total != len(payload) or not 1 <= count <= MAX_RECORDS
+            or reserved > (999999 if flags & 0x10 else 0) or flags & ~31 or not _valid_v3_clock(clock)
+            or total != len(payload) or not 1 <= count <= MAX_RECORDS
             or _HEADER.size + count * _RECORD.size > total):
         raise ValueError('Invalid MKP1 header, flags, length or record count')
     if _crc(payload) != crc:

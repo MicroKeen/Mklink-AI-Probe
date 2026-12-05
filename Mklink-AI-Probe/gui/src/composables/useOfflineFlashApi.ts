@@ -2,6 +2,7 @@ import { requestError } from '../lib/requestError'
 import { frontendFetch as fetch } from '../lib/frontendControl'
 import type {
   OfflineAlgorithmCandidate,
+  PackageCounter,
   OfflineConfigPayload,
   OfflineDeployResult,
   OfflineDiskStatus,
@@ -80,8 +81,15 @@ export function useOfflineFlashApi() {
     return request('/status' + (query.size ? `?${query}` : ''))
   }
 
-  function packageCapability(probeId: string, identityHeaders: Record<string, string>): Promise<{ probe_id: string; mkp_v1: boolean; hpm_v1?: boolean }> {
+  function packageCapability(probeId: string, identityHeaders: Record<string, string>): Promise<{ probe_id: string; mkp_v1: boolean; hpm_v1?: boolean; counter_v1?: boolean }> {
     return request('/package-capability', { method: 'POST', body: JSON.stringify({ probe_id: probeId }), headers: identityHeaders })
+  }
+
+  function counterPackages(probeId: string, headers: Record<string, string>): Promise<{ probe_id: string; paths: string[] }> {
+    return request('/counter-packages', { method: 'POST', headers, body: JSON.stringify({ probe_id: probeId }) })
+  }
+  function readCounter(probeId: string, path: string, headers: Record<string, string>): Promise<PackageCounter> {
+    return request('/counter', { method: 'POST', headers, body: JSON.stringify({ probe_id: probeId, path }) })
   }
 
   function listAlgorithms(partNumber: string): Promise<OfflineAlgorithmCandidate[]> {
@@ -217,5 +225,5 @@ export function useOfflineFlashApi() {
     return result
   }
 
-  return { getStatus, packageCapability, listAlgorithms, getSecurityStatus, preview, exportPackage, deploy, deploymentStatus, trigger }
+  return { getStatus, packageCapability, counterPackages, readCounter, listAlgorithms, getSecurityStatus, preview, exportPackage, deploy, deploymentStatus, trigger }
 }

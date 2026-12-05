@@ -1,9 +1,12 @@
 import os
 import stat
+from types import SimpleNamespace
 import struct
 import zlib
 
 import pytest
+from fastapi.testclient import TestClient
+from test_offline_mkp_routes import project
 
 from mklink import job_counter as counters, mkp_transport as jobs
 from mklink.mkp import build_offline_job, inspect_package
@@ -114,3 +117,37 @@ def test_all_firmware_states(fields):
 def test_malformed_response(raw):
     with pytest.raises(MuxError):
         counters.decode_counter(raw)
+
+
+def test_shared_counter_reads_bound_probe_without_a_target(probe, project, algorithm, monkeypatch):
+    bridge, link, root = probe
+    app, _, _ = project
+    key = 'usb-counter'
+    row = {'probe_id': key, 'port': bridge._port, 'identity_stable': True}
+    monkeypatch.setattr('mklink.probes.select_probe', lambda _: row)
+    app.state.mklink_state['device'] = SimpleNamespace(connected=True, port=bridge._port, _bridge=bridge)
+    app.state.shared_runtime = SimpleNamespace(info=row, app=app, require_identity=lambda: None)
+    jobs.deploy_job(bridge, package(algorithm, 2), slot=1)
+    client = TestClient(app)
+    base = '/api/offline-download/'
+    assert client.post(base+'counter-packages', json={'probe_id':key}).json()['paths'] == ['/MKLINK.MKP']
+    crc = inspect_package((root/'MKLINK.MKP').read_bytes())['crc32']
+    link.counter_reply = bytes(1) + struct.pack('<5I', 0, crc, 2, 2, 0)
+    result = client.post(base+'counter', json={'probe_id':key,'path':'/MKLINK.MKP'})
+    assert result.status_code == 200 and result.json()['used'] == 2
+    link.counter_reply = bytes([6])
+    assert client.post(base+'counter', json={'probe_id':key,'path':'/MKLINK.MKP'}).status_code == 409
+    assert [op for op,_,_ in link.frames].count(0x28) == 2
+    assert not any(op in (0x18,0x19,0x1c) for op,_,_ in link.frames)
+
+
+@pytest.mark.parametrize('product,major,feature,enabled',[(1,3,1<<25,False),(2,4,0,False),(3,4,1<<25,True)])
+def test_independent_product_gate(cold_probe, product, major, feature, enabled):
+    bridge, link = cold_probe
+    link.info = bytes(1) + struct.pack('<8BI3B',1,product,major,7,6,2,1,0,feature | (1<<17),0,0,0)
+    assert bridge.connect(recover_stream=False)
+    assert counters.supported(bridge) == enabled
+    if not enabled:
+        with pytest.raises(MuxError):
+            bridge.read_offline_job_counter('/MKLINK.MKP')
+        assert not any(op == 0x28 for op,_,_ in link.frames)

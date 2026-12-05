@@ -13,6 +13,7 @@ import { selectDownloadProbe } from '../lib/downloadProbe'
 import { hpmJtagOtpProfile, hpmOtpProfile } from '../lib/hpmOtpProfiles'
 import { hpmIspOutput, hpmIspConnection, type IspConnection } from '../lib/hpmIspOutput'
 import ConfirmationDialog from '../components/ConfirmationDialog.vue'
+import OfflinePackageCounter from '../components/OfflinePackageCounter.vue'
 import DeviceConfigurationPanel from '../components/DeviceConfigurationPanel.vue'
 import HpmOfflineOtpPanel from '../components/HpmOfflineOtpPanel.vue'
 import HpmIspSettings from '../components/HpmIspSettings.vue'
@@ -210,7 +211,7 @@ const packageDirectory = computed({
 })
 const fixedSlot = ref(false)
 const hpmMode = computed(() => isHpmPart(targetPart.value))
-const checkedCapability = ref<{ probe_id: string; mkp_v1: boolean; hpm_v1?: boolean } | null>(null)
+const checkedCapability = ref<{ probe_id: string; mkp_v1: boolean; hpm_v1?: boolean; counter_v1?: boolean } | null>(null)
 let probeSelectionRevision = 0
 const currentPackageSupport = computed(() => disk.value?.mkp_v1 ?? (
   disk.value?.probe_id && checkedCapability.value?.probe_id === disk.value.probe_id ? checkedCapability.value.mkp_v1 : null
@@ -218,17 +219,30 @@ const currentPackageSupport = computed(() => disk.value?.mkp_v1 ?? (
 const hpmSupport = computed(() => disk.value?.hpm_v1 ?? (
   disk.value?.probe_id && checkedCapability.value?.probe_id === disk.value.probe_id ? checkedCapability.value.hpm_v1 ?? null : null
 ))
+const counterSupport = computed(() => disk.value?.counter_v1 ?? (
+  disk.value?.probe_id && checkedCapability.value?.probe_id === disk.value.probe_id ? checkedCapability.value.counter_v1 ?? null : null
+))
+const trackOverride = ref<boolean | null>(null)
+const maxSuccessCount = ref<number | ''>(0)
 const currentFormatSupport = computed(() => hpmMode.value ? hpmSupport.value : currentPackageSupport.value)
 const taskFormat = computed({
   get: () => {
     const nativeFormat = hpmMode.value ? 'hpm_v1' : 'mkp_v1'
-    const selected = currentFormatSupport.value ?? (formatOverride.value === nativeFormat)
+    const offlineV4 = !disk.value?.available && effectiveModel.value === 'V4' && !hpmMode.value
+    const selected = currentFormatSupport.value ?? (formatOverride.value === null ? offlineV4 : formatOverride.value === nativeFormat)
     return selected ? nativeFormat : 'script'
   },
   set: (value: 'mkp_v1' | 'hpm_v1' | 'script') => { formatOverride.value = value },
 })
 const packageModel = computed(() => effectiveModel.value === 'V3' || effectiveModel.value === 'V4')
 const nativePackage = computed(() => packageModel.value && taskFormat.value === 'mkp_v1')
+const counterEligible = computed(() => effectiveModel.value === 'V4' && nativePackage.value && !hpmMode.value)
+const trackPackage = computed({
+  get: () => counterEligible.value && (trackOverride.value ?? (counterSupport.value ?? true)),
+  set: (enabled: boolean) => { trackOverride.value = enabled },
+})
+const validCount = computed(() => !trackPackage.value || (typeof maxSuccessCount.value === 'number'
+  && Number.isInteger(maxSuccessCount.value) && maxSuccessCount.value >= 0 && maxSuccessCount.value <= 999999))
 const nativeHpmJob = computed(() => effectiveModel.value === 'V4' && taskFormat.value === 'hpm_v1')
 const screenJob = computed(() => nativeHpmJob.value || (effectiveModel.value === 'V4' && nativePackage.value && !fixedSlot.value))
 const folderError = computed(() => {
@@ -309,7 +323,7 @@ const canBuild = computed(() => (
   !!effectiveModel.value
   && (nativeHpmJob.value || ispMode.value || offlineClocks.value.includes(swdClock.value))
   && (nativePackage.value || !!disk.value?.available)
-  && !folderError.value
+  && validCount.value && !folderError.value
   && securityReady.value
   && (!ispMode.value || !ispOtpPending.value || !!ispOfflineOtp.value)
   && (ispMode.value || !hpmOtpPending.value || !!hpmOfflineOtp.value)
@@ -336,7 +350,7 @@ const canTrigger = computed(() => (
 ))
 
 watch(
-  [model, taskFormat, connectUnderReset, scriptName, packageDirectory, fixedSlot, hpmJobName, automaticCount, idcodeTimeout, swdClock, targetPart, hpmWords, algorithms, firmwares, eraseAllBeforeDownload, unlockBeforeDownload, lockAfterDownload, securityVoltageMv, optionByteChanges, hpmOfflineOtp, hpmOtpPending, programmingProtocol, ispConfig, beepOnCompletion, beepDurationMs, resetAfterDownload, resetMode, resetVoltageMv, verifyAfterDownload],
+  [model, taskFormat, trackPackage, maxSuccessCount, connectUnderReset, scriptName, packageDirectory, fixedSlot, hpmJobName, automaticCount, idcodeTimeout, swdClock, targetPart, hpmWords, algorithms, firmwares, eraseAllBeforeDownload, unlockBeforeDownload, lockAfterDownload, securityVoltageMv, optionByteChanges, hpmOfflineOtp, hpmOtpPending, programmingProtocol, ispConfig, beepOnCompletion, beepDurationMs, resetAfterDownload, resetMode, resetVoltageMv, verifyAfterDownload],
   () => {
     preview.value = null
     deployedScriptName.value = ''
@@ -461,7 +475,8 @@ async function refreshDisk(quiet = false, force = false): Promise<void> {
       notice.value = ''
     }
     if (status.available && status.probe_id && typeof status.mkp_v1 === 'boolean') {
-      checkedCapability.value = { probe_id: status.probe_id, mkp_v1: status.mkp_v1, hpm_v1: status.hpm_v1 ?? undefined }
+      checkedCapability.value = { probe_id: status.probe_id, mkp_v1: status.mkp_v1, hpm_v1: status.hpm_v1 ?? undefined,
+        counter_v1: status.counter_v1 ?? (checkedCapability.value?.probe_id === status.probe_id ? checkedCapability.value.counter_v1 : undefined) }
     }
     const detected = status.available ? status.model : null
     if (detected && ['V2', 'V3', 'V4'].includes(detected)) {
@@ -500,7 +515,8 @@ async function checkPackageCapability() {
   try {
     const identityHeaders = await selectDownloadProbe(probeId)
     const result = await offline.packageCapability(probeId, identityHeaders)
-    if (revision === probeSelectionRevision && disk.value?.probe_id === probeId && result.probe_id === probeId && currentFormatSupport.value == null) {
+    if (revision === probeSelectionRevision && disk.value?.probe_id === probeId && result.probe_id === probeId
+        && (currentFormatSupport.value == null || (counterEligible.value && counterSupport.value == null))) {
       checkedCapability.value = result
     }
   } catch (value) {
@@ -1046,6 +1062,7 @@ function buildRequest(): {
       model: model.value,
       ...(nativePackage.value ? { task_format: 'mkp_v1' as const, connect_under_reset: connectUnderReset.value }
         : nativeHpmJob.value ? { task_format: 'hpm_v1' as const } : {}),
+      ...(trackPackage.value && typeof maxSuccessCount.value === "number" ? { max_success_count: maxSuccessCount.value } : {}),
       programming_protocol: programmingProtocol.value,
       verify_after_download: hpmMode.value ? true : verifyAfterDownload.value,
       ...(ispMode.value ? { hpm_isp: ispConfig.value, hpm_isp_otp: ispOfflineOtp.value } : {}),
@@ -1363,7 +1380,7 @@ onBeforeUnmount(() => {
             <option v-if="currentFormatSupport !== true" value="script">{{ tr('旧固件脚本 (.py)', 'Legacy script (.py)') }}</option>
           </select>
         </label>
-        <button v-if="packageModel && disk?.available && disk.probe_id && currentFormatSupport === null" type="button" class="btn btn-sm" data-testid="offline-format-detect" @click="checkPackageCapability">{{ tr('识别此下载器的任务格式', 'Detect this probe’s task format') }}</button>
+        <button v-if="packageModel && disk?.available && disk.probe_id && (currentFormatSupport === null || (counterEligible && counterSupport === null))" type="button" class="btn btn-sm" data-testid="offline-format-detect" @click="checkPackageCapability">{{ tr('识别此下载器的任务格式', 'Detect this probe’s task format') }}</button>
         <label v-if="nativePackage" class="security-option"><input v-model="connectUnderReset" type="checkbox">{{ tr('复位期间建立 SWD 连接', 'Connect SWD under reset') }}</label>
         <div class="field-title">{{ tr('芯片型号', 'Chip model') }}</div>
         <div ref="targetSearchBox" class="target-combobox" @focusout="targetSearchFocusOut">
@@ -1474,6 +1491,15 @@ onBeforeUnmount(() => {
             <fieldset :disabled="operationBusy" class="shared-controls">
         <label v-if="effectiveModel === 'V4' && nativePackage" class="setting-row"><span>{{ tr('运行方式', 'Run from') }}</span>
           <select v-model="fixedSlot" class="form-input" data-testid="offline-job-mode"><option :value="false">{{ tr('下载器屏幕选择', 'Probe screen') }}</option><option :value="true">{{ tr('固定任务槽（可触发测试）', 'Fixed slot (Run Test)') }}</option></select></label>
+        <template v-if="counterEligible">
+          <label class="security-option"><input v-model="trackPackage" type="checkbox" data-testid="offline-count-track">{{ tr('记录累计成功次数', 'Track successful boards') }}</label>
+          <label v-if="trackPackage" class="setting-row"><span>{{ tr('累计成功上限（0 为不限）', 'Success limit (0 = unlimited)') }}</span>
+            <input v-model.number="maxSuccessCount" @input="trackOverride = true" class="form-input" type="number" min="0" max="999999" step="1" data-testid="offline-count-limit"></label>
+          <p v-if="!validCount" class="warning" role="alert">{{ tr('请输入 0 到 999999 的整数。', 'Enter a whole number from 0 to 999999.') }}</p>
+          <p v-if="counterSupport === false" class="warning">{{ tr('此固件仅支持无计数的兼容包。', 'This firmware supports untracked packages only.') }}</p>
+        </template>
+        <OfflinePackageCounter v-if="disk?.available && disk.probe_id && counterSupport"
+          :key="disk.probe_id" :probe-id="disk.probe_id" :preferred="deployedScriptName" />
         <label v-if="screenJob" class="setting-row"><span>{{ tr('U 盘目录', 'USB folder') }}</span><input v-model="packageDirectory" class="form-input" data-testid="offline-job-folder"></label>
         <small v-if="folderError" class="folder-hint bad" role="alert" data-testid="offline-folder-error">{{ folderError }}</small>
         <label v-if="!nativePackage && !nativeHpmJob" class="setting-row script-name-row"><span>{{ tr('脚本文件名', 'Script File Name') }}</span><input v-model="scriptFieldName" class="form-input mono" data-testid="offline-script-name" :disabled="effectiveModel !== 'V4'"></label>
@@ -1512,7 +1538,7 @@ onBeforeUnmount(() => {
         <div class="deploy-actions">
           <button class="btn" data-testid="offline-preview" :disabled="operationBusy || !canBuild" @click="generatePreview">{{ tr('生成预览', 'Generate Preview') }}</button>
           <button v-if="nativePackage" class="btn" data-testid="offline-export" :disabled="operationBusy || !canBuild" @click="exportPackage">{{ tr('导出烧录包', 'Export package') }}</button>
-          <button class="btn btn-primary" data-testid="offline-deploy" :disabled="operationBusy || !canBuild || !disk?.available || deploymentUncertain" @click="deploy">{{ tr('部署到 U 盘', 'Deploy to USB Drive') }}</button>
+          <button class="btn btn-primary" data-testid="offline-deploy" :disabled="operationBusy || !canBuild || !disk?.available || deploymentUncertain || (trackPackage && counterSupport !== true)" @click="deploy">{{ tr('部署到 U 盘', 'Deploy to USB Drive') }}</button>
           <span v-if="screenJob && deployedScriptName" class="muted">{{ tr('在下载器屏幕上选择作业以执行', 'Select the job on the probe screen to run it') }} · {{ deployedScriptName }}</span>
           <button v-if="!screenJob" class="btn" data-testid="offline-trigger" :disabled="!canTrigger" @click="triggerOffline">{{ tr('触发测试', 'Run Test') }}</button>
         </div>

@@ -63,7 +63,7 @@ def register_workflow_tools(server, client):
         return client().call('isp_link_probe', dict(baud_rate=baud_rate, duration_ms=duration_ms, strict=strict))
 
     @server.tool()
-    def offline_download(action: Literal['status', 'preview', 'deploy', 'trigger'],
+    def offline_download(action: Literal['status', 'preview', 'deploy', 'trigger', 'counter-packages', 'counter'],
                          config: dict | None = None, request_id: str | None = None,
                          confirm: StrictBool = False) -> dict:
         """Use the GUI offline/ROM-UART-ISP pipeline on the bound downloader.
@@ -71,7 +71,10 @@ def register_workflow_tools(server, client):
         See references/probe-workflows.md for payloads. preview/deploy use the same
         configuration as GUI; source_path refers to backend-local firmware/FLM.
         For a V3 or V4 native SWD package set task_format='mkp_v1' in the preview/deploy
-        config. The preview uses real image and algorithm bytes. Trigger that package
+        config. On counter-capable V4 ARM jobs max_success_count=0 tracks without a limit; 1..999999 caps successes.
+        To list deployed MKP files use counter-packages with config={probe_id}. For the on-device count use
+        counter with config={probe_id, path}, using the absolute MKP path from the list.
+        The preview uses real image and algorithm bytes. Trigger that package
         using model, task_format and package_crc from the deployment receipt. For native V4
         HPM JTAG or UART ISP, preview/deploy with task_format='hpm_v1' and a .HPM filename.
         Select that job on the probe screen to execute it. For
@@ -86,6 +89,11 @@ def register_workflow_tools(server, client):
             return client().call('offline_status')
         if not isinstance(config, dict):
             raise ValueError('config is required')
+        if action in ('counter', 'counter-packages'):
+            fields = {'probe_id', 'path'} if action == 'counter' else {'probe_id'}
+            if request_id is not None or confirm or set(config) != fields:
+                raise ValueError('Supply the probe_id and, for a single counter, the absolute MKP path')
+            return client().call('offline_counter' if action == 'counter' else 'offline_counter_packages', config)
         if action == 'preview':
             return client().call('offline_preview', config)
         if confirm is not True or not isinstance(request_id, str) or not 1 <= len(request_id) <= 128:
