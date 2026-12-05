@@ -10,6 +10,7 @@ CURRENT, PROGRAM = BASE + 0x1C, BASE + 0x20
 CONTROL, KEY = BASE + 0x18, BASE + 8
 KEYS = (0x08192A3B, 0x4C5D6E7F)
 RDP, OPEN, LEVEL1, TERMINAL = 0xFF00, 0xAA00, 0xBB00, 0xCC00
+TIMEOUT_MS = 180000
 BUSY, ERROR = 1, 1 << 30
 STOP = 1 << 17
 # All defined option fields except volatile BUSY and the error flag.
@@ -25,6 +26,12 @@ GUARD = struct.Struct('<4I')
 
 def matches(part):
     return bool(stm32h743_bundle_part(part or ''))
+
+
+def supported(bridge):
+    from mklink.probe_info import native_control_token
+    token = native_control_token(bridge, CAPABILITY)
+    return bool(token and token == getattr(bridge, 'live_connection_token', None))
 
 
 def fields():
@@ -56,7 +63,7 @@ def encode(part, action, field_value=None):
             raise ValueError('RDP actions cannot include ordinary fields')
         mask, value = RDP, LEVEL1 if action == 2 else OPEN
     words = (CURRENT, PROGRAM, OPTIONS, mask, value, RDP, OPEN, LEVEL1, TERMINAL, KEY, *KEYS,
-             CONTROL, 1, 2, CURRENT, BUSY, ERROR, 180000, 0, 0)
+             CONTROL, 1, 2, CURRENT, BUSY, ERROR, TIMEOUT_MS, 0, 0)
     return HEADER.pack(b'MKOP', 2, action, len(GUARDS), *words) + b''.join(GUARD.pack(*g) for g in GUARDS)
 
 

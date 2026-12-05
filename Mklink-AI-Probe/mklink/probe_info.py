@@ -73,6 +73,8 @@ def decode_probe_info(payload: bytes) -> str:
         lines.append(PRIVATE_STARTUP_CONFIG)
     if product in (2, 3) and features & (1 << 25):
         lines.append(JOB_COUNTER)
+    if product in (2, 3) and features & (1 << 26):
+        lines.append('OPTION_REGISTER_V1=1')
     for name, value in [('WATCH_TIMING', watch), ('UART_BAUD_PROFILE', uart), ('RS485_BAUD_PROFILE', rs485)]:
         if value:
             lines.append(f'{name}={value}')

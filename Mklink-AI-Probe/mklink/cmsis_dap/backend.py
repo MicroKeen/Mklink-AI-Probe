@@ -1754,6 +1754,8 @@ class PyOcdBackend:
         rdp = current & h7.RDP
         if rdp == h7.TERMINAL:
             raise RuntimeError("STM32H743 RDP level 2 is irreversible and unsupported")
+        if rdp not in (h7.OPEN, h7.LEVEL1):
+            raise RuntimeError("Unqualified H743 RDP encoding; no option changes applied")
         if (value == 0xAA) == (rdp == h7.OPEN):
             return False, None
         if self._connection_arguments is None or self._reset_voltage_mv not in _POWER_CYCLE_VOLTAGES_MV:

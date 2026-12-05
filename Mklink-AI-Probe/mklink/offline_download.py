@@ -231,10 +231,16 @@ def parse_offline_config(
     except ValueError as error:
         raise OfflineDownloadError("SWD " + str(error)) from error
     target_part = str(payload.get("target_part") or "").strip() or None
+    from mklink import stm32h743_options as h7
+    register_job = model == 'V4' and payload.get('task_format') == 'mkp_v1' and h7.matches(target_part)
+    recovery_only = (register_job and payload.get('unlock_before_download') is True
+                     and not payload.get('lock_after_download') and not payload.get('option_bytes')
+                     and not payload.get('erase_all_before_download'))
     try:
         hpm_user_otp = resolve_hpm_otp(payload.get("hpm_user_otp"), target_part or '', model)
-        option_bytes = resolve_option_plan(
-            target_part or "", model, payload.get("option_bytes", {})
+        changes = payload.get("option_bytes", {})
+        option_bytes = h7.field_plan(target_part, changes) if register_job and changes else resolve_option_plan(
+            target_part or "", model, changes
         )
     except (ValueError, OSError) as error:
         raise OfflineDownloadError(str(error)) from error
@@ -372,7 +378,7 @@ def parse_offline_config(
         )
     if hpm_target and algorithms:
         raise OfflineDownloadError("HPM targets do not use FLM algorithms")
-    if not hpm_target and not algorithms and option_bytes is None:
+    if not hpm_target and not algorithms and option_bytes is None and not recovery_only:
         raise OfflineDownloadError("at least one FLM algorithm is required")
     if option_bytes and any(item.file_name.casefold() == 'stm32f10x_opt.flm' for item in algorithms):
         raise OfflineDownloadError('The option algorithm is managed internally; do not replace it with a firmware algorithm')
@@ -439,7 +445,7 @@ def parse_offline_config(
                 source_path=source_path,
             )
         )
-    if not firmwares and option_bytes is None:
+    if not firmwares and option_bytes is None and not recovery_only:
         raise OfflineDownloadError("at least one firmware file is required")
     if isp is not None and len(firmwares) > 8:
         raise OfflineDownloadError("USART ISP supports at most 8 BIN files")
@@ -452,7 +458,7 @@ def parse_offline_config(
         )
     except ValueError as error:
         raise OfflineDownloadError(str(error)) from error
-    if not firmwares and (security or erase_all_before_download):
+    if not firmwares and (security or erase_all_before_download) and not recovery_only:
         raise OfflineDownloadError('Configuration-only scripts cannot erase firmware or change read protection')
 
     if 'max_success_count' in payload and (model != 'V4' or hpm_target or payload.get('task_format') != 'mkp_v1'):
@@ -743,7 +749,14 @@ def validate_hpm_firmwares(config, sources):
             raise OfflineDownloadError(f"{first[2]} and {second[2]} share an erase sector at 0x{second[0]:08X}")
 
 
+def _require_script_options(config):
+    from mklink import stm32h743_options as h7
+    if isinstance(config.option_bytes, h7.FieldPlan) or (config.security and config.security.family == 'stm32h743-rdp1'):
+        raise OfflineDownloadError('Register option jobs require the native V4 MKP format')
+
+
 def generate_offline_script(config: OfflineDownloadConfig, *, firmware_sources=None) -> str:
+    _require_script_options(config)
     # The legacy ISP SDK can render a template before the BIN files are selected.
     # HTTP previews and concrete bundles always pass sources and validate their bytes.
     isp_template = (config.hpm_isp is not None and not config.native_hpm_job
@@ -1125,6 +1138,7 @@ def deploy_offline_bundle(
     firmware_capability_response: Optional[str] = None,
     hpm_bridge=None,
 ) -> dict:
+    _require_script_options(config)
     if config.native_hpm_job:
         from mklink.mkp_transport import bound_hpm_disk
         if hpm_bridge is None or bound_hpm_disk(hpm_bridge)[1].resolve() != Path(disk_root).resolve():

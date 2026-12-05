@@ -30,6 +30,7 @@ class Kind(IntEnum):
     ATTACH_PROFILE = 7
     OPTION_ACTION = 8
     JOB_POLICY = 9
+    OPTION_REGISTER = 10
 
 
 @dataclass(frozen=True)
@@ -203,6 +204,12 @@ def _pack(records, clock_hz, verify, reset_run, connect_under_reset=False, uses_
 def _action_records(actions, allowed):
     rows = []
     for algorithm, action in actions:
+        if algorithm is None:
+            from mklink.stm32h743_options import inspect
+            if inspect(action) not in allowed:
+                raise ValueError('Register option action occurs at the wrong stage')
+            rows.append(_data_record(Kind.OPTION_REGISTER, 0, action))
+            continue
         if validate_action(action) not in allowed:
             raise ValueError('Option action occurs at the wrong stage')
         rows.extend((_data_record(Kind.ALGO, 0, algorithm.to_mkla()), _data_record(Kind.OPTION_ACTION, 0, action)))
@@ -384,7 +391,7 @@ def inspect_package(payload):
         if locked:
             raise ValueError('Lock-after-program must be the final operation')
         if kind in (Kind.CHECK16, Kind.CHECK32):
-            if algorithm is not None or length != _CHECK.size:
+            if algorithm is not None or began_effects or length != _CHECK.size:
                 raise ValueError('Target checks must precede the first algorithm and contain mask and expected value')
             mask, expected = _CHECK.unpack(data)
             _check_record(16 if kind == Kind.CHECK16 else 32, address, mask, expected)
@@ -394,7 +401,7 @@ def inspect_package(payload):
                 raise ValueError('An attach profile must be the first record')
             _decode_profile(data)
         elif kind == Kind.JOB_POLICY:
-            if address or algorithm is not None or flags & 2 or 'policy' in manifest or length != _POLICY.size:
+            if address or algorithm is not None or began_effects or flags & 2 or 'policy' in manifest or length != _POLICY.size:
                 raise ValueError('Invalid job policy ordering, length, or competing reset')
             policy = _POLICY.unpack(data)
             _policy_record(policy)
@@ -414,12 +421,17 @@ def inspect_package(payload):
                 algorithm = algorithms[active_id]
             item['sha256'] = active_id
         else:
-            if algorithm is None:
+            if algorithm is None and kind != Kind.OPTION_REGISTER:
                 raise ValueError('Flash operation precedes its MKLA algorithm')
-            if kind == Kind.OPTION_ACTION:
-                if address or prior != Kind.ALGO:
+            if kind in (Kind.OPTION_ACTION, Kind.OPTION_REGISTER):
+                if address or (kind == Kind.OPTION_ACTION) != (prior == Kind.ALGO):
                     raise ValueError('An option action must follow its own MKLA')
-                action = validate_action(data)
+                if kind == Kind.OPTION_REGISTER:
+                    from mklink import stm32h743_options
+                    action = stm32h743_options.inspect(data)
+                    manifest['requires_option_register'] = True
+                else:
+                    action = validate_action(data)
                 if action == 3 and began_effects:
                     raise ValueError('Recovery must precede firmware erases and writes')
                 if action == 2:

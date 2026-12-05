@@ -418,6 +418,12 @@ def offline_security_capability(model: str, part_number: str, task_format: str =
             "voltage_options_mv": [], "default_voltage_mv": None,
             "apply_method": "ctrl-ap",
         }
+    from mklink import stm32h743_options as h7
+    if normalized_model == 'V4' and task_format == 'mkp_v1' and h7.matches(part):
+        return dict(model=normalized_model, part_number=part, supported=True, unlock_supported=True,
+                    lock_supported=True, family='stm32h743-rdp1', reason='需要 OPTION_REGISTER_V1；受保护时仍须验证器件容量。',
+                    unlock_erases_flash=True, reversible_lock=True, voltage_options_mv=[], default_voltage_mv=None,
+                    apply_method='register-v2', required_capability=h7.CAPABILITY)
     base = security_capability(part)
     profile = _offline_profile(part, base.family)
     supported = (
@@ -486,6 +492,12 @@ def resolve_offline_security(
     status = offline_security_capability(model, part_number, str(payload.get("task_format", "script")))
     if not status["supported"]:
         raise ValueError(str(status["reason"]))
+    if status.get("apply_method") == "register-v2":
+        if payload.get('security_voltage_mv') is not None:
+            raise ValueError('Register option jobs do not change target voltage')
+        return OfflineSecurityPlan(family=status['family'], unlock_before_download=unlock, lock_after_download=lock,
+                                   voltage_mv=0, algorithm_file_name='', algorithm_path=None, algorithm_sha256='',
+                                   option_address=0, ram_base=0, config_dir='', unlock_config=b'', lock_config=b'')
     if status.get("apply_method") == "ctrl-ap":
         if lock:
             raise ValueError("nRF54L15 offline lock is not supported")

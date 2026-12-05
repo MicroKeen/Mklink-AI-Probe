@@ -90,12 +90,15 @@ def _decode_receipt(reply):
 
 def completion_timeout(manifest):
     """The first board waits for insertion, subsequent boards for removal and insertion."""
+    from mklink.stm32h743_options import TIMEOUT_MS
+    option_count = sum(row['kind'] == 'OPTION_REGISTER' for row in manifest.get('records', ()))
+    per_board = FLM_LOAD_TIMEOUT + option_count * TIMEOUT_MS / 1000
     policy = manifest.get('policy')
     if not policy:
-        return FLM_LOAD_TIMEOUT
+        return per_board
     count = policy['board_count']
     wait = (2 * count - 1) * policy['wait_ms'] / 1000
-    return wait + count * (FLM_LOAD_TIMEOUT + policy['beep_ms'] / 1000 + 5)
+    return wait + count * (per_board + policy['beep_ms'] / 1000 + 5)
 
 
 def _submit(bridge, manifest, slot):
@@ -121,6 +124,10 @@ def _submit(bridge, manifest, slot):
 
 
 def _check_job_capabilities(bridge, manifest, slot):
+    if manifest.get('requires_option_register'):
+        from mklink.stm32h743_options import supported
+        if slot != 1 or not supported(bridge):
+            raise ValueError('该操作需要 V4 脱机任务槽和当前固件的 OPTION_REGISTER_V1 能力。')
     if 'max_success_count' in manifest:
         if slot != 1:
             raise ValueError('Tracked offline jobs cannot execute in the online temporary slot')

@@ -128,7 +128,11 @@ def compile_project(payload, config, firmware_sources, algorithm_sources, servic
             raise OfflineDownloadError('Option algorithm needs the selected target RAM workspace')
         return compile_flm(raw, ram_start=ram_start, ram_size=min(sizes))
 
-    if config.option_bytes:
+    from mklink import stm32h743_options as h7
+    is_register_job = config.model == 'V4' and h7.matches(config.target_part)
+    if is_register_job and config.option_bytes:
+        after.append((None, h7.encode(config.target_part, 1, config.option_bytes.changes['FZ_IWDG_STOP'])))
+    elif config.option_bytes:
         from mklink.mkp_options import encode_options
         plan = config.option_bytes
         algorithm = compile_option(plan.algorithm_path, plan.algorithm_sha256, 0x20000000)
@@ -136,15 +140,15 @@ def compile_project(payload, config, firmware_sources, algorithm_sources, servic
     if config.security:
         from mklink.mkp_options import encode_security
         plan = config.security
-        algorithm = compile_option(plan.algorithm_path, plan.algorithm_sha256, plan.ram_base)
+        algorithm = None if is_register_job else compile_option(plan.algorithm_path, plan.algorithm_sha256, plan.ram_base)
         if plan.unlock_before_download:
-            before.append((algorithm, encode_security(plan, lock=False)))
+            before.append((algorithm, h7.encode(config.target_part, 3) if is_register_job else encode_security(plan, lock=False)))
         if plan.lock_after_download:
             if not config.verify_after_download:
                 raise OfflineDownloadError('Post-program protection requires verified main Flash')
-            after.append((algorithm, encode_security(plan, lock=True)))
+            after.append((algorithm, h7.encode(config.target_part, 2) if is_register_job else encode_security(plan, lock=True)))
     job_algorithms = [algorithm for algorithm, _, _ in groups.values()]
-    job_algorithms.extend(algorithm for algorithm, _ in before + after)
+    job_algorithms.extend(algorithm for algorithm, _ in before + after if algorithm is not None)
     checks = resolve_job_checks(target.part_number, job_algorithms)
     profile = resolve_attach_profile(target.part_number)
     mode = {None: 4, 'software': 1, 'hardware': 2, 'power_cycle': 3}[config.reset_mode] if config.reset_after_download else 0
