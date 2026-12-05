@@ -10,6 +10,12 @@ from . import stm32h743_options as h7
 
 CAPABILITY = 'OPTION_CONTROL_V1=1'
 MASK = 1 << 28
+REGIONS_MASK = 1 << 31
+REGIONS_CAPABILITY = 'OPTION_FLASH_REGIONS_V1=1'
+REGIONS_HEADER = struct.Struct('<4sBBH30I')
+# Maximum physical mapping of dies with switchable banks, in KiB.
+BANK_MAXIMUM = {0x419:2048, 0x434:2048, 0x451:2048, 0x467:512, 0x415:1024,
+                0x461:1024, 0x471:1024, 0x470:2048, 0x469:512}
 HEADER = struct.Struct('<4sBBH28I')
 FLASH_BASE = 0x08000000
 
@@ -27,9 +33,12 @@ def _data():
 @lru_cache(maxsize=2048)
 def resolve(part):
     part = (part or '').strip().upper()
-    if not re.fullmatch(r'STM32(?:F[247]|C0|G[04]|L4)[A-Z0-9]{4,10}', part):
+    if not re.fullmatch(r'STM32(?:F[247]|C0|G[04]|L[45]|U[05])[A-Z0-9]{4,10}', part):
         return None
-    data, order_codes = _data()
+    return match_part(part, *_data())
+
+
+def match_part(part, data, order_codes):
     key = part[:11]
     if len(part) == 11 and key[9] == 'X':
         choices = {tuple(v) for k, v in data['parts'].items() if k[:9] == key[:9] and k[10] == key[10]}
@@ -74,10 +83,30 @@ def identity(profile, size):
     return ((32, profile['id_address'], 0xfff, profile['die']), (16, profile['size_address'], 0xffff, size))
 
 
-def _guards(p, size, recovery):
+def small_g4(p, size):
+    return p['die'] == 0x469 and size in (128, 256)
+
+
+def bank_requirement(p, size, split):
+    if split:
+        if not small_g4(p, size):
+            raise ValueError('Two-region geometry is qualified only for this G4 category 3 density')
+        return (p['address'], p['bank']['DBANK'], p['bank']['DBANK'])
+    if not p['bank'] or size >= BANK_MAXIMUM[p['die']]:
+        return None
+    # The regular descriptor verifies one contiguous Flash region. A smaller
+    # die with switchable banks must confirm single-bank mode to use it.
+    return (p['address'], sum(p['bank'].values()), p['bank'].get('NDBANK', 0))
+
+
+def _guards(p, size, recovery, split):
     guards = [(0 if width == 32 else 1, address, mask, value) for width, address, mask, value in identity(p, size)]
     constants = {}
-    for address, mask, value in p['constants'] + (p['recovery'] if recovery else []):
+    bank = bank_requirement(p, size, split) if recovery else None
+    preconditions = [*p['constants'], *(p['recovery'] if recovery else [])]
+    if bank:
+        preconditions.append(bank)
+    for address, mask, value in preconditions:
         old_mask, old_value = constants.get(address, (0, 0))
         if (value ^ old_value) & mask & old_mask:
             raise ValueError('Conflicting option safety conditions')
@@ -92,26 +121,37 @@ def _guards(p, size, recovery):
         else:
             guards.append((3, address, mask, 0))
     guards.extend((0, address, mask, expected) for address, (mask, expected) in sorted(constants.items()))
+    if p['ordinary_only']:
+        # Check the nonsecure/open configuration before reading adjacent option words.
+        guards = guards[:2] + sorted(guards[2:], key=lambda g: g[0] == 3)
     if len(guards) > 16:
         raise ValueError('Target needs more register safety checks than MKOP v3 permits')
     return guards
 
 
-def _encode(profile, size, action, mask, value, restore_mv):
+def _encode(profile, size, action, mask, value, restore_mv, split):
     p = profile
     rdp = p['rdp']
     shift = (rdp & -rdp).bit_length() - 1
     open_bits, level1, terminal = (v << shift for v in (0xaa, 0xbb, 0xcc))
     if action in (2, 3):
+        if p['ordinary_only']:
+            raise ValueError('Only ordinary fields are qualified for this device')
         mask, value = rdp, level1 if action == 2 else open_bits
     words = (p['address'], p['address'], p['preserve'], mask, value, rdp, open_bits, level1, terminal,
              p['key'], *h7.KEYS, p['control'], p['lock'], p['start'], p['status'], p['busy'], p['error'],
              h7.TIMEOUT_MS, 1, voltage(restore_mv), *p['main'], FLASH_BASE, size * 1024)
-    guards = _guards(p, size, action in (2, 3))
-    return HEADER.pack(b'MKOP', 3, action, len(guards), *words) + b''.join(h7.GUARD.pack(*g) for g in guards)
+    guards = _guards(p, size, action in (2, 3), split)
+    if split:
+        if action == 1 or not small_g4(p, size):
+            raise ValueError('Invalid two-region option recipe')
+        header = REGIONS_HEADER.pack(b'MKOP', 6, action, len(guards), *words, size * 512, FLASH_BASE + 0x40000)
+    else:
+        header = HEADER.pack(b'MKOP', 3, action, len(guards), *words)
+    return header + b''.join(h7.GUARD.pack(*g) for g in guards)
 
 
-def encode(part, action, restore_mv, changes=None):
+def encode(part, action, restore_mv, changes=None, *, split=False):
     resolved = resolve(part)
     if not resolved or type(action) is not int or action not in (1, 2, 3):
         raise ValueError('No qualified option control recipe for this target or action')
@@ -125,7 +165,7 @@ def encode(part, action, restore_mv, changes=None):
             value |= setting * bit
     elif changes is not None:
         raise ValueError('RDP operations cannot edit ordinary option fields')
-    return _encode(profile, size, action, mask, value, restore_mv)
+    return _encode(profile, size, action, mask, value, restore_mv, split)
 
 
 @lru_cache(maxsize=1)
@@ -139,20 +179,30 @@ def _wire_profiles():
 
 
 def inspect(payload):
+    if payload[:5] == b'MKOP\x05':
+        from . import stm32l010_options
+        return stm32l010_options.inspect(payload)
     if payload[:5] == b'MKOP\x02':
+        from . import stm32h7_field_options as h7fields
+        if bytes(payload) in h7fields.qualified_payloads():
+            return 1
         return h7.inspect(payload)
-    if len(payload) < HEADER.size + 2 * h7.GUARD.size:
+    split = payload[4:5] == bytes([6])
+    header = REGIONS_HEADER if split else HEADER
+    if len(payload) < header.size + 2 * h7.GUARD.size:
         raise ValueError('Unknown or incomplete register option recipe')
-    magic, version, action, count, *words = HEADER.unpack_from(payload)
-    if (magic != b'MKOP' or version != 3 or action not in (1, 2, 3) or not 2 <= count <= 16
-            or len(payload) != HEADER.size + count * h7.GUARD.size):
+    magic, version, action, count, *words = header.unpack_from(payload)
+    if (magic != b'MKOP' or version not in (3, 6) or action not in (1, 2, 3) or not 2 <= count <= 16
+            or len(payload) != header.size + count * h7.GUARD.size):
         raise ValueError('Invalid register option recipe')
-    die = h7.GUARD.unpack_from(payload, HEADER.size)[3]
-    size = h7.GUARD.unpack_from(payload, HEADER.size + h7.GUARD.size)[3]
+    die = h7.GUARD.unpack_from(payload, header.size)[3]
+    size = h7.GUARD.unpack_from(payload, header.size + h7.GUARD.size)[3]
     mask, value = words[3:5]
     for p in _wire_profiles().get((die, size), ()):
         if action == 1 and (not mask or mask & ~sum(p['fields'].values()) or value & ~mask):
             continue
-        if payload == _encode(p, size, action, mask, value, words[20]):
+        if split and (action == 1 or not small_g4(p, size)):
+            continue
+        if payload == _encode(p, size, action, mask, value, words[20], split):
             return action
     raise ValueError('Unknown or altered option control recipe')

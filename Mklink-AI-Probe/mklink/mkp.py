@@ -441,7 +441,16 @@ def inspect_package(payload):
                 if kind == Kind.OPTION_REGISTER:
                     from mklink import stm32_option_control as control
                     action = control.inspect(data)
-                    if data[4] == 3:
+                    if data[4] == 5:
+                        from mklink import stm32l010_options as l0
+                        if not manifest.get('required_features', 0) & l0.MASK:
+                            raise ValueError('MKOP v5 requires an explicit OPTION_DIRECT_WORD_V1 record')
+                        manifest['requires_option_direct_word'] = True
+                    elif data[4] in (3, 6):
+                        if data[4] == 6:
+                            if not manifest.get('required_features', 0) & control.REGIONS_MASK:
+                                raise ValueError('MKOP v6 requires OPTION_FLASH_REGIONS_V1')
+                            manifest['requires_flash_regions'] = True
                         if not manifest.get('required_features', 0) & control.MASK:
                             raise ValueError('MKOP v3 requires an explicit OPTION_CONTROL_V1 record')
                         manifest['requires_option_control'] = True
@@ -449,6 +458,13 @@ def inspect_package(payload):
                         manifest['requires_option_register'] = True
                 else:
                     action = validate_action(data)
+                    if data[4] == 4:
+                        from mklink import stm32_pair_options as pairs
+                        if (not manifest.get('required_features', 0) & pairs.MASK or algorithm.flash_base != pairs.OPTION_BASE
+                                or algorithm.flash_size != 16 or algorithm.page_size != 16 or algorithm.sectors != ((0,16),)):
+                            raise ValueError('V4 option-pair job requires the exact 16-byte option region and OPTION_PAIR_RELOAD_V1')
+                        manifest['requires_option_pair_reload'] = True
+                        item['power_reload'] = True
                     if action in (2, 3) and b"id_expected=0x00000469" in data.splitlines():
                         manifest["g474_protection"] = True
                 if action == 3 and began_effects:

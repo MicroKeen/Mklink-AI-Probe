@@ -36,14 +36,27 @@ def read_header(f):
     return defs, offsets
 
 
-def db_fields(device):
+def db_fields(device, *, nonsecure=False):
     peripheral = next(p for p in device.findall('Peripherals/Peripheral') if p.findtext('Name') == 'Option Bytes')
     groups = {}
-    for bank in peripheral.findall('Bank'):
+    banks = peripheral.findall('Bank')
+    if nonsecure:
+        # Only include documented non-secure register aliases from configurations
+        # whose TZEN conditions say zero; never use credential/secure windows.
+        ids = {int(c.get('number'), 0) for c in device.findall('Configurations/Interface[@name="JTAG_SWD"]/Configuration')
+               if c.get('number') and c.find('TZEN/ReadRegister') is not None
+               and int(c.find('TZEN/ReadRegister').get('value'),0) == 0}
+        banks = [b for c in peripheral.findall('Configuration')
+                 if ids.intersection(int(n,0) for n in c.get('config','').split(',') if n)
+                 for b in c.findall('Bank')]
+    for bank in banks:
         if bank.get('interface') not in (None, 'JTAG_SWD'):
             continue
         for field in bank.findall('Category/Field'):
-            address = int(field.find('Parameters').get('address'), 0)
+            params = field.find('Parameters')
+            if nonsecure and not re.fullmatch(r'FLASH_(?:OPTR|NSBOOTADD[01]R?|WRP[12][AB]R)',params.get('name','')):
+                continue
+            address = int(params.get('address'), 0)
             for bit in field.findall('AssignedBits/Bit'):
                 mask = ((1 << int(bit.findtext('BitWidth'), 0)) - 1) << int(bit.findtext('BitOffset'), 0)
                 name = bit.findtext('Name').upper()
@@ -57,7 +70,8 @@ def descriptor(db, defs, offsets, family):
     base = integer(defs, 'FLASH_R_BASE')
     reg = 'OPTCR' if ctrl else 'OPTR'
     address = base + offsets[reg]
-    groups = db_fields(db)
+    nonsecure = family in ('u5','l5')
+    groups = db_fields(db, nonsecure=nonsecure)
     primary = groups.pop(address)
     if primary['RDP'] != integer(defs, 'FLASH_' + reg + '_RDP_Msk'):
         raise ValueError('RDP mismatch')
@@ -96,23 +110,35 @@ def descriptor(db, defs, offsets, family):
                 mask |= bitmask
         if mask:
             recovery.append([a, mask, expected])
+    status_name = 'NSSR' if nonsecure else 'SR'
+    control_name = 'NSCR' if nonsecure else 'CR'
+    ordinary_only = family in ('u0','u5','l5')
+    if nonsecure:
+        tzen = integer(defs, 'FLASH_OPTR_TZEN_Msk')
+        const.append([address, tzen, 0])
+    if ordinary_only:
+        lock = sum(integer(defs, n) for n in ('FLASH_'+status_name+'_OEM1LOCK_Msk','FLASH_'+status_name+'_OEM2LOCK_Msk') if n in defs)
+        if lock:
+            const.append([base + offsets[status_name], lock, 0])
     error = 0
     busy = 0
     for k in defs:
-        if re.fullmatch(r'FLASH_SR_(?:[A-Z0-9]*ERR[A-Z0-9]*|SOP)_Msk', k):
+        if re.fullmatch(rf'FLASH_{status_name}_(?:[A-Z0-9]*ERR[A-Z0-9]*|SOP)_Msk', k):
             error |= integer(defs, k)
-        if re.fullmatch(r'FLASH_SR_BSY[12]?_Msk', k):
+        if re.fullmatch(rf'FLASH_{status_name}_(?:NS)?BSY[12]?_Msk', k):
             busy |= integer(defs, k)
     size_address = int(db.find('.//FlashSize[@address]').attrib['address'], 0)
     assert size_address == integer(defs, 'FLASHSIZE_BASE') and error and busy
-    main = [0] * 5 if ctrl else [base + offsets['KEYR'], 0x45670123, 0xCDEF89AB,
-                                 base + offsets['CR'], integer(defs, 'FLASH_CR_LOCK_Msk')]
-    prefix = 'FLASH_OPTCR_' if ctrl else 'FLASH_CR_'
-    return dict(address=address, preserve=preserve, rdp=primary['RDP'], fields=bits,
-                key=base + offsets['OPTKEYR'], control=address if ctrl else base + offsets['CR'],
+    main_lock = 'FLASH_' + control_name + ('_NSLOCK_Msk' if family == 'l5' else '_LOCK_Msk')
+    main = [0] * 5 if ctrl else [base + offsets['NSKEYR' if nonsecure else 'KEYR'], 0x45670123, 0xCDEF89AB,
+                                 base + offsets[control_name], integer(defs, main_lock)]
+    prefix = 'FLASH_OPTCR_' if ctrl else 'FLASH_'+control_name+'_'
+    bank = {n: primary[n] for n in ('DBANK','DUALBANK','DUAL_BANK','DB1M','NDBANK') if n in primary}
+    return dict(bank=bank, address=address, preserve=preserve, rdp=primary['RDP'], fields=bits,
+                key=base + offsets['OPTKEYR'], control=address if ctrl else base + offsets[control_name],
                 lock=integer(defs, prefix + 'OPTLOCK_Msk'),
                 start=integer(defs, prefix + 'OPTSTRT_Msk'),
-                status=base + offsets['SR'], busy=busy, error=error, main=main,
+                status=base + offsets[status_name], ordinary_only=ordinary_only, busy=busy, error=error, main=main,
                 id_address=integer(defs, 'DBGMCU_BASE' if 'DBGMCU_BASE' in defs else 'DBG_BASE'),
                 size_address=size_address, extra=extra, constants=const, recovery=recovery)
 
@@ -128,7 +154,7 @@ def collect(mx, db, cmsis):
     parts, profiles, missing = {}, [], {}
     # Dual-core / radio ownership and separate secure options need a different
     # precondition. Only single-core register layouts reviewed here are selected.
-    for family in ('f2', 'f4', 'f7', 'c0', 'g0', 'l4', 'g4'):
+    for family in ('f2', 'f4', 'f7', 'c0', 'g0', 'l4', 'g4', 'u0','l5','u5'):
         headers = {p.stem.upper(): p for p in (cmsis / family).glob('*.h')}
         for f in sorted(mx.glob('STM32' + family.upper() + '*.xml')):
             dev = ET.parse(f).getroot()

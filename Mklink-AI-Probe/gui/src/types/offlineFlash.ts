@@ -13,6 +13,9 @@ export interface PackageCounter {
 export interface OfflineDiskStatus {
   counter_v1?: boolean | null
   option_register_v1?: boolean | null
+  option_flash_regions_v1?: boolean | null
+  option_pair_reload_v1?: boolean | null
+  option_direct_word_v1?: boolean | null
   option_control_v1?: boolean | null
   option_power_cycle_v1?: boolean | null
   mkp_v1?: boolean | null
@@ -136,9 +139,10 @@ export interface OfflineConfigPayload {
 }
 
 export interface OfflineSecurityCapability {
+  requires_flash_regions?: boolean
   standalone_unlock?: boolean
   required_capability?: string
-  apply_method?: 'ctrl-ap' | 'register-v2' | 'register-v3'
+  apply_method?: 'ctrl-ap' | 'register-v2' | 'register-v3' | 'direct-word' | 'option-pairs'
   model: string
   part_number: string
   supported: boolean

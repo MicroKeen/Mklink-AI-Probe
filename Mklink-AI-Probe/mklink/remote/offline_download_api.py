@@ -1013,6 +1013,9 @@ def create_offline_download_router(
                     version = cached[1]
         else:
             version_cache.clear()
+        regions_support = None
+        pair_support = None
+        direct_support = None
         control_support = None
         power_cycle_support = None
         option_support = None
@@ -1026,7 +1029,10 @@ def create_offline_download_router(
                 from mklink.native_hpm import enabled
                 from mklink import job_counter
                 from mklink.stm32h743_options import supported as supports_register_options
-                from mklink.probe_info import OPTION_CONTROL, OPTION_POWER_CYCLE, live_feature
+                from mklink.probe_info import OPTION_CONTROL, OPTION_DIRECT_WORD, OPTION_FLASH_REGIONS, OPTION_PAIR_RELOAD, OPTION_POWER_CYCLE, live_feature
+                regions_support = live_feature(current, OPTION_FLASH_REGIONS)
+                pair_support = live_feature(current, OPTION_PAIR_RELOAD)
+                direct_support = live_feature(current, OPTION_DIRECT_WORD)
                 control_support = live_feature(current, OPTION_CONTROL)
                 power_cycle_support = live_feature(current, OPTION_POWER_CYCLE)
                 option_support = supports_register_options(current)
@@ -1037,6 +1043,9 @@ def create_offline_download_router(
             "mkp_v1": package_support,
             "counter_v1": counter_support,
             "option_register_v1": option_support,
+            "option_flash_regions_v1": regions_support,
+            "option_pair_reload_v1": pair_support,
+            "option_direct_word_v1": direct_support,
             "option_control_v1": control_support,
             "option_power_cycle_v1": power_cycle_support,
             "hpm_v1": hpm_jobs,
@@ -1118,11 +1127,14 @@ def create_offline_download_router(
             from mklink import job_counter
             from mklink.native_hpm import enabled
             from mklink.stm32h743_options import supported as supports_register_options
-            from mklink.probe_info import OPTION_CONTROL, OPTION_POWER_CYCLE, live_feature
+            from mklink.probe_info import OPTION_CONTROL, OPTION_DIRECT_WORD, OPTION_FLASH_REGIONS, OPTION_PAIR_RELOAD, OPTION_POWER_CYCLE, live_feature
             return await asyncio.to_thread(native_operation, runtime, lambda bridge, probe_id, supported:
                                            {'probe_id': probe_id, 'mkp_v1': supported, 'hpm_v1': enabled(bridge),
                                             'counter_v1': job_counter.supported(bridge),
                                             'option_register_v1': supports_register_options(bridge),
+                                            'option_flash_regions_v1': live_feature(bridge, OPTION_FLASH_REGIONS),
+                                            'option_pair_reload_v1': live_feature(bridge, OPTION_PAIR_RELOAD),
+                                            'option_direct_word_v1': live_feature(bridge, OPTION_DIRECT_WORD),
                                             'option_control_v1': live_feature(bridge, OPTION_CONTROL),
                                             'option_power_cycle_v1': live_feature(bridge, OPTION_POWER_CYCLE)})
         except (ValueError, RuntimeError, OSError) as error:

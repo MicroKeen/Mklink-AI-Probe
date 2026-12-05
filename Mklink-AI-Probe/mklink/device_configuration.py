@@ -6,6 +6,9 @@ Full HPM JTAG word snapshots require an explicit request.
 
 from __future__ import annotations
 from datetime import datetime, timezone
+from functools import lru_cache
+import json
+from pathlib import Path
 from . import hpm_jtag_otp
 
 
@@ -78,16 +81,35 @@ def _profile(part: str, model: str, task_format: str | None = None):
                     reason='此型号尚无 JTAG OTP 寄存器映射。'), None
     from . import stm32h743_options as h7
     capability = offline_security_capability(model, part, task_format)
-    if h7.matches(part):
+    from . import stm32h7_field_options as h7fields
+    h7_layout = h7fields.resolve(part)
+    if h7.matches(part) or h7_layout:
         editable = capability.get('apply_method') == 'register-v2'
         fields = [dict(id='RDP', label='读保护', description='RDP', writable=False, bit_width=8,
                        current=None, shadow=None), *h7.fields()]
         fields[1]['writable'] = editable
+        source = 'ST RM0433'
+        if h7_layout:
+            source = 'ST RM0468' if h7_layout[0][0] == 0x483 else 'ST RM0455'
         return dict(part_number=part, model=model, kind='option_bytes', supported=True, read_supported=True,
-                    fields=fields, source='ST RM0433', security=capability, shadow_supported=True,
+                    fields=fields, source=source, security=capability, shadow_supported=True,
                     option_write_supported=editable, register_options=True,
                     reason='V4 原生烧录包可配置 STOP 模式看门狗。部署需要 OPTION_REGISTER_V1。'), None
     from . import stm32_option_control as control
+    if capability.get('apply_method') == 'option-pairs':
+        from . import stm32_pair_options as pairs
+        fields = [dict(id=key, label=key, current=None, shadow=None, writable=True,
+                       bit_width=limit.bit_length(), description='') for key, (_, _, limit) in pairs.FIELDS.items()]
+        return dict(part_number=part, model=model, kind='option_bytes', supported=True, read_supported=True,
+                    pair_options=True, fields=fields, security=capability, option_write_supported=True,
+                    source='ST CMSIS / STM32CubeProgrammer / Keil DFP', shadow_supported=True,
+                    reason='选项修改会按确认电压断电重载，保留 RDP 和写保护。'), None
+    if capability.get('apply_method') == 'direct-word':
+        return dict(part_number=part, model=model, kind='option_bytes', supported=True, read_supported=True,
+                    direct_word=True, fields=[dict(id='RDP', label='读保护', writable=False,
+                    bit_width=8, current=None, shadow=None, description=capability['reason'])],
+                    security=capability, source='ST RM0451', option_write_supported=False,
+                    reason=capability['reason']), None
     resolved = control.resolve(part)
     if resolved and model == 'V4' and task_format == 'mkp_v1':
         p, size = resolved
@@ -155,10 +177,22 @@ def _profile(part: str, model: str, task_format: str | None = None):
     ), cfg
 
 
+@lru_cache(maxsize=1)
+def _reference_catalog():
+    return json.loads(Path(__file__).with_name('stm32_field_catalog.json').read_bytes())
+
+
 def describe_configuration(part_number: str, model: str = "V4", task_format: str | None = None) -> dict:
     result = _profile(part_number, model, task_format)[0]
     part = result['part_number']
     if part.startswith('STM32'):
+        index = _reference_catalog()
+        die = index['parts'].get(part)
+        if not die and part[-1:].isdigit():
+            die = index['parts'].get(part[:-1] + 'X')
+        if die:
+            result['reference_die'] = die
+            result['reference_fields'] = index['dies'][die]
         from .cmsis_dap.security import security_capability
         result['online_security'] = security_capability(part).public()
         if part.startswith(('STM32H5', 'STM32H7R', 'STM32H7S', 'STM32C5')):
@@ -197,6 +231,35 @@ def read_configuration(device, part_number: str, model: str = "V4", otp_words: b
             mask = (1 << field["bit_width"]) - 1
             field["current"] = None if raw is None else (raw >> field["bit_offset"]) & mask
             field["shadow"] = None if shadow is None else (shadow >> field["bit_offset"]) & mask
+    elif result.get('pair_options'):
+        from . import stm32_pair_options as pairs
+        profile, size = pairs.resolve(part_number)
+        for width, address, mask, expected in pairs.identity(profile, size):
+            data = device.read_memory(address, width // 8)
+            if len(data) != width // 8 or int.from_bytes(data, 'little') & mask != expected:
+                raise ValueError('Option-pair target identity or capacity mismatch')
+        shadow = word(pairs.OBR)
+        if shadow & profile['status']:
+            raise ValueError('Option-byte error or read protection active')
+        raw = device.read_memory(pairs.OPTION_BASE, 16)
+        if len(raw) != 16 or raw[0] != 0xaa or raw[1] != 0x55:
+            raise ValueError('Invalid STM32 unprotected option pair')
+        for field in result['fields']:
+            index, shift, mask = pairs.FIELDS[field['id']]
+            if raw[2*index] ^ raw[2*index+1] != 255:
+                raise ValueError('Stored option pair complement mismatch')
+            field.update(current=(raw[2*index] >> shift) & mask, shadow=(shadow >> (8*index+shift)) & mask)
+    elif result.get('direct_word'):
+        from . import stm32l010_options as l0
+        for width, address, mask, expected in l0.IDENTITY:
+            data = device.read_memory(address, width // 8)
+            if len(data) != width // 8 or int.from_bytes(data, 'little') & mask != expected:
+                raise ValueError('Connected target does not match STM32L010 category 1, 16 KiB')
+        value = word(l0.FLASH + 0x1c) & 255
+        physical = word(l0.PHYSICAL)
+        if physical & 255 != value or (physical >> 16) & 255 != value ^ 255:
+            raise ValueError('Physical and loaded RDP bytes disagree')
+        result['fields'][0]['current'] = value
     elif result.get('control_options'):
         from . import stm32_option_control as control
         profile, size = control.resolve(part_number)
@@ -205,13 +268,37 @@ def read_configuration(device, part_number: str, model: str = "V4", otp_words: b
             if len(data) != width // 8 or int.from_bytes(data, 'little') & mask != expected:
                 raise ValueError('Target identity or Flash density does not match the selected part')
         raw = word(profile['address'])
+        if profile['ordinary_only']:
+            shift = (profile['rdp'] & -profile['rdp']).bit_length() - 1
+            if raw & profile['rdp'] != 0xaa << shift:
+                raise ValueError('Ordinary option fields require RDP level 0')
+            for address, mask, expected in profile['constants']:
+                observed = raw if address == profile['address'] else word(address)
+                if observed & mask != expected:
+                    raise ValueError('Target security state does not match the nonsecure option profile')
         for field in result['fields']:
             field['current'] = (raw >> field['bit_offset']) & ((1 << field['bit_width']) - 1)
     elif result.get('register_options'):
         from . import stm32h743_options as h7
         if 'HPM' in name:
             raise ValueError('Connected target cannot use the selected STM32 option profile')
-        current, programmed, _ = h7.snapshot(device.read_memory)
+        from . import stm32h7_field_options as h7fields
+        other = h7fields.resolve(part_number)
+        if other:
+            for kind, address, mask, expected in h7fields.guards(*other):
+                if kind == 2:
+                    if (word(address) ^ word(expected)) & mask:
+                        raise ValueError('Target has unrelated pending option changes')
+                else:
+                    width = 2 if kind == 1 else 4
+                    data = device.read_memory(address, width)
+                    if len(data) != width or int.from_bytes(data,'little') & mask != expected:
+                        raise ValueError('H7 device identity or density mismatch')
+            current, programmed = word(h7.CURRENT), word(h7.PROGRAM)
+            if current & (h7.BUSY | h7.ERROR) or (current ^ programmed) & other[0][2]:
+                raise ValueError('H7 option controller busy or contains pending changes')
+        else:
+            current, programmed, _ = h7.snapshot(device.read_memory)
         for field, mask, shift in zip(result['fields'], (h7.RDP, h7.STOP), (8, 17)):
             field.update(current=(current & mask) >> shift, shadow=(programmed & mask) >> shift)
     else:
@@ -301,10 +388,18 @@ def configuration_script(part_number: str, changes: dict, model: str = "V4", tas
         payload["task_format"] = task_format
         from . import stm32h743_options as h7
         from . import stm32_option_control as control
-        if model == 'V4' and control.resolve(part_number):
+        from . import stm32_pair_options as pairs, stm32h7_field_options as h7fields
+        if model == 'V4' and pairs.resolve(part_number):
+            fields = {k: int(v, 0) if isinstance(v, str) else v for k,v in changes.items()}
+            plan = pairs.field_plan(part_number, fields, restore_voltage_mv)
+            payload.update(option_bytes=plan.changes, security_voltage_mv=plan.restore_mv)
+        elif model == 'V4' and control.resolve(part_number):
             fields = {k: int(v) if v in ('0', '1') else v for k, v in changes.items()}
             plan = control.field_plan(part_number, fields, restore_voltage_mv)
             payload.update(option_bytes=plan.changes, security_voltage_mv=plan.restore_mv)
+        elif model == 'V4' and h7fields.resolve(part_number):
+            fields = {k: int(v) if v in ('0', '1') else v for k,v in changes.items()}
+            payload['option_bytes'] = h7fields.field_plan(part_number, fields).changes
         elif model == 'V4' and h7.matches(part_number):
             changes = dict(changes)
             if changes.get('FZ_IWDG_STOP') in ('0', '1'):

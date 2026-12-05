@@ -21,6 +21,12 @@ _G474_MAIN_SECTOR = {
     '3a7fa44869622c2608b2aae5d6efb80d1f6ed12fc8cbdd712a32ccc31f1f4514': 2048,
     'e495fc83196ab43f797420dd928d9bab9c06ef97c84bb691fab50212107564d5': 4096,
 }
+# STM32G4xx_DFP 1.6.0 category 3 dual-bank algorithms. RM0440 Table 7
+# locates Bank 2 at +256 KiB even on the smaller silicon.
+_G474_SMALL = {
+    '654d3a8d6a8dab8fd6f6498341500c811bfffe6ee0f33f640549c54d9a10ce65': 128,
+    'de1a3a34999428efa6e8ff106b211faab84cda150bfbdbe7104198fb2db46541': 256,
+}
 _G474_OPTION_SIZE = {
     '3ec1306cc4e9f1714eee094a66669edb42a7d9df9300fa5af847df343017dac1': 84,
     '37074dd5c44aacece3decabdadf3c97358f51207214497acd043a8ef05f97059': 24,
@@ -71,6 +77,14 @@ def resolve_job_checks(part, algorithms):
     if not name.startswith('STM32G474'):
         return ()
     if not _G474_XE.fullmatch(name):
+        from mklink.stm32_option_control import resolve, small_g4
+        resolved = resolve(name)
+        if resolved and small_g4(*resolved) and algorithms and all(
+            _G474_SMALL.get(a.source_sha256) == resolved[1] and a.flash_base == _FLASH_START
+            and a.flash_size <= resolved[1] * 1024 and a.sectors == ((0, 2048),) for a in algorithms
+        ):
+            return ((32, 0xe0042000, 0xfff, 0x469), (16, 0x1fff75e0, 0xffff, resolved[1]),
+                    (32, 0x40022020, _DBANK, _DBANK))
         raise ValueError('Native STM32G474 bank checking requires a supported 512 KiB xE part')
     modes = {_g474_dbank(algorithm) for algorithm in algorithms}
     if len(modes) != 1:

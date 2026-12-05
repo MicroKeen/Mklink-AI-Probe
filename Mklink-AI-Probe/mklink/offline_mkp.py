@@ -82,6 +82,9 @@ def compile_project(payload, config, firmware_sources, algorithm_sources, servic
     from mklink.remote.offline_download_api import _merged_flash_ranges, _range_is_covered
     from mklink.remote.online_flash_api import _resolved_target, _target_flash_configuration
 
+    from mklink import stm32_option_control as control
+    control_profile = control.resolve(config.target_part)
+    small_dual = bool(control_profile and control.small_g4(*control_profile))
     validate_project(payload, config)
     if for_use and config.reset_after_download and config.reset_mode == 'power_cycle':
         if type(payload.get('confirm_restore_voltage_mv')) is not int or payload['confirm_restore_voltage_mv'] != config.reset_voltage_mv:
@@ -108,6 +111,12 @@ def compile_project(payload, config, firmware_sources, algorithm_sources, servic
                 raise OfflineDownloadError(f'Configured FLM region is outside FlashDevice or target: {selected.file_name}')
             limit = min(region_end, selected.flash_base + min(item.flash_size for item in records),
                         algorithm.flash_base + algorithm.flash_size)
+            if small_dual:
+                # The DFP dual-bank xB/xC FLM describes a linear region from
+                # bank 1. Its declared span does not reach real bank 2.
+                from mklink.mkp_target import _G474_SMALL
+                if algorithm.source_sha256 in _G474_SMALL:
+                    limit = min(limit, control.FLASH_BASE + control_profile[1] * 512)
             if (selected.flash_base, limit) != (algorithm.flash_base, algorithm.flash_base + algorithm.flash_size):
                 if config.erase_all_before_download:
                     raise OfflineDownloadError('Chip erase exceeds the selected target or bank capacity')
@@ -143,11 +152,18 @@ def compile_project(payload, config, firmware_sources, algorithm_sources, servic
         return compile_flm(raw, ram_start=ram_start, ram_size=min(sizes))
 
     from mklink import stm32h743_options as h7
-    from mklink import stm32_option_control as control
+    from mklink import stm32l010_options as l0, stm32_pair_options as pairs
     required = 0
+    from mklink import stm32h7_field_options as h7fields
     is_register_job = config.model == 'V4' and h7.matches(config.target_part)
     if is_register_job and config.option_bytes:
         after.append((None, h7.encode(config.target_part, 1, config.option_bytes.changes['FZ_IWDG_STOP'])))
+    elif isinstance(config.option_bytes, h7.FieldPlan):
+        after.append((None,h7fields.encode(config.target_part, config.option_bytes.changes)))
+    elif isinstance(config.option_bytes, pairs.FieldPlan):
+        required |= pairs.MASK
+        plan = config.option_bytes
+        after.append((compile_option(plan.algorithm_path, plan.algorithm_sha256, plan.ram_start), pairs.encode(plan)))
     elif isinstance(config.option_bytes, control.FieldPlan):
         required |= control.MASK
         plan = config.option_bytes
@@ -161,18 +177,25 @@ def compile_project(payload, config, firmware_sources, algorithm_sources, servic
         from mklink.mkp_options import encode_security
         plan = config.security
         control_security = plan.family == 'stm32-control-rdp1'
+        direct_security = plan.family == 'stm32l010-direct-rdp1'
+        if direct_security:
+            required |= l0.MASK
         if control_security:
             required |= control.MASK
+            if small_dual:
+                required |= control.REGIONS_MASK
         elif config.model == 'V4' and plan.family == 'stm32g474-rdp1':
             required |= OPTION_POWER_CYCLE_MASK
         def security_action(action):
+            if direct_security:
+                return None, l0.encode(config.target_part, action, plan.voltage_mv)
             if control_security:
-                return None, control.encode(config.target_part, action, plan.voltage_mv)
+                return None, control.encode(config.target_part, action, plan.voltage_mv, split=small_dual)
             if is_register_job:
                 return None, h7.encode(config.target_part, action)
             return algorithm, encode_security(plan, lock=action == 2)
 
-        algorithm = None if is_register_job or control_security else compile_option(plan.algorithm_path, plan.algorithm_sha256, plan.ram_base)
+        algorithm = None if is_register_job or direct_security or control_security else compile_option(plan.algorithm_path, plan.algorithm_sha256, plan.ram_base)
         if plan.unlock_before_download:
             before.append(security_action(3))
         if plan.lock_after_download:
@@ -183,7 +206,17 @@ def compile_project(payload, config, firmware_sources, algorithm_sources, servic
     job_algorithms.extend(algorithm for algorithm, _ in before + after if algorithm is not None)
     checks = resolve_job_checks(target.part_number, job_algorithms) if job_algorithms or not required & control.MASK else ()
     if required & control.MASK:
-        checks = tuple(dict.fromkeys((*control.identity(*control.resolve(config.target_part)), *checks)))
+        checks = tuple(dict.fromkeys((*control.identity(*control_profile), *checks)))
+        if config.security and config.security.family == 'stm32-control-rdp1':
+            bank = control.bank_requirement(*control_profile, small_dual)
+            if bank and (32, *bank) not in checks:
+                checks = (*checks, (32, *bank))
+    if isinstance(config.option_bytes, h7.FieldPlan) and h7fields.resolve(config.target_part):
+        checks = tuple(dict.fromkeys((*h7fields.identity(*h7fields.resolve(config.target_part)), *checks)))
+    if required & pairs.MASK:
+        checks = tuple(dict.fromkeys((*pairs.identity(*pairs.resolve(config.target_part)), *checks)))
+    if required & l0.MASK:
+        checks = tuple(dict.fromkeys((*l0.IDENTITY, *checks)))
     profile = resolve_attach_profile(target.part_number)
     mode = {None: 4, 'software': 1, 'hardware': 2, 'power_cycle': 3}[config.reset_mode] if config.reset_after_download else 0
     if config.security and config.security.lock_after_download:

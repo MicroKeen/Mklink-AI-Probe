@@ -21,7 +21,7 @@ def collect(pack_root, bundle_root, cube_db):
     from mklink.cmsis_dap.security import security_capability
     from mklink.offline_security import offline_security_capability
     from mklink.stm32f1_options import fields
-    from mklink import stm32h743_options as h7
+    from mklink.device_configuration import describe_configuration, _reference_catalog
 
     targets = defaultdict(set)
     records = json.loads((bundle_root / 'manifest.json').read_bytes())['targets']
@@ -39,6 +39,8 @@ def collect(pack_root, bundle_root, cube_db):
                     if part.startswith('STM32'):
                         targets[part].add(source.name + ' ' + source.parent.name)
 
+    for part in _reference_catalog()['parts']:
+        targets[part.upper()].add('STM32CubeProgrammer / CubeMX')
     db = defaultdict(list)
     for source in sorted(cube_db.glob('STM32_Prog_DB_*.xml')):
         dev = ElementTree.parse(source).find('Device')
@@ -62,11 +64,15 @@ def collect(pack_root, bundle_root, cube_db):
             for fmt in ('mkp_v1', 'script'):
                 cap = offline_security_capability(model, part, fmt)
                 names = [f['id'] for f in fields(part) if f['writable']] if cap['supported'] else []
-                if model == 'V4' and fmt == 'mkp_v1' and h7.matches(part):
-                    names = ['FZ_IWDG_STOP']
+                if model == 'V4' and fmt == 'mkp_v1':
+                    description = describe_configuration(part, model, fmt)
+                    names = [f['id'] for f in description['fields'] if f.get('writable') and f['id'] != 'RDP']
+                    row['reference_die'] = description.get('reference_die')
                 row[f'{model}_{fmt}'] = dict(protect=cap['lock_supported'], recover=cap['unlock_supported'],
                                               fields=names, standalone_unlock=cap.get('standalone_unlock', False),
-                                              requires=cap.get('required_capability'))
+                                              requires=cap.get('required_capability'),
+                                              requires_flash_regions=cap.get('requires_flash_regions', False),
+                                              unlock_erases_eeprom_and_backup=cap.get('apply_method') == 'direct-word')
         rows.append(row)
     groups = {}
     for name in sorted(set(db) | {r['series'] for r in rows}):

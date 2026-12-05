@@ -136,7 +136,7 @@ def test_native_deployment_and_trigger_preserve_probe_id_and_CRC(project, native
     capability = client.post(path + '/package-capability', json={'probe_id': 'wrong'})
     assert capability.status_code == 409
     capability = client.post(path + '/package-capability', json={'probe_id': row['probe_id']})
-    assert capability.json() == {'probe_id': row['probe_id'], 'mkp_v1': True, 'hpm_v1': False, 'counter_v1': False, 'option_register_v1': False, 'option_power_cycle_v1': False, 'option_control_v1': False}
+    assert capability.json() == {'probe_id': row['probe_id'], 'mkp_v1': True, 'hpm_v1': False, 'counter_v1': False, 'option_register_v1': False, 'option_power_cycle_v1': False, 'option_control_v1': False, 'option_direct_word_v1': False, 'option_pair_reload_v1': False, 'option_flash_regions_v1': False}
     config['expected_package_sha256'] = '0' * 64
     result = client.post(path + '/deploy', data={'config_json': json.dumps(config), 'request_id': 'bad'}, files=files)
     assert result.status_code == 422 and not (disk / 'MKLINK.MKP').exists()

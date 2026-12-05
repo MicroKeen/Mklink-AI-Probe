@@ -424,15 +424,40 @@ def offline_security_capability(model: str, part_number: str, task_format: str =
                     lock_supported=True, family='stm32h743-rdp1', reason='需要 OPTION_REGISTER_V1；受保护时仍须验证器件容量。',
                     unlock_erases_flash=True, reversible_lock=True, voltage_options_mv=[], default_voltage_mv=None,
                     apply_method='register-v2', required_capability=h7.CAPABILITY, standalone_unlock=True)
+    from mklink import stm32h7_field_options as h7fields
+    if normalized_model == 'V4' and task_format == 'mkp_v1' and h7fields.resolve(part):
+        return dict(model=normalized_model, part_number=part, supported=False, unlock_supported=False,
+                    lock_supported=False, family=None, apply_method='register-v2', standalone_unlock=False,
+                    reason='此型号可设置 STOP 模式看门狗；加解锁尚无独立恢复验证。',
+                    unlock_erases_flash=True, reversible_lock=False, voltage_options_mv=[],
+                    default_voltage_mv=None, required_capability=h7.CAPABILITY)
+    from mklink import stm32_pair_options as pairs
+    if normalized_model == 'V4' and task_format == 'mkp_v1' and pairs.resolve(part):
+        return dict(model=normalized_model, part_number=part, supported=False, unlock_supported=False,
+                    lock_supported=False, family=None, apply_method='option-pairs', standalone_unlock=False,
+                    reason='普通选项使用原厂选项算法和受控断电；读保护任务尚无此型号配方。',
+                    unlock_erases_flash=True, reversible_lock=False, voltage_options_mv=[1800,3300,5000],
+                    default_voltage_mv=None, required_capability=pairs.CAPABILITY)
+    from mklink import stm32l010_options as l0
+    if normalized_model == 'V4' and task_format == 'mkp_v1' and l0.matches(part):
+        return dict(model=normalized_model, part_number=part, supported=True, unlock_supported=True,
+                    lock_supported=True, family='stm32l010-direct-rdp1', apply_method='direct-word',
+                    reason='解除一级读保护将清除主 Flash、数据 EEPROM 和备份域。',
+                    unlock_erases_flash=True, reversible_lock=True, voltage_options_mv=[1800, 3300, 5000],
+                    default_voltage_mv=None, required_capability=l0.CAPABILITY, standalone_unlock=True)
     from mklink import stm32_option_control as control
     from mklink.cmsis_dap.security import _stm32g474_bundle_part
     if (normalized_model == 'V4' and task_format == 'mkp_v1' and control.resolve(part)
             and not _stm32g474_bundle_part(part)):
-        return dict(model=normalized_model, part_number=part, supported=True, unlock_supported=True,
-                    lock_supported=True, family='stm32-control-rdp1', apply_method='register-v3',
-                    reason='V4 使用受控断电重载。解除一级读保护会擦除整片 Flash。',
-                    unlock_erases_flash=True, reversible_lock=True, voltage_options_mv=[1800, 3300, 5000],
-                    default_voltage_mv=None, required_capability=control.CAPABILITY, standalone_unlock=True)
+        profile, size = control.resolve(part)
+        allow_rdp = not profile['ordinary_only']
+        return dict(model=normalized_model, part_number=part, supported=allow_rdp, unlock_supported=allow_rdp,
+                    lock_supported=allow_rdp, family='stm32-control-rdp1', apply_method='register-v3',
+                    reason=('V4 使用受控断电重载。解除一级读保护会擦除整片 Flash。' if allow_rdp
+                            else '仅在 RDP0 且安全扩展关闭时支持 STOP 和 Standby 复位选项。'),
+                    unlock_erases_flash=allow_rdp, reversible_lock=allow_rdp, voltage_options_mv=[1800, 3300, 5000],
+                    default_voltage_mv=None, required_capability=control.CAPABILITY, standalone_unlock=allow_rdp,
+                    requires_flash_regions=control.small_g4(profile, size))
     base = security_capability(part)
     profile = _offline_profile(part, base.family)
     native_v4_g474 = normalized_model == 'V4' and task_format == 'mkp_v1' and base.family == _STM32G474_FAMILY
@@ -505,9 +530,9 @@ def resolve_offline_security(
     status = offline_security_capability(model, part_number, str(payload.get("task_format", "script")))
     if not status["supported"]:
         raise ValueError(str(status["reason"]))
-    if status.get("apply_method") in ("register-v2", "register-v3"):
+    if status.get("apply_method") in ("register-v2", "register-v3", "direct-word"):
         from mklink.stm32_option_control import voltage
-        restore_mv = voltage(payload.get("security_voltage_mv")) if status["apply_method"] == "register-v3" else 0
+        restore_mv = voltage(payload.get("security_voltage_mv")) if status["apply_method"] != "register-v2" else 0
         if not restore_mv and payload.get('security_voltage_mv') is not None:
             raise ValueError('Register option jobs do not change target voltage')
         return OfflineSecurityPlan(family=status['family'], unlock_before_download=unlock, lock_after_download=lock,

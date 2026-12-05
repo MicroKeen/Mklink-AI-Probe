@@ -52,7 +52,12 @@ def test_catalog_wire_integrity():
         if (index,size) in seen:
             continue
         seen.add((index,size))
-        for action in (1, 2, 3):
+        if profiles['profiles'][index]['ordinary_only']:
+            for action in (2, 3):
+                with pytest.raises(ValueError, match='Only ordinary'):
+                    control.encode(name, action, 3300)
+        actions = (1,) if profiles['profiles'][index]['ordinary_only'] else (1, 2, 3)
+        for action in actions:
             wire = control.encode(name, action, 3300, {'nRST_STOP': 0} if action == 1 else None)
             assert control.inspect(wire) == action
             guards = list(struct.iter_unpack('<4I', wire[control.HEADER.size:]))
@@ -71,3 +76,80 @@ def test_catalog_wire_integrity():
     for name, value in [('RDP', 0xcc), ('nRST_STOP', True)]:
         with pytest.raises(ValueError):
             control.encode('STM32F407VG', 1, 3300, {name:value})
+
+@pytest.mark.parametrize('part', ['STM32F030C6Tx', 'STM32F303CCTx'])
+def test_option_pair_preserves_unselected_fields(part):
+    from mklink import stm32_pair_options as pairs
+    profile, size = pairs.resolve(part)
+    wire = pairs._encode(profile, size, {'DATA1': 84}, 3300)
+    assert pairs.inspect(wire) == 1
+    assert len(wire) == 124
+    rows = list(struct.iter_unpack('<I4B', wire[56:120]))
+    assert rows[0] == (0, 0, 0, 0, 0)
+    assert [i for i, row in enumerate(rows) if row[3]] == [3]
+    altered = bytearray(wire)
+    altered[62] = 0xff
+    with pytest.raises(ValueError):
+        pairs.inspect(altered)
+
+
+def test_l010_exact_word_and_recovery_erase_state():
+    from mklink import stm32l010_options as l0
+    for action in (2, 3):
+        payload = l0.encode('STM32L010K4Tx', action, 3300)
+        assert control.inspect(payload) == action
+        assert l0.HEADER.unpack_from(payload)[-2:] == (2, 0)
+        bad = bytearray(payload)
+        bad[l0.HEADER.size - 4] = 255
+        with pytest.raises(ValueError):
+            control.inspect(bytes(bad))
+    with pytest.raises(ValueError):
+        l0.encode('STM32L010K8', 3, 3300)
+
+
+@pytest.mark.parametrize('part,capacity', [('STM32G474CB', 128), ('STM32G474RC', 256)])
+def test_g4_recovery_describes_physical_banks(part, capacity):
+    for split in (False, True):
+        wire = control.encode(part, 3, 3300, split=split)
+        assert control.inspect(wire) == 3
+        header = control.REGIONS_HEADER if split else control.HEADER
+        if split:
+            assert header.unpack_from(wire)[-2:] == (capacity * 512, 0x08040000)
+            altered = bytearray(wire)
+            struct.pack_into('<I', altered, header.size - 4, 0x08000000 + capacity * 512)
+            with pytest.raises(ValueError):
+                control.inspect(bytes(altered))
+        p, _ = control.resolve(part)
+        mask = p['bank']['DBANK']
+        guards = list(struct.iter_unpack('<4I', wire[header.size:]))
+        assert any(addr == p['address'] and m & mask and bool(v & mask) == split
+                   for k, addr, m, v in guards if k == 0)
+
+
+@pytest.mark.parametrize('part,die', [('STM32H723ZG', 0x483), ('STM32H7A3ZI', 0x480)])
+def test_single_core_h7_ordinary_only(part, die):
+    from mklink import stm32h7_field_options as other
+    layout, size = other.resolve(part)
+    assert other.identity(layout, size)[0][-1] == die
+    assert control.inspect(other.encode(part, {'FZ_IWDG_STOP': 0})) == 1
+    cap = describe_configuration(part, 'V4', 'mkp_v1')['security']
+    assert not cap['lock_supported'] and not cap['unlock_supported']
+    assert not other.resolve('STM32H745ZI')
+
+
+def test_nonsecure_option_state_checks_precede_snapshot():
+    profiles = control._data()[0]
+    tested = set()
+    for key, (index, size) in profiles['parts'].items():
+        p = profiles['profiles'][index]
+        if not p['ordinary_only'] or index in tested:
+            continue
+        tested.add(index)
+        ordinary = control.encode(key, 1, 3300, {'nRST_STOP': 1})
+        guards = list(struct.iter_unpack('<4I', ordinary[control.HEADER.size:]))
+        snapshots = [i for i, (kind, *_) in enumerate(guards) if kind == 3]
+        for addr, mask, value in p['constants']:
+            assert any(kind == 0 and a == addr and m & mask == mask and v & mask == value
+                       for kind, a, m, v in guards[:min(snapshots, default=len(guards))])
+        assert describe_configuration(key, 'V4', 'mkp_v1')['security']['lock_supported'] is False
+    assert tested

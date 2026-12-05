@@ -26,6 +26,9 @@ interface Configuration {
   reason: string
   fields: ConfigurationField[]
   read_at?: string
+  reference_fields?: Record<string, string[]>
+  reference_die?: string
+  pair_options?: boolean
   control_options?: boolean
   register_options?: boolean
   shadow_supported?: boolean
@@ -46,7 +49,7 @@ function setField(id: string, event: Event) {
   const value = (event.target as HTMLInputElement).value
   const changes = { ...props.changes }
   if (value === '') delete changes[id]
-  else changes[id] = configuration.value?.control_options || id === 'FZ_IWDG_STOP' ? Number(value) : value
+  else changes[id] = configuration.value?.control_options || configuration.value?.pair_options || id === 'FZ_IWDG_STOP' ? Number(value) : value
   emit('update:changes', changes)
 }
 const configuration = ref<Configuration | null>(null)
@@ -151,6 +154,11 @@ onBeforeUnmount(cancel)
         </table>
       </div>
       </template>
+      <details v-if="configuration.reference_fields" data-testid="option-field-reference">
+        <summary>{{ tr('厂商选项字段参考', 'Vendor option field reference') }} · {{ configuration.reference_die }}</summary>
+        <p>{{ tr('同一芯片标识可能包含多种配置。可修改的字段见上方表格。', 'A die description can cover several configurations. Editable fields appear in the table above.') }}</p>
+        <p v-for="(names, register) in configuration.reference_fields" :key="register"><b>{{ register }}</b> · {{ names.join(', ') }}</p>
+      </details>
       <p v-if="configuration.kind === 'option_bytes' && configuration.read_supported && plan" data-testid="configuration-plan">{{ tr('执行顺序', 'Operation sequence') }} · {{ plan }}</p>
     </template>
     </details>

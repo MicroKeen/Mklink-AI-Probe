@@ -91,7 +91,7 @@ def _decode_receipt(reply):
 def completion_timeout(manifest):
     """The first board waits for insertion, subsequent boards for removal and insertion."""
     from mklink.stm32h743_options import TIMEOUT_MS
-    option_count = sum(row['kind'] == 'OPTION_REGISTER' for row in manifest.get('records', ()))
+    option_count = sum(row['kind'] == 'OPTION_REGISTER' or bool(row.get('power_reload')) for row in manifest.get('records', ()))
     per_board = FLM_LOAD_TIMEOUT + option_count * TIMEOUT_MS / 1000
     policy = manifest.get('policy')
     if not policy:
@@ -136,6 +136,18 @@ def _check_job_capabilities(bridge, manifest, slot):
         snapshot = getattr(bridge, '_native_feature_snapshot', None)
         if slot != 1 or not snapshot or snapshot[0] != bridge.live_connection_token or snapshot[1] & required != required:
             raise ValueError(f'固件不满足脱机任务所需的原生能力 REQUIRE_FEATURES 0x{required:08X}')
+    if manifest.get('requires_flash_regions'):
+        from mklink.probe_info import OPTION_FLASH_REGIONS
+        if slot != 1 or not live_feature(bridge, OPTION_FLASH_REGIONS):
+            raise ValueError('This V4 job requires native OPTION_FLASH_REGIONS_V1 and the offline slot')
+    if manifest.get('requires_option_pair_reload'):
+        from mklink.probe_info import OPTION_PAIR_RELOAD
+        if slot != 1 or not live_feature(bridge, OPTION_PAIR_RELOAD):
+            raise ValueError('This V4 job requires native OPTION_PAIR_RELOAD_V1 and the offline slot')
+    if manifest.get('requires_option_direct_word'):
+        from mklink.probe_info import OPTION_DIRECT_WORD
+        if slot != 1 or not live_feature(bridge, OPTION_DIRECT_WORD):
+            raise ValueError('This V4 job requires native OPTION_DIRECT_WORD_V1 and the offline slot')
     if manifest.get('requires_option_control'):
         from mklink.probe_info import OPTION_CONTROL
         if slot != 1 or not live_feature(bridge, OPTION_CONTROL):

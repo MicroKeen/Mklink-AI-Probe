@@ -211,7 +211,7 @@ const packageDirectory = computed({
 })
 const fixedSlot = ref(false)
 const hpmMode = computed(() => isHpmPart(targetPart.value))
-const checkedCapability = ref<{ probe_id: string; mkp_v1: boolean; hpm_v1?: boolean; counter_v1?: boolean; option_register_v1?: boolean; option_control_v1?: boolean; option_power_cycle_v1?: boolean } | null>(null)
+const checkedCapability = ref<{ probe_id: string; mkp_v1: boolean; hpm_v1?: boolean; counter_v1?: boolean; option_register_v1?: boolean; option_flash_regions_v1?: boolean; option_pair_reload_v1?: boolean; option_direct_word_v1?: boolean; option_control_v1?: boolean; option_power_cycle_v1?: boolean } | null>(null)
 let probeSelectionRevision = 0
 const currentPackageSupport = computed(() => disk.value?.mkp_v1 ?? (
   disk.value?.probe_id && checkedCapability.value?.probe_id === disk.value.probe_id ? checkedCapability.value.mkp_v1 : null
@@ -225,6 +225,17 @@ const counterSupport = computed(() => disk.value?.counter_v1 ?? (
 const registerSupport = computed(() => disk.value?.option_register_v1 ?? (
   disk.value?.probe_id && checkedCapability.value?.probe_id === disk.value.probe_id ? checkedCapability.value.option_register_v1 ?? null : null
 ))
+const regionsSupport = computed(() => disk.value?.option_flash_regions_v1 ?? (
+  disk.value?.probe_id && checkedCapability.value?.probe_id === disk.value.probe_id ? checkedCapability.value.option_flash_regions_v1 ?? null : null
+))
+const pairSupport = computed(() => disk.value?.option_pair_reload_v1 ?? (
+  disk.value?.probe_id && checkedCapability.value?.probe_id === disk.value.probe_id ? checkedCapability.value.option_pair_reload_v1 ?? null : null
+))
+const pairRequested = computed(() => securityCapability.value?.apply_method === 'option-pairs' && Object.keys(optionByteChanges.value).length > 0)
+const directSupport = computed(() => disk.value?.option_direct_word_v1 ?? (
+  disk.value?.probe_id && checkedCapability.value?.probe_id === disk.value.probe_id ? checkedCapability.value.option_direct_word_v1 ?? null : null
+))
+const directRequested = computed(() => securityRequested.value && securityCapability.value?.apply_method === 'direct-word')
 const controlSupport = computed(() => disk.value?.option_control_v1 ?? (
   disk.value?.probe_id && checkedCapability.value?.probe_id === disk.value.probe_id ? checkedCapability.value.option_control_v1 ?? null : null
 ))
@@ -495,6 +506,9 @@ async function refreshDisk(quiet = false, force = false): Promise<void> {
     }
     if (status.available && status.probe_id && typeof status.mkp_v1 === 'boolean') {
       checkedCapability.value = { probe_id: status.probe_id, mkp_v1: status.mkp_v1, hpm_v1: status.hpm_v1 ?? undefined,
+        option_flash_regions_v1: status.option_flash_regions_v1 ?? (checkedCapability.value?.probe_id === status.probe_id ? checkedCapability.value.option_flash_regions_v1 : undefined),
+        option_pair_reload_v1: status.option_pair_reload_v1 ?? (checkedCapability.value?.probe_id === status.probe_id ? checkedCapability.value.option_pair_reload_v1 : undefined),
+        option_direct_word_v1: status.option_direct_word_v1 ?? (checkedCapability.value?.probe_id === status.probe_id ? checkedCapability.value.option_direct_word_v1 : undefined),
         option_control_v1: status.option_control_v1 ?? (checkedCapability.value?.probe_id === status.probe_id ? checkedCapability.value.option_control_v1 : undefined),
         option_power_cycle_v1: status.option_power_cycle_v1 ?? (checkedCapability.value?.probe_id === status.probe_id ? checkedCapability.value.option_power_cycle_v1 : undefined),
         option_register_v1: status.option_register_v1 ?? (checkedCapability.value?.probe_id === status.probe_id ? checkedCapability.value.option_register_v1 : undefined),
@@ -538,7 +552,7 @@ async function checkPackageCapability() {
     const identityHeaders = await selectDownloadProbe(probeId)
     const result = await offline.packageCapability(probeId, identityHeaders)
     if (revision === probeSelectionRevision && disk.value?.probe_id === probeId && result.probe_id === probeId
-        && (currentFormatSupport.value == null || (counterEligible.value && (counterSupport.value == null || registerSupport.value == null || powerCycleSupport.value == null || controlSupport.value == null)))) {
+        && (currentFormatSupport.value == null || (counterEligible.value && (counterSupport.value == null || registerSupport.value == null || powerCycleSupport.value == null || controlSupport.value == null || directSupport.value == null || pairSupport.value == null || regionsSupport.value == null)))) {
       checkedCapability.value = result
     }
   } catch (value) {
@@ -610,6 +624,13 @@ async function toggleUnlock(event: Event): Promise<void> {
     return
   }
   if (!securityCapability.value?.unlock_supported) return
+  if (securityCapability.value.apply_method === 'direct-word') {
+    if (await confirmRisk(tr(
+      `解除 STM32L010 读保护将永久清除主 Flash、数据 EEPROM 和备份域。下载器将断电并恢复 ${securityVoltageMv.value} mV。确定继续？`,
+      `Unlocking the STM32L010 erases main Flash, data EEPROM and the backup domain. The probe will restore ${securityVoltageMv.value} mV. Continue?`,
+    ))) unlockBeforeDownload.value = true
+    return
+  }
   if (registerRecipe.value) {
     if (await confirmRisk(tr('解除读保护将擦除整片 Flash。确认已备份并启用擦除式解锁？',
       'Removing read protection erases the entire Flash. Confirm the backup and enable destructive recovery?'))) unlockBeforeDownload.value = true
@@ -1119,7 +1140,7 @@ function buildRequest(): {
       erase_all_before_download: eraseAllBeforeDownload.value,
       unlock_before_download: unlockBeforeDownload.value,
       lock_after_download: lockAfterDownload.value,
-      security_voltage_mv: (securityRequested.value || controlRequested.value) && securityCapability.value?.voltage_options_mv.length ? securityVoltageMv.value : null,
+      security_voltage_mv: (securityRequested.value || controlRequested.value || pairRequested.value) && securityCapability.value?.voltage_options_mv.length ? securityVoltageMv.value : null,
       option_bytes: optionByteChanges.value,
       hpm_user_otp: hpmOfflineOtp.value,
       algorithms: algorithmPayload,
@@ -1145,7 +1166,7 @@ async function previewRequest(request: ReturnType<typeof buildRequest>) {
 }
 
 async function confirmPackageVoltage(payload: OfflineConfigPayload): Promise<boolean> {
-  if (controlRequested.value && !await confirmRisk(tr(
+  if ((controlRequested.value || pairRequested.value) && !await confirmRisk(tr(
     `此选项任务会断开目标电源，再通过下载器恢复到 ${securityVoltageMv.value} mV。请确认目标板供电路径允许此电压。继续？`,
     `This option job cycles target power through the probe at ${securityVoltageMv.value} mV. Does the board supply path support this voltage?`,
   ))) return false
@@ -1559,11 +1580,13 @@ onBeforeUnmount(() => {
             <input data-testid="offline-lock" type="checkbox" :checked="lockAfterDownload" :disabled="!securityCapability?.lock_supported" @change="toggleLock">
             <span>{{ tr('下载成功后加锁', 'Lock after successful download') }}</span>
           </label>
-          <label v-if="securityCapability?.supported && securityCapability.voltage_options_mv.length" class="setting-row security-voltage"><span>{{ tr('断电恢复电压', 'Power Restore Voltage') }}</span><select :value="securityVoltageMv" class="form-select" data-testid="offline-security-voltage" @change="changeSecurityVoltage"><option v-for="voltage in securityCapability.voltage_options_mv" :key="voltage" :value="voltage">{{ (voltage / 1000).toFixed(voltage === 5000 ? 0 : 1) }} V</option></select></label>
+          <label v-if="securityCapability?.voltage_options_mv.length" class="setting-row security-voltage"><span>{{ tr('断电恢复电压', 'Power Restore Voltage') }}</span><select :value="securityVoltageMv" class="form-select" data-testid="offline-security-voltage" @change="changeSecurityVoltage"><option v-for="voltage in securityCapability.voltage_options_mv" :key="voltage" :value="voltage">{{ (voltage / 1000).toFixed(voltage === 5000 ? 0 : 1) }} V</option></select></label>
           <p v-if="securityLoading" class="security-reason">{{ tr('正在按下载器型号和已选器件加载安全操作白名单。', 'Loading the security-operation whitelist for the probe and selected target.') }}</p>
           <p v-else-if="securityCapability && !securityCapability.supported" class="security-reason">{{ securityCapability.reason }}</p>
           <p v-else-if="securityCapability?.required_capability === 'OPTION_POWER_CYCLE_V1=1'" class="security-reason">{{ tr('G474 保护任务要求下载器支持受控断电重载。旧 V4 会在擦写前拒绝此包。', 'G474 protection requires verified power cycling. Older V4 firmware rejects this package before writing.') }}</p>
+          <p v-else-if="securityCapability?.apply_method === 'register-v3' && !securityCapability.unlock_supported" class="security-reason">{{ tr('RDP0 且安全扩展关闭时可修改 STOP 和 Standby 复位选项。', 'STOP and Standby reset options require RDP level 0 and security extensions disabled.') }}</p>
           <p v-else-if="securityCapability?.apply_method === 'register-v3'" class="security-reason">{{ tr('固件需支持 OPTION_CONTROL_V1。任务按所选电压恢复供电；解除读保护会擦除整片 Flash。', 'Firmware must support OPTION_CONTROL_V1. The probe restores the selected supply voltage. Removing read protection erases the entire Flash.') }}</p>
+          <p v-else-if="securityCapability?.apply_method === 'direct-word'" class="security-reason">{{ tr('STM32L010 解锁将清除主 Flash、数据 EEPROM 和备份域，部署需要 OPTION_DIRECT_WORD_V1。', 'STM32L010 recovery erases main Flash, data EEPROM and the backup domain. Deployment requires OPTION_DIRECT_WORD_V1.') }}</p>
           <p v-else-if="registerRecipe" class="security-reason">{{ registerSupport === false ? tr('当前下载器固件未提供寄存器选项功能。可离线导出。', 'This probe firmware lacks register option support. Offline export is available.') : tr('部署需要 OPTION_REGISTER_V1。解除读保护会擦除整片 Flash，加锁前必须校验镜像。', 'Deployment requires OPTION_REGISTER_V1. Unlock erases the entire Flash. Lock requires a verified image.') }}</p>
           <p v-else-if="securityCapability?.apply_method === 'ctrl-ap'" class="security-reason">{{ tr('需要支持 CTRL-AP 恢复命令的 V4 固件；恢复会擦除程序及 UICR，随后重新烧录。不支持下载后加锁。', 'Requires V4 firmware with CTRL-AP recovery. Recovery erases program memory and UICR before reprogramming. Lock after download is unsupported.') }}</p>
           <p v-else-if="securityCapability?.supported" class="security-reason">{{ tr('解锁会检查器件身份和容量。加锁在镜像校验成功后执行。', 'Unlock checks the device identity and capacity. Lock runs after successful image verification.') }}</p>
@@ -1577,7 +1600,7 @@ onBeforeUnmount(() => {
         <div class="deploy-actions">
           <button class="btn" data-testid="offline-preview" :disabled="operationBusy || !canBuild" @click="generatePreview">{{ tr('生成预览', 'Generate Preview') }}</button>
           <button v-if="nativePackage" class="btn" data-testid="offline-export" :disabled="operationBusy || !canBuild" @click="exportPackage">{{ tr('导出烧录包', 'Export package') }}</button>
-          <button class="btn btn-primary" data-testid="offline-deploy" :disabled="operationBusy || !canBuild || !disk?.available || deploymentUncertain || (trackPackage && counterSupport !== true) || (registerRequested && registerSupport !== true) || (needsPowerCycleFeature && powerCycleSupport !== true) || (controlRequested && controlSupport !== true)" @click="deploy">{{ tr('部署到 U 盘', 'Deploy to USB Drive') }}</button>
+          <button class="btn btn-primary" data-testid="offline-deploy" :disabled="operationBusy || !canBuild || !disk?.available || deploymentUncertain || (trackPackage && counterSupport !== true) || (registerRequested && registerSupport !== true) || (needsPowerCycleFeature && powerCycleSupport !== true) || (controlRequested && controlSupport !== true) || (directRequested && directSupport !== true) || (pairRequested && pairSupport !== true) || (securityRequested && securityCapability?.requires_flash_regions && regionsSupport !== true)" @click="deploy">{{ tr('部署到 U 盘', 'Deploy to USB Drive') }}</button>
           <span v-if="screenJob && deployedScriptName" class="muted">{{ tr('在下载器屏幕上选择作业以执行', 'Select the job on the probe screen to run it') }} · {{ deployedScriptName }}</span>
           <button v-if="!screenJob" class="btn" data-testid="offline-trigger" :disabled="!canTrigger" @click="triggerOffline">{{ tr('触发测试', 'Run Test') }}</button>
         </div>
