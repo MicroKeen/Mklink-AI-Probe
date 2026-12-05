@@ -45,11 +45,11 @@ L010x4 主区的 Keil STM32L0xx_DFP 2.2.0 算法与内置文件 SHA256 一致。
 
 G0 的 STM32G071C6Tx/Ux 和 L4 的 STM32L485xx 已列入对应 Pack 的移除记录。逐项证据见构建盘 v4-stm32-options-beep-20261205/catalog-validation/g4-vendor-220/rows-0.json，Pack 来源及摘要见同轮 pack-gap-audit/import.json。
 
-L0/L1 后续 USER 单字事务另行验证。已按 9 个芯片 ID 整理 CubeMX 料号、容量签名、物理字和影子位。L1 的 0x436 使用容量枚举，0x429 仅使用容量字段的低 8 位。这两项不能以标准的 16 位 KiB 原值来核对。
+L0/L1 USER 单字事务的前期核对如下，最终验证见本页末节。已按 9 个芯片 ID 整理 CubeMX 料号、容量签名、物理字和影子位。L1 的 0x436 使用容量枚举，0x429 仅使用容量字段的低 8 位。这两项不能以标准的 16 位 KiB 原值来核对。
 
 **STM32H503xB（128 KiB）参考模型。** 固件侧为 OPEN 状态（PRODUCT_STATE=0xED）的 NRST_STOP 和 NRST_STDBY 各生成了 0、1 两种 MKOP v2 编码。每种编码的正常场景提交一次，其余四个场景（产品非开放、其他选项待提交、容量不符、控制器报错）均在首次写入前被拒绝。共 20 项软件模型结果。参考依据为 ST RM0492 §7.4.3–7.4.4 和 STM32H503 器件头。器件 ID 为 0x474，另须实读容量。
 
-上位机 0.5.3 在 82d343d4 对 STM32H503RBTx 返回的可写字段为空；公开制包入口拒绝上述四种设置，包检查也拒绝四份参考编码。此型号仍未计入 V4 普通字段覆盖。构建盘同轮记录见 ordinary-field-audit/h5/model.json 和 host-control/h503-comparison/report.txt。
+上位机 0.5.3 在 82d343d4 对 STM32H503RBTx 返回的可写字段为空；公开制包入口拒绝上述四种设置，包检查也拒绝四份参考编码。该历史基线未计入此型号；13494cbe 已通过本页末节的公开入口验证。构建盘同轮记录见 ordinary-field-audit/h5/model.json 和 host-control/h503-comparison/report.txt。
 
 ## 系列盘点
 
@@ -118,3 +118,7 @@ U0 的两个容量地址见 [ST U031 器件头](https://github.com/STMicroelectr
 982 份独立普通选项包从公开入口生成，全部通过 V4 生产 C 预检。962 份 L0/L1 包还用独立的非易失单字和影子寄存器模型执行，检查一次定点写入、其他位保留、完成状态和断电重载。四份 H503 字段/取值组合的指令与固件侧基于 ST 头文件建立的独立模型逐字节一致，覆盖开放态、非开放态、容量错误、未提交的无关选项及控制器错误。L010F4Px 另有一份 4 KiB 组合包，依次执行已授权的解锁流程、编程并校验、普通字段和烧后保护，三个选项事务均通过 C 模型。以上为软件验证，现场蜂鸣由本页 H743 独立记录佐证。
 
 资料见 [ST L0 HAL](https://github.com/STMicroelectronics/stm32l0xx-hal-driver/blob/master/Src/stm32l0xx_hal_flash_ex.c)、[ST L1 HAL](https://github.com/STMicroelectronics/stm32l1xx-hal-driver/blob/master/Src/stm32l1xx_hal_flash_ex.c)、[OpenOCD L1 容量读取](https://github.com/openocd-org/openocd/blob/master/src/flash/nor/stm32lx.c) 和 [ST H503 寄存器定义](https://github.com/STMicroelectronics/cmsis-device-h5/blob/main/Include/stm32h503xx.h)。逐包清单在构建盘 v4-stm32-options-beep-20261205/host-control/l01-h503/verified.json，组合包见同目录 combined-manifest.json。
+
+本机可运行候选位于 F:/MKLink-Build/artifacts/host-stm32-options-13494cbe。双击 Open-Desktop.cmd 或 Open-Web.cmd，在“脱机烧录 → V4 → 原生 MKP → 选项字节配置”选择字段。源码 13494cbe，生产 Web 资源 446d815a。两种入口分别生成 L010K4Tx、L151RCTxA 和 H503RBTx 预览包，三个摘要按型号一致。CLI 与 stdio MCP 独立生成的三份样包也逐一匹配，对 H503 产品状态的修改请求被拒绝。实际窗口和 Web 回执见 entrypoints.json，命令行及 MCP 对照见 cli-mcp.json。
+
+固件侧独立复跑源码 13494cbe 和通用固件 ed37f20 的全部 4,475 个目录条目（含别名）。默认环境导出了 3,542 份普通字段包、2,365 份独立解锁包和 2,308 份含主镜像与烧后保护的组合包。57 个条目在该环境缺匹配主区算法，其中 20 个 G4 完整料号在另装 Keil G4 DFP 2.2.0 后通过。记录见构建盘同轮 catalog-validation/13494cbe/qualified.json。H743 已独立核对原程序全片及选项并恢复运行。

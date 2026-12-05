@@ -5,7 +5,7 @@
     "url": "https://github.com/MicroKeen/Mklink-AI-Probe",
     "project_root": "Mklink-AI-Probe",
     "branch": "codex/v3-native-flash-jobs",
-    "head": "b94baf1e",
+    "head": "13494cbe",
     "remote_head": "0cd20587",
     "working_tree": "Windows 82614ce6，Skill d92d4654，SVD 738 份。"
   },
@@ -14,7 +14,7 @@
   },
   "current_session": {
     "status": "线上 0.5.2，0.5.3 按版本号提示升级。V3 使用 MKP 和原生出厂设置。",
-    "current_task": "[STM32 选项与覆盖](../verification/v053-stm32-option-coverage.md)。"
+    "current_task": "[L0/L1、H503 普通选项及蜂鸣验收](../verification/v053-stm32-option-coverage.md)，候选 13494cbe。"
   },
   "milestones": [
     {
