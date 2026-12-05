@@ -238,7 +238,7 @@ def test_debug_beep_duration_reaches_script(model):
     data = _config()
     data.update(model=model, beep_duration_ms=275, auto_download_count=1 if model == 'V2' else 3)
     script = generate_offline_script(parse_offline_config(data))
-    assert 'cmd.set_beep_on()\n    time.sleep_ms(275)\n    cmd.set_beep_off()' in script
+    assert ('cmd.set_beep_on()\n    time.sleep_ms(275)\n    cmd.set_beep_off()' in script) == (model != 'V3')
     data['beep_on_completion'] = False
     assert 'cmd.set_beep_on()' not in generate_offline_script(parse_offline_config(data))
 

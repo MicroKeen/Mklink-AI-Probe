@@ -479,7 +479,7 @@ def inspect_package(payload):
                         from mklink import stm32_pair_options as pairs
                         if (not manifest.get('required_features', 0) & pairs.MASK or algorithm.flash_base != pairs.OPTION_BASE
                                 or algorithm.flash_size != 16 or algorithm.page_size != 16 or algorithm.sectors != ((0,16),)):
-                            raise ValueError('V4 option-pair job requires the exact 16-byte option region and OPTION_PAIR_RELOAD_V1')
+                            raise ValueError('This option-pair job requires the exact 16-byte option region and OPTION_PAIR_RELOAD_V1')
                         if data[4] == 7 and not manifest.get('required_feature_page1', 0) & pairs.RDP_PAGE_MASK:
                             raise ValueError('Option pair protection needs OPTION_PAIR_RDP_V1')
                         manifest['requires_option_pair_reload'] = True

@@ -1,4 +1,4 @@
-"""V4 offline success accounting. Only the probe advances a deployed record."""
+"""Native offline success accounting. Only the probe advances a deployed record."""
 from __future__ import annotations
 
 import os
@@ -114,10 +114,10 @@ def existing_deployment(bridge, path, probe_path, manifest):
             from mklink.mkp import inspect_package
             previous = inspect_package(path.read_bytes())
             if 'max_success_count' in previous:
-                raise ValueError('原任务计数文件缺失，请选择新目录。')
+                raise ValueError('原任务计数文件缺失，请先核查已部署的任务。')
         return False
     if not path.is_file() or sha256_file(path) != manifest['sha256']:
-        raise ValueError('此目录已有其他任务的计数记录，请选择新目录。')
+        raise ValueError('此位置已有其他任务的计数记录，无法覆盖。')
     read_record(state_file, manifest)
     live = bridge.read_offline_job_counter(probe_path)
     if live['state'] == 4:
@@ -127,7 +127,10 @@ def existing_deployment(bridge, path, probe_path, manifest):
     return True
 
 
-def deployed_packages(root):
+def deployed_packages(root, *, fixed_slot_only=False):
+    if fixed_slot_only:
+        path = root / 'MKLINK.MKP'
+        return ['/MKLINK.MKP'] if path.is_file() and not path.is_symlink() else []
     found = []
     def visit(folder):
         try:

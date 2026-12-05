@@ -132,7 +132,7 @@ def _check_job_capabilities(bridge, manifest, slot):
             raise ValueError('V4 G474 protection requires a package with OPTION_POWER_CYCLE_V1')
     if required:
         if required & OPTION_POWER_CYCLE_MASK and not live_feature(bridge, OPTION_POWER_CYCLE):
-            raise ValueError('该下载器未声明 V4 OPTION_POWER_CYCLE_V1')
+            raise ValueError('该下载器未声明 OPTION_POWER_CYCLE_V1')
         snapshot = getattr(bridge, '_native_feature_snapshot', None)
         if slot != 1 or not snapshot or snapshot[0] != bridge.live_connection_token or snapshot[1] & required != required:
             raise ValueError(f'固件不满足脱机任务所需的原生能力 REQUIRE_FEATURES 0x{required:08X}')
@@ -142,23 +142,23 @@ def _check_job_capabilities(bridge, manifest, slot):
     if manifest.get('requires_flash_regions'):
         from mklink.probe_info import OPTION_FLASH_REGIONS
         if slot != 1 or not live_feature(bridge, OPTION_FLASH_REGIONS):
-            raise ValueError('This V4 job requires native OPTION_FLASH_REGIONS_V1 and the offline slot')
+            raise ValueError('This job requires native OPTION_FLASH_REGIONS_V1 and the offline slot')
     if manifest.get('requires_option_pair_reload'):
         from mklink.probe_info import OPTION_PAIR_RELOAD
         if slot != 1 or not live_feature(bridge, OPTION_PAIR_RELOAD):
-            raise ValueError('This V4 job requires native OPTION_PAIR_RELOAD_V1 and the offline slot')
+            raise ValueError('This job requires native OPTION_PAIR_RELOAD_V1 and the offline slot')
     if manifest.get('requires_option_direct_word'):
         from mklink.probe_info import OPTION_DIRECT_WORD
         if slot != 1 or not live_feature(bridge, OPTION_DIRECT_WORD):
-            raise ValueError('This V4 job requires native OPTION_DIRECT_WORD_V1 and the offline slot')
+            raise ValueError('This job requires native OPTION_DIRECT_WORD_V1 and the offline slot')
     if manifest.get('requires_option_control'):
         from mklink.probe_info import OPTION_CONTROL
         if slot != 1 or not live_feature(bridge, OPTION_CONTROL):
-            raise ValueError('This V4 job requires native OPTION_CONTROL_V1 and the offline slot')
+            raise ValueError('This job requires native OPTION_CONTROL_V1 and the offline slot')
     if manifest.get('requires_option_register'):
         from mklink.stm32h743_options import supported
         if slot != 1 or not supported(bridge):
-            raise ValueError('该操作需要 V4 脱机任务槽和当前固件的 OPTION_REGISTER_V1 能力。')
+            raise ValueError('该操作需要脱机任务槽和当前固件的 OPTION_REGISTER_V1 能力。')
     if 'max_success_count' in manifest:
         if slot != 1:
             raise ValueError('Tracked offline jobs cannot execute in the online temporary slot')
@@ -211,12 +211,12 @@ def deploy_job(bridge, payload: bytes, *, slot: int, execute=False, probe_id=Non
                 return result
         elif slot == 1:
             if os.path.lexists(state_path):
-                raise ValueError('该位置已有计数记录，请使用新的目录。')
+                raise ValueError('该位置已有计数记录，无法覆盖。')
             if path.exists():
                 with path.open('rb') as stream:
                     header = stream.read(32)
                 if len(header) >= 20 and header[:4] == b'MKP1' and header[16] & 0x10:
-                    raise ValueError('原任务的计数文件缺失，请保留原任务并使用新的目录。')
+                    raise ValueError('原任务的计数文件缺失，请先核查已部署的任务。')
         temporary = None
         try:
             with tempfile.NamedTemporaryFile(dir=folder, prefix='MKJ', suffix='.TMP', delete=False) as out:

@@ -118,6 +118,7 @@ class MKLinkSerialBridge:
         self._native_power_token = None
         self._native_swd_clock_token = None
         self._native_control_tokens = {}
+        self._native_product_id = None
         self._native_feature_snapshot = None
         self._native_feature_page1 = None
         self._native_job_token = None
@@ -243,6 +244,7 @@ class MKLinkSerialBridge:
         self._native_power_token = None
         self._native_swd_clock_token = None
         self._native_control_tokens = {}
+        self._native_product_id = None
         self._native_feature_snapshot = None
         self._native_feature_page1 = None
         self._native_unclaimed = False
@@ -569,6 +571,7 @@ class MKLinkSerialBridge:
                     self._cache_firmware_version(response)
                     self._native_probe_info_verified = True
                     token = (self._diagnostic_id, id(self._serial), self._port.casefold())
+                    self._native_product_id = info_payload[1]  # Product byte of the validated INFO response.
                     self._native_feature_snapshot = (token, feature_mask(info_payload))
                     self._native_feature_page1 = None
                     self._native_control_tokens = {
@@ -618,7 +621,10 @@ class MKLinkSerialBridge:
         from mklink.job_counter import counter_path, decode_counter
         from mklink.mux import JOB_COUNTER_COMMAND
         from mklink.probe_info import JOB_COUNTER, native_control_token
-        return self._claimed_probe_request(JOB_COUNTER_COMMAND, counter_path(path).encode('ascii'),
+        path = counter_path(path)
+        if self._native_product_id == 1 and path.upper() != '/MKLINK.MKP':
+            raise ValueError('V3 only supports the /MKLINK.MKP button slot')
+        return self._claimed_probe_request(JOB_COUNTER_COMMAND, path.encode('ascii'),
                                            native_control_token(self, JOB_COUNTER), decode_counter)
 
     def private_startup_config(self, *, expected_revision=None, changes=None) -> dict:
@@ -859,6 +865,7 @@ class MKLinkSerialBridge:
         self._native_power_token = None
         self._native_swd_clock_token = None
         self._native_control_tokens = {}
+        self._native_product_id = None
         self._native_feature_snapshot = None
         self._native_feature_page1 = None
         self._native_job_token = self._prepared_flm = None

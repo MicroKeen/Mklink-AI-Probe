@@ -44,9 +44,9 @@ def validate_project(payload, config):
         'verify_after_download', 'reset_mode', 'reset_voltage_mv', 'hpm_flash_cfg',
         'hpm_user_otp', 'connect_under_reset', 'confirm_restore_voltage_mv', 'expected_package_sha256',
     }
-    if 'max_success_count' in payload and (config.model != 'V4' or type(payload['max_success_count']) is not int
+    if 'max_success_count' in payload and (type(payload['max_success_count']) is not int
             or not 0 <= payload['max_success_count'] <= 999999):
-        raise OfflineDownloadError('原生 V4 ARM 烧录包的成功次数上限须为 0 至 999999 的整数')
+        raise OfflineDownloadError('原生 ARM 烧录包的成功次数上限须为 0 至 999999 的整数')
     if type(payload.get('connect_under_reset', False)) is not bool:
         raise OfflineDownloadError('connect_under_reset must be a boolean')
     unknown = set(payload) - known
@@ -166,7 +166,7 @@ def compile_project(payload, config, firmware_sources, algorithm_sources, servic
     required = 0
     required_page1 = 0
     from mklink import stm32h7_field_options as h7fields, stm32_stop_options as stops
-    is_register_job = config.model == 'V4' and h7.matches(config.target_part)
+    is_register_job = h7.matches(config.target_part)
     if is_register_job and config.option_bytes:
         after.append((None, h7.encode(config.target_part, 1, config.option_bytes.changes['FZ_IWDG_STOP'])))
     elif isinstance(config.option_bytes, stops.FieldPlan):

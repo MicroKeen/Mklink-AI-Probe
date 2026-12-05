@@ -233,9 +233,10 @@ def parse_offline_config(
     target_part = str(payload.get("target_part") or "").strip() or None
     from mklink import stm32h743_options as h7
     from mklink import stm32h7_field_options as h7fields, stm32_stop_options as stops
-    register_job = model == 'V4' and payload.get('task_format') == 'mkp_v1' and h7.matches(target_part)
+    native_arm = model in ('V3', 'V4') and payload.get('task_format') == 'mkp_v1'
+    register_job = native_arm and h7.matches(target_part)
     recovery_only = False
-    if (model == 'V4' and payload.get('task_format') == 'mkp_v1' and not payload.get('firmwares')
+    if (native_arm and not payload.get('firmwares')
             and payload.get('unlock_before_download') is True and not payload.get('lock_after_download')
             and not payload.get('option_bytes') and not payload.get('erase_all_before_download')):
         from mklink.offline_security import offline_security_capability
@@ -247,15 +248,15 @@ def parse_offline_config(
         hpm_user_otp = resolve_hpm_otp(payload.get("hpm_user_otp"), target_part or '', model)
         changes = payload.get("option_bytes", {})
         from mklink import stm32_option_control as control, stm32_pair_options as pairs
-        if changes and model == 'V4' and payload.get('task_format') == 'mkp_v1' and stops.resolve(target_part):
+        if changes and native_arm and stops.resolve(target_part):
             option_bytes = stops.field_plan(target_part, changes, payload.get('security_voltage_mv'))
-        elif changes and model == 'V4' and payload.get('task_format') == 'mkp_v1' and h7fields.resolve(target_part):
+        elif changes and native_arm and h7fields.resolve(target_part):
             option_bytes = h7fields.field_plan(target_part, changes)
         elif register_job and changes:
             option_bytes = h7.field_plan(target_part, changes)
-        elif changes and model == 'V4' and payload.get('task_format') == 'mkp_v1' and pairs.resolve(target_part):
+        elif changes and native_arm and pairs.resolve(target_part):
             option_bytes = pairs.field_plan(target_part, changes, payload.get('security_voltage_mv'))
-        elif changes and model == 'V4' and payload.get('task_format') == 'mkp_v1' and control.resolve(target_part):
+        elif changes and native_arm and control.resolve(target_part):
             option_bytes = control.field_plan(target_part, changes, payload.get('security_voltage_mv'))
         else:
             option_bytes = resolve_option_plan(target_part or '', model, changes)
@@ -268,7 +269,7 @@ def parse_offline_config(
     duration = payload.get("beep_duration_ms", 1000)
     if isinstance(duration, bool) or not isinstance(duration, (int, str)):
         raise OfflineDownloadError("Beep duration (ms) must be an integer")
-    beep_duration_ms = _positive_int(duration, "Beep duration (ms)", 1, 10000)
+    beep_duration_ms = _positive_int(duration, "Beep duration (ms)", 0 if model == "V3" else 1, 10000)
     reset_after_download = _strict_bool(payload.get("reset_after_download", True), "completion reset")
     verify_after_download = _strict_bool(payload.get("verify_after_download", True), "verify after download")
     if hpm_target and not verify_after_download:
@@ -478,8 +479,8 @@ def parse_offline_config(
     if not firmwares and (security or erase_all_before_download) and not recovery_only:
         raise OfflineDownloadError('Configuration-only scripts cannot erase firmware or change read protection')
 
-    if 'max_success_count' in payload and (model != 'V4' or hpm_target or payload.get('task_format') != 'mkp_v1'):
-        raise OfflineDownloadError('成功次数跟踪仅适用于 V4 的 ARM 原生 MKP 作业')
+    if 'max_success_count' in payload and (not native_arm or hpm_target):
+        raise OfflineDownloadError('成功次数跟踪需要 ARM 原生 MKP 作业及下载器计数能力')
     native_hpm = payload.get('task_format') == 'hpm_v1'
     if native_hpm and (model != 'V4' or not hpm_target or hpm_user_otp or not firmwares):
         raise OfflineDownloadError('HPMJOB1 requires a V4 HPM target and firmware images. JTAG OTP is unavailable in this file format.')
@@ -519,8 +520,8 @@ def parse_offline_config(
         programming_protocol=protocol,
         hpm_isp=isp,
         hpm_isp_otp=isp_otp,
-        beep_on_completion=beep_on_completion,
-        beep_duration_ms=beep_duration_ms,
+        beep_on_completion=beep_on_completion and model != "V3",
+        beep_duration_ms=0 if model == "V3" else beep_duration_ms,
         reset_mode=reset_mode,
         reset_voltage_mv=reset_voltage_mv,
         reset_after_download=reset_after_download,
@@ -770,9 +771,11 @@ def _require_script_options(config):
     from mklink import stm32h743_options as h7
     from mklink import stm32_option_control as control, stm32_pair_options as pairs
     from mklink import stm32_stop_options as stops
-    if (isinstance(config.option_bytes, (h7.FieldPlan, control.FieldPlan, pairs.FieldPlan, stops.FieldPlan)) or
-            (config.model == 'V4' and config.security and config.security.family in ('stm32h743-rdp1', 'stm32g474-rdp1', 'stm32-control-rdp1', 'stm32l010-direct-rdp1', 'stm32-pair-rdp1'))):
-        raise OfflineDownloadError('This option job requires the native V4 MKP format')
+    family = config.security.family if config.security else None
+    register_families = ('stm32h743-rdp1', 'stm32-control-rdp1', 'stm32l010-direct-rdp1', 'stm32-pair-rdp1')
+    if (isinstance(config.option_bytes, (h7.FieldPlan, control.FieldPlan, pairs.FieldPlan, stops.FieldPlan))
+            or family in register_families or (config.model == 'V4' and family == 'stm32g474-rdp1')):
+        raise OfflineDownloadError('This option job requires the native MKP format')
 
 
 def generate_offline_script(config: OfflineDownloadConfig, *, firmware_sources=None) -> str:

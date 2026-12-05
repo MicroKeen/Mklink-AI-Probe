@@ -83,7 +83,7 @@ def _profile(part: str, model: str, task_format: str | None = None):
     capability = offline_security_capability(model, part, task_format)
     from . import stm32h7_field_options as h7fields
     from . import stm32_stop_options as stops
-    target = stops.resolve(part) if model == 'V4' and task_format == 'mkp_v1' else None
+    target = stops.resolve(part) if model in ('V3', 'V4') and task_format == 'mkp_v1' else None
     if target:
         h503 = target[0] == stops.H503
         state = 'PRODUCT_STATE' if h503 else 'RDP'
@@ -106,7 +106,7 @@ def _profile(part: str, model: str, task_format: str | None = None):
         return dict(part_number=part, model=model, kind='option_bytes', supported=True, read_supported=True,
                     fields=fields, source=source, security=capability, shadow_supported=True,
                     option_write_supported=editable, register_options=True,
-                    reason='V4 原生烧录包可配置 STOP 模式看门狗。部署需要 OPTION_REGISTER_V1。'), None
+                    reason='原生烧录包可配置 STOP 模式看门狗。部署需要 OPTION_REGISTER_V1。'), None
     from . import stm32_option_control as control
     if capability.get('apply_method') == 'option-pairs':
         from . import stm32_pair_options as pairs
@@ -123,7 +123,7 @@ def _profile(part: str, model: str, task_format: str | None = None):
                     security=capability, source='ST RM0451', option_write_supported=False,
                     reason=capability['reason']), None
     resolved = control.resolve(part)
-    if resolved and model == 'V4' and task_format == 'mkp_v1':
+    if resolved and model in ('V3', 'V4') and task_format == 'mkp_v1':
         p, size = resolved
         fields = []
         for name, mask in [('RDP', p['rdp']), *p['fields'].items()]:
@@ -133,7 +133,7 @@ def _profile(part: str, model: str, task_format: str | None = None):
         return dict(part_number=part, model=model, kind='option_bytes', supported=True, read_supported=True,
                     option_write_supported=True, control_options=True, fields=fields, security=capability,
                     source='ST CMSIS / STM32CubeProgrammer', shadow_supported=False,
-                    reason='通过 V4 原生任务应用，完成后由下载器按所选电压恢复目标供电。'), None
+                    reason='通过原生任务应用，完成后由下载器按所选电压恢复目标供电。'), None
     recipe = (
         _offline_profile(part, str(capability["family"]))
         if capability["supported"]
@@ -409,22 +409,22 @@ def configuration_script(part_number: str, changes: dict, model: str = "V4", tas
         from . import stm32_option_control as control
         from . import stm32_pair_options as pairs, stm32h7_field_options as h7fields
         from . import stm32_stop_options as stops
-        if model == 'V4' and stops.resolve(part_number):
+        if stops.resolve(part_number):
             fields = {k: int(v) if v in ('0', '1') else v for k, v in changes.items()}
             plan = stops.field_plan(part_number, fields, restore_voltage_mv)
             payload.update(option_bytes=plan.changes, security_voltage_mv=plan.restore_mv)
-        elif model == 'V4' and pairs.resolve(part_number):
+        elif pairs.resolve(part_number):
             fields = {k: int(v, 0) if isinstance(v, str) else v for k,v in changes.items()}
             plan = pairs.field_plan(part_number, fields, restore_voltage_mv)
             payload.update(option_bytes=plan.changes, security_voltage_mv=plan.restore_mv)
-        elif model == 'V4' and control.resolve(part_number):
+        elif control.resolve(part_number):
             fields = {k: int(v) if v in ('0', '1') else v for k, v in changes.items()}
             plan = control.field_plan(part_number, fields, restore_voltage_mv)
             payload.update(option_bytes=plan.changes, security_voltage_mv=plan.restore_mv)
-        elif model == 'V4' and h7fields.resolve(part_number):
+        elif h7fields.resolve(part_number):
             fields = {k: int(v) if v in ('0', '1') else v for k,v in changes.items()}
             payload['option_bytes'] = h7fields.field_plan(part_number, fields).changes
-        elif model == 'V4' and h7.matches(part_number):
+        elif h7.matches(part_number):
             changes = dict(changes)
             if changes.get('FZ_IWDG_STOP') in ('0', '1'):
                 changes['FZ_IWDG_STOP'] = int(changes['FZ_IWDG_STOP'])

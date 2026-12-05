@@ -76,7 +76,7 @@ def test_pm0075_high_density_and_connectivity_options(part, dev_id, size, group)
 
 def test_configuration_description_matches_task_format():
     from mklink.device_configuration import describe_configuration
-    for model, fmt, writable in [('V3', 'mkp_v1', False), ('V4', 'script', False), ('V4', 'mkp_v1', True)]:
+    for model, fmt, writable in [('V3', 'mkp_v1', True), ('V3', 'script', False), ('V4', 'script', False), ('V4', 'mkp_v1', True)]:
         info = describe_configuration('STM32H743IITx', model, fmt)
         assert info['option_write_supported'] is writable
         assert [(f['id'], f['writable']) for f in info['fields']] == [('RDP', False), ('FZ_IWDG_STOP', writable)]
@@ -109,7 +109,7 @@ def test_v4_g474_requires_a_bound_power_cycle_capability_before_deployment():
     from mklink.offline_security import offline_security_capability
     for product in (1, 2, 3):
         frame = struct.pack('<8BI3B', 1, product, 3 if product == 1 else 4, 7, 6, 0, 0, 0, mask, 0, 0, 0)
-        assert (token in decode_probe_info(frame).splitlines()) == (product in (2, 3))
+        assert token in decode_probe_info(frame).splitlines()
     assert not offline_security_capability('V4', 'STM32G474xE', 'script')['supported']
     assert offline_security_capability('V4', 'STM32G474xE', 'mkp_v1')['required_capability'] == token
     assert offline_security_capability('V4', 'STM32G474xB', 'mkp_v1')['required_capability'] == 'OPTION_CONTROL_V1=1'

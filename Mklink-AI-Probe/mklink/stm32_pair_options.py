@@ -1,4 +1,4 @@
-"""V4 native F0/F3 ordinary option edits. RDP and write protection are preserved."""
+"""Native F0/F3 ordinary option edits. RDP and write protection are preserved."""
 from dataclasses import dataclass
 from functools import lru_cache
 import json
@@ -115,7 +115,7 @@ def inspect(payload):
                 return action
         raise ValueError('Unknown or altered F0/F3 RDP option-pair descriptor')
     if len(payload) != 124 or payload[:8] != struct.pack('<4sBBH', b'MKOP',4,1,0):
-        raise ValueError('Invalid V4 option-pair descriptor')
+        raise ValueError('Invalid native option-pair descriptor')
     die, size = struct.unpack_from('<I', payload, 20)[0], struct.unpack_from('<I', payload, 32)[0]
     rows = list(struct.iter_unpack('<I4B', payload[56:120]))
     changes = {}
@@ -129,4 +129,4 @@ def inspect(payload):
             p = data['profiles'][i]
             if p['die'] == die and kib == size and payload == _encode(p, size, changes, mv):
                 return 1
-    raise ValueError('Unknown or altered V4 option-pair descriptor')
+    raise ValueError('Unknown or altered native option-pair descriptor')

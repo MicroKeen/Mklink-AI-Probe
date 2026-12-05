@@ -31,8 +31,8 @@ def test_product_is_independent_of_jtag_and_rs485(product, name):
             'RS485_BAUDS=115200', 'RS485_BAUD_PROFILE=1', 'DUMP_WRITE_HPM=1'} <= lines
 
 
-def test_zero_length_arrays_and_reserved_bits_do_not_invent_options():
-    data = struct.pack('<8BI', 1, 1, 3, 7, 2, 0, 0, 0, 1 << 31) + bytes(3)
+def test_zero_length_arrays_and_v4_only_bits_do_not_invent_options():
+    data = struct.pack('<8BI', 1, 1, 3, 7, 2, 0, 0, 0, (1 << 23) | (1 << 24)) + bytes(3)
     assert decode_probe_info(data).splitlines() == ['V3.7.2', 'PROBE_PRODUCT=MKLINK']
 
 
@@ -79,3 +79,14 @@ def test_optional_page_is_read_only_cached_and_scoped_to_one_connection():
     with pytest.raises(MuxError, match='length'):
         read()
     assert bridge._native_feature_page1 == ('a', 1)
+
+def test_v3_offline_features_follow_each_advertised_bit():
+    from mklink import probe_info as info
+
+    features = (info.JOB_COUNTER, info.OPTION_REGISTER, info.OPTION_POWER_CYCLE, info.OPTION_CONTROL,
+                info.OPTION_PAIR_RELOAD, info.OPTION_DIRECT_WORD, info.OPTION_FLASH_REGIONS)
+    for mask in (0, 0xfe7f8278, *(1 << shift for shift in range(25, 32))):
+        frame = struct.pack('<8BI3B', 1, 1, 3, 7, 4, 2, 1, 0, mask, 0, 0, 0)
+        lines = set(decode_probe_info(frame).splitlines())
+        assert lines.intersection(features) == {name for bit, name in enumerate(features, 25) if mask & (1 << bit)}
+        assert info.PRIVATE_STARTUP_CONFIG not in lines and info.NATIVE_JTAG_CLOCK not in lines

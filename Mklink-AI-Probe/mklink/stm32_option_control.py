@@ -1,4 +1,4 @@
-"""V4 native option control recipes derived from matched ST device descriptions."""
+"""Native option control recipes derived from matched ST device descriptions."""
 from dataclasses import dataclass
 from functools import lru_cache
 import json

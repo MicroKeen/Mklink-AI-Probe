@@ -1184,7 +1184,7 @@ def create_offline_download_router(
                 raise HTTPException(409, '当前下载器固件不支持读取烧录次数 (PACKAGE_COUNTER_V1)。')
             if listing:
                 _, root = bound_disk(bridge, probe_id)
-                paths = job_counter.deployed_packages(root)
+                paths = job_counter.deployed_packages(root, fixed_slot_only=bridge._native_product_id == 1)
                 if bound_disk(bridge, probe_id)[1] != root:
                     raise ValueError('Probe volume changed during package enumeration')
                 return {'probe_id': probe_id, 'paths': paths}

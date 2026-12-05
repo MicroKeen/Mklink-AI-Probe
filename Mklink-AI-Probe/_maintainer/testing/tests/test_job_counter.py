@@ -32,9 +32,11 @@ def test_header(algorithm, maximum):
 
 
 @pytest.fixture
-def probe(cold_probe, tmp_path, monkeypatch):
+def probe(cold_probe, tmp_path, monkeypatch, request):
     bridge, link = cold_probe
-    link.info = bytes(1) + struct.pack('<8BI3B', 1, 2, 4, 7, 6, 2, 1, 0, (1<<25)|(1<<17), 0, 0, 0)
+    product = getattr(request, 'param', 2)
+    major = 3 if product == 1 else 4
+    link.info = bytes(1) + struct.pack('<8BI3B', 1, product, major, 7, 4, 2, 1, 0, (1<<25)|(1<<17), 0, 0, 0)
     assert bridge.connect(recover_stream=False) and counters.supported(bridge)
     monkeypatch.setattr(jobs, 'bound_disk', lambda *_: ('usb-counter', tmp_path))
     if os.name != 'nt':
@@ -119,6 +121,7 @@ def test_malformed_response(raw):
         counters.decode_counter(raw)
 
 
+@pytest.mark.parametrize('probe', [1, 2], indirect=True)
 def test_shared_counter_reads_bound_probe_without_a_target(probe, project, algorithm, monkeypatch):
     bridge, link, root = probe
     app, _, _ = project
@@ -130,7 +133,17 @@ def test_shared_counter_reads_bound_probe_without_a_target(probe, project, algor
     jobs.deploy_job(bridge, package(algorithm, 2), slot=1)
     client = TestClient(app)
     base = '/api/offline-download/'
-    assert client.post(base+'counter-packages', json={'probe_id':key}).json()['paths'] == ['/MKLINK.MKP']
+    (root / 'Extra').mkdir()
+    (root / 'Extra' / 'X.MKP').write_bytes(b'untouched')
+    v3 = bridge._native_product_id == 1
+    paths = ['/MKLINK.MKP'] if v3 else ['/Extra/X.MKP', '/MKLINK.MKP']
+    assert client.post(base+'counter-packages', json={'probe_id':key}).json()['paths'] == paths
+    if v3:
+        with pytest.raises(ValueError, match='button slot'):
+            bridge.read_offline_job_counter('/Extra/X.MKP')
+        with pytest.raises(ValueError, match='V4 screen'):
+            jobs.deploy_job(bridge, package(algorithm, 2), slot=1, directory='Extra')
+        assert (root / 'Extra' / 'X.MKP').read_bytes() == b'untouched'
     crc = inspect_package((root/'MKLINK.MKP').read_bytes())['crc32']
     link.counter_reply = bytes(1) + struct.pack('<5I', 0, crc, 2, 2, 0)
     result = client.post(base+'counter', json={'probe_id':key,'path':'/MKLINK.MKP'})
@@ -141,7 +154,7 @@ def test_shared_counter_reads_bound_probe_without_a_target(probe, project, algor
     assert not any(op in (0x18,0x19,0x1c) for op,_,_ in link.frames)
 
 
-@pytest.mark.parametrize('product,major,feature,enabled',[(1,3,1<<25,False),(2,4,0,False),(3,4,1<<25,True)])
+@pytest.mark.parametrize('product,major,feature,enabled',[(1,3,1<<25,True),(1,3,0,False),(2,4,0,False),(3,4,1<<25,True)])
 def test_independent_product_gate(cold_probe, product, major, feature, enabled):
     bridge, link = cold_probe
     link.info = bytes(1) + struct.pack('<8BI3B',1,product,major,7,6,2,1,0,feature | (1<<17),0,0,0)

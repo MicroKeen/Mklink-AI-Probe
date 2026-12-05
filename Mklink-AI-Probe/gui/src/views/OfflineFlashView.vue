@@ -265,7 +265,7 @@ const taskFormat = computed({
 })
 const packageModel = computed(() => effectiveModel.value === 'V3' || effectiveModel.value === 'V4')
 const nativePackage = computed(() => packageModel.value && taskFormat.value === 'mkp_v1')
-const counterEligible = computed(() => effectiveModel.value === 'V4' && nativePackage.value && !hpmMode.value)
+const counterEligible = computed(() => nativePackage.value && !hpmMode.value)
 const trackPackage = computed({
   get: () => counterEligible.value && (trackOverride.value ?? (counterSupport.value ?? true)),
   set: (enabled: boolean) => { trackOverride.value = enabled },
@@ -742,7 +742,7 @@ async function searchTargets(openSuggestions = true): Promise<void> {
   targetBusy.value = true
   clearError()
   try {
-    const options = model.value === 'V4' && nativePackage.value ? { limit: 30, includeOptionProfiles: true } : { limit: 30 }
+    const options = nativePackage.value ? { limit: 30, includeOptionProfiles: true } : { limit: 30 }
     const results = await online.searchTargets(query, options)
     if (revision !== targetSearchRevision) return
     targets.value = results
@@ -1141,7 +1141,7 @@ function buildRequest(): {
       verify_after_download: hpmMode.value ? true : verifyAfterDownload.value,
       ...(ispMode.value ? { hpm_isp: ispConfig.value, hpm_isp_otp: ispOfflineOtp.value } : {}),
       ...(!ispMode.value && !nativeHpmJob.value ? {
-        beep_on_completion: beepOnCompletion.value,
+        beep_on_completion: effectiveModel.value !== 'V3' && beepOnCompletion.value,
         beep_duration_ms: Number(beepDurationMs.value),
         reset_after_download: nativePackage.value && lockAfterDownload.value ? false : hpmMode.value || resetAfterDownload.value,
         ...(!hpmMode.value ? {
@@ -1485,8 +1485,8 @@ onBeforeUnmount(() => {
         <div v-else class="security-settings">
           <label v-if="!hpmMode" class="security-option"><input v-model="verifyAfterDownload" data-testid="offline-verify" type="checkbox" />{{ tr('烧录后校验', 'Verify after programming') }}</label>
           <p v-if="!hpmMode && !verifyAfterDownload" class="muted">{{ tr('仍会检查 HEX 格式。部署时将确认下载器是否支持跳过 Flash 内容校验。', 'HEX format checks remain active. Deployment checks whether the probe supports skipping Flash content verification.') }}</p>
-          <label v-if="!nativeHpmJob" class="security-option"><input v-model="beepOnCompletion" type="checkbox" />{{ tr('下载完成响蜂鸣器', 'Beep on completion') }}</label>
-          <label v-if="!nativeHpmJob" class="setting-row"><span>{{ tr('蜂鸣时长（ms）', 'Beep duration (ms)') }}</span><input v-model.number="beepDurationMs" data-testid="offline-beep-duration" type="number" min="1" max="10000" step="1" class="form-input" :disabled="!beepOnCompletion" /></label>
+          <label v-if="!nativeHpmJob && effectiveModel !== 'V3'" class="security-option"><input v-model="beepOnCompletion" type="checkbox" />{{ tr('下载完成响蜂鸣器', 'Beep on completion') }}</label>
+          <label v-if="!nativeHpmJob && effectiveModel !== 'V3'" class="setting-row"><span>{{ tr('蜂鸣时长（ms）', 'Beep duration (ms)') }}</span><input v-model.number="beepDurationMs" data-testid="offline-beep-duration" type="number" min="1" max="10000" step="1" class="form-input" :disabled="!beepOnCompletion" /></label>
           <label class="security-option"><input :checked="nativePackage && lockAfterDownload ? false : resetAfterDownload" type="checkbox" :disabled="hpmMode || (nativePackage && lockAfterDownload)" @change="resetAfterDownload = ($event.target as HTMLInputElement).checked" />{{ nativePackage && lockAfterDownload ? tr('由保护流程完成重载', 'Reload handled by protection') : tr('下载完成复位', 'Reset on completion') }}</label>
           <p v-if="hpmMode" class="security-reason">{{ tr('JTAG ROM API 内部自动复位，保持原有行为。', 'JTAG ROM API resets internally; existing behavior is preserved.') }}</p>
           <template v-else-if="resetAfterDownload && !(nativePackage && lockAfterDownload)">

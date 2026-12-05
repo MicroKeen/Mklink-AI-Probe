@@ -88,19 +88,19 @@ def decode_probe_info(payload: bytes) -> str:
         lines.append(NATIVE_JTAG_CLOCK)
     if product in (2, 3) and features & (1 << 24):
         lines.append(PRIVATE_STARTUP_CONFIG)
-    if product in (2, 3) and features & (1 << 25):
+    if features & (1 << 25):
         lines.append(JOB_COUNTER)
-    if product in (2, 3) and features & (1 << 26):
+    if features & (1 << 26):
         lines.append(OPTION_REGISTER)
-    if product in (2, 3) and features & OPTION_POWER_CYCLE_MASK:
+    if features & OPTION_POWER_CYCLE_MASK:
         lines.append(OPTION_POWER_CYCLE)
-    if product in (2, 3) and features & (1 << 28):
+    if features & (1 << 28):
         lines.append(OPTION_CONTROL)
-    if product in (2, 3) and features & (1 << 29):
+    if features & (1 << 29):
         lines.append(OPTION_PAIR_RELOAD)
-    if product in (2, 3) and features & (1 << 30):
+    if features & (1 << 30):
         lines.append(OPTION_DIRECT_WORD)
-    if product in (2, 3) and features & (1 << 31):
+    if features & (1 << 31):
         lines.append(OPTION_FLASH_REGIONS)
     for name, value in [('WATCH_TIMING', watch), ('UART_BAUD_PROFILE', uart), ('RS485_BAUD_PROFILE', rs485)]:
         if value:

@@ -37,8 +37,9 @@ def test_exact_density_and_firmware_gate(name, die, size, mask, expected):
         _check_job_capabilities(bridge, manifest, 1)
     with pytest.raises(ValueError):
         generate_offline_script(parse_offline_config(job))
-    with pytest.raises(ValueError):
-        local_package(dict(job, model='V3'))
+    v3 = inspect_package(local_package(dict(job, model='V3')))
+    assert v3['required_feature_page1'] == manifest['required_feature_page1']
+    assert [row for row in v3['records'] if row['kind'] != 'JOB_POLICY'] == [row for row in manifest['records'] if row['kind'] != 'JOB_POLICY'] and v3['policy']['beep_ms'] == 0
     assert stops.resolve('STM32L151RC') is None
     assert stops.resolve(name + 'XYZ') is None
     raw = stops.encode(stops.field_plan(name, job['option_bytes'], 3300))

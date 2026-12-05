@@ -395,7 +395,7 @@ def test_v3_stm32f1_series_resolves_device_and_capacity(part_number, device_id, 
     assert f"flash_size=0x{flash_kib * 1024:08X}\n".encode("ascii") in config.security.unlock_config
 
 
-def test_v3_without_post_lock_resets_and_beeps_after_programming():
+def test_v3_without_post_lock_resets_after_programming_without_beep():
     script = generate_offline_script(
         parse_offline_config(_gd32_security_config(lock=False))
     )
@@ -405,12 +405,9 @@ def test_v3_without_post_lock_resets_and_beeps_after_programming():
     program = script.index('load.bin("assets.bin", 0x90000000)')
     reset = script.index("cmd.set_reset()")
     run = script.index("cmd.cpu_run()")
-    beep_on = script.index("cmd.set_beep_on()")
-    delay = script.index("time.sleep_ms(1000)")
-    beep_off = script.index("cmd.set_beep_off()")
     finished = script.index('print("auto download finished")')
-    assert program < reset < run < beep_on < delay < beep_off < finished
-    assert beep_off < script.index("if abort or i + 1 >= AUTO_DOWNLOAD_COUNT:")
+    assert program < reset < run < script.index("if abort or i + 1 >= AUTO_DOWNLOAD_COUNT:") < finished
+    assert "cmd.set_beep" not in script
 
 
 def _execute_completion_script(monkeypatch, payload, *, fail_image=0, reset_rc=0, capability=-1, power_rc=0, idcodes=None):
