@@ -1434,16 +1434,19 @@ onBeforeUnmount(() => {
             <div class="panel-heading"><h2>{{ tr('下载算法', 'Flash algorithm') }}</h2><button v-if="!hpmMode" class="btn btn-sm" type="button" data-testid="offline-add-flm" :disabled="operationBusy" @click="browseManualFlm">{{ tr('添加本地 FLM', 'Add Local FLM') }}</button></div>
         <div class="algorithm-list">
           <div v-for="(item, index) in algorithms" :key="item.id" class="algorithm-row" :class="{ unavailable: !item.available && item.source_kind !== 'upload' }" data-testid="offline-algorithm-row">
-            <div class="row-title"><input v-model="item.file_name" class="compact-input mono"><span>{{ item.origin === '本地文件' ? tr('本地文件', 'Local file') : item.origin }}</span><button class="icon-command" :title="tr('移除算法', 'Remove algorithm')" @click="removeAlgorithm(index)">×</button></div>
+            <div class="row-title"><input v-model="item.file_name" class="compact-input mono"><button class="icon-command" :title="tr('移除算法', 'Remove algorithm')" @click="removeAlgorithm(index)">×</button></div>
             <div v-if="!item.available && item.source_kind !== 'upload'" class="algorithm-warning" data-testid="offline-algorithm-unavailable">
               <span>{{ tr('U 盘中不可用', 'Unavailable on USB drive') }}</span>
               <button class="btn btn-sm" type="button" @click="chooseReplacement(item.id)">{{ tr('选择本地 FLM', 'Choose local FLM') }}</button>
             </div>
-            <label>Flash<input v-model="item.flash_base" class="compact-input mono"></label>
-            <label v-if="item.workspaces && item.workspaces.length > 1">{{ tr('工作区', 'Workspace') }}<select class="compact-input" data-testid="offline-algorithm-workspace" :value="item.source_token ?? ''" @change="chooseWorkspace(item, ($event.target as HTMLSelectElement).value)">
-              <option v-for="choice in item.workspaces" :key="choice.id" :value="choice.source_token ?? ''">{{ choice.ram_base }} · {{ (choice.ram_size ?? 0) / 1024 }} KiB · {{ choice.origin }}</option>
-            </select></label>
-            <label v-else>RAM<input v-model="item.ram_base" class="compact-input mono"></label>
+            <details class="algorithm-settings" :open="item.source_kind === 'upload'">
+              <summary>{{ tr('算法设置', 'Algorithm settings') }}</summary>
+              <label>Flash<input v-model="item.flash_base" class="compact-input mono"></label>
+              <label v-if="item.workspaces && item.workspaces.length > 1">{{ tr('工作区', 'Workspace') }}<select class="compact-input" data-testid="offline-algorithm-workspace" :value="item.source_token ?? ''" @change="chooseWorkspace(item, ($event.target as HTMLSelectElement).value)">
+                <option v-for="choice in item.workspaces" :key="choice.id" :value="choice.source_token ?? ''">{{ choice.ram_base }} · {{ choice.ram_size }} B</option>
+              </select></label>
+              <label v-else>RAM<input v-model="item.ram_base" class="compact-input mono"></label>
+            </details>
           </div>
           <p v-if="!algorithms.length" class="empty-state">{{ tr('尚未配置 FLM', 'No FLM configured') }}</p>
         </div>          </section>
@@ -1577,6 +1580,9 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+.algorithm-settings { grid-column: 1 / -1; color: var(--muted); font-size: 12px; }
+.algorithm-settings summary { cursor: pointer; }
+.algorithm-settings label { margin-top: 6px; }
 .folder-hint { display: block; margin: 0 0 10px; color: var(--muted); }
 .workspace-tabs{display:flex;gap:3px;border-bottom:1px solid var(--border)}.workspace-tabs button{padding:12px 22px;background:var(--surface);border:1px solid var(--border);border-bottom:0;border-radius:7px 7px 0 0;color:var(--muted);cursor:pointer;font-size:13px}.workspace-tabs button[aria-selected=true]{background:var(--bg);color:var(--accent);box-shadow:inset 0 -2px var(--accent)}.workspace-tabs button:disabled{opacity:.5;cursor:default}.configuration-workspace{min-width:0}
 

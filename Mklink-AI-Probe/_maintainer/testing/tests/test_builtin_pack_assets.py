@@ -85,7 +85,7 @@ def test_windows_compaction_preserves_every_member_and_excludes_unlisted_packs(a
     manifest = assets.validate_bundle(bundle)
     original = (bundle / 'vendor.pack').read_bytes()
     out = tmp_path / 'staged'
-    assets.stage_windows_packs(bundle, out, manifest)
+    assets.stage_desktop_packs(bundle, out, manifest)
     assert assets.validate_bundle(out)['svd_target_count'] == 1
     assert (bundle / 'vendor.pack').read_bytes() == original
     assert {p.name for p in out.iterdir()} == {'manifest.json', 'vendor.pack'}
@@ -108,3 +108,42 @@ def test_pyocd_xml_named_svd_is_losslessly_compressed(assets, tmp_path):
     with ZipFile(compact) as archive:
         assert archive.getinfo('LPC54114_cm4.xml').compress_type == ZIP_LZMA
         assert archive.read('LPC54114_cm4.xml') == b'<device/>'
+
+
+def test_pack_flm_members_share_one_payload_across_versions_and_catalogs(assets, tmp_path, monkeypatch):
+    from mklink.cmsis_dap import builtin_pack_bundle as reader
+    from pyocd.target.pack.cmsis_pack import CmsisPack
+
+    source = tmp_path / 'inputs'
+    source.mkdir()
+    destination = tmp_path / 'installed' / 'builtin_packs'
+    monkeypatch.setattr(reader, '_default_bundle_root', lambda: destination)
+    shared = b'also in the main FLM catalog'
+    pack_only = b'shared between two vendor Packs'
+    digest = hashlib.sha256(shared).hexdigest()
+    relative = f'blobs/{digest[:2]}/{digest}.flm'
+    blob = destination.parent / 'builtin_flm' / relative
+    blob.parent.mkdir(parents=True)
+    blob.write_bytes(shared)
+    packs = [{'file': 'a.pack'}, {'file': 'b.pack'}]
+    for pack in packs:
+        with ZipFile(source / pack['file'], 'w') as archive:
+            archive.writestr('Vendor.pdsc', '<package><vendor>Vendor</vendor><name>DFP</name></package>')
+            archive.writestr('Flash/Main.FLM', shared)
+            archive.writestr('Flash/Opt.FLM', pack_only)
+    assets.stage_desktop_packs(source, destination, {'packs': packs, 'svd_target_count': 0},
+                               [{'file': relative, 'sha256': digest}])
+    assert len(list(destination.parent.rglob('*.flm'))) == 2
+    for pack in packs:
+        path = destination / pack['file']
+        with ZipFile(path) as archive:
+            assert archive.read('Flash/Main.FLM').startswith(reader.FLM_REFERENCE_MAGIC)
+        with reader.pyocd_pack_reference(path) as archive:
+            device_pack = CmsisPack(archive)
+            assert device_pack.get_file('Flash/Main.FLM').read() == shared
+            assert device_pack.get_file('Flash/Opt.FLM').read() == pack_only
+    assert reader.pyocd_pack_reference(source / 'a.pack') == str(source / 'a.pack')
+    blob.write_bytes(b'damaged')
+    with reader.pyocd_pack_reference(destination / 'a.pack') as archive:
+        with pytest.raises(reader.BuiltinPackBundleError, match='integrity'):
+            archive.read('Flash/Main.FLM')

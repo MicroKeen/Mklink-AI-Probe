@@ -2371,7 +2371,8 @@ def _pack_memory_regions(part_number: str, pack_path: Path) -> List[MemoryRegion
 
     from mklink.cmsis_dap.h7_dualcore import install_pack_compatibility
     install_pack_compatibility()
-    pack = CmsisPack(str(pack_path))
+    from mklink.cmsis_dap.builtin_pack_bundle import pyocd_pack_reference
+    pack = CmsisPack(pyocd_pack_reference(pack_path))
     matches = [
         device for device in pack.devices
         if str(device.part_number).casefold() == part_number.casefold()

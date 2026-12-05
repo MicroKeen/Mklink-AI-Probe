@@ -16,6 +16,7 @@ from zlib import error as ZlibError
 
 from .s32k3_flm import layout, code_range
 from .models import TargetRecord, MemoryRegion
+from .builtin_pack_bundle import pyocd_pack_reference
 from .paths import PackPaths
 from .pyocd_runtime import import_pyocd_attr
 
@@ -145,7 +146,7 @@ def _pack_algorithms(record: TargetRecord, part_number: str) -> list[FlashAlgori
 
     from .h7_dualcore import install_pack_compatibility
     install_pack_compatibility()
-    pack = CmsisPack(str(pack_path))
+    pack = CmsisPack(pyocd_pack_reference(pack_path))
     try:
         devices = [
             device for device in pack.devices
@@ -341,7 +342,7 @@ def _extract_bytes(algorithm: FlashAlgorithm) -> bytes:
 
     from .h7_dualcore import install_pack_compatibility
     install_pack_compatibility()
-    pack = CmsisPack(str(pack_path))
+    pack = CmsisPack(pyocd_pack_reference(pack_path))
     try:
         devices = [
             device for device in pack.devices
