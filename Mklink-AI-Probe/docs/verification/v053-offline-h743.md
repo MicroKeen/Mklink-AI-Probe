@@ -54,6 +54,7 @@ F101/F102 低、中密度采用 ST PM0075 第 5、20–21 页定义的反码对�
 | Windows 模拟卷、串口与共享 HTTP | 校验包头和 CRC、隐藏属性、同包重复部署、失配、缺失、损坏、激活失败、旧固件、slot 0、busy 和固定槽拒绝。支持按设备身份读取，无需连接目标。 |
 | 本机桌面和 Web | 双击两个入口，使用实际 H743 HEX 和 Keil FLM 生成上限 17 的包；模拟设备返回 1/1 和 pending，两个前端均正确显示。入口和截图保存在 F:/MKLink-Build/reports/v053-v4-offline-count/qualified。 |
 | 普通 V4 和 STM32H743 实板 | 固件会话用公开 SDK 安装根槽限额 1 的包，首次烧录成功，重复部署后仍为 1/1，第二次运行被拒。生产 Web 读取根槽结果为 state=0、used=1、maximum=1、pending=0。证据在 F:/MKLink-Build/v4-package-count-20261205/ui-spent.json 和同目录 ui-spent.png。 |
+| 普通 V4 屏幕、子目录任务 | 固件 92d6a2c8，上位机 bebc2ee0。现场从屏幕选择 /COUNTTEST/H7LIMIT.MKP，达到 1/1 后再次运行，屏幕提示 Limit reached，进度停在 0%。生产上位机从同一路径读回 used=1、maximum=1、pending=0。H743 全片 2,097,152 字节独立回读与原备份一致。原始记录在 F:/MKLink-Build/v4-package-count-20261205/acceptance.json，同目录 h7limit-screen-1of1.png 和 screen-host-final.png 分别为屏幕照片和上位机截图。 |
 | HPMLink、其他操作系统 | HPMLink 产品门禁通过协议模型。Linux、macOS 的 FAT 隐藏属性及 HPMLink 计数待实机验证。 |
 
 上位机定向后端回归共 509 项通过，其中一项在指定本机 Keil STM32G4xx_DFP 1.6.0 的路径后单独通过。GUI 全量 143 个测试文件、1571 项通过。扩大到 AXF 模块时有两项旧断言失败，两项均要求手动重载后停采。独立解包本轮开始前的提交 00253c83 重跑，复现了相同的两个断言。记录见 F:/MKLink-Build/reports/v053-v4-offline-count/qualified/symbols-baseline.log。
