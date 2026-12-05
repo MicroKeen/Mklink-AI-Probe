@@ -33,25 +33,29 @@ def _data():
 @lru_cache(maxsize=2048)
 def resolve(part):
     part = (part or '').strip().upper()
-    if not re.fullmatch(r'STM32(?:F[247]|C0|G[04]|L[45]|U[05])[A-Z0-9]{4,10}', part):
+    if not re.fullmatch(r'STM32(?:F[247]|C0|G[04]|L[45]|U[035]|WBA)[A-Z0-9]{4,10}', part):
         return None
     return match_part(part, *_data())
 
 
 def match_part(part, data, order_codes):
-    key = part[:11]
-    if len(part) == 11 and key[9] == 'X':
-        choices = {tuple(v) for k, v in data['parts'].items() if k[:9] == key[:9] and k[10] == key[10]}
+    width = 12 if part.startswith('STM32WBA') else 11
+    key = part[:width]
+    if len(part) == width and key[-2] == 'X':
+        choices = {tuple(v) for k, v in data['parts'].items() if k[:-2] == key[:-2] and k[-1] == key[-1]}
         if len(choices) != 1:
             return None
         index, size = choices.pop()
     else:
         if key not in data['parts']:
             return None
-        if len(part) > 11 and not any(
-            re.fullmatch(model.upper().replace('X', '[0-9X]'), part) for model in order_codes.get(key, ())
-        ):
-            return None
+        if len(part) > width:
+            aliases = order_codes.get(key, ())
+            if width == 12:
+                # The CubeMX order-code index also has 11-character WBA keys.
+                aliases = (*aliases, *order_codes.get(key[:-1], ()))
+            if not any(re.fullmatch(model.upper().replace('X', '[0-9X]'), part) for model in aliases):
+                return None
         index, size = data['parts'][key]
     return data['profiles'][index], size
 

@@ -202,3 +202,84 @@ def test_register_only_project_needs_no_main_algorithm_catalog(monkeypatch):
     manifest = inspect_package(local_package(cfg))
     assert manifest['program_bytes'] == 0 and not manifest['algorithms']
     assert [r.get('action') for r in manifest['records'] if 'action' in r] == [1]
+
+
+@pytest.mark.parametrize('part,die,density_address,kib', [
+    ('STM32U031C6Tx', 0x459, 0x1FFF3EA0, 32),
+    ('STM32U073C8Ux', 0x489, 0x1FFF6EA0, 64),
+    ('STM32U083CCUx', 0x489, 0x1FFF6EA0, 256),
+    ('STM32U375CETx', 0x454, 0x0BFA07A0, 512),
+    ('STM32U385CGTx', 0x454, 0x0BFA07A0, 1024),
+    ('STM32U3B5CGTx', 0x42A, 0x0BFA07A0, 1024),
+    ('STM32U3C5CITx', 0x42A, 0x0BFA07A0, 2048),
+    ('STM32WBA52CEUx', 0x492, 0x0BF907A0, 512),
+    ('STM32WBA64CIUx', 0x4B0, 0x0BFA07A0, 2048),
+])
+def test_open_device_ordinary_configuration(part, die, density_address, kib):
+    from mklink.device_configuration import read_configuration
+
+    cfg = dict(model='V4', task_format='mkp_v1', target_part=part, algorithms=[], firmwares=[],
+               security_voltage_mv=3300, option_bytes={'nRST_STOP': 1, 'nRST_STDBY': 0})
+    manifest = inspect_package(local_package(cfg))
+    assert manifest['required_features'] == control.MASK
+    records = manifest['records']
+    assert [r['action'] for r in records if 'action' in r] == [1]
+    check = next(r for r in records if r['kind'] == 'CHECK16')
+    assert (check['address'], check['mask'], check['expected']) == (density_address, 0xFFFF, kib)
+    assert next(r['expected'] for r in records if r['kind'] == 'CHECK32') == die
+    profile, _ = control.resolve(part)
+    if part.startswith(('STM32U3', 'STM32WBA')):
+        assert (profile['address'], profile['status'], profile['control']) == (
+            0x40022040, 0x40022020, 0x40022028)
+        assert profile['constants'] == [[profile['address'], 1 << 31, 0],
+                                        [profile['status'], 3 << 18, 0]]
+    else:
+        assert profile['constants'] == [[profile['status'], 3 << 20, 0]]
+
+    registers = {profile['id_address']: die, density_address: kib, profile['status']: 0,
+                 profile['address']: 0xAA | profile['fields']['nRST_STOP']}
+    reads = []
+
+    def read(address, size):
+        reads.append((address, size))
+        return registers[address].to_bytes(size, 'little')
+
+    device = SimpleNamespace(mcu_name=part, read_memory=read)
+
+    def snapshot():
+        return read_configuration(device, part, task_format='mkp_v1')
+
+    assert {f['id']: f['current'] for f in snapshot()['fields'] if f['writable']} == cfg['option_bytes']
+    for address, wrong in [(density_address, 0), (density_address, 0xFFFF),
+                           (density_address, kib // 2), (profile['id_address'], die ^ 1)]:
+        original = registers[address]
+        registers[address] = wrong
+        reads.clear()
+        with pytest.raises(ValueError, match='identity or Flash density'):
+            snapshot()
+        assert reads[-1][0] == address and len(reads) <= 2
+        registers[address] = original
+    for address, mask, _ in profile['constants']:
+        for bit in range(mask.bit_length()):
+            if mask & (1 << bit):
+                registers[address] ^= 1 << bit
+                with pytest.raises(ValueError, match='security state'):
+                    snapshot()
+                registers[address] ^= 1 << bit
+    registers[profile['address']] = 0xBB
+    with pytest.raises(ValueError, match='RDP level 0'):
+        snapshot()
+    security = describe_configuration(part, 'V4', 'mkp_v1')['security']
+    assert not security['lock_supported'] and not security['unlock_supported']
+    for flag in ('lock_after_download', 'unlock_before_download'):
+        with pytest.raises(ValueError):
+            local_package({**cfg, flag: True})
+
+
+
+@pytest.mark.parametrize('part', [
+    'STM32WBA52C', 'STM32WBA52CGZZ', 'STM32WBA23KE', 'STM32WBA25CE',
+    'STM32WBA50CG', 'STM32WB55CG', 'STM32U335CE',
+])
+def test_unqualified_model_has_no_open_device_recipe(part):
+    assert control.resolve(part) is None
