@@ -423,7 +423,7 @@ def offline_security_capability(model: str, part_number: str, task_format: str =
         return dict(model=normalized_model, part_number=part, supported=True, unlock_supported=True,
                     lock_supported=True, family='stm32h743-rdp1', reason='需要 OPTION_REGISTER_V1；受保护时仍须验证器件容量。',
                     unlock_erases_flash=True, reversible_lock=True, voltage_options_mv=[], default_voltage_mv=None,
-                    apply_method='register-v2', required_capability=h7.CAPABILITY)
+                    apply_method='register-v2', required_capability=h7.CAPABILITY, standalone_unlock=True)
     base = security_capability(part)
     profile = _offline_profile(part, base.family)
     native_v4_g474 = normalized_model == 'V4' and task_format == 'mkp_v1' and base.family == _STM32G474_FAMILY
@@ -461,6 +461,8 @@ def offline_security_capability(model: str, part_number: str, task_format: str =
         "unlock_supported": supported,
         "lock_supported": supported,
         "family": base.family if supported else "",
+        "standalone_unlock": (supported and normalized_model == "V4" and task_format == "mkp_v1"
+                              and base.family in (_STM32F103_FAMILY, _STM32G474_FAMILY)),
         **({"required_capability": "OPTION_POWER_CYCLE_V1=1"} if supported and native_v4_g474 else {}),
         "reason": reason,
         "unlock_erases_flash": bool(base.unlock_erases_flash) if supported else False,

@@ -338,7 +338,7 @@ const canBuild = computed(() => (
   && (ispMode.value || !hpmOtpPending.value || !!hpmOfflineOtp.value)
   && ((firmwares.value.length === 0 && Object.keys(optionByteChanges.value).length > 0
     && !securityRequested.value && !eraseAllBeforeDownload.value)
-  || (registerRecipe.value && unlockBeforeDownload.value && !lockAfterDownload.value && !eraseAllBeforeDownload.value
+  || (securityCapability.value?.standalone_unlock && unlockBeforeDownload.value && !lockAfterDownload.value && !eraseAllBeforeDownload.value
     && firmwares.value.length === 0 && Object.keys(optionByteChanges.value).length === 0)
   || (firmwares.value.length > 0 && (hpmMode.value
     ? (ispMode.value ? effectiveModel.value === 'V4' && validIspBaud(ispConfig.value.baud_rate)
@@ -1048,7 +1048,7 @@ function buildRequest(): {
   }
   const flmFiles: File[] = []
   const algorithmPayload: OfflineAlgorithmConfig[] = algorithms.value
-    .filter(item => selectedAlgorithmIds.value.has(item.id))
+    .filter(item => firmwares.value.length > 0 && selectedAlgorithmIds.value.has(item.id))
     .map(item => {
     let uploadIndex: number | null = null
     if (item.source_kind === 'upload') {

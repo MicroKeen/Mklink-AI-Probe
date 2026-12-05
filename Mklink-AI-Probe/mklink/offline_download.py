@@ -233,9 +233,15 @@ def parse_offline_config(
     target_part = str(payload.get("target_part") or "").strip() or None
     from mklink import stm32h743_options as h7
     register_job = model == 'V4' and payload.get('task_format') == 'mkp_v1' and h7.matches(target_part)
-    recovery_only = (register_job and payload.get('unlock_before_download') is True
-                     and not payload.get('lock_after_download') and not payload.get('option_bytes')
-                     and not payload.get('erase_all_before_download'))
+    recovery_only = False
+    if (model == 'V4' and payload.get('task_format') == 'mkp_v1' and not payload.get('firmwares')
+            and payload.get('unlock_before_download') is True and not payload.get('lock_after_download')
+            and not payload.get('option_bytes') and not payload.get('erase_all_before_download')):
+        from mklink.offline_security import offline_security_capability
+        capability = offline_security_capability(model, target_part, 'mkp_v1')
+        recovery_only = capability.get('standalone_unlock', False)
+        if recovery_only and capability['voltage_options_mv'] and type(payload.get('security_voltage_mv')) is not int:
+            raise OfflineDownloadError('Select the power restore voltage for standalone erase-and-unlock')
     try:
         hpm_user_otp = resolve_hpm_otp(payload.get("hpm_user_otp"), target_part or '', model)
         changes = payload.get("option_bytes", {})

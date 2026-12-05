@@ -493,3 +493,32 @@ def test_v4_g474_public_preview_preserves_checked_recipe_and_refuses_implicit_vo
     assert manifest['g474_protection']
     del config['security_voltage_mv']
     assert package().status_code == 422
+
+
+@pytest.mark.parametrize('part,register,features', [
+    ('STM32F100C8', False, 0), ('STM32F101ZET6', False, 0), ('STM32F103RET6', False, 0),
+    ('STM32G474xE', False, 1 << 27), ('STM32H743IITx', True, 0),
+])
+def test_public_standalone_recovery_uses_only_the_authorized_option_recipe(project, monkeypatch, part, register, features):
+    from mklink.cmsis_dap.builtin_flm_bundle import discover_builtin_flm_algorithms
+    app, config, _ = project
+    algs = discover_builtin_flm_algorithms(part)
+    _configure_offline_target_metadata(app, monkeypatch, target_part=part, algorithms=algs)
+    config.update(model='V4', target_part=part, firmwares=[], algorithms=[], unlock_before_download=True,
+                  lock_after_download=False, reset_after_download=False)
+    client = TestClient(app)
+    def submit():
+        return client.post('/api/offline-download/package?download=true', data={'config_json': json.dumps(config)})
+    if not register:
+        assert submit().status_code == 422
+        config['security_voltage_mv'] = 3300
+    response = submit()
+    assert response.status_code == 200, response.text
+    manifest = inspect_package(response.content)
+    assert manifest['program_bytes'] == manifest['erase_bytes'] == 0
+    assert [r['action'] for r in manifest['records'] if 'action' in r] == [3]
+    assert len(manifest['algorithms']) == (0 if register else 1)
+    assert manifest.get('required_features', 0) == features
+    for flags in ({'unlock_before_download':False}, {'unlock_before_download':True, 'lock_after_download':True}):
+        config.update(flags)
+        assert submit().status_code == 422

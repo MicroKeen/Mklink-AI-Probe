@@ -135,6 +135,7 @@ export interface OfflineConfigPayload {
 }
 
 export interface OfflineSecurityCapability {
+  standalone_unlock?: boolean
   required_capability?: string
   apply_method?: 'ctrl-ap' | 'register-v2'
   model: string

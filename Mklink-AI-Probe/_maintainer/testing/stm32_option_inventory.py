@@ -65,7 +65,8 @@ def collect(pack_root, bundle_root, cube_db):
                 if model == 'V4' and fmt == 'mkp_v1' and h7.matches(part):
                     names = ['FZ_IWDG_STOP']
                 row[f'{model}_{fmt}'] = dict(protect=cap['lock_supported'], recover=cap['unlock_supported'],
-                                              fields=names, requires=cap.get('required_capability'))
+                                              fields=names, standalone_unlock=cap.get('standalone_unlock', False),
+                                              requires=cap.get('required_capability'))
         rows.append(row)
     groups = {}
     for name in sorted(set(db) | {r['series'] for r in rows}):
