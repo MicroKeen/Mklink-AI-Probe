@@ -830,91 +830,61 @@ def test_stm32g474_option_programming_rejects_irreversible_rdp2() -> None:
         PyOcdBackend._program_stm32g474_option_registers(Target(), bytes(desired))
 
 
-def test_stm32h743_security_updates_mirrors_and_preserves_other_options() -> None:
-    class Target(FakeTarget):
-        def __init__(self):
-            super().__init__()
-            self.current = [0x0BC6AAF0, 0x0BC6AAF0]
-            self.programmed = list(self.current)
-            self.flash_control = [0x31, 0x31]
-            self.option_control = 1
-            self.writes = []
-
-        def read_memory_block8(self, address, size):
-            if address == 0x5C001000:
-                return (0x20036450).to_bytes(4, "little")[:size]
-            if address == 0x1FF1E880:
-                return (2048).to_bytes(2, "little")[:size]
-            if address == 0x52002018:
-                return self.option_control.to_bytes(4, "little")[:size]
-            if address in PyOcdBackend._STM32H743_OPTSR_CUR_REGISTERS:
-                index = PyOcdBackend._STM32H743_OPTSR_CUR_REGISTERS.index(address)
-                return self.current[index].to_bytes(4, "little")[:size]
-            if address in PyOcdBackend._STM32H743_OPTSR_PRG_REGISTERS:
-                index = PyOcdBackend._STM32H743_OPTSR_PRG_REGISTERS.index(address)
-                return self.programmed[index].to_bytes(4, "little")[:size]
-            if address in PyOcdBackend._STM32H743_FLASH_SR_REGISTERS:
-                return (0).to_bytes(4, "little")[:size]
-            if address in PyOcdBackend._STM32H743_FLASH_CR_REGISTERS:
-                index = PyOcdBackend._STM32H743_FLASH_CR_REGISTERS.index(address)
-                return self.flash_control[index].to_bytes(4, "little")[:size]
-            raise AssertionError(hex(address))
-
-        def write32(self, address, value):
-            self.writes.append((address, value))
-            if address in PyOcdBackend._STM32H743_FLASH_KEY_REGISTERS:
-                index = PyOcdBackend._STM32H743_FLASH_KEY_REGISTERS.index(address)
-                self.flash_control[index] &= ~1
-            elif address == 0x52002008:
-                self.option_control &= ~1
-            elif address in PyOcdBackend._STM32H743_OPTSR_PRG_REGISTERS:
-                index = PyOcdBackend._STM32H743_OPTSR_PRG_REGISTERS.index(address)
-                self.programmed[index] = value
-            elif address == 0x52002018 and value == 2:
-                self.current = list(self.programmed)
-                self.option_control &= ~2
-            elif address == 0x52002018:
-                self.option_control = value
-            elif address in PyOcdBackend._STM32H743_FLASH_CR_REGISTERS:
-                index = PyOcdBackend._STM32H743_FLASH_CR_REGISTERS.index(address)
-                self.flash_control[index] = value
-
-        def flush(self):
-            pass
-
-    target = Target()
-    original = tuple(target.current)
-    backend = PyOcdBackend()
-    backend._session = FakeSession(target)
-    backend._security_family = "stm32h743-rdp1"
-
-    assert "global reversible" in backend.lock_security()
-    assert [word >> 8 & 0xFF for word in target.current] == [0xBB, 0xBB]
-    assert all(
-        current & ~PyOcdBackend._STM32H743_RDP_MASK
-        == before & ~PyOcdBackend._STM32H743_RDP_MASK
-        for current, before in zip(target.current, original)
-    )
-    assert "mass-erased" in backend.unlock_security()
-    assert tuple(target.current) == original
-    rdp_writes = [
-        value >> 8 & 0xFF
-        for address, value in target.writes
-        if address in PyOcdBackend._STM32H743_OPTSR_PRG_REGISTERS
-    ]
-    assert rdp_writes == [0xBB, 0xBB, 0xAA, 0xAA]
-    assert 0xCC not in rdp_writes
+@pytest.mark.parametrize("value", [0xBB, 0xAA])
+def test_h743_uses_single_global_option_register_and_checks_fresh_session(value, monkeypatch):
+    from mklink import stm32h743_options as h
+    from types import SimpleNamespace
+    initial = 0x0BC600F0 | ((0xAA if value == 0xBB else 0xBB) << 8)
+    regs = {h.CURRENT:initial, h.PROGRAM:initial, h.CONTROL:1, h.ID_ADDR:0x20036450, h.SIZE_ADDR:2048}
+    for _, address, _, staged in h.GUARDS[2:]:
+        regs[address] = regs[staged] = 255
+    writes = []
+    def write(address, val):
+        writes.append((address,val))
+        assert address in {h.KEY,h.CONTROL,h.PROGRAM}
+        if address == h.KEY and val == h.KEYS[1]:
+            regs[h.CONTROL] = 0
+        elif address == h.CONTROL and val & 2:
+            regs[h.CURRENT], regs[h.CONTROL] = regs[h.PROGRAM], 0
+        elif address != h.KEY:
+            regs[address] = val
+    def read(address, size):
+        if 0x08000000 <= address < 0x08200000:
+            assert value == 0xAA and events[-1] == 'connect'
+            flash_reads.append(address)
+            return b'\xff' * size
+        assert address not in (0x5200211c,0x52002120)
+        return regs[address].to_bytes(4,'little')[:size]
+    target = SimpleNamespace(read_memory_block8=read,write32=write,flush=lambda:None)
+    events, flash_reads = [], []
+    backend = PyOcdBackend(power_cycle=lambda *args:events.append('power-cycle'))
+    backend._session = SimpleNamespace(target=target,options={})
+    backend._connection_arguments = {'target':'STM32H743IITx'}
+    backend._reset_voltage_mv = 3300
+    backend._security_family = 'stm32h743-rdp1'
+    backend._probe_identifier = 'selected'
+    def reconnect(**kwargs):
+        assert backend._session is None
+        backend._session = SimpleNamespace(target=SimpleNamespace(read_memory_block8=read),options={})
+        events.append('connect')
+    def disconnect():
+        backend._session = None
+        events.append('disconnect')
+    monkeypatch.setattr(backend,'connect',reconnect)
+    monkeypatch.setattr(backend,'disconnect',disconnect)
+    if value == 0xBB:
+        assert 'pending' in backend.lock_security()
+        backend.reset_run('power-cycle')
+    else:
+        assert 'verified erased' in backend.unlock_security()
+    assert [w for a,w in writes if a==h.PROGRAM] == [(initial & ~h.RDP) | value<<8]
+    assert events == ['disconnect','power-cycle','connect']
+    assert len(flash_reads) == (512 if value == 0xAA else 0)
 
 
-def test_stm32h743_option_programming_rejects_irreversible_rdp2() -> None:
-    class Target:
-        def write32(self, _address, _value):
-            raise AssertionError("RDP2 payload must be rejected before any write")
-
+def test_stm32h743_option_programming_rejects_irreversible_rdp2():
     with pytest.raises(RuntimeError, match="reversible RDP"):
-        PyOcdBackend._program_stm32h743_option_registers(
-            Target(), (0x0BC6CCF0, 0x0BC6CCF0)
-        )
+        PyOcdBackend._program_stm32h743_option_registers(None, 0x0bc6ccf0)
 
 
 def test_stm32l010_security_preserves_all_non_rdp_option_bytes() -> None:

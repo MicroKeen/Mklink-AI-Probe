@@ -934,6 +934,7 @@ class PyOcdBackend:
         self._profile_started_running = False
         self._flash_prepare_reset_allowed = False
         self._connection_arguments: Optional[dict[str, Any]] = None
+        self._h743_pending_lock = None
         self._py32f030_unlock_transition_pending = False
         self._nrf54l_lock_pending = False
         self._erased_ranges: Tuple[Tuple[int, int], ...] = ()
@@ -1418,9 +1419,11 @@ class PyOcdBackend:
                         else "STM32L010 read protection was already disabled"
                     )
                 if self._security_family == "stm32h743-rdp1":
-                    changed, _desired = self._write_stm32h743_rdp(0xAA)
+                    changed, expected = self._write_stm32h743_rdp(0xAA)
+                    if changed:
+                        self._verify_h743_reload(expected, unlock=True)
                     return (
-                        "STM32H743 read protection was disabled; main Flash was mass-erased and a power-cycle reset is required"
+                        "STM32H743 read protection disabled and 2 MiB verified erased after power cycle"
                         if changed
                         else "STM32H743 read protection was already disabled"
                     )
@@ -1505,9 +1508,10 @@ class PyOcdBackend:
                         else "STM32L010 reversible read protection was already active"
                     )
                 if self._security_family == "stm32h743-rdp1":
-                    changed, _desired = self._write_stm32h743_rdp(0xBB)
+                    changed, expected = self._write_stm32h743_rdp(0xBB)
+                    self._h743_pending_lock = expected if changed else None
                     return (
-                        "STM32H743 global reversible read protection was written; a power-cycle reset is required to activate it"
+                        "STM32H743 global reversible read protection staged; power-cycle verification pending"
                         if changed
                         else "STM32H743 reversible read protection was already active"
                     )
@@ -1740,161 +1744,81 @@ class PyOcdBackend:
         defined = (0, 2, *range(4, 20))
         return all(actual[index] == desired[index] for index in defined)
 
-    _STM32H743_OPTSR_CUR_REGISTERS = (0x5200201C, 0x5200211C)
-    _STM32H743_OPTSR_PRG_REGISTERS = (0x52002020, 0x52002120)
-    _STM32H743_FLASH_KEY_REGISTERS = (0x52002004, 0x52002104)
-    _STM32H743_FLASH_CR_REGISTERS = (0x5200200C, 0x5200210C)
-    _STM32H743_FLASH_SR_REGISTERS = (0x52002010, 0x52002110)
-    _STM32H743_RDP_MASK = 0x0000FF00
-    _STM32H743_OPTCHANGEERR = 1 << 30
-
-    @classmethod
-    def _stm32h743_option_words(
-        cls, target: Any, registers: Tuple[int, int]
-    ) -> Tuple[int, int]:
-        return tuple(
-            int.from_bytes(cls._read_target_bytes(target, address, 4), "little")
-            for address in registers
-        )  # type: ignore[return-value]
-
-    def _write_stm32h743_rdp(self, value: int) -> Tuple[bool, Tuple[int, int]]:
-        if value not in {0xAA, 0xBB}:
-            raise RuntimeError("invalid STM32H743 reversible RDP value")
-        session = self._require_session()
-        target = session.target
-        device_id = int.from_bytes(
-            self._read_target_bytes(target, 0x5C001000, 4), "little"
-        ) & 0xFFF
-        if device_id != 0x450:
-            raise RuntimeError("connected target identity does not match STM32H743")
-        flash_size_kib = int.from_bytes(
-            self._read_target_bytes(target, 0x1FF1E880, 2), "little"
-        )
-        if flash_size_kib != 2048:
-            raise RuntimeError("connected target Flash size does not match STM32H743xI")
-
-        current = self._stm32h743_option_words(
-            target, self._STM32H743_OPTSR_CUR_REGISTERS
-        )
-        programmed = self._stm32h743_option_words(
-            target, self._STM32H743_OPTSR_PRG_REGISTERS
-        )
-        current_rdp = tuple((word >> 8) & 0xFF for word in current)
-        programmed_rdp = tuple((word >> 8) & 0xFF for word in programmed)
-        if 0xCC in current_rdp or 0xCC in programmed_rdp:
+    def _write_stm32h743_rdp(self, value: int):
+        from mklink import stm32h743_options as h7
+        if value not in (0xAA, 0xBB):
+            raise RuntimeError("Only reversible STM32H743 RDP transitions are supported")
+        target = self._require_session().target
+        read = lambda address, size: self._read_target_bytes(target, address, size)
+        current, programmed, preserved = h7.snapshot(read)
+        rdp = current & h7.RDP
+        if rdp == h7.TERMINAL:
             raise RuntimeError("STM32H743 RDP level 2 is irreversible and unsupported")
-        if len(set(current_rdp)) != 1 or current_rdp != programmed_rdp:
-            raise RuntimeError("STM32H743 Flash banks have inconsistent RDP state")
-        if value == 0xAA and current_rdp[0] == 0xAA:
-            return False, programmed
-        if value == 0xBB and current_rdp[0] not in {0xAA, 0xCC}:
-            return False, programmed
-
-        desired = tuple(
-            (word & ~self._STM32H743_RDP_MASK) | (value << 8)
-            for word in programmed
-        )
+        if (value == 0xAA) == (rdp == h7.OPEN):
+            return False, None
+        if self._connection_arguments is None or self._reset_voltage_mv not in _POWER_CYCLE_VOLTAGES_MV:
+            raise RuntimeError("H743 security changes require a selected power-cycle voltage and reconnect configuration")
+        desired = (programmed & ~h7.RDP) | value << 8
         self._program_stm32h743_option_registers(target, desired)
-        actual = self._stm32h743_option_words(
-            target, self._STM32H743_OPTSR_CUR_REGISTERS
-        )
-        for before, after in zip(current, actual):
-            if after & self._STM32H743_OPTCHANGEERR:
-                raise RuntimeError("STM32H743 option change reported an error")
-            if ((after >> 8) & 0xFF) != value:
-                raise RuntimeError("STM32H743 RDP change did not persist")
-            preserved_mask = ~(
-                self._STM32H743_RDP_MASK | self._STM32H743_OPTCHANGEERR
-            ) & 0xFFFFFFFF
-            if after & preserved_mask != before & preserved_mask:
-                raise RuntimeError("STM32H743 non-RDP option fields changed unexpectedly")
-        return True, desired
+        return True, (desired & h7.OPTIONS, preserved)
 
-    @classmethod
-    def _program_stm32h743_option_registers(
-        cls, target: Any, desired: Tuple[int, int]
-    ) -> None:
-        if (
-            len(desired) != 2
-            or any(((word >> 8) & 0xFF) not in {0xAA, 0xBB} for word in desired)
-        ):
+    @staticmethod
+    def _program_stm32h743_option_registers(target, desired):
+        from mklink import stm32h743_options as h7
+        if type(desired) is not int or desired & h7.RDP not in (h7.OPEN, h7.LEVEL1):
             raise RuntimeError("invalid STM32H743 reversible RDP value")
-        write32 = getattr(target, "write32", None)
-        if not callable(write32):
-            raise RuntimeError("target does not support validated 32-bit option writes")
-
-        for key_register, control_register, status_register in zip(
-            cls._STM32H743_FLASH_KEY_REGISTERS,
-            cls._STM32H743_FLASH_CR_REGISTERS,
-            cls._STM32H743_FLASH_SR_REGISTERS,
-        ):
-            if int.from_bytes(
-                cls._read_target_bytes(target, status_register, 4), "little"
-            ) & 1:
-                raise RuntimeError("STM32H743 Flash bank is busy before option change")
-            control = int.from_bytes(
-                cls._read_target_bytes(target, control_register, 4), "little"
-            )
-            if control & 1:
-                write32(key_register, 0x45670123)
-                write32(key_register, 0xCDEF89AB)
-
-        option_control = int.from_bytes(
-            cls._read_target_bytes(target, 0x52002018, 4), "little"
-        )
-        if option_control & 1:
-            write32(0x52002008, 0x08192A3B)
-            write32(0x52002008, 0x4C5D6E7F)
-        option_control = int.from_bytes(
-            cls._read_target_bytes(target, 0x52002018, 4), "little"
-        )
-        if option_control & 1:
-            raise RuntimeError("STM32H743 option registers did not unlock")
-
-        for address, word in zip(cls._STM32H743_OPTSR_PRG_REGISTERS, desired):
-            write32(address, word)
-        flush = getattr(target, "flush", None)
-        if callable(flush):
-            flush()
-        if cls._stm32h743_option_words(
-            target, cls._STM32H743_OPTSR_PRG_REGISTERS
-        ) != desired:
-            raise RuntimeError("STM32H743 option programming registers rejected RDP")
-
-        write32(0x52002018, 1 << 1)  # FLASH_OPTCR.OPTSTART
-        if callable(flush):
-            flush()
+        def read32(address):
+            data = PyOcdBackend._read_target_bytes(target, address, 4)
+            if len(data) != 4:
+                raise RuntimeError("Incomplete H743 option register read")
+            return int.from_bytes(data, "little")
+        control = read32(h7.CONTROL)
+        if control & 1:
+            for key in h7.KEYS:
+                target.write32(h7.KEY, key)
+        control = read32(h7.CONTROL)
+        if control & 3:
+            raise RuntimeError("STM32H743 option controller is locked or already starting")
+        # H743 has one shared OPTSR_PRG. The corresponding bank-two offset is reserved.
+        target.write32(h7.PROGRAM, desired)
+        target.flush()
+        if (read32(h7.PROGRAM) ^ desired) & h7.OPTIONS:
+            raise RuntimeError("STM32H743 option staging readback mismatch")
+        target.write32(h7.CONTROL, control | 2)
+        target.flush()
         deadline = time.monotonic() + 180.0
         while time.monotonic() < deadline:
-            status = cls._stm32h743_option_words(
-                target, cls._STM32H743_FLASH_SR_REGISTERS
-            )
-            option_control = int.from_bytes(
-                cls._read_target_bytes(target, 0x52002018, 4), "little"
-            )
-            if not any(word & 1 for word in status) and not (option_control & (1 << 1)):
+            current = read32(h7.CURRENT)
+            if not current & h7.BUSY:
                 break
             time.sleep(0.05)
         else:
-            raise RuntimeError("STM32H743 option operation did not finish")
+            raise RuntimeError("H743 option commit timed out; do not repeat the write")
+        target.write32(h7.CONTROL, read32(h7.CONTROL) | 1)
+        target.flush()
+        if current & h7.ERROR or (current ^ desired) & h7.OPTIONS:
+            raise RuntimeError("H743 option commit not confirmed; do not repeat the write")
 
-        current = cls._stm32h743_option_words(
-            target, cls._STM32H743_OPTSR_CUR_REGISTERS
-        )
-        if any(word & cls._STM32H743_OPTCHANGEERR for word in current):
-            raise RuntimeError("STM32H743 option change reported an error")
-
-        option_control = int.from_bytes(
-            cls._read_target_bytes(target, 0x52002018, 4), "little"
-        )
-        write32(0x52002018, option_control | 1)
-        for control_register in cls._STM32H743_FLASH_CR_REGISTERS:
-            control = int.from_bytes(
-                cls._read_target_bytes(target, control_register, 4), "little"
-            )
-            write32(control_register, control | 1)
-        if callable(flush):
-            flush()
+    def _verify_h743_reload(self, expected, *, unlock):
+        from mklink import stm32h743_options as h7
+        reconnect = dict(self._connection_arguments)
+        reconnect["connect_mode"] = "under-reset" if unlock else "attach"
+        probe, voltage = self._probe_identifier, self._reset_voltage_mv
+        self._require_session().options["resume_on_disconnect"] = False
+        self.disconnect()
+        self._power_cycle(probe, voltage)
+        self.connect(**reconnect)
+        target = self._require_session().target
+        read = lambda address, size: self._read_target_bytes(target, address, size)
+        # The capacity was positively identified before the write. A protected
+        # system-memory window cannot authorize a new transition.
+        current, _, pairs = h7.snapshot(read, require_density=unlock)
+        if (current & h7.OPTIONS, pairs) != expected:
+            raise RuntimeError("H743 option state changed after power-cycle verification")
+        if unlock:
+            for address in range(0x08000000, 0x08200000, 4096):
+                if read(address, 4096) != bytes([0xFF]) * 4096:
+                    raise RuntimeError("H743 RDP regression did not erase the complete 2 MiB")
 
     _STM32G474_OPTION_REGISTERS = (
         0x40022020,  # OPTR
@@ -2494,6 +2418,7 @@ class PyOcdBackend:
     def disconnect(self) -> None:
         with self._lock:
             session, self._session = self._session, None
+            self._h743_pending_lock = None
             self._erased_ranges = ()
             self._probe_identifier = ""
             self._reset_voltage_mv = None
@@ -3092,6 +3017,11 @@ class PyOcdBackend:
                     nrf54l_security.activate_and_verify_lock(session.target.dp)
                     self._nrf54l_lock_pending = False
                     session.options["resume_on_disconnect"] = False
+                    return
+                if self._h743_pending_lock is not None:
+                    if mode != "power-cycle":
+                        raise RuntimeError("H743 read protection requires its verified power cycle")
+                    self._verify_h743_reload(self._h743_pending_lock, unlock=False)
                     return
                 if mode == "power-cycle":
                     if self._reset_voltage_mv not in _POWER_CYCLE_VOLTAGES_MV:
