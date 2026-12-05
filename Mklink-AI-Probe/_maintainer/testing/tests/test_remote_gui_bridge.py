@@ -40,11 +40,19 @@ def test_runtime_identity_change_rejected_before_opening_upstream():
 
 def test_authenticated_end_to_end_gui_http_uses_only_bound_runtime(monkeypatch):
     seen=[]
+    pools = []
     original=httpx.AsyncClient
     def handler(request):
         seen.append(request)
         return httpx.Response(200, json={'data_hex':'534547474552','address':'0x20000000'})
-    monkeypatch.setattr(httpx,'AsyncClient',lambda **kw: original(**kw,transport=httpx.MockTransport(handler)))
+    def new_pool(**options):
+        assert options['trust_env'] is False
+        assert options['verify'] is False
+        assert options['follow_redirects'] is False
+        pool = original(**options, transport=httpx.MockTransport(handler))
+        pools.append(pool)
+        return pool
+    monkeypatch.setattr(httpx, 'AsyncClient', new_pool)
     info={'instance_id':'fixed','port':18765,'token':'runtime-secret'}
     def dispatch(method, params, context):
         if method=='probe.info': return {'probe_id':'remote-probe','runtime_instance_id':'fixed','connected':True}
@@ -67,13 +75,17 @@ def test_authenticated_end_to_end_gui_http_uses_only_bound_runtime(monkeypatch):
                     assert seen[0].headers['x-auth-token']=='runtime-secret'
                     assert client.post(prefix+'/api/device/power',json={}).status_code==403
                     assert len(seen)==1
+                    for path in ('/api/health', '/api/resources/status') * 2:
+                        assert client.get(prefix + path).status_code == 200
+                    assert len(pools) == 1 and not pools[0].is_closed
                     agent.request_stop()
                     assert client.get(prefix+'/api/health').status_code==410
                     assert client.get(prefix+'/api/health').status_code==410
-                    assert len(seen)==1
+                    assert len(seen)==5
                     client.post(prefix+'/close')
                     assert client.get(prefix+'/api/health').status_code==404
             await asyncio.to_thread(exercise)
+        assert pools[0].is_closed
     asyncio.run(scenario())
 
 

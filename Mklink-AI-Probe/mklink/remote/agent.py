@@ -497,10 +497,15 @@ class SiteAgent:
                 await self._async_stop.wait()
         finally:
             self._ready.clear()
-            await asyncio.to_thread(self.close)
-            self._bound_port = None
-            self._async_stop = None
-            self._loop = None
+            try:
+                close_bridge = getattr(self._gui_bridge, "aclose", None)
+                if close_bridge is not None:
+                    await close_bridge()
+            finally:
+                await asyncio.to_thread(self.close)
+                self._bound_port = None
+                self._async_stop = None
+                self._loop = None
         return 0
 
     async def _handle_connection(self, websocket: Any, *_path: Any) -> None:
