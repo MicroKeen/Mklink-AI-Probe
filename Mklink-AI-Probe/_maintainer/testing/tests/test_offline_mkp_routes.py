@@ -31,7 +31,8 @@ def test_same_hex_uses_internal_and_external_algorithms(dual_flash, model):
     client, config, files = dual_flash
     config['model'] = model
     metadata = client.post('/api/offline-download/inspect-flm', files={'file': files[-1][1]})
-    assert metadata.json() == dict(flash_base=0x90000000, flash_size=4096)
+    import hashlib
+    assert metadata.json() == dict(flash_base=0x90000000, flash_size=4096, content_sha256=hashlib.sha256(files[-1][1][1]).hexdigest())
     result = client.post('/api/offline-download/package?download=true', data={'config_json': json.dumps(config)}, files=files)
     assert result.status_code == 200, result.text
     manifest = inspect_package(result.content)

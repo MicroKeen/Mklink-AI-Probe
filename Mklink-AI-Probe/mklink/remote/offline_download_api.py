@@ -1090,12 +1090,15 @@ def create_offline_download_router(
             def geometry():
                 if file is None and not path.is_file():
                     raise ValueError('Local FLM file is unavailable')
-                with (path.open('rb') if file is None else file.file) as stream:
-                    raw = stream.read(16 * 1024 * 1024 + 1)
-                if len(raw) > 16 * 1024 * 1024:
-                    raise ValueError('FLM exceeds 16 MiB')
+                if file is None:
+                    with path.open('rb') as stream:
+                        raw = stream.read(_MAX_UPLOAD_SIZE + 1)
+                else:
+                    raw = file.file.read(_MAX_UPLOAD_SIZE + 1)
+                if len(raw) > _MAX_UPLOAD_SIZE:
+                    raise ValueError('offline upload size limit exceeded')
                 start, size, *_ = flash_device_geometry(raw)
-                return {'flash_base': start, 'flash_size': size}
+                return {'flash_base': start, 'flash_size': size, 'content_sha256': hashlib.sha256(raw).hexdigest()}
             return await asyncio.to_thread(geometry)
         except (OSError, ValueError) as error:
             raise HTTPException(422, str(error)) from error

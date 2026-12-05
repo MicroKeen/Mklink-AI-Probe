@@ -96,7 +96,7 @@ export function useOfflineFlashApi() {
     return request(`/algorithms?part_number=${encodeURIComponent(partNumber)}`)
   }
 
-  function inspectFlm(source: string | File): Promise<{ flash_base: number; flash_size: number }> {
+  function inspectFlm(source: string | File): Promise<{ flash_base: number; flash_size: number; content_sha256: string }> {
     const body = new FormData()
     if (typeof source === 'string') body.append('source_path', source)
     else body.append('file', source, source.name)

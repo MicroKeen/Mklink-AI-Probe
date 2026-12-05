@@ -42,6 +42,7 @@ import type {
 interface AlgorithmRow extends Omit<OfflineAlgorithmCandidate, 'source_kind'> {
   workspaces?: OfflineAlgorithmCandidate[]
   excludeFromHex?: boolean
+  autoRam?: boolean
   source_kind: 'upload' | 'pack' | 'profile' | 'existing'
   file: File | null
   source_path: string | null
@@ -866,7 +867,16 @@ function selectFirmwareAlgorithm(row: FirmwareRow): void {
 }
 
 function mergeAlgorithms(items: OfflineAlgorithmCandidate[]): void {
+  for (const local of algorithms.value.filter(row => row.source_kind === 'upload' && row.autoRam)) {
+    const workspace = items.find(item => item.content_sha256 && item.content_sha256 === local.content_sha256)
+      || items.find(item => Number(item.flash_base) === Number(local.flash_base))
+      || items.find(item => item.default) || items[0]
+    if (workspace) local.ram_base = workspace.ram_base
+  }
   for (const item of items) {
+    if (item.content_sha256 && algorithms.value.some(row => row.source_kind === 'upload'
+      && row.content_sha256 === item.content_sha256 && Number(row.flash_base) === Number(item.flash_base)
+      && row.flash_size === item.flash_size && Number(row.ram_base) === Number(item.ram_base))) continue
     const equivalent = algorithms.value.find(existing =>
       !!item.content_sha256 && existing.content_sha256 === item.content_sha256 && existing.file_name === item.file_name
       && existing.flash_base === item.flash_base && existing.flash_size === item.flash_size
@@ -892,7 +902,12 @@ function mergeAlgorithms(items: OfflineAlgorithmCandidate[]): void {
 
 function chooseWorkspace(row: AlgorithmRow, token: string) {
   const selected = row.workspaces?.find(item => item.source_token === token)
-  if (selected) Object.assign(row, selected, { id: row.id })
+  if (!selected) return
+  if (row.source_kind === 'upload') {
+    row.ram_base = selected.ram_base
+    row.source_token = selected.source_token
+    row.autoRam = false
+  } else Object.assign(row, selected, { id: row.id })
   rematchFirmware()
 }
 
@@ -943,27 +958,35 @@ async function addManualFlmSource(source: string | File): Promise<void> {
     setError(new Error(tr('下载算法必须是 .FLM 文件', 'Flash algorithm must be an .FLM file')))
     return
   }
-  const id = nextId('flm')
   const geometry = await offline.inspectFlm(source)
-  const ramBase = (algorithms.value.find(item => Number(item.flash_base) === geometry.flash_base && item.available)
+  const existing = geometry.content_sha256 && algorithms.value.find(item =>
+    item.content_sha256 === geometry.content_sha256 && Number(item.flash_base) === geometry.flash_base
+    && item.flash_size === geometry.flash_size)
+  const ramBase = (existing || algorithms.value.find(item => Number(item.flash_base) === geometry.flash_base && item.available)
     || algorithms.value.find(item => item.default && item.available)
     || algorithms.value.find(item => item.available))?.ram_base || '0x20000000'
   const diskPath = disk.value?.disk_path?.replace(/[\\/]+$/, '').toLowerCase()
   const onProbe = !!(sourcePath && diskPath && sourcePath.toLowerCase().startsWith(`${diskPath}\\`))
-  algorithms.value.push({
-    id,
+  const row: AlgorithmRow = {
+    id: existing ? existing.id : nextId('flm'),
     file_name: name,
     flash_base: '0x' + geometry.flash_base.toString(16).padStart(8, '0').toUpperCase(),
     flash_size: geometry.flash_size,
+    content_sha256: geometry.content_sha256,
+    default: existing ? existing.default : undefined,
+    autoRam: existing ? existing.autoRam !== false : true,
+    workspaces: existing ? existing.workspaces : undefined,
     ram_base: ramBase,
     source_kind: 'upload',
-    source_token: null,
+    source_token: existing ? existing.source_token : null,
     origin: onProbe ? tr('下载器 U 盘文件', 'Probe USB file') : tr('本地文件', 'Local file'),
     available: true,
     on_probe: onProbe,
     file,
     source_path: sourcePath,
-  })
+  }
+  if (existing) algorithms.value.splice(algorithms.value.indexOf(existing), 1, row)
+  else algorithms.value.push(row)
   // A missing-catalog warning can be raised before the user supplies a local
   // FLM.  Once that replacement is present, the old warning must not keep
   // blocking the offline workflow or remain visible as if discovery failed.
@@ -1001,6 +1024,7 @@ async function replaceAlgorithm(event: Event): Promise<void> {
     const geometry = await offline.inspectFlm(file)
     algorithm.flash_base = '0x' + geometry.flash_base.toString(16).padStart(8, '0').toUpperCase()
     algorithm.flash_size = geometry.flash_size
+    algorithm.content_sha256 = geometry.content_sha256
   } catch (error) { setError(error); return }
   algorithm.source_kind = 'upload'
   algorithm.workspaces = undefined
@@ -1612,7 +1636,7 @@ onBeforeUnmount(() => {
               <label v-if="item.workspaces && item.workspaces.length > 1">{{ tr('工作区', 'Workspace') }}<select class="compact-input" data-testid="offline-algorithm-workspace" :value="item.source_token ?? ''" @change="chooseWorkspace(item, ($event.target as HTMLSelectElement).value)">
                 <option v-for="choice in item.workspaces" :key="choice.id" :value="choice.source_token ?? ''">{{ choice.ram_base }} · {{ choice.ram_size }} B</option>
               </select></label>
-              <label v-else>RAM<input v-model="item.ram_base" class="compact-input mono"></label>
+              <label v-else>RAM<input v-model="item.ram_base" class="compact-input mono" @change="item.autoRam = false"></label>
             </details>
           </div>
         </div>
