@@ -78,6 +78,11 @@ python -m mklink offline-package project.json --output MKLINK.MKP
 
 可部署的按键作业位于设备根目录 `MKLINK.MKP`。在线 SDK 使用独立的 `MKLJOB.MKP`。每次原生触发都核对目标下载器和包 CRC；收到结果未知时，先查询原作业记录。
 
+普通 V4 和 HPMLink 在原生 INFO 报告 `PACKAGE_COUNTER_V1=1` 时支持 ARM 脱机包的累计烧录次数。桌面和 Web 的「脱机烧录 → 烧录选项」可以设置成功上限。0 表示只记录次数，1 到 999999 表示跨批次累计成功的最大板数。CLI 工程和 MCP 的 `config` 使用整数 `max_success_count`。省略此字段可生成旧固件兼容包。
+
+使用「部署到 U 盘」安装计数包。下载器需要同目录下的隐藏文件 `.MKP.STA` 才能运行。重新部署相同包会保留计数，更换包时请另选目录。在「下载器上的烧录次数」点「刷新」并选择包即可读到下载器的实际值。MCP 的 `offline_download` 支持 `counter-packages` 和 `counter`，前者的 `config` 传 `probe_id`，后者另传返回的绝对 `.MKP` 路径 `path`。SDK 可调用 `Device.read_offline_job_counter("/LineA/MKLINK.MKP")`。达到上限后下载器拒绝再次烧录；如果提示上次未完成，先核查该板的实际状态。
+
+
 HPM JTAG 预览/部署的 `config` 示例（替换为实际工程）：
 
 ```json

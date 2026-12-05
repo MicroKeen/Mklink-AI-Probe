@@ -42,3 +42,18 @@ F101/F102 低、中密度采用 ST PM0075 第 5、20–21 页定义的反码对�
 固件侧独立使用 V4 生产 MKP/MKOP 解析器检查八份 F101/F102 包和一份 F103 组合包，全程零目标访问。新 H743 MKP 在目标上的完整擦编校验、F101/F102 的选项变更与恢复尚待实板验收。H743 在线单扇区擦写既往记录见[普通 V4 现场验收](v053-h743-sector-erase.md)。
 
 旁查 AXF 后台重载时，两个旧断言要求 RTT 与 SuperWatch 始终停止。基线 37af5611 和本轮结果相同，分别见 `symbols-baseline.log` 与 `backend.log`。这两条属于采集重载测试，未计入上述脱机及相关软件用例。
+
+## V4 脱机包累计成功次数
+
+本机独立候选位于 F:/MKLink-Build/artifacts/host-offline-count-bebc2ee0。桌面入口 Open-Desktop.cmd，Web 入口 Open-Web.cmd。运行时代码 bebc2ee0，生产 Web 资源 486306d7。清单核对了 555 个文件。可从「脱机烧录 → 烧录选项」设置累计成功上限，也可在「下载器上的烧录次数」刷新后选择已部署的 MKP。
+
+普通 V4 和 HPMLink 的二进制 INFO 产品 2/3、bit 25 授权计数。0 表示记录成功次数且不限量，1 至 999999 表示跨批次的累计上限。旧工程保留原编码。临时在线槽拦截受跟踪包。新部署在激活包之前同步并校验 512 字节的隐藏状态文件。重新安装相同的包保留计数，不同包或异常记录要求用户检查原任务或换目录。GUI 只列出可选的 MKP，按需从设备读取计数。固定槽遇到明确拒绝时，区分未完成、已达上限和文件错误，保留原始回执。
+
+| 验证环境 | 操作和结果 |
+| --- | --- |
+| Windows 模拟卷、串口与共享 HTTP | 校验包头和 CRC、隐藏属性、同包重复部署、失配、缺失、损坏、激活失败、旧固件、slot 0、busy 和固定槽拒绝。支持按设备身份读取，无需连接目标。 |
+| 本机桌面和 Web | 双击两个入口，使用实际 H743 HEX 和 Keil FLM 生成上限 17 的包；模拟设备返回 1/1 和 pending，两个前端均正确显示。入口和截图保存在 F:/MKLink-Build/reports/v053-v4-offline-count/qualified。 |
+| 普通 V4 和 STM32H743 实板 | 固件会话用公开 SDK 安装根槽限额 1 的包，首次烧录成功，重复部署后仍为 1/1，第二次运行被拒。生产 Web 读取根槽结果为 state=0、used=1、maximum=1、pending=0。证据在 F:/MKLink-Build/v4-package-count-20261205/ui-spent.json 和同目录 ui-spent.png。 |
+| HPMLink、其他操作系统 | HPMLink 产品门禁通过协议模型。Linux、macOS 的 FAT 隐藏属性及 HPMLink 计数待实机验证。 |
+
+上位机定向后端回归共 509 项通过，其中一项在指定本机 Keil STM32G4xx_DFP 1.6.0 的路径后单独通过。GUI 全量 143 个测试文件、1571 项通过。扩大到 AXF 模块时有两项旧断言失败，两项均要求手动重载后停采。独立解包本轮开始前的提交 00253c83 重跑，复现了相同的两个断言。记录见 F:/MKLink-Build/reports/v053-v4-offline-count/qualified/symbols-baseline.log。
