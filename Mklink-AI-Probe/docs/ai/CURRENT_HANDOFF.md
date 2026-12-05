@@ -9,7 +9,7 @@
 - HEAD：`553927a8`
 - 远端 HEAD：`本地候选`
 - 工作树：Windows 13494cbe，Skill d92d4654，SVD 738 份。
-- 当前任务：[V3 内部开机设置与 UART DTR 验收](../verification/v053-v3-private-startup.md)。
+- 当前任务：[V3 开机设置、HTTP 与灯效真机通过](../verification/v053-v3-private-startup.md)。
 - 状态：`线上 0.5.2，0.5.3 按版本号提示升级。V3 使用 MKP 和原生出厂设置。`
 
 ## 里程碑

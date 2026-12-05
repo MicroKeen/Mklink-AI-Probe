@@ -14,7 +14,7 @@
   },
   "current_session": {
     "status": "线上 0.5.2，0.5.3 按版本号提示升级。V3 使用 MKP 和原生出厂设置。",
-    "current_task": "[V3 内部开机设置与 UART DTR 验收](../verification/v053-v3-private-startup.md)。"
+    "current_task": "[V3 开机设置、HTTP 与灯效真机通过](../verification/v053-v3-private-startup.md)。"
   },
   "milestones": [
     {
