@@ -154,6 +154,7 @@ def compile_project(payload, config, firmware_sources, algorithm_sources, servic
     from mklink import stm32h743_options as h7
     from mklink import stm32l010_options as l0, stm32_pair_options as pairs
     required = 0
+    required_page1 = 0
     from mklink import stm32h7_field_options as h7fields
     is_register_job = config.model == 'V4' and h7.matches(config.target_part)
     if is_register_job and config.option_bytes:
@@ -178,6 +179,10 @@ def compile_project(payload, config, firmware_sources, algorithm_sources, servic
         plan = config.security
         control_security = plan.family == 'stm32-control-rdp1'
         direct_security = plan.family == 'stm32l010-direct-rdp1'
+        pair_security = plan.family == 'stm32-pair-rdp1'
+        if pair_security:
+            required |= pairs.MASK
+            required_page1 = pairs.RDP_PAGE_MASK
         if direct_security:
             required |= l0.MASK
         if control_security:
@@ -187,6 +192,8 @@ def compile_project(payload, config, firmware_sources, algorithm_sources, servic
         elif config.model == 'V4' and plan.family == 'stm32g474-rdp1':
             required |= OPTION_POWER_CYCLE_MASK
         def security_action(action):
+            if pair_security:
+                return algorithm, pairs.encode_security(config.target_part, action, plan.voltage_mv)
             if direct_security:
                 return None, l0.encode(config.target_part, action, plan.voltage_mv)
             if control_security:
@@ -231,7 +238,7 @@ def compile_project(payload, config, firmware_sources, algorithm_sources, servic
         erase_mode='chip' if config.erase_all_before_download else 'sector',
         clock_hz=config.swd_clock_hz, verify=config.verify_after_download,
         reset_run=False, attach_profile=profile, checks=checks, policy=policy,
-        required_features=required or None,
+        required_features=required or None, required_feature_page1=required_page1,
         before_actions=before, after_actions=after, uses_cm7_flash=uses_cm7_flash(target.part_number),
         connect_under_reset=payload.get('connect_under_reset', False), max_success_count=payload.get('max_success_count'),
     )

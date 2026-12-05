@@ -15,6 +15,7 @@ export interface OfflineDiskStatus {
   option_register_v1?: boolean | null
   option_flash_regions_v1?: boolean | null
   option_pair_reload_v1?: boolean | null
+  option_pair_rdp_v1?: boolean | null
   option_direct_word_v1?: boolean | null
   option_control_v1?: boolean | null
   option_power_cycle_v1?: boolean | null

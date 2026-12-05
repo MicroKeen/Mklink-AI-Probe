@@ -433,11 +433,11 @@ def offline_security_capability(model: str, part_number: str, task_format: str =
                     default_voltage_mv=None, required_capability=h7.CAPABILITY)
     from mklink import stm32_pair_options as pairs
     if normalized_model == 'V4' and task_format == 'mkp_v1' and pairs.resolve(part):
-        return dict(model=normalized_model, part_number=part, supported=False, unlock_supported=False,
-                    lock_supported=False, family=None, apply_method='option-pairs', standalone_unlock=False,
-                    reason='普通选项使用原厂选项算法和受控断电；读保护任务尚无此型号配方。',
-                    unlock_erases_flash=True, reversible_lock=False, voltage_options_mv=[1800,3300,5000],
-                    default_voltage_mv=None, required_capability=pairs.CAPABILITY)
+        return dict(model=normalized_model, part_number=part, supported=True, unlock_supported=True,
+                    lock_supported=True, family='stm32-pair-rdp1', apply_method='option-pairs', standalone_unlock=True,
+                    reason='保护与擦除式解锁需要 OPTION_PAIR_RDP_V1、可读取的真实选项与容量及已确认的恢复电压。',
+                    unlock_erases_flash=True, reversible_lock=True, voltage_options_mv=[1800,3300,5000],
+                    default_voltage_mv=None, required_capability=pairs.RDP_CAPABILITY)
     from mklink import stm32l010_options as l0
     if normalized_model == 'V4' and task_format == 'mkp_v1' and l0.matches(part):
         return dict(model=normalized_model, part_number=part, supported=True, unlock_supported=True,
@@ -530,6 +530,14 @@ def resolve_offline_security(
     status = offline_security_capability(model, part_number, str(payload.get("task_format", "script")))
     if not status["supported"]:
         raise ValueError(str(status["reason"]))
+    if status.get('apply_method') == 'option-pairs':
+        from mklink import stm32_pair_options as pairs
+        from mklink.stm32_option_control import voltage
+        algorithm = pairs.option_algorithm(part_number)
+        return OfflineSecurityPlan(family=status['family'], unlock_before_download=unlock, lock_after_download=lock,
+                                   voltage_mv=voltage(payload.get('security_voltage_mv')), algorithm_file_name=algorithm.path.name,
+                                   algorithm_path=algorithm.path, algorithm_sha256=algorithm.sha256, option_address=pairs.OPTION_BASE,
+                                   ram_base=algorithm.ram_start, config_dir='', unlock_config=b'', lock_config=b'')
     if status.get("apply_method") in ("register-v2", "register-v3", "direct-word"):
         from mklink.stm32_option_control import voltage
         restore_mv = voltage(payload.get("security_voltage_mv")) if status["apply_method"] != "register-v2" else 0

@@ -230,15 +230,20 @@ def _policy_record(policy):
 
 def build_offline_groups(groups, *, erase_mode='sector', clock_hz=0, verify=True, reset_run=True,
                          attach_profile=None, checks=(), before_actions=(), after_actions=(), connect_under_reset=False,
-                         policy=None, uses_cm7_flash=False, max_success_count=None, required_features=None):
+                         policy=None, uses_cm7_flash=False, max_success_count=None, required_features=None, required_feature_page1=0):
     from .mux import encode_attach_profile
     rows = []
     if attach_profile is not None:
         rows.append(_data_record(Kind.ATTACH_PROFILE, 0, encode_attach_profile(attach_profile)))
+    if type(required_feature_page1) is not int or not 0 <= required_feature_page1 < _U32 or (required_feature_page1 and not required_features):
+        raise ValueError('An extended REQUIRE_FEATURES word needs a valid base mask')
     if required_features is not None:
         if type(required_features) is not int or not 0 < required_features < _U32:
             raise ValueError('REQUIRE_FEATURES needs a nonzero uint32 mask')
-        rows.append(_data_record(Kind.REQUIRE_FEATURES, 0, struct.pack('<I', required_features)))
+        mask = struct.pack('<I', required_features)
+        if required_feature_page1:
+            mask += struct.pack('<I', required_feature_page1)
+        rows.append(_data_record(Kind.REQUIRE_FEATURES, 0, mask))
     rows.extend(_check_record(*check) for check in checks)
     if policy is not None:
         if reset_run:
@@ -406,9 +411,14 @@ def inspect_package(payload):
                 raise ValueError('An attach profile must be the first record')
             _decode_profile(data)
         elif kind == Kind.REQUIRE_FEATURES:
-            if address or length != 4 or (index != 0 and not (index == 1 and prior == Kind.ATTACH_PROFILE)):
+            if address or length not in (4, 8) or (index != 0 and not (index == 1 and prior == Kind.ATTACH_PROFILE)):
                 raise ValueError('Invalid REQUIRE_FEATURES position or layout')
-            mask, = struct.unpack('<I', data)
+            mask, = struct.unpack_from('<I', data)
+            if length == 8:
+                page1, = struct.unpack_from('<I', data, 4)
+                if not page1:
+                    raise ValueError('Extended REQUIRE_FEATURES cannot be empty')
+                manifest['required_feature_page1'] = item['page1'] = page1
             if not mask:
                 raise ValueError('REQUIRE_FEATURES cannot be empty')
             manifest['required_features'] = item['mask'] = mask
@@ -458,11 +468,13 @@ def inspect_package(payload):
                         manifest['requires_option_register'] = True
                 else:
                     action = validate_action(data)
-                    if data[4] == 4:
+                    if data[4] in (4, 7):
                         from mklink import stm32_pair_options as pairs
                         if (not manifest.get('required_features', 0) & pairs.MASK or algorithm.flash_base != pairs.OPTION_BASE
                                 or algorithm.flash_size != 16 or algorithm.page_size != 16 or algorithm.sectors != ((0,16),)):
                             raise ValueError('V4 option-pair job requires the exact 16-byte option region and OPTION_PAIR_RELOAD_V1')
+                        if data[4] == 7 and not manifest.get('required_feature_page1', 0) & pairs.RDP_PAGE_MASK:
+                            raise ValueError('Option pair protection needs OPTION_PAIR_RDP_V1')
                         manifest['requires_option_pair_reload'] = True
                         item['power_reload'] = True
                     if action in (2, 3) and b"id_expected=0x00000469" in data.splitlines():

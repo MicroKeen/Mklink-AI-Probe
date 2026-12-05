@@ -11,6 +11,8 @@ from .cmsis_dap.builtin_flm_bundle import discover_builtin_option_algorithm
 
 CAPABILITY = 'OPTION_PAIR_RELOAD_V1=1'
 MASK = 1 << 29
+RDP_CAPABILITY = 'OPTION_PAIR_RDP_V1=1'
+RDP_PAGE_MASK = 1
 DIGESTS = {'F0':'87d20b0fb001eb9591424abac011e9da23f247087ef061d11140584289a645d2',
            'F3':'efea2401117e8d1410140fb2959255ce1bf8bd382563be2723b545d73c2298fd'}
 # pair index, bit shift, maximum unshifted value
@@ -52,17 +54,21 @@ def field_plan(part, changes, restore_mv):
     for name, value in changes.items():
         if name not in FIELDS or type(value) is not int or not 0 <= value <= FIELDS[name][2]:
             raise ValueError('Allowed ordinary fields: nRST_STOP, nRST_STDBY (0/1), DATA0, DATA1 (0..255)')
+    algorithm = option_algorithm(part)
+    return FieldPlan(part, changes.copy(), control.voltage(restore_mv), algorithm.path, algorithm.sha256, algorithm.ram_start)
+
+
+def option_algorithm(part):
     name = part.upper()
-    algorithm = discover_builtin_option_algorithm(name)
-    if algorithm is None:
-        algorithm = discover_builtin_option_algorithm(name[:9] + 'x' + name[10])
-    digest = DIGESTS[name[5:7]]
-    if algorithm is None or algorithm.sha256 != digest:
+    if not resolve(name):
+        raise ValueError('No qualified option-pair layout for the selected part')
+    algorithm = discover_builtin_option_algorithm(name) or discover_builtin_option_algorithm(name[:9] + 'x' + name[10])
+    if algorithm is None or algorithm.sha256 != DIGESTS[name[5:7]]:
         raise ValueError('The exact F0/F3 vendor option FLM is unavailable')
-    return FieldPlan(part, changes.copy(), control.voltage(restore_mv), algorithm.path, digest, algorithm.ram_start)
+    return algorithm
 
 
-def _encode(p, size, changes, mv):
+def _encode(p, size, changes, mv, action=1):
     pairs = [(0,0,0), (OBR,8,p['user_mask']), (OBR,16,255), (OBR,24,255)]
     pairs += [(WRPR, i*8, mask) if mask else (0,0,0) for i,mask in enumerate(p['wrp'])]
     masks, values = [0] * 8, [0] * 8
@@ -70,9 +76,20 @@ def _encode(p, size, changes, mv):
         index, shift, mask = FIELDS[key]
         masks[index] |= mask << shift
         values[index] |= value << shift
-    body = struct.pack('<4sBBH12I', b'MKOP', 4, 1, 0, OPTION_BASE, p['id_address'], 0xfff, p['die'],
+    body = struct.pack('<4sBBH12I', b'MKOP', 4 if action == 1 else 7, action, 0, OPTION_BASE, p['id_address'], 0xfff, p['die'],
                        p['size_address'], 65535, size, OBR, p['status'], 0, 0, 0xaa)
-    return body + b''.join(struct.pack('<I4B', *t, m, v) for t, m, v in zip(pairs, masks, values)) + struct.pack('<I', control.voltage(mv))
+    payload = body + b''.join(struct.pack('<I4B', *t, m, v) for t, m, v in zip(pairs, masks, values)) + struct.pack('<I', control.voltage(mv))
+    if action in (2, 3):
+        # The firmware checks the physical pair and OBR before and after reload.
+        return payload + struct.pack('<3I', 2, control.FLASH_BASE, size * 1024)
+    return payload
+
+
+def encode_security(part, action, mv):
+    resolved = resolve(part)
+    if not resolved or type(action) is not int or action not in (2, 3):
+        raise ValueError('No qualified pair RDP recovery or protection recipe for this target')
+    return _encode(*resolved, {}, mv, action)
 
 
 def encode(plan):
@@ -80,6 +97,14 @@ def encode(plan):
 
 
 def inspect(payload):
+    if len(payload) == 136 and payload[:5] == b'MKOP\x07' and payload[5] in (2, 3):
+        action = payload[5]
+        mv, = struct.unpack_from('<I', payload, 120)
+        data = _data()
+        for index, size in set(map(tuple, data['parts'].values())):
+            if payload == _encode(data['profiles'][index], size, {}, mv, action):
+                return action
+        raise ValueError('Unknown or altered F0/F3 RDP option-pair descriptor')
     if len(payload) != 124 or payload[:8] != struct.pack('<4sBBH', b'MKOP',4,1,0):
         raise ValueError('Invalid V4 option-pair descriptor')
     die, size = struct.unpack_from('<I', payload, 20)[0], struct.unpack_from('<I', payload, 32)[0]

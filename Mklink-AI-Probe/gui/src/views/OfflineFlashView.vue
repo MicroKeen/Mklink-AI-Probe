@@ -211,7 +211,7 @@ const packageDirectory = computed({
 })
 const fixedSlot = ref(false)
 const hpmMode = computed(() => isHpmPart(targetPart.value))
-const checkedCapability = ref<{ probe_id: string; mkp_v1: boolean; hpm_v1?: boolean; counter_v1?: boolean; option_register_v1?: boolean; option_flash_regions_v1?: boolean; option_pair_reload_v1?: boolean; option_direct_word_v1?: boolean; option_control_v1?: boolean; option_power_cycle_v1?: boolean } | null>(null)
+const checkedCapability = ref<{ probe_id: string; mkp_v1: boolean; hpm_v1?: boolean; counter_v1?: boolean; option_register_v1?: boolean; option_flash_regions_v1?: boolean; option_pair_reload_v1?: boolean; option_pair_rdp_v1?: boolean | null; option_direct_word_v1?: boolean; option_control_v1?: boolean; option_power_cycle_v1?: boolean } | null>(null)
 let probeSelectionRevision = 0
 const currentPackageSupport = computed(() => disk.value?.mkp_v1 ?? (
   disk.value?.probe_id && checkedCapability.value?.probe_id === disk.value.probe_id ? checkedCapability.value.mkp_v1 : null
@@ -231,7 +231,11 @@ const regionsSupport = computed(() => disk.value?.option_flash_regions_v1 ?? (
 const pairSupport = computed(() => disk.value?.option_pair_reload_v1 ?? (
   disk.value?.probe_id && checkedCapability.value?.probe_id === disk.value.probe_id ? checkedCapability.value.option_pair_reload_v1 ?? null : null
 ))
-const pairRequested = computed(() => securityCapability.value?.apply_method === 'option-pairs' && Object.keys(optionByteChanges.value).length > 0)
+const pairRdpRequested = computed(() => securityCapability.value?.apply_method === 'option-pairs' && securityRequested.value)
+const pairRdpSupport = computed(() => disk.value?.option_pair_rdp_v1 ?? (
+  disk.value?.probe_id && checkedCapability.value?.probe_id === disk.value.probe_id ? checkedCapability.value.option_pair_rdp_v1 ?? null : null
+))
+const pairRequested = computed(() => pairRdpRequested.value || (securityCapability.value?.apply_method === 'option-pairs' && Object.keys(optionByteChanges.value).length > 0))
 const directSupport = computed(() => disk.value?.option_direct_word_v1 ?? (
   disk.value?.probe_id && checkedCapability.value?.probe_id === disk.value.probe_id ? checkedCapability.value.option_direct_word_v1 ?? null : null
 ))
@@ -507,6 +511,7 @@ async function refreshDisk(quiet = false, force = false): Promise<void> {
     if (status.available && status.probe_id && typeof status.mkp_v1 === 'boolean') {
       checkedCapability.value = { probe_id: status.probe_id, mkp_v1: status.mkp_v1, hpm_v1: status.hpm_v1 ?? undefined,
         option_flash_regions_v1: status.option_flash_regions_v1 ?? (checkedCapability.value?.probe_id === status.probe_id ? checkedCapability.value.option_flash_regions_v1 : undefined),
+        option_pair_rdp_v1: status.option_pair_rdp_v1 ?? (checkedCapability.value?.probe_id === status.probe_id ? checkedCapability.value.option_pair_rdp_v1 : undefined),
         option_pair_reload_v1: status.option_pair_reload_v1 ?? (checkedCapability.value?.probe_id === status.probe_id ? checkedCapability.value.option_pair_reload_v1 : undefined),
         option_direct_word_v1: status.option_direct_word_v1 ?? (checkedCapability.value?.probe_id === status.probe_id ? checkedCapability.value.option_direct_word_v1 : undefined),
         option_control_v1: status.option_control_v1 ?? (checkedCapability.value?.probe_id === status.probe_id ? checkedCapability.value.option_control_v1 : undefined),
@@ -550,10 +555,12 @@ async function checkPackageCapability() {
   const revision = probeSelectionRevision
   try {
     const identityHeaders = await selectDownloadProbe(probeId)
-    const result = await offline.packageCapability(probeId, identityHeaders)
-    if (revision === probeSelectionRevision && disk.value?.probe_id === probeId && result.probe_id === probeId
-        && (currentFormatSupport.value == null || (counterEligible.value && (counterSupport.value == null || registerSupport.value == null || powerCycleSupport.value == null || controlSupport.value == null || directSupport.value == null || pairSupport.value == null || regionsSupport.value == null)))) {
-      checkedCapability.value = result
+    const requestedPairRdp = pairRdpRequested.value
+    const result = requestedPairRdp
+      ? await offline.packageCapability(probeId, identityHeaders, true)
+      : await offline.packageCapability(probeId, identityHeaders)
+    if (revision === probeSelectionRevision && disk.value?.probe_id === probeId && result.probe_id === probeId) {
+      checkedCapability.value = { ...result, option_pair_rdp_v1: requestedPairRdp ? result.option_pair_rdp_v1 : pairRdpSupport.value }
     }
   } catch (value) {
     if (revision === probeSelectionRevision && disk.value?.probe_id === probeId) setError(value)
@@ -1437,7 +1444,7 @@ onBeforeUnmount(() => {
             <option v-if="currentFormatSupport !== true" value="script">{{ tr('旧固件脚本 (.py)', 'Legacy script (.py)') }}</option>
           </select>
         </label>
-        <button v-if="packageModel && disk?.available && disk.probe_id && (currentFormatSupport === null || (counterEligible && counterSupport === null))" type="button" class="btn btn-sm" data-testid="offline-format-detect" @click="checkPackageCapability">{{ tr('识别此下载器的任务格式', 'Detect this probe’s task format') }}</button>
+        <button v-if="packageModel && disk?.available && disk.probe_id && (currentFormatSupport === null || (counterEligible && counterSupport === null) || (pairRdpRequested && pairRdpSupport === null))" type="button" class="btn btn-sm" data-testid="offline-format-detect" @click="checkPackageCapability">{{ tr('识别此下载器的任务格式', 'Detect this probe’s task format') }}</button>
         <label v-if="nativePackage" class="security-option"><input v-model="connectUnderReset" type="checkbox">{{ tr('复位期间建立 SWD 连接', 'Connect SWD under reset') }}</label>
         <div class="field-title">{{ tr('芯片型号', 'Chip model') }}</div>
         <div ref="targetSearchBox" class="target-combobox" @focusout="targetSearchFocusOut">
@@ -1586,6 +1593,7 @@ onBeforeUnmount(() => {
           <p v-else-if="securityCapability?.required_capability === 'OPTION_POWER_CYCLE_V1=1'" class="security-reason">{{ tr('G474 保护任务要求下载器支持受控断电重载。旧 V4 会在擦写前拒绝此包。', 'G474 protection requires verified power cycling. Older V4 firmware rejects this package before writing.') }}</p>
           <p v-else-if="securityCapability?.apply_method === 'register-v3' && !securityCapability.unlock_supported" class="security-reason">{{ tr('RDP0 且安全扩展关闭时可修改 STOP 和 Standby 复位选项。', 'STOP and Standby reset options require RDP level 0 and security extensions disabled.') }}</p>
           <p v-else-if="securityCapability?.apply_method === 'register-v3'" class="security-reason">{{ tr('固件需支持 OPTION_CONTROL_V1。任务按所选电压恢复供电；解除读保护会擦除整片 Flash。', 'Firmware must support OPTION_CONTROL_V1. The probe restores the selected supply voltage. Removing read protection erases the entire Flash.') }}</p>
+          <p v-else-if="pairRdpRequested && pairRdpSupport === false" class="security-reason">{{ tr('下载器固件缺少 F0/F3 读保护任务所需的扩展能力。', 'Probe firmware lacks the extended capability for F0/F3 read protection.') }}</p>
           <p v-else-if="securityCapability?.apply_method === 'direct-word'" class="security-reason">{{ tr('STM32L010 解锁将清除主 Flash、数据 EEPROM 和备份域，部署需要 OPTION_DIRECT_WORD_V1。', 'STM32L010 recovery erases main Flash, data EEPROM and the backup domain. Deployment requires OPTION_DIRECT_WORD_V1.') }}</p>
           <p v-else-if="registerRecipe" class="security-reason">{{ registerSupport === false ? tr('当前下载器固件未提供寄存器选项功能。可离线导出。', 'This probe firmware lacks register option support. Offline export is available.') : tr('部署需要 OPTION_REGISTER_V1。解除读保护会擦除整片 Flash，加锁前必须校验镜像。', 'Deployment requires OPTION_REGISTER_V1. Unlock erases the entire Flash. Lock requires a verified image.') }}</p>
           <p v-else-if="securityCapability?.apply_method === 'ctrl-ap'" class="security-reason">{{ tr('需要支持 CTRL-AP 恢复命令的 V4 固件；恢复会擦除程序及 UICR，随后重新烧录。不支持下载后加锁。', 'Requires V4 firmware with CTRL-AP recovery. Recovery erases program memory and UICR before reprogramming. Lock after download is unsupported.') }}</p>
@@ -1600,7 +1608,7 @@ onBeforeUnmount(() => {
         <div class="deploy-actions">
           <button class="btn" data-testid="offline-preview" :disabled="operationBusy || !canBuild" @click="generatePreview">{{ tr('生成预览', 'Generate Preview') }}</button>
           <button v-if="nativePackage" class="btn" data-testid="offline-export" :disabled="operationBusy || !canBuild" @click="exportPackage">{{ tr('导出烧录包', 'Export package') }}</button>
-          <button class="btn btn-primary" data-testid="offline-deploy" :disabled="operationBusy || !canBuild || !disk?.available || deploymentUncertain || (trackPackage && counterSupport !== true) || (registerRequested && registerSupport !== true) || (needsPowerCycleFeature && powerCycleSupport !== true) || (controlRequested && controlSupport !== true) || (directRequested && directSupport !== true) || (pairRequested && pairSupport !== true) || (securityRequested && securityCapability?.requires_flash_regions && regionsSupport !== true)" @click="deploy">{{ tr('部署到 U 盘', 'Deploy to USB Drive') }}</button>
+          <button class="btn btn-primary" data-testid="offline-deploy" :disabled="operationBusy || !canBuild || !disk?.available || deploymentUncertain || (trackPackage && counterSupport !== true) || (registerRequested && registerSupport !== true) || (needsPowerCycleFeature && powerCycleSupport !== true) || (controlRequested && controlSupport !== true) || (directRequested && directSupport !== true) || (pairRequested && pairSupport !== true) || (pairRdpRequested && pairRdpSupport !== true) || (securityRequested && securityCapability?.requires_flash_regions && regionsSupport !== true)" @click="deploy">{{ tr('部署到 U 盘', 'Deploy to USB Drive') }}</button>
           <span v-if="screenJob && deployedScriptName" class="muted">{{ tr('在下载器屏幕上选择作业以执行', 'Select the job on the probe screen to run it') }} · {{ deployedScriptName }}</span>
           <button v-if="!screenJob" class="btn" data-testid="offline-trigger" :disabled="!canTrigger" @click="triggerOffline">{{ tr('触发测试', 'Run Test') }}</button>
         </div>

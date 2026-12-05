@@ -119,6 +119,7 @@ class MKLinkSerialBridge:
         self._native_swd_clock_token = None
         self._native_control_tokens = {}
         self._native_feature_snapshot = None
+        self._native_feature_page1 = None
         self._native_job_token = None
         self._command_usb_identity = None
         self._prepared_flm = None
@@ -243,6 +244,7 @@ class MKLinkSerialBridge:
         self._native_swd_clock_token = None
         self._native_control_tokens = {}
         self._native_feature_snapshot = None
+        self._native_feature_page1 = None
         self._native_unclaimed = False
         self._native_job_token = self._prepared_flm = None
         self._command_usb_identity = None
@@ -568,6 +570,7 @@ class MKLinkSerialBridge:
                     self._native_probe_info_verified = True
                     token = (self._diagnostic_id, id(self._serial), self._port.casefold())
                     self._native_feature_snapshot = (token, feature_mask(info_payload))
+                    self._native_feature_page1 = None
                     self._native_control_tokens = {
                         name: token for name in (NATIVE_BOOTLOADER, NATIVE_TARGET_RESET, PIKA_FREE, NATIVE_LED_BRIGHTNESS, NATIVE_JTAG_CLOCK, PRIVATE_STARTUP_CONFIG, JOB_COUNTER, OPTION_REGISTER, OPTION_POWER_CYCLE, OPTION_CONTROL, OPTION_DIRECT_WORD, OPTION_PAIR_RELOAD, OPTION_FLASH_REGIONS)
                         if name in self._firmware_capabilities
@@ -721,6 +724,48 @@ class MKLinkSerialBridge:
                         transport.fail(error)
                         raise
 
+    def read_feature_page1(self):
+        from mklink.mux import INFO_PAGES_CAPABILITY, MuxError, MuxTargetError, PROBE_INFO_COMMAND
+
+        with self._native_command_slot(PROBE_INFO_COMMAND):
+            token = self.live_connection_token
+            base = self._native_feature_snapshot
+            if not token or not base or token != base[0] or not self.transport_healthy:
+                raise MuxError('A verified native probe connection is required for extended features')
+            if not (self._mux_capabilities or 0) & INFO_PAGES_CAPABILITY:
+                return 0
+            cached = self._native_feature_page1
+            if cached and cached[0] == token:
+                return cached[1]
+            if self.state is not DeviceState.READY or (self._mux and self._mux.sampling):
+                raise MuxTargetError(6, PROBE_INFO_COMMAND)
+            fresh = self._mux is None
+            transport = self._enter_mux_transport() if fresh else self._mux
+            try:
+                if fresh and (transport.hello() != self._mux_capabilities or not transport.epoch):
+                    raise MuxError('Probe capabilities changed during the extended INFO query')
+                data = transport.request(PROBE_INFO_COMMAND, b'\x01')
+                if len(data) != 4:
+                    raise MuxError('Invalid extended PROBE_INFO response length')
+                features = int.from_bytes(data, 'little')
+                if fresh:
+                    transport.close()
+                    self._mux = None
+                    self._mux_marker.unlink(missing_ok=True)
+                    self._native_text_sync = True
+                self._native_feature_page1 = (token, features)
+                return features
+            except MuxTargetError:
+                if fresh:
+                    transport.close()
+                    self._mux = None
+                    self._mux_marker.unlink(missing_ok=True)
+                    self._native_text_sync = True
+                raise
+            except Exception as error:
+                transport.fail(error)
+                raise
+
     def read_startup_record(self) -> dict:
         """Read the probe's current boot record on demand without claiming a target."""
         from mklink.mux import MuxError, PROBE_INFO_CAPABILITY, STARTUP_RECORD_COMMAND, decode_startup_record
@@ -815,6 +860,7 @@ class MKLinkSerialBridge:
         self._native_swd_clock_token = None
         self._native_control_tokens = {}
         self._native_feature_snapshot = None
+        self._native_feature_page1 = None
         self._native_job_token = self._prepared_flm = None
         self._native_unclaimed = False
         self._native_text_sync = False

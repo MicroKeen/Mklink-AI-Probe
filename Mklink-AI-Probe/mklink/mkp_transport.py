@@ -136,6 +136,9 @@ def _check_job_capabilities(bridge, manifest, slot):
         snapshot = getattr(bridge, '_native_feature_snapshot', None)
         if slot != 1 or not snapshot or snapshot[0] != bridge.live_connection_token or snapshot[1] & required != required:
             raise ValueError(f'固件不满足脱机任务所需的原生能力 REQUIRE_FEATURES 0x{required:08X}')
+    page1 = manifest.get('required_feature_page1', 0)
+    if page1 and bridge.read_feature_page1() & page1 != page1:
+        raise ValueError(f'Firmware lacks required extended option capabilities (page 1, 0x{page1:08X})')
     if manifest.get('requires_flash_regions'):
         from mklink.probe_info import OPTION_FLASH_REGIONS
         if slot != 1 or not live_feature(bridge, OPTION_FLASH_REGIONS):

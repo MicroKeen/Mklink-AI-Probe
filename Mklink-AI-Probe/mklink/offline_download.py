@@ -768,7 +768,7 @@ def _require_script_options(config):
     from mklink import stm32h743_options as h7
     from mklink import stm32_option_control as control, stm32_pair_options as pairs
     if (isinstance(config.option_bytes, (h7.FieldPlan, control.FieldPlan, pairs.FieldPlan)) or
-            (config.model == 'V4' and config.security and config.security.family in ('stm32h743-rdp1', 'stm32g474-rdp1', 'stm32-control-rdp1', 'stm32l010-direct-rdp1'))):
+            (config.model == 'V4' and config.security and config.security.family in ('stm32h743-rdp1', 'stm32g474-rdp1', 'stm32-control-rdp1', 'stm32l010-direct-rdp1', 'stm32-pair-rdp1'))):
         raise OfflineDownloadError('This option job requires the native V4 MKP format')
 
 

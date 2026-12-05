@@ -51,3 +51,31 @@ def test_json_and_legacy_binary_feature_bits_are_distinct():
     native = decode_probe_info(bytes(json_probe)).splitlines()
     assert 'STARTUP_CONFIG_V1=1' in legacy and 'STARTUP_CONFIG_JSON_V1=1' not in legacy
     assert 'STARTUP_CONFIG_JSON_V1=1' in native and 'STARTUP_CONFIG_V1=1' not in native
+
+
+def test_optional_page_is_read_only_cached_and_scoped_to_one_connection():
+    from contextlib import nullcontext
+    from mklink.bridge import DeviceState, MKLinkSerialBridge
+    from mklink.mux import INFO_PAGES_CAPABILITY, MuxTargetError
+    calls = []
+    mux = SimpleNamespace(request=lambda op, data: (calls.append((op, data)), bytes([1,0,0,0]))[1],
+                          sampling=False, fail=lambda error: None)
+    bridge = SimpleNamespace(live_connection_token='a', transport_healthy=True, _native_feature_snapshot=('a', 1 << 29),
+                             _native_feature_page1=None, _mux=mux, _mux_capabilities=0, state=DeviceState.READY,
+                             _native_command_slot=lambda _: nullcontext())
+    read = lambda: MKLinkSerialBridge.read_feature_page1(bridge)
+    assert read() == 0 and calls == []
+    bridge._mux_capabilities |= INFO_PAGES_CAPABILITY
+    mux.sampling = True
+    with pytest.raises(MuxTargetError):
+        read()
+    mux.sampling = False
+    assert read() == read() == 1 and calls == [(5, bytes([1]))]
+    bridge.live_connection_token = 'b'
+    with pytest.raises(MuxError):
+        read()
+    bridge._native_feature_snapshot = ('b', 1 << 29)
+    mux.request = lambda op, data: bytes(3)
+    with pytest.raises(MuxError, match='length'):
+        read()
+    assert bridge._native_feature_page1 == ('a', 1)

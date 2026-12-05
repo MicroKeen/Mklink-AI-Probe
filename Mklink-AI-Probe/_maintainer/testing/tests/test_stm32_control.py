@@ -153,3 +153,40 @@ def test_nonsecure_option_state_checks_precede_snapshot():
                        for kind, a, m, v in guards[:min(snapshots, default=len(guards))])
         assert describe_configuration(key, 'V4', 'mkp_v1')['security']['lock_supported'] is False
     assert tested
+
+
+@pytest.mark.parametrize('part', ['STM32F030C6Tx', 'STM32F303CCTx'])
+def test_pair_rdp_requires_extended_firmware_and_exact_physical_state(part):
+    from mklink import stm32_pair_options as pairs
+    from mklink.mkp_options import validate_action
+    for action in (2, 3):
+        wire = pairs.encode_security(part, action, 3300)
+        assert len(wire) == 136 and wire[4:6] == bytes([7, action])
+        assert struct.unpack_from('<3I', wire, 124) == (2, 0x08000000, pairs.resolve(part)[1] * 1024)
+        assert all(mask == value == 0 for _, _, _, mask, value in struct.iter_unpack('<I4B', wire[56:120]))
+        assert validate_action(wire) == action
+        for offset in (40, 52, 62, 124, 135):
+            altered = bytearray(wire)
+            altered[offset] ^= 1
+            with pytest.raises(ValueError):
+                validate_action(bytes(altered))
+    cap = describe_configuration(part, 'V4', 'mkp_v1')['security']
+    assert cap['standalone_unlock'] and cap['required_capability'] == pairs.RDP_CAPABILITY
+    config = dict(model='V4', target_part=part, task_format='mkp_v1', algorithms=[], firmwares=[],
+                  security_voltage_mv=3300, unlock_before_download=True, reset_after_download=False)
+    from mklink.cmsis_dap.builtin_flm_bundle import discover_builtin_option_algorithm
+    if not discover_builtin_option_algorithm(part.upper()) and not discover_builtin_option_algorithm(part[:9] + 'x' + part[10]):
+        pytest.skip('Vendor FLM package is not installed')
+    manifest = inspect_package(local_package(config))
+    assert (manifest['required_features'], manifest['required_feature_page1']) == (pairs.MASK, 1)
+    assert [r['action'] for r in manifest['records'] if 'action' in r] == [3]
+    bridge = SimpleNamespace(live_connection_token='a', _native_feature_snapshot=('a',pairs.MASK),
+                             _native_control_tokens={pairs.CAPABILITY: 'a'}, read_feature_page1=lambda: 0)
+    with pytest.raises(ValueError, match='extended'):
+        _check_job_capabilities(bridge, manifest, 1)
+    bridge.read_feature_page1 = lambda: 1
+    _check_job_capabilities(bridge, manifest, 1)
+    with pytest.raises(ValueError):
+        local_package({**config, 'unlock_before_download': False, 'lock_after_download': True})
+    with pytest.raises(ValueError):
+        generate_offline_script(parse_offline_config(config))

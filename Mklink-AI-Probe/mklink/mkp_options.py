@@ -59,7 +59,7 @@ def validate_action(payload):
     if not 8 <= len(payload) <= 4096:
         raise ValueError('Invalid MKOP length')
     magic, version, action, reserved = _HEADER.unpack_from(payload)
-    if version == 4:
+    if version in (4, 7):
         from mklink import stm32_pair_options as pairs
         return pairs.inspect(payload)
     if (magic, version, reserved) != (b'MKOP', 1, 0) or action not in (1, 2, 3):
