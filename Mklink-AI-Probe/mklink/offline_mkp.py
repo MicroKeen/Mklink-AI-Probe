@@ -79,7 +79,7 @@ def compile_project(payload, config, firmware_sources, algorithm_sources, servic
     from mklink.mkp_target import resolve_job_checks
     from mklink.cmsis_dap.h7_dualcore import uses_cm7_flash
     from mklink.profiles import resolve_attach_profile
-    from mklink.remote.offline_download_api import _merged_flash_ranges, _range_is_covered
+    from mklink.remote.offline_download_api import _merged_flash_ranges
     from mklink.remote.online_flash_api import _resolved_target, _target_flash_configuration
 
     from mklink import stm32_option_control as control
@@ -97,23 +97,51 @@ def compile_project(payload, config, firmware_sources, algorithm_sources, servic
         flash_ranges = _merged_flash_ranges(regions)
         catalog = discover_flash_algorithms(target_part, paths=services.paths)
     groups = {}
-    algorithms = {algorithm.id.casefold(): algorithm for algorithm in config.algorithms}
-    for firmware in config.firmwares:
-        selected = algorithms[firmware.algorithm_id.casefold()]
+    algorithms = {item.id.casefold(): item for item in config.algorithms}
+
+    def image_parts():
+        from .offline_hex import mapped_image
+        for firmware in config.firmwares:
+            source = firmware_sources[firmware.id]
+            if firmware.algorithm_ids:
+                mapped = mapped_image(firmware, algorithms, source, algorithm_sources, catalog)
+                for key, chunks in mapped.items():
+                    yield firmware, algorithms[key.casefold()], chunks
+            elif firmware.format == 'hex':
+                _, blocks = ImageInspector.decode_hex(source)
+                yield firmware, algorithms[firmware.algorithm_id.casefold()], [(s.start, data) for s, data in blocks]
+            else:
+                yield firmware, algorithms[firmware.algorithm_id.casefold()], [(firmware.base_address, source.read_bytes())]
+
+    for firmware, selected, additions in image_parts():
         if selected.id not in groups:
             records = [item for item in catalog if item.flash_start == selected.flash_base
                        and item.ram_start == selected.ram_base]
             if selected.source_kind == 'pack':
                 records = [item for item in records if _same_algorithm_token(selected.source_token, item.source_token)]
-            if not records or any(item.ram_size <= 0 for item in records):
+            # An explicitly supplied board loader can describe external memory absent from the MCU DFP.
+            external = 0x60000000 <= selected.flash_base < 0xA0000000
+            workspace = records
+            if external and not records and selected.source_kind == 'upload':
+                workspace = [item for item in catalog if item.ram_start == selected.ram_base and item.ram_size > 0]
+            if not workspace or any(item.ram_size <= 0 for item in workspace):
                 raise OfflineDownloadError(f'No exact target RAM workspace for {selected.file_name}')
             algorithm = compile_flm(algorithm_sources[selected.id].read_bytes(), ram_start=selected.ram_base,
-                                    ram_size=min(item.ram_size for item in records))
+                                    ram_size=min(item.ram_size for item in workspace))
             region_end = next((end for start, end in flash_ranges if start <= selected.flash_base < end), None)
+            board_external = (external and selected.source_kind == 'upload') or (
+                selected.source_kind == 'pack' and records and selected.flash_base >= 0x60000000)
+            if (region_end is None and board_external
+                    and selected.flash_base == algorithm.flash_base
+                    and (selected.source_kind == 'pack' or algorithm.flash_base + algorithm.flash_size <= 0xA0000000)
+                    and not any(r.start < algorithm.flash_base + algorithm.flash_size and r.end > algorithm.flash_base
+                                for r in regions)):
+                region_end = algorithm.flash_base + algorithm.flash_size
             if region_end is None or not algorithm.flash_base <= selected.flash_base < algorithm.flash_base + algorithm.flash_size:
                 raise OfflineDownloadError(f'Configured FLM region is outside FlashDevice or target: {selected.file_name}')
-            limit = min(region_end, selected.flash_base + min(item.flash_size for item in records),
-                        algorithm.flash_base + algorithm.flash_size)
+            limit = min(region_end, algorithm.flash_base + algorithm.flash_size)
+            if records:
+                limit = min(limit, selected.flash_base + min(item.flash_size for item in records))
             if small_dual:
                 # The DFP dual-bank xB/xC FLM describes a linear region from
                 # bank 1. Its declared span does not reach real bank 2.
@@ -126,18 +154,12 @@ def compile_project(payload, config, firmware_sources, algorithm_sources, servic
                 algorithm = algorithm.limit_flash(selected.flash_base, limit - selected.flash_base)
             groups[selected.id] = (algorithm, [], limit)
         algorithm, segments, limit = groups[selected.id]
-        source = firmware_sources[firmware.id]
-        if firmware.format == 'hex':
-            _, blocks = ImageInspector.decode_hex(source)
-            additions = [(segment.start, data) for segment, data in blocks]
-        else:
-            additions = [(firmware.base_address, source.read_bytes())]
         for address, data in additions:
-            if not data or not _range_is_covered(address, address + len(data), flash_ranges):
+            if not data or not (algorithm.flash_base <= address and address + len(data) <= limit):
                 raise OfflineDownloadError(f'Image {firmware.file_name} is outside writable target Flash')
             first, _ = algorithm.sector_bounds(address)
             _, last = algorithm.sector_bounds(address + len(data) - 1)
-            if last > limit or not _range_is_covered(first, last, flash_ranges):
+            if first < algorithm.flash_base or last > limit:
                 raise OfflineDownloadError(f'Physical erase range exceeds the selected part or bank: {firmware.file_name}')
             segments.append((address, data))
     if config.erase_all_before_download and len(groups) > 1:

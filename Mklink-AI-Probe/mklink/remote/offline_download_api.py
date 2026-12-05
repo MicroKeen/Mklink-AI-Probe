@@ -593,7 +593,7 @@ def _resolve_sources(config, firmware_files, flm_files, temp, disk_root, paths, 
                 algorithm.source_token or "",
                 temp / f"pack-{algorithm.id}.flm",
             )
-        elif package and algorithm.source_kind == 'existing' and disk_root is not None:
+        elif (package or any(row.algorithm_ids for row in config.firmwares)) and algorithm.source_kind == 'existing' and disk_root is not None:
             relative = Path('FLM') / algorithm.file_name
             source = (disk_root / relative).resolve()
             if source.is_relative_to(disk_root.resolve()) and source.is_file():
@@ -1077,6 +1077,32 @@ def create_offline_download_router(
             **choices,
         }
 
+    @router.post("/inspect-flm")
+    async def inspect_flm(source_path: Optional[str] = Form(None), file: Optional[UploadFile] = File(None)):
+        from mklink.flm_compiler import flash_device_geometry
+
+        try:
+            if bool(source_path) == bool(file):
+                raise ValueError('Choose one FLM file')
+            path = Path(source_path or file.filename or '')
+            if path.suffix.lower() != '.flm':
+                raise ValueError('Expected a .FLM file')
+            def geometry():
+                if file is None and not path.is_file():
+                    raise ValueError('Local FLM file is unavailable')
+                with (path.open('rb') if file is None else file.file) as stream:
+                    raw = stream.read(16 * 1024 * 1024 + 1)
+                if len(raw) > 16 * 1024 * 1024:
+                    raise ValueError('FLM exceeds 16 MiB')
+                start, size, *_ = flash_device_geometry(raw)
+                return {'flash_base': start, 'flash_size': size}
+            return await asyncio.to_thread(geometry)
+        except (OSError, ValueError) as error:
+            raise HTTPException(422, str(error)) from error
+        finally:
+            if file is not None:
+                await file.close()
+
     @router.get("/algorithms")
     async def algorithms(part_number: str) -> object:
         from mklink.discovery import find_microkeen_disk
@@ -1251,20 +1277,31 @@ def create_offline_download_router(
                 await upload.close()
 
     @router.post("/preview-images")
-    async def preview_images(config_json: str = Form(...), firmware_files: List[UploadFile] = File(default=[])):
+    async def preview_images(config_json: str = Form(...), firmware_files: List[UploadFile] = File(default=[]),
+                             flm_files: List[UploadFile] = File(default=[])):
         try:
             config = parse_offline_config(json.loads(config_json))
-            if not config.is_hpm:
+            multi = any(image.algorithm_ids for image in config.firmwares)
+            if not config.is_hpm and not multi:
                 raise OfflineDownloadError("This preview requires an HPM project")
             with tempfile.TemporaryDirectory(prefix="mklink-hpm-preview-") as temp:
-                sources, _ = await asyncio.to_thread(_resolve_sources, config, firmware_files, (), Path(temp),
+                sources, loaders = await asyncio.to_thread(_resolve_sources, config, firmware_files, flm_files, Path(temp),
                                                      None, online_services.paths)
+                if multi:
+                    config, sources = await asyncio.to_thread(expand_script_hex, config, sources, loaders, temp)
                 return await asyncio.to_thread(script_preview, config, sources)
         except (ValueError, OSError, RuntimeError) as error:
             raise HTTPException(422, str(error)) from error
         finally:
-            for upload in firmware_files:
+            for upload in [*firmware_files, *flm_files]:
                 await upload.close()
+
+    def expand_script_hex(config, sources, loaders, temp):
+        from mklink.cmsis_dap.algorithm_catalog import discover_flash_algorithms
+        from mklink.offline_hex import expand_hex
+        catalog = discover_flash_algorithms(config.target_part, paths=online_services.paths) if (
+            config.target_part and any(a.source_kind == 'pack' for a in config.algorithms)) else ()
+        return expand_hex(config, sources, loaders, temp, catalog)
 
     def script_preview(config, sources=None):
         return {
@@ -1294,6 +1331,11 @@ def create_offline_download_router(
             if is_package_project(payload):
                 return await package_preview(request, payload)
             config = parse_offline_config(payload)
+            if any(image.algorithm_ids for image in config.firmwares):
+                with tempfile.TemporaryDirectory(prefix='mklink-hex-') as temp:
+                    sources, loaders = await asyncio.to_thread(_resolve_sources, config, (), (), Path(temp), None, online_services.paths)
+                    config, sources = await asyncio.to_thread(expand_script_hex, config, sources, loaders, temp)
+                    return await asyncio.to_thread(script_preview, config, sources)
             if not config.is_hpm:
                 await asyncio.to_thread(_validate_bin_firmware_ranges, config, online_services)
             return await asyncio.to_thread(script_preview, config, {})
@@ -1381,6 +1423,8 @@ def create_offline_download_router(
                                                      bridge=_connected_bridge(None))
                 runtime = getattr(request.app.state, 'shared_runtime', None)
                 if runtime is None:
+                    if any(image.algorithm_ids for image in config.firmwares):
+                        config, firmware_sources = await asyncio.to_thread(expand_script_hex, config, firmware_sources, algorithm_sources, temp)
                     await asyncio.to_thread(_validate_bin_firmware_ranges, config, online_services, firmware_sources)
                     return await perform()
                 fingerprint = await asyncio.to_thread(
@@ -1391,6 +1435,8 @@ def create_offline_download_router(
                     # The same package in two directories has two independent production counters.
                     identity = (config.package_directory.encode('ascii') + b'\0' if config.package_directory else b'') + package
                     fingerprint = hashlib.sha256(identity).hexdigest()
+                elif any(image.algorithm_ids for image in config.firmwares):
+                    config, firmware_sources = await asyncio.to_thread(expand_script_hex, config, firmware_sources, algorithm_sources, temp)
                 # Validate the frozen bytes, not a source file that can change while preparing.
                 await asyncio.to_thread(_validate_bin_firmware_ranges, config, online_services, firmware_sources)
                 job = await runtime.jobs.record_deployment(request_id, fingerprint, perform)

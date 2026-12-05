@@ -64,6 +64,7 @@ class OfflineFirmware:
     algorithm_id: str
     upload_index: Optional[int]
     source_path: Optional[str]
+    algorithm_ids: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -430,7 +431,16 @@ def parse_offline_config(
         if isp is not None and image_format != "bin":
             raise OfflineDownloadError("USART ISP requires BIN files with explicit addresses")
         algorithm_id = str(raw.get("algorithm_id") or "").strip()
-        if not hpm_target and algorithm_id.casefold() not in seen_algorithm_ids:
+        multi = raw.get("algorithm_ids", [])
+        if not isinstance(multi, list) or any(not isinstance(key, str) for key in multi):
+            raise OfflineDownloadError("algorithm_ids must be a list of FLM identifiers")
+        if multi:
+            keys = [key.casefold() for key in multi]
+            if hpm_target or image_format != "hex" or algorithm_id or len(set(keys)) != len(keys):
+                raise OfflineDownloadError("Choose either one FLM or a set of distinct FLMs for an ARM HEX image")
+            if not set(keys) <= seen_algorithm_ids:
+                raise OfflineDownloadError("firmware references an unknown FLM algorithm")
+        elif not hpm_target and algorithm_id.casefold() not in seen_algorithm_ids:
             raise OfflineDownloadError("firmware references an unknown FLM algorithm")
         base_address = None
         if image_format == "bin":
@@ -459,6 +469,7 @@ def parse_offline_config(
                 format=image_format,
                 base_address=base_address,
                 algorithm_id=algorithm_id,
+                algorithm_ids=tuple(multi),
                 upload_index=upload_index,
                 source_path=source_path,
             )
@@ -778,8 +789,14 @@ def _require_script_options(config):
         raise OfflineDownloadError('This option job requires the native MKP format')
 
 
-def generate_offline_script(config: OfflineDownloadConfig, *, firmware_sources=None) -> str:
+def generate_offline_script(config: OfflineDownloadConfig, *, firmware_sources=None, algorithm_sources=None) -> str:
     _require_script_options(config)
+    if any(row.algorithm_ids for row in config.firmwares):
+        from .offline_hex import expand_hex
+        with tempfile.TemporaryDirectory(prefix='mklink-hex-preview-') as temp:
+            files = _script_sources(config.firmwares, firmware_sources, 'firmware')
+            loaders = _script_sources(config.algorithms, algorithm_sources, 'FLM')
+            config, firmware_sources = expand_hex(config, files, loaders, temp)
     # The legacy ISP SDK can render a template before the BIN files are selected.
     # HTTP previews and concrete bundles always pass sources and validate their bytes.
     isp_template = (config.hpm_isp is not None and not config.native_hpm_job
@@ -1150,6 +1167,16 @@ def require_verify_capabilities(config: OfflineDownloadConfig, response: str) ->
         )
 
 
+def _script_sources(rows, supplied, description):
+    sources = {}
+    for row in rows:
+        if row.source_path and not supplied:
+            sources[row.id] = Path(row.source_path)
+        else:
+            sources[row.id] = _source_for(supplied or {}, item_id=row.id, upload_index=row.upload_index, description=description)
+    return sources
+
+
 def deploy_offline_bundle(
     config: OfflineDownloadConfig,
     disk_root: Union[str, Path],
@@ -1162,6 +1189,15 @@ def deploy_offline_bundle(
     hpm_bridge=None,
 ) -> dict:
     _require_script_options(config)
+    if any(row.algorithm_ids for row in config.firmwares):
+        from .offline_hex import expand_hex
+        with tempfile.TemporaryDirectory(prefix='mklink-hex-deploy-') as temp:
+            files = _script_sources(config.firmwares, firmware_sources, 'firmware')
+            loaders = _script_sources(config.algorithms, algorithm_sources, 'FLM')
+            prepared, files = expand_hex(config, files, loaders, temp)
+            return deploy_offline_bundle(prepared, disk_root, firmware_sources=files, algorithm_sources=loaders,
+                                         recovery_callback=recovery_callback, isp_capability_response=isp_capability_response,
+                                         firmware_capability_response=firmware_capability_response, hpm_bridge=hpm_bridge)
     if config.native_hpm_job:
         from mklink.mkp_transport import bound_hpm_disk
         if hpm_bridge is None or bound_hpm_disk(hpm_bridge)[1].resolve() != Path(disk_root).resolve():

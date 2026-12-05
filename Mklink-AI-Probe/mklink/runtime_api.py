@@ -35,6 +35,7 @@ LOCAL_IMAGE_INSPECTION_PATHS = frozenset({
     '/api/online-flash/images/inspect-path',
     '/api/offline-download/preview-host-package',
     '/api/offline-download/preview-images',
+    '/api/offline-download/inspect-flm',
 })
 # The folder chooser and closed recording exports operate on the host.
 # Waiting for a human must leave shared hardware admission available.

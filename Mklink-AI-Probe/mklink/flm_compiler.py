@@ -246,6 +246,18 @@ def _flash_device(elf, symbols):
     raise ValueError('FlashDevice sector table has no terminator')
 
 
+def flash_device_geometry(payload: bytes):
+    """Read the FlashDevice address and erase geometry without placing code in target RAM."""
+    try:
+        elf = ELFFile(io.BytesIO(payload))
+        symbols = elf.get_section_by_name('.symtab')
+        if symbols is None:
+            raise ValueError('Missing FLM symbol table')
+        return _flash_device(elf, symbols)
+    except (ELFError, IndexError, KeyError, struct.error, ZeroDivisionError) as error:
+        raise ValueError(f'Malformed FLM ELF: {error}') from error
+
+
 def compile_flm(payload: bytes, *, ram_start: int, ram_size: int,
                 verify_returns_address: bool = True, single_init: bool = False) -> CompiledFlm:
     """Place a linked, zero-based Keil FLM in the caller's verified RAM window.

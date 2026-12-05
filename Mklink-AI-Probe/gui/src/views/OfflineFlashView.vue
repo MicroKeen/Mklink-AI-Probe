@@ -27,7 +27,7 @@ import { provideConfirmation } from '../composables/useConfirmation'
 import { OfflineFlashApiError, useOfflineFlashApi } from '../composables/useOfflineFlashApi'
 import { useOnlineFlashApi } from '../composables/useOnlineFlashApi'
 import { tr } from '../composables/useLanguage'
-import { listenForFirmwarePathDrops, pickFirmwareFiles, pickFlmFile } from '../lib/filePicker'
+import { listenForFirmwarePathDrops, pickFirmwareFiles, pickFlmFiles } from '../lib/filePicker'
 import type { TargetRecord } from '../types/onlineFlash'
 import type {
   OfflineAlgorithmCandidate,
@@ -41,6 +41,7 @@ import type {
 
 interface AlgorithmRow extends Omit<OfflineAlgorithmCandidate, 'source_kind'> {
   workspaces?: OfflineAlgorithmCandidate[]
+  excludeFromHex?: boolean
   source_kind: 'upload' | 'pack' | 'profile' | 'existing'
   file: File | null
   source_path: string | null
@@ -56,6 +57,7 @@ interface FirmwareRow {
   format: 'bin' | 'hex'
   base_address: string
   algorithm_id: string
+  matchedIds?: string[]
   manualSelection?: boolean
   manualBase?: boolean
 }
@@ -320,7 +322,7 @@ watch(programmingProtocol, () => {
   }
 })
 const selectedAlgorithmIds = computed(() => new Set(
-  firmwares.value.map(item => item.algorithm_id).filter(Boolean),
+  firmwares.value.flatMap(item => item.algorithm_id === '@address' ? item.matchedIds || [] : [item.algorithm_id]).filter(Boolean),
 ))
 const selectedAlgorithms = computed(() => algorithms.value.filter(item => selectedAlgorithmIds.value.has(item.id)))
 const unavailableSelectedAlgorithms = computed(() => selectedAlgorithms.value.filter(item => (
@@ -376,7 +378,7 @@ const canBuild = computed(() => (
     : selectedAlgorithms.value.length > 0
       && unavailableSelectedAlgorithms.value.length === 0
       && firmwares.value.every(item => (item.file || item.source_path) && (item.format !== 'bin' || !!item.base_address)
-        && item.algorithm_id && algorithms.value.some(algorithm => algorithm.id === item.algorithm_id)))))
+        && (item.algorithm_id === '@address' ? !!item.matchedIds?.length : algorithms.value.some(algorithm => algorithm.id === item.algorithm_id))))))
 ))
 const canTrigger = computed(() => (
   !!disk.value?.available
@@ -809,13 +811,25 @@ async function matchFirmware(row: FirmwareRow) {
   if (row.manualSelection || hpmMode.value) return
   const part = targetPart.value
   const base = row.format === 'bin' ? row.base_address : null
-  const known = algorithms.value.filter(item => item.flash_size && item.available)
+  const available = algorithms.value.filter(item => item.flash_size && item.available && (row.format !== 'hex' || !item.excludeFromHex))
+  const known = available.filter(item => item.source_kind === 'upload' || !available.some(local =>
+    local.source_kind === 'upload' && Number(local.flash_base) === Number(item.flash_base) && local.flash_size === item.flash_size))
   row.algorithm_id = ''
-  if (!known.length) {
-    if (algorithms.value.length === 1) row.algorithm_id = algorithms.value[0].id
+  row.matchedIds = []
+  if (row.format === 'hex' && algorithms.value.length === 1 && algorithms.value[0].source_kind === 'upload') {
+    row.algorithm_id = algorithms.value[0].id
     return
   }
-  if (!part || (row.format === 'bin' && !base)) return
+  if (row.format === 'hex' && !part && known.length > 1) {
+    row.matchedIds = known.map(item => item.id)
+    row.algorithm_id = '@address'
+    return
+  }
+  if (!known.length) {
+    if (algorithms.value.length === 1 && !algorithms.value[0].excludeFromHex) row.algorithm_id = algorithms.value[0].id
+    return
+  }
+  if ((!part && !(row.file && row.format === 'bin')) || (row.format === 'bin' && !base)) return
   try {
     const segments = row.file && row.format === 'bin'
       ? [{ start: Number(base), end: Number(base) + row.file.size }]
@@ -824,13 +838,27 @@ async function matchFirmware(row: FirmwareRow) {
     if (inspections.get(row) !== revision || part !== targetPart.value || row.manualSelection) return
     const matching = known.filter(item => segments.length && segments.every(({ start, end }) =>
       start < end && start >= Number(item.flash_base) && end <= Number(item.flash_base) + item.flash_size!))
-    if (matching.length === 1 && algorithms.value.includes(matching[0])) row.algorithm_id = matching[0].id
+    const touched = known.filter(item => segments.some(({ start, end }) =>
+      start < Number(item.flash_base) + item.flash_size! && end > Number(item.flash_base)))
+    if (row.format === 'hex' && touched.length > 1) {
+      row.matchedIds = touched.map(item => item.id)
+      row.algorithm_id = '@address'
+    } else if (matching.length === 1 && algorithms.value.includes(matching[0])) row.algorithm_id = matching[0].id
+    else if (row.format === 'hex' && known.length) {
+      row.matchedIds = (touched.length ? touched : known).map(item => item.id)
+      row.algorithm_id = '@address'
+    }
   } catch (error) {
     if (inspections.get(row) === revision && part === targetPart.value) setError(error)
   }
 }
 
 function selectFirmwareAlgorithm(row: FirmwareRow): void {
+  if (row.algorithm_id === '@address') {
+    row.manualSelection = false
+    void matchFirmware(row)
+    return
+  }
   row.manualSelection = !!row.algorithm_id
   if (row.format === 'bin' && !row.manualBase) {
     row.base_address = algorithms.value.find(item => item.id === row.algorithm_id)?.flash_base || ''
@@ -865,6 +893,11 @@ function mergeAlgorithms(items: OfflineAlgorithmCandidate[]): void {
 function chooseWorkspace(row: AlgorithmRow, token: string) {
   const selected = row.workspaces?.find(item => item.source_token === token)
   if (selected) Object.assign(row, selected, { id: row.id })
+  rematchFirmware()
+}
+
+function rematchFirmware(): void {
+  for (const row of firmwares.value) void matchFirmware(row)
 }
 
 async function addTargetAlgorithms(target: TargetRecord): Promise<void> {
@@ -902,7 +935,7 @@ async function addTargetAlgorithms(target: TargetRecord): Promise<void> {
   finally { if (targetPart.value === target.part_number) targetBusy.value = false }
 }
 
-function addManualFlmSource(source: string | File): void {
+async function addManualFlmSource(source: string | File): Promise<void> {
   const file = source instanceof File ? source : null
   const sourcePath = typeof source === 'string' ? source : null
   const name = file?.name || sourcePath?.split(/[\\/]/).pop() || ''
@@ -911,13 +944,18 @@ function addManualFlmSource(source: string | File): void {
     return
   }
   const id = nextId('flm')
+  const geometry = await offline.inspectFlm(source)
+  const ramBase = (algorithms.value.find(item => Number(item.flash_base) === geometry.flash_base && item.available)
+    || algorithms.value.find(item => item.default && item.available)
+    || algorithms.value.find(item => item.available))?.ram_base || '0x20000000'
   const diskPath = disk.value?.disk_path?.replace(/[\\/]+$/, '').toLowerCase()
   const onProbe = !!(sourcePath && diskPath && sourcePath.toLowerCase().startsWith(`${diskPath}\\`))
   algorithms.value.push({
     id,
     file_name: name,
-    flash_base: '0x08000000',
-    ram_base: '0x20000000',
+    flash_base: '0x' + geometry.flash_base.toString(16).padStart(8, '0').toUpperCase(),
+    flash_size: geometry.flash_size,
+    ram_base: ramBase,
     source_kind: 'upload',
     source_token: null,
     origin: onProbe ? tr('下载器 U 盘文件', 'Probe USB file') : tr('本地文件', 'Local file'),
@@ -926,9 +964,6 @@ function addManualFlmSource(source: string | File): void {
     file,
     source_path: sourcePath,
   })
-  if (algorithms.value.length === 1) {
-    firmwares.value.forEach(item => { void matchFirmware(item) })
-  }
   // A missing-catalog warning can be raised before the user supplies a local
   // FLM.  Once that replacement is present, the old warning must not keep
   // blocking the offline workflow or remain visible as if discovery failed.
@@ -937,8 +972,13 @@ function addManualFlmSource(source: string | File): void {
 }
 
 async function browseManualFlm(): Promise<void> {
-  const source = await pickFlmFile()
-  if (source) addManualFlmSource(source)
+  const errors: string[] = []
+  for (const source of await pickFlmFiles()) {
+    try { await addManualFlmSource(source) }
+    catch (error) { errors.push(String(error)) }
+  }
+  await Promise.all(firmwares.value.map(matchFirmware))
+  if (errors.length) setError(new Error(errors.join('\n')))
 }
 
 function chooseReplacement(id: string): void {
@@ -946,7 +986,7 @@ function chooseReplacement(id: string): void {
   replacementFlmInput.value?.click()
 }
 
-function replaceAlgorithm(event: Event): void {
+async function replaceAlgorithm(event: Event): Promise<void> {
   const input = event.target as HTMLInputElement
   const file = input.files?.[0]
   input.value = ''
@@ -957,13 +997,20 @@ function replaceAlgorithm(event: Event): void {
     setError(new Error(tr('下载算法必须是 .FLM 文件', 'Flash algorithm must be an .FLM file')))
     return
   }
+  try {
+    const geometry = await offline.inspectFlm(file)
+    algorithm.flash_base = '0x' + geometry.flash_base.toString(16).padStart(8, '0').toUpperCase()
+    algorithm.flash_size = geometry.flash_size
+  } catch (error) { setError(error); return }
   algorithm.source_kind = 'upload'
+  algorithm.workspaces = undefined
   algorithm.source_token = null
   algorithm.origin = tr('本地替换', 'Local replacement')
   algorithm.available = true
   algorithm.on_probe = false
   algorithm.file = file
   algorithm.source_path = null
+  await Promise.all(firmwares.value.map(matchFirmware))
   clearError()
   preview.value = null
 }
@@ -971,7 +1018,8 @@ function replaceAlgorithm(event: Event): void {
 function removeAlgorithm(index: number): void {
   const [removed] = algorithms.value.splice(index, 1)
   firmwares.value.forEach(item => {
-    if (item.algorithm_id === removed.id) { item.manualSelection = false; void matchFirmware(item) }
+    if (item.algorithm_id === removed.id) item.manualSelection = false
+    void matchFirmware(item)
   })
   preview.value = null
 }
@@ -1098,6 +1146,7 @@ function buildRequest(): {
     throw new Error(tr('请重新选择下载器支持的时钟档位。', 'Select a clock supported by the probe.'))
   }
   const flmFiles: File[] = []
+  const names = new Set<string>()
   const algorithmPayload: OfflineAlgorithmConfig[] = algorithms.value
     .filter(item => firmwares.value.length > 0 && selectedAlgorithmIds.value.has(item.id))
     .map(item => {
@@ -1106,9 +1155,13 @@ function buildRequest(): {
       if (item.file) uploadIndex = flmFiles.push(item.file) - 1
       else if (!item.source_path) throw new Error(tr(`请选择 ${item.file_name} 的 FLM 文件`, `Select the FLM file for ${item.file_name}`))
     }
+    const original = item.file_name
+    let fileName = original
+    for (let copy = 2; names.has(fileName.toLowerCase()); copy++) fileName = original.replace(/\.flm$/i, '') + '-' + copy + '.FLM'
+    names.add(fileName.toLowerCase())
     return {
       id: item.id,
-      file_name: item.file_name,
+      file_name: fileName,
       flash_base: item.flash_base,
       ram_base: item.ram_base,
       source_kind: item.source_kind,
@@ -1125,7 +1178,8 @@ function buildRequest(): {
       file_name: item.file_name,
       format: item.format,
       base_address: item.format === 'bin' ? item.base_address : null,
-      algorithm_id: item.algorithm_id,
+      algorithm_id: item.algorithm_id === '@address' ? '' : item.algorithm_id,
+      ...(item.algorithm_id === '@address' ? { algorithm_ids: item.matchedIds } : {}),
       upload_index: uploadIndex,
       source_path: item.source_path,
     }
@@ -1181,6 +1235,8 @@ async function packageSourceHeaders(payload: OfflineConfigPayload): Promise<Reco
 async function previewRequest(request: ReturnType<typeof buildRequest>) {
   return nativePackage.value
     ? offline.preview(request.payload, request.firmwareFiles, request.flmFiles, await packageSourceHeaders(request.payload))
+    : request.payload.firmwares.some(image => image.algorithm_ids?.length)
+      ? offline.preview(request.payload, request.firmwareFiles, request.flmFiles)
     : hpmMode.value && request.firmwareFiles.length
       ? offline.preview(request.payload, request.firmwareFiles)
       : offline.preview(request.payload)
@@ -1507,30 +1563,13 @@ onBeforeUnmount(() => {
       <button :id="guiId('offline-image-tab')" role="tab" :aria-selected="workspaceTab === 'image'" :aria-controls="guiId('offline-image-panel')" :disabled="operationBusy" data-testid="offline-image-tab" @click="workspaceTab = 'image'; clearOtpPlan()">{{ tr('镜像烧写', 'Image programming') }}</button>
       <button :id="guiId('offline-configuration-tab')" role="tab" :aria-selected="workspaceTab === 'configuration'" :aria-controls="guiId('offline-configuration-panel')" :disabled="operationBusy" data-testid="offline-configuration-tab" @click="workspaceTab = 'configuration'">{{ hpmMode ? tr('OTP 操作', 'OTP operations') : tr('选项字配置', 'Option bytes') }}</button>
     </div>
-        <div v-show="workspaceTab === 'image'" :id="guiId('offline-image-panel')" role="tabpanel" :aria-labelledby="guiId('offline-image-tab')" class="image-workspace" :class="{ 'rom-workspace': hpmMode }">
-          <section v-if="!hpmMode" class="work-panel algorithm-panel">
-            <div class="panel-heading"><h2>{{ tr('下载算法', 'Flash algorithm') }}</h2><button v-if="!hpmMode" class="btn btn-sm" type="button" data-testid="offline-add-flm" :disabled="operationBusy" @click="browseManualFlm">{{ tr('添加本地 FLM', 'Add Local FLM') }}</button></div>
-        <div class="algorithm-list">
-          <div v-for="(item, index) in algorithms" :key="item.id" class="algorithm-row" :class="{ unavailable: !item.available && item.source_kind !== 'upload' }" data-testid="offline-algorithm-row">
-            <div class="row-title"><input v-model="item.file_name" class="compact-input mono"><button class="icon-command" :title="tr('移除算法', 'Remove algorithm')" @click="removeAlgorithm(index)">×</button></div>
-            <div v-if="!item.available && item.source_kind !== 'upload'" class="algorithm-warning" data-testid="offline-algorithm-unavailable">
-              <span>{{ tr('U 盘中不可用', 'Unavailable on USB drive') }}</span>
-              <button class="btn btn-sm" type="button" @click="chooseReplacement(item.id)">{{ tr('选择本地 FLM', 'Choose local FLM') }}</button>
-            </div>
-            <details class="algorithm-settings" :open="item.source_kind === 'upload'">
-              <summary>{{ tr('算法设置', 'Algorithm settings') }}</summary>
-              <span>{{ item.origin === '本地文件' ? tr('本地文件', 'Local file') : item.origin }}</span>
-              <label>Flash<input v-model="item.flash_base" class="compact-input mono"></label>
-              <label v-if="item.workspaces && item.workspaces.length > 1">{{ tr('工作区', 'Workspace') }}<select class="compact-input" data-testid="offline-algorithm-workspace" :value="item.source_token ?? ''" @change="chooseWorkspace(item, ($event.target as HTMLSelectElement).value)">
-                <option v-for="choice in item.workspaces" :key="choice.id" :value="choice.source_token ?? ''">{{ choice.ram_base }} · {{ choice.ram_size }} B</option>
-              </select></label>
-              <label v-else>RAM<input v-model="item.ram_base" class="compact-input mono"></label>
-            </details>
-          </div>
-          <p v-if="!algorithms.length" class="empty-state">{{ tr('尚未配置 FLM', 'No FLM configured') }}</p>
-        </div>          </section>
+        <div v-show="workspaceTab === 'image'" :id="guiId('offline-image-panel')" role="tabpanel" :aria-labelledby="guiId('offline-image-tab')" class="image-workspace">
       <section class="work-panel firmware-panel" :class="{ dragging: firmwareDropActive }" data-testid="offline-firmware-drop-zone" @dragenter.prevent="firmwareDropActive = true" @dragover.prevent="firmwareDropActive = true" @dragleave.prevent="firmwareDropActive = false" @drop.prevent="dropFirmware">
-        <div class="panel-heading step-heading"><div class="step-title"><div><h2>{{ tr('固件镜像', 'Firmware images') }}</h2><small>{{ ispMode ? tr('按地址升序写入，相邻 BIN 合并烧录', 'Program in address order; adjacent BINs are combined') : nativePackage ? tr('按算法分组擦除，再按地址烧录', 'Erase by algorithm, then program in address order') : tr('固件按从上到下顺序依次写入', 'Firmware is programmed from top to bottom') }}</small></div></div><button class="btn btn-sm" type="button" @click="browseFirmware">{{ tr('添加固件', 'Add Firmware') }}</button><input class="visually-hidden" data-testid="offline-firmware-input" type="file" multiple accept=".bin,.hex" @change="addFirmware"></div>
+        <div class="panel-heading step-heading"><div class="step-title"><h2>{{ tr('固件镜像', 'Firmware images') }}</h2></div>
+          <div class="image-actions">
+            <button v-if="!hpmMode" class="btn btn-sm" type="button" data-testid="offline-add-flm" :disabled="operationBusy" @click="browseManualFlm">{{ tr('添加本地 FLM', 'Add Local FLM') }}</button>
+            <button class="btn btn-sm" type="button" :disabled="operationBusy" @click="browseFirmware">{{ tr('添加固件', 'Add Firmware') }}</button>
+          </div><input class="visually-hidden" data-testid="offline-firmware-input" type="file" multiple accept=".bin,.hex" @change="addFirmware"></div>
         <p v-if="hpmMode && !ispMode" class="empty-state">{{ tr('HPM HEX 需要 V4 支持按文件内的绝对地址烧录。BIN 需填写基地址。HEX 未覆盖的完整扇区保留，覆盖扇区内的空隙会擦除。', 'HPM HEX requires V4 support for programming absolute file addresses. BIN requires a base address. Untouched sectors are preserved. Gaps within touched sectors are erased.') }}</p>
         <div class="firmware-list">
           <div v-for="(item, index) in firmwares" :key="item.id" class="firmware-row" data-testid="offline-firmware-row">
@@ -1538,13 +1577,15 @@ onBeforeUnmount(() => {
             <div class="firmware-fields">
               <small v-if="item.original_name && item.original_name !== item.file_name" class="file-name">{{ tr('源文件', 'Source file') }} · {{ item.original_name }}</small>
               <input v-model="item.file_name" class="compact-input mono file-name">
-              <select v-if="!hpmMode" v-model="item.algorithm_id" @change="selectFirmwareAlgorithm(item)" class="compact-input">
+              <select v-if="!hpmMode" v-model="item.algorithm_id" @change="selectFirmwareAlgorithm(item)" class="compact-input" :aria-label="tr('固件使用的 FLM', 'FLM for this image')">
+                <option v-if="item.format === 'hex' && algorithms.length > 1 || item.algorithm_id === '@address'" value="@address">{{ tr('按地址匹配 FLM', 'Match FLMs by address') }}</option>
                 <option value="" disabled>{{ tr('选择 FLM', 'Select FLM') }}</option>
                 <option v-for="algorithm in algorithms" :key="algorithm.id" :value="algorithm.id">{{ algorithm.file_name }}{{ !algorithm.available && algorithm.source_kind !== 'upload' ? ` · ${tr('不可用', 'unavailable')}` : '' }}</option>
               </select>
               <span v-else class="embedded-address">{{ ispMode ? 'USART ISP' : 'HPM ROM API' }}</span>
               <input v-if="item.format === 'bin'" v-model="item.base_address" @change="item.manualBase = true; item.manualSelection = false; matchFirmware(item)" class="compact-input mono" :placeholder="tr('BIN 基地址', 'BIN base address')">
               <span v-else class="embedded-address">{{ tr('HEX 文件内地址', 'Address embedded in HEX') }}</span>
+              <small v-if="item.algorithm_id === '@address'" class="file-name">{{ algorithms.filter(algorithm => item.matchedIds?.includes(algorithm.id)).map(algorithm => algorithm.file_name).join(' · ') }}</small>
             </div>
             <div class="row-actions">
               <button v-if="!ispMode" class="icon-command" :title="tr('上移', 'Move up')" :disabled="index === 0" @click="moveFirmware(index, -1)">↑</button>
@@ -1554,6 +1595,28 @@ onBeforeUnmount(() => {
           </div>
           <p v-if="!firmwares.length" class="empty-state">{{ ispMode ? tr('添加 1–8 个 BIN 文件，并逐个填写写入地址。', 'Add 1–8 BIN files and enter their write addresses.') : tr('拖拽 BIN / HEX 到此工作区，或点击“添加固件”。仅配置选项字节时无需添加固件。', 'Drop BIN / HEX here, or click Add Firmware. Option-only configuration needs no firmware file.') }}</p>
         </div>
+        <details v-if="!hpmMode && algorithms.length" class="image-loaders">
+          <summary>{{ tr('已加载的 FLM', 'Loaded FLMs') }} ({{ algorithms.length }})</summary>
+        <div class="algorithm-list">
+          <div v-for="(item, index) in algorithms" :key="item.id" class="algorithm-row" :class="{ unavailable: !item.available && item.source_kind !== 'upload' }" data-testid="offline-algorithm-row">
+            <div class="row-title"><input v-model="item.file_name" class="compact-input mono"><button class="icon-command" :title="tr('移除算法', 'Remove algorithm')" @click="removeAlgorithm(index)">×</button></div>
+            <div v-if="!item.available && item.source_kind !== 'upload'" class="algorithm-warning" data-testid="offline-algorithm-unavailable">
+              <span>{{ tr('U 盘中不可用', 'Unavailable on USB drive') }}</span>
+              <button class="btn btn-sm" type="button" @click="chooseReplacement(item.id)">{{ tr('选择本地 FLM', 'Choose local FLM') }}</button>
+            </div>
+            <details class="algorithm-settings" :open="item.source_kind === 'upload'">
+              <summary>{{ tr('算法设置', 'Algorithm settings') }}</summary>
+              <label v-if="algorithms.length > 1"><input type="checkbox" :checked="!item.excludeFromHex" @change="item.excludeFromHex = !($event.target as HTMLInputElement).checked; rematchFirmware()">{{ tr('参与 HEX 地址匹配', 'Use for HEX address matching') }}</label>
+              <span>{{ item.origin === '本地文件' ? tr('本地文件', 'Local file') : item.origin }}</span>
+              <label>Flash<input v-model="item.flash_base" class="compact-input mono" @change="rematchFirmware"></label>
+              <label v-if="item.workspaces && item.workspaces.length > 1">{{ tr('工作区', 'Workspace') }}<select class="compact-input" data-testid="offline-algorithm-workspace" :value="item.source_token ?? ''" @change="chooseWorkspace(item, ($event.target as HTMLSelectElement).value)">
+                <option v-for="choice in item.workspaces" :key="choice.id" :value="choice.source_token ?? ''">{{ choice.ram_base }} · {{ choice.ram_size }} B</option>
+              </select></label>
+              <label v-else>RAM<input v-model="item.ram_base" class="compact-input mono"></label>
+            </details>
+          </div>
+        </div>
+        </details>
       </section>
 
 
@@ -1682,7 +1745,8 @@ onBeforeUnmount(() => {
 @media(min-width:1600px){.offline-layout{grid-template-columns:350px minmax(0,1fr)}}
 @media(max-width:900px){.offline-layout{grid-template-columns:260px minmax(0,1fr)}.production-panel .shared-controls{grid-template-columns:1fr}.firmware-fields{grid-template-columns:1fr}.firmware-fields .file-name{grid-column:auto}}
 @media(max-width:650px){.offline-layout{grid-template-columns:1fr}.shared-device-panel .shared-controls{display:grid;grid-template-columns:1fr 1fr;column-gap:14px}.shared-device-panel .target-combobox,.shared-device-panel .selected-target,.shared-device-panel :deep(.isp-settings),.shared-device-panel .security-settings,.shared-device-panel .field-title{grid-column:1/-1}.workspace-tabs button{flex:1;padding:12px}.production-panel .setting-row{grid-template-columns:100px 1fr auto}}
-.image-workspace.rom-workspace{grid-template-columns:minmax(0,1fr)}
+.image-workspace{grid-template-columns:minmax(0,1fr)}
+.image-actions{display:flex;gap:6px;flex-wrap:wrap}.firmware-panel .panel-heading{height:auto;min-height:34px;flex-wrap:wrap}.image-loaders{margin-top:12px;border-top:1px solid var(--border-subtle);padding-top:8px}.image-loaders>summary{cursor:pointer;color:var(--muted);font-size:12px}
 .run-workspace{margin-top:12px;min-width:0;grid-template-columns:minmax(0,1fr);align-items:stretch}.run-workspace.has-run-output{grid-template-columns:repeat(2,minmax(0,1fr))}.run-workspace .trigger-output{margin-top:0}.run-workspace .script-preview,.run-workspace .trigger-output{display:flex;flex-direction:column;min-width:0;min-height:0;background:#16191d}.run-workspace .preview-title{min-height:28px;box-sizing:border-box;align-items:center}.run-workspace pre{min-height:100px;box-sizing:border-box}
 @media(max-width:650px){.run-workspace.has-run-output{grid-template-columns:minmax(0,1fr)}}
 .shared-device-panel>.section-title{display:flex;align-items:center;min-height:46px;margin:-16px -16px 16px;padding:0 16px;border-bottom:1px solid var(--border)}

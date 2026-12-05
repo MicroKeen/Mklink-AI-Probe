@@ -12,6 +12,7 @@ enableAutoUnmount(afterEach)
 
 const offlineMocks = vi.hoisted(() => ({
   getStatus: vi.fn(),
+  inspectFlm: vi.fn().mockResolvedValue({flash_base: 0x08000000, flash_size: 524288}),
   packageCapability: vi.fn(),
   counterPackages: vi.fn(),
   readCounter: vi.fn(),
@@ -32,7 +33,7 @@ const onlineMocks = vi.hoisted(() => ({
 const pickerMocks = vi.hoisted(() => ({ pickFlmFile: vi.fn() }))
 vi.mock('../lib/filePicker', async importOriginal => ({
   ...await importOriginal<typeof import('../lib/filePicker')>(),
-  pickFlmFile: pickerMocks.pickFlmFile,
+  pickFlmFiles: async () => { const result = await pickerMocks.pickFlmFile(); return Array.isArray(result) ? result : result ? [result] : [] },
 }))
 
 vi.mock('../composables/useOfflineFlashApi', async importOriginal => ({
@@ -918,6 +919,33 @@ describe('OfflineFlashView', () => {
     expect(wrapper.findAll('[data-testid="offline-algorithm-row"]')).toHaveLength(2)
     expect(wrapper.text()).toContain('内置 Pack')
     expect(wrapper.text()).toContain('用户 FLM')
+  })
+
+  it('adds multiple local FLMs from the firmware panel and routes one HEX by address', async () => {
+    const local = [new File(['a'], 'internal.FLM'), new File(['b'], 'qspi.FLM')]
+    pickerMocks.pickFlmFile.mockResolvedValueOnce(local)
+    offlineMocks.inspectFlm.mockResolvedValueOnce({ flash_base: 0x08000000, flash_size: 0x80000 })
+      .mockResolvedValueOnce({ flash_base: 0x90000000, flash_size: 0x1000000 })
+    const wrapper = mount(OfflineFlashView)
+    await flushPromises()
+    await wrapper.get('[data-testid="offline-model"]').setValue('V4')
+    const panel = wrapper.get('[data-testid="offline-firmware-drop-zone"]')
+    await panel.get('[data-testid="offline-add-flm"]').trigger('click')
+    await flushPromises()
+    expect(panel.findAll('[data-testid="offline-algorithm-row"]')).toHaveLength(2)
+    const input = panel.get('[data-testid="offline-firmware-input"]')
+    Object.defineProperty(input.element, 'files', { value: [new File(['hex'], 'mixed.hex')] })
+    await input.trigger('change')
+    await flushPromises()
+    expect(panel.get<HTMLSelectElement>('.firmware-fields select').element.value).toBe('@address')
+    await wrapper.get('[data-testid="offline-preview"]').trigger('click')
+    await flushPromises()
+    const [payload, images, loaders] = offlineMocks.preview.mock.lastCall!
+    expect(images).toHaveLength(1)
+    expect(loaders).toEqual(local)
+    expect(payload.algorithms.map((a: {flash_base: string}) => a.flash_base)).toEqual(['0x08000000', '0x90000000'])
+    expect(payload.firmwares[0].algorithm_ids).toEqual(payload.algorithms.map((a: {id: string}) => a.id))
+    expect(wrapper.find('.algorithm-panel').exists()).toBe(false)
   })
 
   it('deploys only algorithms referenced by the flash sequence', async () => {

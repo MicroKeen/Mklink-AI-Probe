@@ -69,6 +69,7 @@ export interface OfflineFirmwareConfig {
   format: 'bin' | 'hex'
   base_address: string | null
   algorithm_id: string
+  algorithm_ids?: string[]
   upload_index?: number | null
   source_path?: string | null
 }

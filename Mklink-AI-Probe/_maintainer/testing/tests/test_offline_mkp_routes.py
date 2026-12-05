@@ -15,6 +15,78 @@ from test_offline_download import _configure_offline_target_metadata
 
 
 @pytest.fixture
+def dual_flash(project):
+    app, config, _ = project
+    config['algorithms'].append({**config['algorithms'][0], 'id': 'b', 'file_name': 'qspi.FLM',
+                                 'flash_base': 0x90000000, 'upload_index': 1})
+    config['firmwares'] = [dict(id='fw', file_name='dual.hex', format='hex', algorithm_ids=['a', 'b'], upload_index=0)]
+    raw = b':020000040800F2\n:080800000102030405060708CC\n:0200000490006A\n:080000000102030405060708D4\n:00000001FF\n'
+    files = [('firmware_files', ('dual.hex', raw)), ('flm_files', ('chip.FLM', flm_fixture(page=8))),
+             ('flm_files', ('qspi.FLM', flm_fixture(flash=0x90000000, page=8)))]
+    return TestClient(app), config, files
+
+
+@pytest.mark.parametrize('model', ['V3', 'V4'])
+def test_same_hex_uses_internal_and_external_algorithms(dual_flash, model):
+    client, config, files = dual_flash
+    config['model'] = model
+    metadata = client.post('/api/offline-download/inspect-flm', files={'file': files[-1][1]})
+    assert metadata.json() == dict(flash_base=0x90000000, flash_size=4096)
+    result = client.post('/api/offline-download/package?download=true', data={'config_json': json.dumps(config)}, files=files)
+    assert result.status_code == 200, result.text
+    manifest = inspect_package(result.content)
+    assert [a['flash_base'] for a in manifest['algorithms']] == [0x08000000, 0x90000000]
+    assert manifest['program_bytes'] == 16
+    assert [r['address'] for r in manifest['records'] if r['kind'] == 'PROGRAM'] == [0x08000800, 0x90000000]
+
+
+@pytest.mark.parametrize('problem,detail', [('gap', 'no matching FLM'), ('overlap', 'overlapping FLMs')])
+def test_multi_flm_rejects_ambiguous_and_uncovered_data(dual_flash, problem, detail):
+    client, config, files = dual_flash
+    if problem == 'gap':
+        config['firmwares'][0]['algorithm_ids'] = ['a']
+    else:
+        config['algorithms'][1]['flash_base'] = 0x08000000
+        files[-1] = ('flm_files', ('qspi.FLM', flm_fixture(page=8)))
+    for endpoint in ('package?download=true', 'preview-images'):
+        reply = client.post('/api/offline-download/' + endpoint, data={'config_json': json.dumps(config)}, files=files)
+        assert reply.status_code == 422 and detail in reply.text and '0x' in reply.text
+
+
+def test_contiguous_hex_data_can_cross_two_adjacent_flm_windows():
+    from mklink.cmsis_dap.models import ImageSegment
+    from mklink.offline_hex import route_segments
+    blocks = [(ImageSegment(0x10fc, 0x1104), b'abcdefgh')]
+    assert route_segments(blocks, {'a': (0x1000, 0x1100), 'b': (0x1100, 0x1200)}) == {
+        'a': [(0x10fc, b'abcd')], 'b': [(0x1100, b'efgh')]}
+
+
+def test_legacy_split_deploys_only_matching_hex_bytes(dual_flash, tmp_path, monkeypatch):
+    from mklink.cmsis_dap.images import ImageInspector
+    client, config, files = dual_flash
+    config.pop('task_format')
+    monkeypatch.setattr('mklink.discovery.find_microkeen_disk', lambda: str(tmp_path))
+    monkeypatch.setattr('mklink.probes.select_probe', lambda _: {'probe_id': 'test', 'port': 'virtual'})
+    monkeypatch.setattr('mklink.probe_volumes.resolve_volume', lambda _: {'root': str(tmp_path)})
+    monkeypatch.setattr('mklink.transport_factory.create_bridge', lambda _: SimpleNamespace(
+        connect=lambda **_: True, close=lambda: None, read_probe_version_response=lambda: 'V3.7.1'))
+    args = dict(data={'config_json': json.dumps(config)}, files=files)
+    preview = client.post('/api/offline-download/preview-images', **args)
+    assert preview.status_code == 200, preview.text
+    deploy = client.post('/api/offline-download/deploy', **args)
+    assert deploy.status_code == 200, deploy.text
+    script = (tmp_path / 'python' / preview.json()['script_name']).read_text()
+    assert script == preview.json()['script']
+    import re
+    names = re.findall(r'load\.hex\("([^"]+)"', script)
+    assert len(names) == 2 and names[0] != names[1]
+    for name, (loader, address) in zip(names, [('chip.FLM', 0x08000800), ('qspi.FLM', 0x90000000)]):
+        assert script.index('FLM/' + loader) < script.index('load.hex("' + name + '"')
+        _, blocks = ImageInspector.decode_hex(tmp_path / name)
+        assert [(segment.start, data) for segment, data in blocks] == [(address, bytes(range(1, 9)))]
+
+
+@pytest.fixture
 def project(tmp_path, monkeypatch):
     app = create_app()
     algorithm = SimpleNamespace(flash_start=0x08000000, flash_size=4096, ram_start=0x20000000,

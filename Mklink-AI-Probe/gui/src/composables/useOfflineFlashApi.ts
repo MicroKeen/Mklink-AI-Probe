@@ -96,6 +96,13 @@ export function useOfflineFlashApi() {
     return request(`/algorithms?part_number=${encodeURIComponent(partNumber)}`)
   }
 
+  function inspectFlm(source: string | File): Promise<{ flash_base: number; flash_size: number }> {
+    const body = new FormData()
+    if (typeof source === 'string') body.append('source_path', source)
+    else body.append('file', source, source.name)
+    return request('/inspect-flm', { method: 'POST', body })
+  }
+
   function getSecurityStatus(model: string, partNumber: string, format?: string): Promise<OfflineSecurityCapability> {
     return request(`/security?model=${encodeURIComponent(model)}&part_number=${encodeURIComponent(partNumber)}${format ? `&task_format=${encodeURIComponent(format)}` : ''}`)
   }
@@ -112,8 +119,8 @@ export function useOfflineFlashApi() {
     if (config.task_format === 'mkp_v1') {
       return request('/package', { method: 'POST', headers: identityHeaders, body: projectForm(config, firmwareFiles, flmFiles) })
     }
-    if (firmwareFiles.length) {
-      return request('/preview-images', { method: 'POST', body: projectForm(config, firmwareFiles, []) })
+    if (firmwareFiles.length || flmFiles.length) {
+      return request('/preview-images', { method: 'POST', body: projectForm(config, firmwareFiles, flmFiles) })
     }
     return request('/preview', { method: 'POST', body: JSON.stringify(config) })
   }
@@ -225,5 +232,5 @@ export function useOfflineFlashApi() {
     return result
   }
 
-  return { getStatus, packageCapability, counterPackages, readCounter, listAlgorithms, getSecurityStatus, preview, exportPackage, deploy, deploymentStatus, trigger }
+  return { getStatus, packageCapability, counterPackages, readCounter, inspectFlm, listAlgorithms, getSecurityStatus, preview, exportPackage, deploy, deploymentStatus, trigger }
 }
