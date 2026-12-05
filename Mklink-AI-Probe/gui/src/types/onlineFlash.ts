@@ -284,6 +284,7 @@ export interface JobCreateResult {
 }
 
 export interface TargetSearchOptions {
+  includeOptionProfiles?: boolean
   vendor?: string
   installed?: boolean
   limit?: number

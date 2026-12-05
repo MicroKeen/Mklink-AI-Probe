@@ -68,13 +68,13 @@ L0/L1 后续 USER 单字事务另行验证。已按 9 个芯片 ID 整理 CubeMX
 |STM32L5|58|1|0|0|0|58|仅开放状态下的 STOP/Standby 字段，需要 TrustZone 关闭。|
 |STM32MP|0|4|0|0|0|0|微处理器。片内 MCU Flash 选项作业不适用。|
 |STM32N6|0|1|0|0|0|0|无嵌入式应用 Flash。外部启动存储、OTP 与安全生命周期另行管理。|
-|STM32U0|87|2|0|0|0|0|当前 CMSIS 与编程器记录的容量签名地址有差异。|
-|STM32U3|132|4|0|0|0|0|缺经验证的型号写入、重载与保存字段配方。|
+|STM32U0|87|2|0|0|0|87|U031 读取 0x1FFF3EA0，U073/U083 读取 0x1FFF6EA0。要求精确 KiB 容量、RDP0 和 OEM 锁关闭。|
+|STM32U3|132|4|0|0|0|132|U375/U385、U3B5/U3C5 的非安全 STOP/Standby 选项，要求 RDP0、TZEN=0、两个 OEM 锁关闭。|
 |STM32U5|260|4|0|0|0|259|仅开放状态下的 STOP/Standby 字段，需要 TrustZone 关闭。|
 |STM32V8|0|1|0|0|0|0|缺经验证的型号写入、重载与保存字段配方。|
 |STM32WB|53|2|0|0|0|0|缺经验证的型号写入、重载与保存字段配方。|
 |STM32WB0|22|3|0|0|0|0|缺经验证的型号写入、重载与保存字段配方。|
-|STM32WBA|92|3|0|0|0|0|缺经验证的型号写入、重载与保存字段配方。|
+|STM32WBA|92|3|0|0|0|49|WBA52/54/55/5M、WBA62/63/64/65/6M 的明确容量型号。要求 RDP0、TZEN=0、两个 OEM 锁关闭。|
 |STM32WL|44|1|0|0|0|0|缺经验证的型号写入、重载与保存字段配方。|
 |STM32WL3|37|1|0|0|0|0|缺经验证的型号写入、重载与保存字段配方。|
 |STM32WL3R|8|1|0|0|0|0|缺经验证的型号写入、重载与保存字段配方。|
@@ -87,3 +87,12 @@ L0/L1 后续 USER 单字事务另行验证。已按 9 个芯片 ID 整理 CubeMX
 - H743 共用选项寄存器见 [ST CMSIS 器件头](https://github.com/STMicroelectronics/cmsis-device-h7/blob/master/Include/stm32h743xx.h) 和 [ST H7 HAL 选项实现](https://github.com/STMicroelectronics/stm32h7xx-hal-driver/blob/master/Src/stm32h7xx_hal_flash_ex.c)。
 - H5/H7RS 生命周期与认证见 [ST AN6008](https://www.st.com/resource/en/application_note/dm01009778-.pdf)。N6 的非易失存储见 [ST N6 安全功能说明](https://wiki.st.com/stm32mcu/wiki/Security%3ASecurity_features_on_STM32N6_MCUs)。
 - 历史在线实板记录：[F103](v0.2.0-stm32f103re-security-hil.md)、[F413](v0.2.0-stm32f413-security-hil.md)、[G474](v0.2.0-stm32g474-security-hil.md)、[H743](v0.2.0-stm32h743-security-hil.md)、[L010](v0.2.0-stm32l010-security-hil.md)。本轮 H743 固定制包源码 b3683a63。
+
+
+## U0、U3 和 WBA 普通字段验证
+
+在 V4 原生脱机工程的“选项字节配置”中可以编辑 nRST_STOP 和 nRST_STDBY。任务在执行前核对芯片 ID、容量和开放状态，要求下载器支持 OPTION_CONTROL_V1。单独配置这两个字段无需提供镜像或主 Flash 算法。容量读取为 0、0xFFFF 或与所选型号不符时拒绝操作。
+
+U0 的两个容量地址见 [ST U031 器件头](https://github.com/STMicroelectronics/cmsis-device-u0/blob/main/Include/stm32u031xx.h) 和 [OpenOCD 器件表](https://github.com/openocd-org/openocd/blob/master/src/flash/nor/stm32l4x.c)。U3、WBA 各自使用 ST 定义的非安全 Flash 控制寄存器。[ST U3 HAL](https://github.com/STMicroelectronics/stm32u3xx-hal-driver/blob/main/Src/stm32u3xx_hal_flash_ex.c)；[ST WBA HAL](https://github.com/STMicroelectronics/stm32wbaxx-hal-driver/blob/main/Src/stm32wbaxx_hal_flash_ex.c)。
+
+本机 268 个目录条目各从公开接口导出两份独立字段包，共 536 份，全部通过生产固件 C 解析器预检。此项为软件验证。本轮没有在这三类芯片上写选项字节。WBA23/25 的容量签名未核准，WBA50 没有此配方要求的 TZEN 条件；省略容量的 WBA 简称请改选完整订货号。

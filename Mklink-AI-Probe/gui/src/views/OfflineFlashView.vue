@@ -474,6 +474,7 @@ function clearError(): void {
 }
 
 function targetAction(target: TargetRecord): string {
+  if (target.source === 'option-profile') return tr('配置选项字节', 'Configure option bytes')
   if (isHpmPart(target.part_number)) return tr('使用 ROM API', 'Use ROM API')
   return target.installed ? tr('加入算法', 'Add Algorithm') : tr('下载 Pack', 'Download Pack')
 }
@@ -733,7 +734,8 @@ async function searchTargets(openSuggestions = true): Promise<void> {
   targetBusy.value = true
   clearError()
   try {
-    const results = await online.searchTargets(query, { limit: 30 })
+    const options = model.value === 'V4' && nativePackage.value ? { limit: 30, includeOptionProfiles: true } : { limit: 30 }
+    const results = await online.searchTargets(query, options)
     if (revision !== targetSearchRevision) return
     targets.value = results
     activeTargetSuggestion.value = targets.value.length ? 0 : -1
@@ -875,6 +877,10 @@ async function addTargetAlgorithms(target: TargetRecord): Promise<void> {
     if (isHpmPart(target.part_number)) {
       algorithms.value = []
       firmwares.value.forEach(item => { item.algorithm_id = ''; void matchFirmware(item) })
+      return
+    }
+    if (target.source === 'option-profile') {
+      workspaceTab.value = 'configuration'
       return
     }
     if (!target.installed) await online.installPack(target.part_number)

@@ -261,6 +261,7 @@ export function useOnlineFlashApi() {
 
   function searchTargets(query = '', options: TargetSearchOptions = {}, signal?: AbortSignal): Promise<TargetRecord[]> {
     const params = new URLSearchParams({ q: query })
+    if (options.includeOptionProfiles) params.set('include_option_profiles', 'true')
     if (options.vendor !== undefined) params.set('vendor', options.vendor)
     if (options.installed !== undefined) params.set('installed', String(options.installed))
     if (options.limit !== undefined) params.set('limit', String(options.limit))

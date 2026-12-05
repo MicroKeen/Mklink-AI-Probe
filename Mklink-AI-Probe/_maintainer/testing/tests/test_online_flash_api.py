@@ -273,6 +273,18 @@ def request(app, method, path, **kwargs):
         return client.request(method, path, **kwargs)
 
 
+def test_offline_exact_option_profile_without_pack(app, services, monkeypatch):
+    monkeypatch.setattr(services.catalog, 'search', lambda *args, **kwargs: [])
+    path = '/api/online-flash/targets?q=STM32WBA6MOIHx'
+    assert request(app, 'GET', path).json() == []
+    result = request(app, 'GET', path + '&include_option_profiles=true').json()
+    assert [(r['part_number'], r['source'], r['installed']) for r in result] == [
+        ('STM32WBA6MOIHX', 'option-profile', False)]
+    for query in ('STM32WBA6MO', 'STM32WBA52CGZZ', 'STM32WBA25CE'):
+        assert request(app, 'GET', '/api/online-flash/targets',
+                       params={'q': query, 'include_option_profiles': 'true'}).json() == []
+
+
 def test_probe_target_and_pack_status_routes_use_injected_services(app, services):
     probes = request(app, "GET", "/api/online-flash/probes")
     assert [item["unique_id"] for item in probes.json()] == ["mk"]

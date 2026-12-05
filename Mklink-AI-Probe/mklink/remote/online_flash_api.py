@@ -1706,9 +1706,17 @@ def create_online_flash_router(services: OnlineFlashServices) -> APIRouter:
         q: str = "",
         vendor: Optional[str] = None,
         installed: Optional[bool] = None,
+        include_option_profiles: bool = False,
         limit: int = Query(100, ge=1, le=1000),
     ) -> object:
         result = await _blocking(services.catalog.search, q, vendor=vendor, installed=installed, limit=limit)
+        part = q.strip().upper()
+        if (include_option_profiles and installed is None and not vendor and part.startswith("STM32")
+                and all(item.part_number.upper() != part for item in result)):
+            from mklink.stm32_option_control import resolve
+            if await _blocking(resolve, part):
+                option = TargetRecord(part, "STMicroelectronics", source="option-profile")
+                result = [option, *result][:limit]
         return _json_primitive(result, hide_paths=True)
 
     @router.get("/targets/{part_number}/memory-map")
