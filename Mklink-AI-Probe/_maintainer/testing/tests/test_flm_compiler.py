@@ -226,6 +226,7 @@ def test_real_pack_geometry_and_optional_entries(family, name, flash_size, secto
     ('942bb1fe2b437b9aa0e58a7e9306b052bbd6450509345ad29bbeac1df33445f0', 8),
     ('c8d2f112c594eda8c85d07c605eb1c7f56dd0e765d4bcffd9dbac0497422a18c', 4),
     ('6635c2eeb8696362533ebcc238346c3afb127c84f435c3959c9c15a7a0a2bbce', 128),
+    ('a3ee4764dd6e75ea1fcce835d7400c64f757a29ead59173230573fdf0f8949ca', 32),
 ])
 def test_catalog_main_granules_and_buffer_alignment(digest, unit):
     root = os.environ.get('MKLINK_BUILTIN_FLM_ROOT')

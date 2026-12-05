@@ -31,6 +31,9 @@ _UNIT_MASK = 0x1f00
 # supplier ProgramPage's rounding, memory accesses and loop stride when adding
 # an entry. Option algorithms and unreviewed revisions have no declared unit.
 _PROGRAM_UNITS = {
+    # STM32H7xx_DFP 4.0.0/4.1.3 STM32H7x_2048: ProgramPage writes
+    # four pairs of 32-bit words per flash word (RM0433 section 4).
+    'a3ee4764dd6e75ea1fcce835d7400c64f757a29ead59173230573fdf0f8949ca': 32,
     # Keil STM32F1xx_DFP 2.4.1, Flash/STM32F10x/FlashPrg.c: 16-bit stores.
     '57dec16c9a51511b974f73b939ead7baf1351cac7f80c18cd92f3913632f1516': 2,  # 16
     '27642ba08e5dc56c7c90573f808ece013efabc68776cb8057ebafdfa60a59648': 2,  # 128
