@@ -1013,6 +1013,8 @@ def create_offline_download_router(
                     version = cached[1]
         else:
             version_cache.clear()
+        power_cycle_support = None
+        option_support = None
         counter_support = None
         package_support = None
         hpm_jobs = None
@@ -1022,12 +1024,18 @@ def create_offline_download_router(
             if current is not None and getattr(current, 'live_connection_token', None):
                 from mklink.native_hpm import enabled
                 from mklink import job_counter
+                from mklink.stm32h743_options import supported as supports_register_options
+                from mklink.probe_info import OPTION_POWER_CYCLE, live_feature
+                power_cycle_support = live_feature(current, OPTION_POWER_CYCLE)
+                option_support = supports_register_options(current)
                 counter_support = job_counter.supported(current)
                 hpm_jobs = enabled(current)
                 package_support = supports_mkp(current)
         return {
             "mkp_v1": package_support,
             "counter_v1": counter_support,
+            "option_register_v1": option_support,
+            "option_power_cycle_v1": power_cycle_support,
             "hpm_v1": hpm_jobs,
             "model": f"V{version.major}" if version and version.major in (2, 3, 4) else None,
             "version": str(version) if version else None,
@@ -1106,9 +1114,13 @@ def create_offline_download_router(
         try:
             from mklink import job_counter
             from mklink.native_hpm import enabled
+            from mklink.stm32h743_options import supported as supports_register_options
+            from mklink.probe_info import OPTION_POWER_CYCLE, live_feature
             return await asyncio.to_thread(native_operation, runtime, lambda bridge, probe_id, supported:
                                            {'probe_id': probe_id, 'mkp_v1': supported, 'hpm_v1': enabled(bridge),
-                                            'counter_v1': job_counter.supported(bridge)})
+                                            'counter_v1': job_counter.supported(bridge),
+                                            'option_register_v1': supports_register_options(bridge),
+                                            'option_power_cycle_v1': live_feature(bridge, OPTION_POWER_CYCLE)})
         except (ValueError, RuntimeError, OSError) as error:
             raise HTTPException(409, str(error)) from error
 

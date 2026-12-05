@@ -276,13 +276,15 @@ def build_server():
         return query_probe('probe_version', info=info, probe=probe)
 
     @server.tool()
-    def read_configuration(part_number: str, model: str = "V4", otp_words: bool = False) -> dict:
+    def read_configuration(part_number: str, model: str = "V4", otp_words: bool = False, task_format: str | None = None) -> dict:
         """Read configuration fields or request HPM JTAG words 0..127 with otp_words=True.
 
         Requires explicit connect and idle CDC. Validates the target identity;
         never changes protection, writes OTP or stops another client's capture.
         """
         arguments = {'part_number': part_number, 'model': model}
+        if task_format is not None:
+            arguments['task_format'] = task_format
         if otp_words:
             arguments['otp_words'] = True
         return client().call('read_configuration', arguments)

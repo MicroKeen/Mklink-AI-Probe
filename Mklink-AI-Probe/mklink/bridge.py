@@ -118,6 +118,7 @@ class MKLinkSerialBridge:
         self._native_power_token = None
         self._native_swd_clock_token = None
         self._native_control_tokens = {}
+        self._native_feature_snapshot = None
         self._native_job_token = None
         self._command_usb_identity = None
         self._prepared_flm = None
@@ -241,6 +242,7 @@ class MKLinkSerialBridge:
         self._native_power_token = None
         self._native_swd_clock_token = None
         self._native_control_tokens = {}
+        self._native_feature_snapshot = None
         self._native_unclaimed = False
         self._native_job_token = self._prepared_flm = None
         self._command_usb_identity = None
@@ -537,7 +539,9 @@ class MKLinkSerialBridge:
 
     def _read_native_probe_info(self, recovered=None) -> None:
         from mklink.mux import MuxError, PROBE_INFO_CAPABILITY, PROBE_INFO_COMMAND
-        from mklink.probe_info import NATIVE_BOOTLOADER, NATIVE_JTAG_CLOCK, NATIVE_LED_BRIGHTNESS, NATIVE_TARGET_RESET, PIKA_FREE, PRIVATE_STARTUP_CONFIG, JOB_COUNTER, decode_probe_info
+        from mklink.probe_info import (NATIVE_BOOTLOADER, NATIVE_JTAG_CLOCK, NATIVE_LED_BRIGHTNESS,
+            NATIVE_TARGET_RESET, PIKA_FREE, PRIVATE_STARTUP_CONFIG, JOB_COUNTER, OPTION_REGISTER,
+            OPTION_POWER_CYCLE, decode_probe_info, feature_mask)
 
         with self._cmd_lock:
             transport = recovered if recovered is not None else self._enter_mux_transport()
@@ -547,7 +551,8 @@ class MKLinkSerialBridge:
                 if not transport.epoch or not caps & 1:
                     raise MuxError('Invalid epoch or framing capability in MUX HELLO')
                 if caps & PROBE_INFO_CAPABILITY:
-                    response = decode_probe_info(transport.request(PROBE_INFO_COMMAND))
+                    info_payload = transport.request(PROBE_INFO_COMMAND)
+                    response = decode_probe_info(info_payload)
                 elif recovered is None:
                     raise MuxError('Native probe information is unconfirmed by MUX HELLO')
                 if self._retain_native_mux and response is not None and caps & 3 == 3:
@@ -562,8 +567,9 @@ class MKLinkSerialBridge:
                     self._cache_firmware_version(response)
                     self._native_probe_info_verified = True
                     token = (self._diagnostic_id, id(self._serial), self._port.casefold())
+                    self._native_feature_snapshot = (token, feature_mask(info_payload))
                     self._native_control_tokens = {
-                        name: token for name in (NATIVE_BOOTLOADER, NATIVE_TARGET_RESET, PIKA_FREE, NATIVE_LED_BRIGHTNESS, NATIVE_JTAG_CLOCK, PRIVATE_STARTUP_CONFIG, JOB_COUNTER, 'OPTION_REGISTER_V1=1')
+                        name: token for name in (NATIVE_BOOTLOADER, NATIVE_TARGET_RESET, PIKA_FREE, NATIVE_LED_BRIGHTNESS, NATIVE_JTAG_CLOCK, PRIVATE_STARTUP_CONFIG, JOB_COUNTER, OPTION_REGISTER, OPTION_POWER_CYCLE)
                         if name in self._firmware_capabilities
                     }
                     self._native_closing = False
@@ -808,6 +814,7 @@ class MKLinkSerialBridge:
         self._native_power_token = None
         self._native_swd_clock_token = None
         self._native_control_tokens = {}
+        self._native_feature_snapshot = None
         self._native_job_token = self._prepared_flm = None
         self._native_unclaimed = False
         self._native_text_sync = False

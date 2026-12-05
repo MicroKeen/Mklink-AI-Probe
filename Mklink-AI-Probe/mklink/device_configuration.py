@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 from . import hpm_jtag_otp
 
 
-def _profile(part: str, model: str):
+def _profile(part: str, model: str, task_format: str | None = None):
     from .offline_security import offline_security_capability, _offline_profile
 
     part = part.strip().upper()
@@ -76,7 +76,17 @@ def _profile(part: str, model: str):
         return dict(part_number=part, model=model, kind='otp', supported=False,
                     read_supported=False, fields=[], source='', security=None,
                     reason='此型号尚无 JTAG OTP 寄存器映射。'), None
-    capability = offline_security_capability(model, part)
+    from . import stm32h743_options as h7
+    capability = offline_security_capability(model, part, task_format)
+    if h7.matches(part):
+        editable = capability.get('apply_method') == 'register-v2'
+        fields = [dict(id='RDP', label='读保护', description='RDP', writable=False, bit_width=8,
+                       current=None, shadow=None), *h7.fields()]
+        fields[1]['writable'] = editable
+        return dict(part_number=part, model=model, kind='option_bytes', supported=True, read_supported=True,
+                    fields=fields, source='ST RM0433', security=capability, shadow_supported=True,
+                    option_write_supported=editable, register_options=True,
+                    reason='V4 原生烧录包可配置 STOP 模式看门狗。部署需要 OPTION_REGISTER_V1。'), None
     recipe = (
         _offline_profile(part, str(capability["family"]))
         if capability["supported"]
@@ -132,12 +142,21 @@ def _profile(part: str, model: str):
     ), cfg
 
 
-def describe_configuration(part_number: str, model: str = "V4") -> dict:
-    return _profile(part_number, model)[0]
+def describe_configuration(part_number: str, model: str = "V4", task_format: str | None = None) -> dict:
+    result = _profile(part_number, model, task_format)[0]
+    part = result['part_number']
+    if part.startswith('STM32'):
+        from .cmsis_dap.security import security_capability
+        result['online_security'] = security_capability(part).public()
+        if part.startswith(('STM32H5', 'STM32H7R', 'STM32H7S', 'STM32C5')):
+            result['reason'] = '该产品使用生命周期和调试认证。当前任务没有适用于该料号的认证与回退流程。'
+        elif part.startswith(('STM32N6', 'STM32MP')):
+            result['reason'] = '该产品使用独立的启动存储与安全生命周期，未提供适用的片内 Flash RDP 任务。'
+    return result
 
 
-def read_configuration(device, part_number: str, model: str = "V4", otp_words: bool = False) -> dict:
-    result, cfg = _profile(part_number, model)
+def read_configuration(device, part_number: str, model: str = "V4", otp_words: bool = False, task_format: str | None = None) -> dict:
+    result, cfg = _profile(part_number, model, task_format)
     if not result["read_supported"]:
         raise ValueError(result["reason"])
     if otp_words and result["kind"] != "otp":
@@ -165,6 +184,13 @@ def read_configuration(device, part_number: str, model: str = "V4", otp_words: b
             mask = (1 << field["bit_width"]) - 1
             field["current"] = None if raw is None else (raw >> field["bit_offset"]) & mask
             field["shadow"] = None if shadow is None else (shadow >> field["bit_offset"]) & mask
+    elif result.get('register_options'):
+        from . import stm32h743_options as h7
+        if 'HPM' in name:
+            raise ValueError('Connected target cannot use the selected STM32 option profile')
+        current, programmed, _ = h7.snapshot(device.read_memory)
+        for field, mask, shift in zip(result['fields'], (h7.RDP, h7.STOP), (8, 17)):
+            field.update(current=(current & mask) >> shift, shadow=(programmed & mask) >> shift)
     else:
         if "HPM" in name:
             raise ValueError(
@@ -250,7 +276,14 @@ def configuration_script(part_number: str, changes: dict, model: str = "V4", tas
         from .stm32f1_options import validate_changes
 
         payload["task_format"] = task_format
-        payload["option_bytes"] = validate_changes(part_number, model, changes)
+        from . import stm32h743_options as h7
+        if model == 'V4' and h7.matches(part_number):
+            changes = dict(changes)
+            if changes.get('FZ_IWDG_STOP') in ('0', '1'):
+                changes['FZ_IWDG_STOP'] = int(changes['FZ_IWDG_STOP'])
+            payload["option_bytes"] = h7.field_plan(part_number, changes).changes
+        else:
+            payload["option_bytes"] = validate_changes(part_number, model, changes)
         package = local_package(payload)
         manifest = inspect_package(package)
         payload["expected_package_sha256"] = manifest["sha256"]
@@ -275,7 +308,7 @@ def run_offline_cli(args):
     import json
 
     if args.action == "describe":
-        result = describe_configuration(args.chip, args.model)
+        result = describe_configuration(args.chip, args.model, args.task_format)
     elif args.action == "generate":
         changes = {}
         for assignment in args.set:

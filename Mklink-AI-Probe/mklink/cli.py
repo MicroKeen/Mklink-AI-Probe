@@ -2119,8 +2119,8 @@ def main():
     config_parser.add_argument("--otp-words", action="store_true", help="Read HPM JTAG OTP words 0..127")
     config_parser.add_argument("--model", choices=("V2", "V3", "V4"), default="V4")
     config_parser.add_argument("--task-format", choices=("mkp_v1", "script"),
-                               help="Generate a native V3 MKP task by default. Select script for older V3 firmware.")
-    config_parser.add_argument("--output", help="Write the generated native V3 task to a local .MKP file")
+                               help="Select native MKP or legacy script for the chosen probe.")
+    config_parser.add_argument("--output", help="Write the native task to a local .MKP file")
     config_parser.add_argument("--port")
     config_parser.add_argument("--project-root", default=None)
     config_parser.add_argument("--probe", help="共享后台下载器 ID 或别名")

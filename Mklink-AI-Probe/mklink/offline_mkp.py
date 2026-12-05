@@ -62,6 +62,7 @@ def compile_project(payload, config, firmware_sources, algorithm_sources, servic
     from mklink.cmsis_dap.images import ImageInspector
     from mklink.flm_compiler import compile_flm
     from mklink.mkp import build_offline_groups
+    from mklink.probe_info import OPTION_POWER_CYCLE_MASK
     from mklink.mkp_target import resolve_job_checks
     from mklink.cmsis_dap.h7_dualcore import uses_cm7_flash
     from mklink.profiles import resolve_attach_profile
@@ -140,13 +141,18 @@ def compile_project(payload, config, firmware_sources, algorithm_sources, servic
     if config.security:
         from mklink.mkp_options import encode_security
         plan = config.security
+        def security_action(action):
+            if is_register_job:
+                return None, h7.encode(config.target_part, action)
+            return algorithm, encode_security(plan, lock=action == 2)
+
         algorithm = None if is_register_job else compile_option(plan.algorithm_path, plan.algorithm_sha256, plan.ram_base)
         if plan.unlock_before_download:
-            before.append((algorithm, h7.encode(config.target_part, 3) if is_register_job else encode_security(plan, lock=False)))
+            before.append(security_action(3))
         if plan.lock_after_download:
             if not config.verify_after_download:
                 raise OfflineDownloadError('Post-program protection requires verified main Flash')
-            after.append((algorithm, h7.encode(config.target_part, 2) if is_register_job else encode_security(plan, lock=True)))
+            after.append(security_action(2))
     job_algorithms = [algorithm for algorithm, _, _ in groups.values()]
     job_algorithms.extend(algorithm for algorithm, _ in before + after if algorithm is not None)
     checks = resolve_job_checks(target.part_number, job_algorithms)
@@ -164,6 +170,8 @@ def compile_project(payload, config, firmware_sources, algorithm_sources, servic
         erase_mode='chip' if config.erase_all_before_download else 'sector',
         clock_hz=config.swd_clock_hz, verify=config.verify_after_download,
         reset_run=False, attach_profile=profile, checks=checks, policy=policy,
+        required_features=(OPTION_POWER_CYCLE_MASK if config.model == 'V4' and config.security
+                           and config.security.family == 'stm32g474-rdp1' else None),
         before_actions=before, after_actions=after, uses_cm7_flash=uses_cm7_flash(target.part_number),
         connect_under_reset=payload.get('connect_under_reset', False), max_success_count=payload.get('max_success_count'),
     )

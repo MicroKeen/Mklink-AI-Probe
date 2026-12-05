@@ -751,8 +751,9 @@ def validate_hpm_firmwares(config, sources):
 
 def _require_script_options(config):
     from mklink import stm32h743_options as h7
-    if isinstance(config.option_bytes, h7.FieldPlan) or (config.security and config.security.family == 'stm32h743-rdp1'):
-        raise OfflineDownloadError('Register option jobs require the native V4 MKP format')
+    if (isinstance(config.option_bytes, h7.FieldPlan) or
+            (config.model == 'V4' and config.security and config.security.family in ('stm32h743-rdp1', 'stm32g474-rdp1'))):
+        raise OfflineDownloadError('This option job requires the native V4 MKP format')
 
 
 def generate_offline_script(config: OfflineDownloadConfig, *, firmware_sources=None) -> str:

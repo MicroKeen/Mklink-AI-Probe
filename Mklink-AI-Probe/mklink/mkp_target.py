@@ -66,7 +66,7 @@ def resolve_job_checks(part, algorithms):
     ):
         # Same DBGMCU and factory density reads as the qualified online H743xI route.
         return ((32, 0x5C001000, 0xFFF, 0x450), (16, 0x1FF1E880, 0xFFFF, 2048))
-    if name.startswith('STM32F103') or (name.startswith(('STM32F101', 'STM32F102')) and f1_option_geometry(name)):
+    if name.startswith('STM32F103') or f1_option_geometry(name):
         return f1_identity_checks(name)
     if not name.startswith('STM32G474'):
         return ()

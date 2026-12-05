@@ -1775,31 +1775,37 @@ class PyOcdBackend:
                 raise RuntimeError("Incomplete H743 option register read")
             return int.from_bytes(data, "little")
         control = read32(h7.CONTROL)
+        if control & 2:
+            raise RuntimeError("STM32H743 option commit already in progress")
         if control & 1:
             for key in h7.KEYS:
                 target.write32(h7.KEY, key)
         control = read32(h7.CONTROL)
         if control & 3:
             raise RuntimeError("STM32H743 option controller is locked or already starting")
-        # H743 has one shared OPTSR_PRG. The corresponding bank-two offset is reserved.
-        target.write32(h7.PROGRAM, desired)
-        target.flush()
-        if (read32(h7.PROGRAM) ^ desired) & h7.OPTIONS:
-            raise RuntimeError("STM32H743 option staging readback mismatch")
-        target.write32(h7.CONTROL, control | 2)
-        target.flush()
-        deadline = time.monotonic() + 180.0
-        while time.monotonic() < deadline:
-            current = read32(h7.CURRENT)
-            if not current & h7.BUSY:
-                break
-            time.sleep(0.05)
-        else:
-            raise RuntimeError("H743 option commit timed out; do not repeat the write")
-        target.write32(h7.CONTROL, read32(h7.CONTROL) | 1)
-        target.flush()
-        if current & h7.ERROR or (current ^ desired) & h7.OPTIONS:
-            raise RuntimeError("H743 option commit not confirmed; do not repeat the write")
+        try:
+            # H743 has one shared OPTSR_PRG. The bank-two offset is reserved.
+            target.write32(h7.PROGRAM, desired)
+            target.flush()
+            if (read32(h7.PROGRAM) ^ desired) & h7.OPTIONS:
+                raise RuntimeError("STM32H743 option staging readback mismatch")
+            target.write32(h7.CONTROL, control | 2)
+            target.flush()
+            deadline = time.monotonic() + h7.TIMEOUT_MS / 1000
+            while time.monotonic() < deadline:
+                current = read32(h7.CURRENT)
+                if not current & h7.BUSY:
+                    break
+                time.sleep(0.05)
+            else:
+                raise RuntimeError("H743 option commit timed out; do not repeat the write")
+            if current & h7.ERROR or (current ^ desired) & h7.OPTIONS:
+                raise RuntimeError("H743 option commit not confirmed; do not repeat the write")
+        finally:
+            # OPTSTART is a command bit. Never echo it when locking on error.
+            target.write32(h7.CONTROL, control | 1)
+            target.flush()
+
 
     def _verify_h743_reload(self, expected, *, unlock):
         from mklink import stm32h743_options as h7

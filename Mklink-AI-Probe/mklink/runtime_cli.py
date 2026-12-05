@@ -249,6 +249,8 @@ def run(args):
             result = client.call('breakpoints', debug_arguments)
         elif args.command == 'configuration':
             arguments = {'part_number': args.chip, 'model': args.model}
+            if getattr(args, 'task_format', None):
+                arguments['task_format'] = args.task_format
             if args.otp_words:
                 arguments['otp_words'] = True
             result = client.call('read_configuration', arguments)

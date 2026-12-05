@@ -871,7 +871,7 @@ describe('OfflineFlashView', () => {
     })
     await flushPromises()
 
-    expect(wrapper.text()).toContain('加锁/解锁已验证')
+    expect(wrapper.text()).toContain('支持加锁/解锁')
     expect(wrapper.get('[data-testid="offline-unlock"]').attributes('disabled')).toBeUndefined()
     expect(wrapper.get('[data-testid="offline-lock"]').attributes('disabled')).toBeUndefined()
   })

@@ -19,9 +19,11 @@ def geometry(part: str):
     value = _stm32f1_geometry(part)
     if bundle is None or value is None:
         return None
-    if bundle.startswith(("STM32F101", "STM32F102")) and value.device_id in (0x410, 0x412):
+    # PM0075: the high-density and connectivity lines share the 16-byte
+    # option layout, with two 2 KiB pages per protection bit up to page 61.
+    if bundle.startswith(('STM32F101', 'STM32F102', 'STM32F103')) and value.device_id in (0x410, 0x412, 0x414):
         return value
-    if bundle.startswith("STM32F103") and value.device_id in (0x410, 0x412, 0x414):
+    if bundle.startswith(('STM32F105', 'STM32F107')) and value.device_id == 0x418:
         return value
     return None
 
@@ -69,8 +71,8 @@ def fields(part: str) -> list[dict]:
     valid_bits = 32 if geo.flash_kib >= 128 else geo.flash_kib // 4
     for index in range(4):
         mask = ((1 << valid_bits) - 1) >> (8 * index) & 255
-        if geo.flash_kib >= 256:
-            span = f"页 {index * 16}–{index * 16 + 15}，每位 2 页"
+        if geo.device_id in (0x414, 0x418):
+            span = f"页 {index * 16}–{min(index * 16 + 15, geo.flash_kib // 2 - 1)}，每位 2 页"
             if index == 3:
                 span = f"位 0–6：页 48–61；位 7：页 62–{geo.flash_kib // 2 - 1}"
         else:
@@ -103,7 +105,7 @@ def validate_changes(part: str, model: str, changes: object) -> dict[str, int]:
         return {}
     if geometry(part) is None or model not in ("V3", "V4"):
         raise ValueError(
-            "USER/DATA/WRP configuration requires a qualified low/medium-density STM32F101/F102 or non-XL STM32F103 on V3/V4"
+            "USER/DATA/WRP configuration requires a qualified PM0075 STM32F101/102/103/105/107 on V3/V4"
         )
     descriptors = {field["id"]: field for field in fields(part)}
     result = {}

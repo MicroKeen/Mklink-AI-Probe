@@ -124,6 +124,18 @@ def _submit(bridge, manifest, slot):
 
 
 def _check_job_capabilities(bridge, manifest, slot):
+    from mklink.probe_info import OPTION_POWER_CYCLE_MASK, OPTION_POWER_CYCLE, live_feature
+    required = manifest.get('required_features', 0)
+    if manifest.get('g474_protection'):
+        from mklink.capture_clock import firmware_lines
+        if any(line.startswith('V4.') for line in firmware_lines(bridge)) and not required & OPTION_POWER_CYCLE_MASK:
+            raise ValueError('V4 G474 protection requires a package with OPTION_POWER_CYCLE_V1')
+    if required:
+        if required & OPTION_POWER_CYCLE_MASK and not live_feature(bridge, OPTION_POWER_CYCLE):
+            raise ValueError('该下载器未声明 V4 OPTION_POWER_CYCLE_V1')
+        snapshot = getattr(bridge, '_native_feature_snapshot', None)
+        if slot != 1 or not snapshot or snapshot[0] != bridge.live_connection_token or snapshot[1] & required != required:
+            raise ValueError(f'固件不满足脱机任务所需的原生能力 REQUIRE_FEATURES 0x{required:08X}')
     if manifest.get('requires_option_register'):
         from mklink.stm32h743_options import supported
         if slot != 1 or not supported(bridge):

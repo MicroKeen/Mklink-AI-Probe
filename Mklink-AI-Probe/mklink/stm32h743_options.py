@@ -29,9 +29,8 @@ def matches(part):
 
 
 def supported(bridge):
-    from mklink.probe_info import native_control_token
-    token = native_control_token(bridge, CAPABILITY)
-    return bool(token and token == getattr(bridge, 'live_connection_token', None))
+    from mklink.probe_info import live_feature
+    return live_feature(bridge, CAPABILITY)
 
 
 def fields():

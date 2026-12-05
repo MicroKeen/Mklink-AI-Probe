@@ -12,6 +12,8 @@ export interface PackageCounter {
 
 export interface OfflineDiskStatus {
   counter_v1?: boolean | null
+  option_register_v1?: boolean | null
+  option_power_cycle_v1?: boolean | null
   mkp_v1?: boolean | null
   hpm_v1?: boolean | null
   flash_clocks_hz?: import('../lib/flashClocks').FlashClocks
@@ -133,7 +135,8 @@ export interface OfflineConfigPayload {
 }
 
 export interface OfflineSecurityCapability {
-  apply_method?: 'ctrl-ap'
+  required_capability?: string
+  apply_method?: 'ctrl-ap' | 'register-v2'
   model: string
   part_number: string
   supported: boolean

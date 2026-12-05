@@ -211,7 +211,7 @@ const packageDirectory = computed({
 })
 const fixedSlot = ref(false)
 const hpmMode = computed(() => isHpmPart(targetPart.value))
-const checkedCapability = ref<{ probe_id: string; mkp_v1: boolean; hpm_v1?: boolean; counter_v1?: boolean } | null>(null)
+const checkedCapability = ref<{ probe_id: string; mkp_v1: boolean; hpm_v1?: boolean; counter_v1?: boolean; option_register_v1?: boolean; option_power_cycle_v1?: boolean } | null>(null)
 let probeSelectionRevision = 0
 const currentPackageSupport = computed(() => disk.value?.mkp_v1 ?? (
   disk.value?.probe_id && checkedCapability.value?.probe_id === disk.value.probe_id ? checkedCapability.value.mkp_v1 : null
@@ -221,6 +221,12 @@ const hpmSupport = computed(() => disk.value?.hpm_v1 ?? (
 ))
 const counterSupport = computed(() => disk.value?.counter_v1 ?? (
   disk.value?.probe_id && checkedCapability.value?.probe_id === disk.value.probe_id ? checkedCapability.value.counter_v1 ?? null : null
+))
+const registerSupport = computed(() => disk.value?.option_register_v1 ?? (
+  disk.value?.probe_id && checkedCapability.value?.probe_id === disk.value.probe_id ? checkedCapability.value.option_register_v1 ?? null : null
+))
+const powerCycleSupport = computed(() => disk.value?.option_power_cycle_v1 ?? (
+  disk.value?.probe_id && checkedCapability.value?.probe_id === disk.value.probe_id ? checkedCapability.value.option_power_cycle_v1 ?? null : null
 ))
 const trackOverride = ref<boolean | null>(null)
 const maxSuccessCount = ref<number | ''>(0)
@@ -311,11 +317,14 @@ function setHpmOfflineOtp(value: HpmOfflineOtp | undefined, pending: boolean) {
 }
 watch([targetPart, model, diskProbe, programmingProtocol], () => setHpmOfflineOtp(undefined, false))
 const securityRequested = computed(() => unlockBeforeDownload.value || lockAfterDownload.value)
+const registerRecipe = computed(() => securityCapability.value?.apply_method === 'register-v2')
+const registerRequested = computed(() => registerRecipe.value && (securityRequested.value || Object.keys(optionByteChanges.value).length > 0))
+const needsPowerCycleFeature = computed(() => securityRequested.value && securityCapability.value?.required_capability === 'OPTION_POWER_CYCLE_V1=1')
 const securityReady = computed(() => (
   !securityRequested.value
   || (
     !!securityCapability.value?.supported
-    && (securityCapability.value.apply_method === 'ctrl-ap'
+    && (registerRecipe.value || securityCapability.value.apply_method === 'ctrl-ap'
       || securityCapability.value.voltage_options_mv.includes(securityVoltageMv.value))
   )
 ))
@@ -324,11 +333,13 @@ const canBuild = computed(() => (
   && (nativeHpmJob.value || ispMode.value || offlineClocks.value.includes(swdClock.value))
   && (nativePackage.value || !!disk.value?.available)
   && validCount.value && !folderError.value
-  && securityReady.value
+  && securityReady.value && (!lockAfterDownload.value || verifyAfterDownload.value)
   && (!ispMode.value || !ispOtpPending.value || !!ispOfflineOtp.value)
   && (ispMode.value || !hpmOtpPending.value || !!hpmOfflineOtp.value)
   && ((firmwares.value.length === 0 && Object.keys(optionByteChanges.value).length > 0
     && !securityRequested.value && !eraseAllBeforeDownload.value)
+  || (registerRecipe.value && unlockBeforeDownload.value && !lockAfterDownload.value && !eraseAllBeforeDownload.value
+    && firmwares.value.length === 0 && Object.keys(optionByteChanges.value).length === 0)
   || (firmwares.value.length > 0 && (hpmMode.value
     ? (ispMode.value ? effectiveModel.value === 'V4' && validIspBaud(ispConfig.value.baud_rate)
         && firmwares.value.length <= 8 && firmwares.value.every(item => item.format === 'bin')
@@ -476,6 +487,8 @@ async function refreshDisk(quiet = false, force = false): Promise<void> {
     }
     if (status.available && status.probe_id && typeof status.mkp_v1 === 'boolean') {
       checkedCapability.value = { probe_id: status.probe_id, mkp_v1: status.mkp_v1, hpm_v1: status.hpm_v1 ?? undefined,
+        option_power_cycle_v1: status.option_power_cycle_v1 ?? (checkedCapability.value?.probe_id === status.probe_id ? checkedCapability.value.option_power_cycle_v1 : undefined),
+        option_register_v1: status.option_register_v1 ?? (checkedCapability.value?.probe_id === status.probe_id ? checkedCapability.value.option_register_v1 : undefined),
         counter_v1: status.counter_v1 ?? (checkedCapability.value?.probe_id === status.probe_id ? checkedCapability.value.counter_v1 : undefined) }
     }
     const detected = status.available ? status.model : null
@@ -516,7 +529,7 @@ async function checkPackageCapability() {
     const identityHeaders = await selectDownloadProbe(probeId)
     const result = await offline.packageCapability(probeId, identityHeaders)
     if (revision === probeSelectionRevision && disk.value?.probe_id === probeId && result.probe_id === probeId
-        && (currentFormatSupport.value == null || (counterEligible.value && counterSupport.value == null))) {
+        && (currentFormatSupport.value == null || (counterEligible.value && (counterSupport.value == null || registerSupport.value == null || powerCycleSupport.value == null)))) {
       checkedCapability.value = result
     }
   } catch (value) {
@@ -588,6 +601,11 @@ async function toggleUnlock(event: Event): Promise<void> {
     return
   }
   if (!securityCapability.value?.unlock_supported) return
+  if (registerRecipe.value) {
+    if (await confirmRisk(tr('解除读保护将擦除整片 Flash。确认已备份并启用擦除式解锁？',
+      'Removing read protection erases the entire Flash. Confirm the backup and enable destructive recovery?'))) unlockBeforeDownload.value = true
+    return
+  }
   if (securityCapability.value.apply_method === 'ctrl-ap') {
     if (await confirmRisk(tr(
       'CTRL-AP 恢复会永久擦除 nRF54L15 的程序及 UICR 配置。不会切换目标供电电压。确定启用“下载前解锁”？',
@@ -649,6 +667,11 @@ async function toggleLock(event: Event): Promise<void> {
     return
   }
   if (!securityCapability.value?.lock_supported) return
+  if (registerRecipe.value) {
+    if (await confirmRisk(tr('镜像校验通过后将启用一级读保护。后续解除保护将擦除整片 Flash。启用烧后加锁？',
+      'Enable level 1 read protection after image verification? Removing it later erases the entire Flash.'))) lockAfterDownload.value = true
+    return
+  }
   const voltage = `${(securityVoltageMv.value / 1000).toFixed(securityVoltageMv.value === 5000 ? 0 : 1)}V`
   const voltageWarning = securityVoltageMv.value === 5000
     ? tr('5V 可能损坏不耐受的目标板，必须确认供电路径和全部负载耐压。', '5V can damage an incompatible target; confirm the power path and voltage rating of every load. ')
@@ -1087,7 +1110,7 @@ function buildRequest(): {
       erase_all_before_download: eraseAllBeforeDownload.value,
       unlock_before_download: unlockBeforeDownload.value,
       lock_after_download: lockAfterDownload.value,
-      security_voltage_mv: securityRequested.value ? securityVoltageMv.value : null,
+      security_voltage_mv: securityRequested.value && securityCapability.value?.voltage_options_mv.length ? securityVoltageMv.value : null,
       option_bytes: optionByteChanges.value,
       hpm_user_otp: hpmOfflineOtp.value,
       algorithms: algorithmPayload,
@@ -1484,7 +1507,7 @@ onBeforeUnmount(() => {
       <HpmOfflineOtpPanel v-else-if="model === 'V4' && hpmJtagOtpProfile(targetPart)"
         :key="`${model}:${targetPart}:${diskProbe}`" :active="workspaceTab === 'configuration'" :part-number="targetPart" :probe-id="diskProbe"
         :disabled="operationBusy || triggerUncertain" @change="setHpmOfflineOtp" />
-      <DeviceConfigurationPanel v-else-if="workspaceTab === 'configuration' && !ispMode" expanded v-model:changes="optionByteChanges" :has-firmware="firmwares.length > 0" :part-number="targetPart" :model="model" :unlock-before-download="unlockBeforeDownload" :lock-after-download="lockAfterDownload" />
+      <DeviceConfigurationPanel v-else-if="workspaceTab === 'configuration' && !ispMode" expanded v-model:changes="optionByteChanges" :has-firmware="firmwares.length > 0" :task-format="taskFormat" :part-number="targetPart" :model="model" :unlock-before-download="unlockBeforeDownload" :lock-after-download="lockAfterDownload" />
         </section>
           <section class="work-panel production-panel">
             <h2 class="section-title">{{ tr('烧录选项', 'Programming options') }}</h2>
@@ -1508,7 +1531,7 @@ onBeforeUnmount(() => {
           <summary class="security-title">
             <span>{{ tr('擦除与安全操作', 'Erase and Security Operations') }}</span>
             <em v-if="securityLoading">{{ tr('正在检查器件支持…', 'Checking target support…') }}</em>
-            <em v-else-if="securityCapability" :class="securityCapability.supported ? 'ok' : 'bad'">{{ securityCapability.supported ? (securityCapability.apply_method === 'ctrl-ap' ? tr('CTRL-AP 恢复', 'CTRL-AP recovery') : tr('加锁/解锁已验证', 'Lock/unlock validated')) : tr('加锁/解锁未支持', 'Lock/unlock unsupported') }}</em>
+            <em v-else-if="securityCapability" :class="securityCapability.supported ? 'ok' : 'bad'">{{ securityCapability.supported ? (securityCapability.apply_method === 'ctrl-ap' ? tr('CTRL-AP 恢复', 'CTRL-AP recovery') : tr('支持加锁/解锁', 'Lock/unlock supported')) : tr('加锁/解锁未支持', 'Lock/unlock unsupported') }}</em>
           </summary>
           <label class="security-option">
             <input data-testid="offline-erase-all" type="checkbox" :aria-describedby="guiId('offline-erase-all-hint')" :checked="eraseAllBeforeDownload" :disabled="hpmMode || !firmwares.length" @change="toggleEraseAll">
@@ -1526,6 +1549,8 @@ onBeforeUnmount(() => {
           <label v-if="securityCapability?.supported && securityCapability.voltage_options_mv.length" class="setting-row security-voltage"><span>{{ tr('断电恢复电压', 'Power Restore Voltage') }}</span><select :value="securityVoltageMv" class="form-select" data-testid="offline-security-voltage" @change="changeSecurityVoltage"><option v-for="voltage in securityCapability.voltage_options_mv" :key="voltage" :value="voltage">{{ (voltage / 1000).toFixed(voltage === 5000 ? 0 : 1) }} V</option></select></label>
           <p v-if="securityLoading" class="security-reason">{{ tr('正在按下载器型号和已选器件加载安全操作白名单。', 'Loading the security-operation whitelist for the probe and selected target.') }}</p>
           <p v-else-if="securityCapability && !securityCapability.supported" class="security-reason">{{ securityCapability.reason }}</p>
+          <p v-else-if="securityCapability?.required_capability === 'OPTION_POWER_CYCLE_V1=1'" class="security-reason">{{ tr('G474 保护任务要求下载器支持受控断电重载。旧 V4 会在擦写前拒绝此包。', 'G474 protection requires verified power cycling. Older V4 firmware rejects this package before writing.') }}</p>
+          <p v-else-if="registerRecipe" class="security-reason">{{ registerSupport === false ? tr('当前下载器固件未提供寄存器选项功能。可离线导出。', 'This probe firmware lacks register option support. Offline export is available.') : tr('部署需要 OPTION_REGISTER_V1。解除读保护会擦除整片 Flash，加锁前必须校验镜像。', 'Deployment requires OPTION_REGISTER_V1. Unlock erases the entire Flash. Lock requires a verified image.') }}</p>
           <p v-else-if="securityCapability?.apply_method === 'ctrl-ap'" class="security-reason">{{ tr('需要支持 CTRL-AP 恢复命令的 V4 固件；恢复会擦除程序及 UICR，随后重新烧录。不支持下载后加锁。', 'Requires V4 firmware with CTRL-AP recovery. Recovery erases program memory and UICR before reprogramming. Lock after download is unsupported.') }}</p>
           <p v-else-if="securityCapability?.supported" class="security-reason">{{ tr('解锁会检查器件身份和容量。加锁在镜像校验成功后执行。', 'Unlock checks the device identity and capacity. Lock runs after successful image verification.') }}</p>
         </details>
@@ -1538,7 +1563,7 @@ onBeforeUnmount(() => {
         <div class="deploy-actions">
           <button class="btn" data-testid="offline-preview" :disabled="operationBusy || !canBuild" @click="generatePreview">{{ tr('生成预览', 'Generate Preview') }}</button>
           <button v-if="nativePackage" class="btn" data-testid="offline-export" :disabled="operationBusy || !canBuild" @click="exportPackage">{{ tr('导出烧录包', 'Export package') }}</button>
-          <button class="btn btn-primary" data-testid="offline-deploy" :disabled="operationBusy || !canBuild || !disk?.available || deploymentUncertain || (trackPackage && counterSupport !== true)" @click="deploy">{{ tr('部署到 U 盘', 'Deploy to USB Drive') }}</button>
+          <button class="btn btn-primary" data-testid="offline-deploy" :disabled="operationBusy || !canBuild || !disk?.available || deploymentUncertain || (trackPackage && counterSupport !== true) || (registerRequested && registerSupport !== true) || (needsPowerCycleFeature && powerCycleSupport !== true)" @click="deploy">{{ tr('部署到 U 盘', 'Deploy to USB Drive') }}</button>
           <span v-if="screenJob && deployedScriptName" class="muted">{{ tr('在下载器屏幕上选择作业以执行', 'Select the job on the probe screen to run it') }} · {{ deployedScriptName }}</span>
           <button v-if="!screenJob" class="btn" data-testid="offline-trigger" :disabled="!canTrigger" @click="triggerOffline">{{ tr('触发测试', 'Run Test') }}</button>
         </div>

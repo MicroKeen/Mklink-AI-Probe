@@ -12,6 +12,14 @@ PIKA_FREE = 'PIKA_FREE_V1=1'
 NATIVE_LED_BRIGHTNESS = 'NATIVE_LED_BRIGHTNESS_V1=1'
 PRIVATE_STARTUP_CONFIG = 'PRIVATE_STARTUP_CONFIG_V1=1'
 JOB_COUNTER = 'PACKAGE_COUNTER_V1=1'
+OPTION_REGISTER = 'OPTION_REGISTER_V1=1'
+OPTION_POWER_CYCLE = 'OPTION_POWER_CYCLE_V1=1'
+OPTION_POWER_CYCLE_MASK = 1 << 27
+
+
+def feature_mask(payload):
+    """Return the capability word of a previously validated binary INFO payload."""
+    return _HEADER.unpack_from(payload)[-1]
 
 
 def validate_led_brightness(percent):
@@ -23,6 +31,11 @@ def native_control_token(bridge, feature):
     """Only binary INFO on this CDC handle may authorize native controls."""
     tokens = getattr(bridge, '_native_control_tokens', None)
     return tokens.get(feature) if isinstance(tokens, dict) else None
+
+
+def live_feature(bridge, feature):
+    token = native_control_token(bridge, feature)
+    return bool(token and token == getattr(bridge, 'live_connection_token', None))
 
 
 def pika_free(bridge):
@@ -74,7 +87,9 @@ def decode_probe_info(payload: bytes) -> str:
     if product in (2, 3) and features & (1 << 25):
         lines.append(JOB_COUNTER)
     if product in (2, 3) and features & (1 << 26):
-        lines.append('OPTION_REGISTER_V1=1')
+        lines.append(OPTION_REGISTER)
+    if product in (2, 3) and features & OPTION_POWER_CYCLE_MASK:
+        lines.append(OPTION_POWER_CYCLE)
     for name, value in [('WATCH_TIMING', watch), ('UART_BAUD_PROFILE', uart), ('RS485_BAUD_PROFILE', rs485)]:
         if value:
             lines.append(f'{name}={value}')

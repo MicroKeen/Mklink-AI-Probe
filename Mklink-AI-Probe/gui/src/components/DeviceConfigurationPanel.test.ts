@@ -111,4 +111,17 @@ describe('DeviceConfigurationPanel', () => {
     expect(wrapper.text()).not.toContain('未保护')
     wrapper.unmount()
   })
+  it('requests the selected native profile and emits a numeric H743 STOP value', async () => {
+    const fetcher = vi.fn(async (_url: RequestInfo | URL) => new Response(JSON.stringify({
+      kind: 'option_bytes', read_supported: true, register_options: true, shadow_supported: true,
+      reason: '', fields: [{ id: 'FZ_IWDG_STOP', current: 1, shadow: 1, bit_width: 1, writable: true }],
+    })))
+    vi.stubGlobal('fetch', fetcher)
+    const wrapper = mount(DeviceConfigurationPanel, { props: { ...props, partNumber: 'STM32H743IITx', taskFormat: 'mkp_v1' } })
+    await flushPromises()
+    expect(String(fetcher.mock.calls[0]?.[0])).toContain('task_format=mkp_v1')
+    await wrapper.get('select[aria-label="FZ_IWDG_STOP"]').setValue('0')
+    expect(wrapper.emitted('update:changes')?.at(-1)).toEqual([{ FZ_IWDG_STOP: 0 }])
+    wrapper.unmount()
+  })
 })

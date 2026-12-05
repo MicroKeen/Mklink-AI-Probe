@@ -4496,17 +4496,17 @@ def create_app(
                 raise HTTPException(status_code=500, detail=str(e))
 
     @app.get("/api/device/configuration")
-    async def configuration_description(part_number: str, model: str = "V4"):
+    async def configuration_description(part_number: str, model: str = "V4", task_format: str | None = None):
         from mklink.device_configuration import describe_configuration
 
         try:
-            return await run_in_threadpool(describe_configuration, part_number, model)
+            return await run_in_threadpool(describe_configuration, part_number, model, task_format)
         except ValueError as error:
             raise HTTPException(status_code=422, detail=str(error)) from error
 
     @app.post("/api/device/configuration/read")
     async def configuration_read(part_number: str = Body(...), model: str = Body("V4"),
-                                 otp_words: bool = Body(False, strict=True)):
+                                 otp_words: bool = Body(False, strict=True), task_format: str | None = Body(None)):
         from mklink.device import DeviceError
         from mklink.device_configuration import read_configuration
 
@@ -4517,7 +4517,7 @@ def create_app(
         async with async_target_debug_lease(_state, "configuration-read"):
             try:
                 return await run_in_threadpool(
-                    read_configuration, _state["device"], part_number, model, otp_words
+                    read_configuration, _state["device"], part_number, model, otp_words, task_format
                 )
             except (ValueError, RuntimeError, OSError, DeviceError) as error:
                 raise HTTPException(status_code=422, detail=str(error)) from error

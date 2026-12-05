@@ -426,17 +426,18 @@ def offline_security_capability(model: str, part_number: str, task_format: str =
                     apply_method='register-v2', required_capability=h7.CAPABILITY)
     base = security_capability(part)
     profile = _offline_profile(part, base.family)
+    native_v4_g474 = normalized_model == 'V4' and task_format == 'mkp_v1' and base.family == _STM32G474_FAMILY
     supported = (
         profile is not None
-        and normalized_model in profile.models
+        and (normalized_model in profile.models or native_v4_g474)
         and base.supported
         and base.algorithm_path is not None
         and base.algorithm_sha256 == profile.algorithm_sha256
     )
-    if (task_format == "mkp_v1" and part.upper().startswith("STM32F103")
+    if (task_format == "mkp_v1" and part.upper().startswith(("STM32F101", "STM32F103"))
             and (geometry := _stm32f1_geometry(part)) and geometry.device_id == 0x430):
         supported = False
-        reason = "STM32F103 XL 的原生 MKP 尚无已验证的双 Bank 保护任务。"
+        reason = "STM32F1 XL 的原生 MKP 尚无已验证的双 Bank 保护任务。"
     elif supported:
         reason = ""
     elif normalized_model not in ("V3", "V4"):
@@ -460,6 +461,7 @@ def offline_security_capability(model: str, part_number: str, task_format: str =
         "unlock_supported": supported,
         "lock_supported": supported,
         "family": base.family if supported else "",
+        **({"required_capability": "OPTION_POWER_CYCLE_V1=1"} if supported and native_v4_g474 else {}),
         "reason": reason,
         "unlock_erases_flash": bool(base.unlock_erases_flash) if supported else False,
         "reversible_lock": bool(base.reversible_lock) if supported else False,
@@ -515,6 +517,8 @@ def resolve_offline_security(
     base = security_capability(part_number)
     profile = _offline_profile(part_number, base.family)
     assert profile is not None
+    if status.get('required_capability') == 'OPTION_POWER_CYCLE_V1=1' and type(payload.get('security_voltage_mv')) is not int:
+        raise ValueError('Explicitly select the restoration voltage for V4 G474 protection')
     raw_voltage = payload.get("security_voltage_mv", profile.voltage_mv)
     if isinstance(raw_voltage, bool):
         raise ValueError("security voltage must be an integer")

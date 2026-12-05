@@ -136,7 +136,7 @@ def test_native_deployment_and_trigger_preserve_probe_id_and_CRC(project, native
     capability = client.post(path + '/package-capability', json={'probe_id': 'wrong'})
     assert capability.status_code == 409
     capability = client.post(path + '/package-capability', json={'probe_id': row['probe_id']})
-    assert capability.json() == {'probe_id': row['probe_id'], 'mkp_v1': True, 'hpm_v1': False, 'counter_v1': False}
+    assert capability.json() == {'probe_id': row['probe_id'], 'mkp_v1': True, 'hpm_v1': False, 'counter_v1': False, 'option_register_v1': False, 'option_power_cycle_v1': False}
     config['expected_package_sha256'] = '0' * 64
     result = client.post(path + '/deploy', data={'config_json': json.dumps(config), 'request_id': 'bad'}, files=files)
     assert result.status_code == 422 and not (disk / 'MKLINK.MKP').exists()
@@ -188,8 +188,11 @@ def test_option_only_and_post_lock_select_separate_algorithms_and_reset_policy(p
 @pytest.mark.parametrize(('part', 'device_id', 'density', 'mask0', 'mask3'), [
     ('STM32F101C6T6', 0x412, 32, 255, 0),
     ('STM32F102CBT6', 0x410, 128, 255, 255),
+    ('STM32F101ZET6', 0x414, 512, 255, 255),
+    ('STM32F105RBT6', 0x418, 128, 255, 255),
+    ('STM32F107VCT6', 0x418, 256, 255, 255),
 ])
-def test_pm0075_low_and_medium_density_combined_job(project, monkeypatch, part, device_id, density, mask0, mask3):
+def test_pm0075_combined_job(project, monkeypatch, part, device_id, density, mask0, mask3):
     import struct
     from mklink.stm32f1_options import fields
     app, config, files = project
@@ -209,7 +212,7 @@ def test_pm0075_low_and_medium_density_combined_job(project, monkeypatch, part, 
     assert struct.pack('<III', 0xe0042000, 0xfff, device_id) in result.content
     field_masks = {f['id']: f['allowed_mask'] for f in fields(part)}
     assert (field_masks['WRP0'], field_masks['WRP3']) == (mask0, mask3)
-    assert not any(fields(p) for p in ('STM32F100C6T6', 'STM32F101ZET6', 'STM32F103ZGT6'))
+    assert not any(fields(p) for p in ('STM32F100C6T6', 'STM32F101ZGT6', 'STM32F103ZGT6'))
 
 
 @pytest.mark.parametrize('connected', [True, False])
@@ -462,3 +465,31 @@ def test_stdio_mcp_lobby_previews_only_host_local_mkp(project, tmp_path, monkeyp
         finally:
             server.should_exit = True
             thread.join(5)
+
+
+def test_v4_g474_public_preview_preserves_checked_recipe_and_refuses_implicit_voltage(project, monkeypatch):
+    from mklink.cmsis_dap.builtin_flm_bundle import discover_builtin_flm_algorithms
+    from pathlib import Path
+    app, config, _ = project
+    part = 'STM32G474xE'
+    algs = discover_builtin_flm_algorithms(part)
+    main = next(a for a in algs if a.builtin_blob_path and a.flash_start == 0x08000000)
+    _configure_offline_target_metadata(app, monkeypatch, target_part=part, algorithms=algs)
+    config['algorithms'][0]['file_name'] = main.file_name
+    config['firmwares'] = config['firmwares'][:1]
+    files = [('firmware_files', ('boot.bin', bytes(range(256)) * 4)),
+             ('flm_files', (main.file_name, Path(main.builtin_blob_path).read_bytes()))]
+    config.update(model='V4', target_part=part, lock_after_download=True, unlock_before_download=True,
+                  verify_after_download=True, reset_after_download=False, security_voltage_mv=3300)
+    client = TestClient(app)
+    def package():
+        return client.post('/api/offline-download/package?download=true',
+                           data={'config_json': json.dumps(config)}, files=files)
+    response = package()
+    assert response.status_code == 200, response.text
+    manifest = inspect_package(response.content)
+    assert manifest['records'][0] == {'kind':'REQUIRE_FEATURES', 'address':0, 'length':4, 'mask':1 << 27}
+    assert [r['action'] for r in manifest['records'] if r['kind'] == 'OPTION_ACTION'] == [3, 2]
+    assert manifest['g474_protection']
+    del config['security_voltage_mv']
+    assert package().status_code == 422

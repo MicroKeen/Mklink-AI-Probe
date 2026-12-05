@@ -26,10 +26,12 @@ interface Configuration {
   reason: string
   fields: ConfigurationField[]
   read_at?: string
+  register_options?: boolean
   shadow_supported?: boolean
 }
 const props = withDefaults(defineProps<{
   partNumber: string
+  taskFormat?: string
   model: string
   unlockBeforeDownload: boolean
   lockAfterDownload: boolean
@@ -43,7 +45,7 @@ function setField(id: string, event: Event) {
   const value = (event.target as HTMLInputElement).value
   const changes = { ...props.changes }
   if (value === '') delete changes[id]
-  else changes[id] = value
+  else changes[id] = id === 'FZ_IWDG_STOP' ? Number(value) : value
   emit('update:changes', changes)
 }
 const configuration = ref<Configuration | null>(null)
@@ -77,11 +79,12 @@ async function load(read = false) {
   busy.value = true
   controller = new AbortController()
   try {
-    const query = new URLSearchParams({ part_number: props.partNumber, model: props.model })
+    const selection = { part_number: props.partNumber, model: props.model, ...(props.taskFormat ? { task_format: props.taskFormat } : {}) }
+    const query = new URLSearchParams(selection)
     const response = await fetch(`${API_BASE}/api/device/configuration${read ? '/read' : `?${query}`}`, {
       method: read ? 'POST' : 'GET', signal: controller.signal,
       ...(read ? { headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ part_number: props.partNumber, model: props.model }) } : {}),
+        body: JSON.stringify(selection) } : {}),
     })
     const body = await response.json()
     if (!response.ok) throw new Error(requestError(body.detail, response.status, 'MKLink'))
@@ -100,7 +103,7 @@ function display(value: number | string | null, width = 32): string {
   if (value === 'permanent') return tr('永久保护', 'Permanent protection')
   return value
 }
-watch(() => [props.partNumber, props.model], () => void load(), { immediate: true })
+watch(() => [props.partNumber, props.model, props.taskFormat], () => void load(), { immediate: true })
 watch([() => deviceStatus.value.connected, () => deviceStatus.value.port, () => deviceStatus.value.idcode,
   () => deviceStatus.value.probe_id, () => deviceStatus.value.device_generation], () => {
   // A replacement chip can have the same part and IDCODE. A connection change
@@ -125,15 +128,15 @@ onBeforeUnmount(cancel)
     <p v-if="!partNumber || !model">{{ tr('选择芯片和下载器型号后加载配置。', 'Select a chip and probe model to load configuration.') }}</p>
     <p v-if="error" class="configuration-error" role="alert">{{ error }}</p>
     <template v-if="configuration">
-      <p v-if="!hideUserOtp || configuration.kind !== 'otp' || !configuration.read_supported">{{ configuration.reason }}</p>
+      <p v-if="!hideUserOtp || configuration.kind !== 'otp' || !configuration.read_supported">{{ configuration.register_options ? tr('STOP 模式下的看门狗可通过 V4 原生任务配置。部署需要下载器支持寄存器选项。', 'The STOP-mode watchdog can be configured in a V4 native job. Deployment requires register option support.') : configuration.reason }}</p>
       <HpmDeviceConfiguration v-if="configuration.kind === 'otp'" :part-number="partNumber" :model="model" :fields="configuration.fields" :read-at="configuration.read_at" :hide-user-otp="hideUserOtp" :write-api="configuration.jtag_otp_write_api" :probe-id="deviceStatus.probe_id" :generation="deviceStatus.device_generation" />
       <template v-else>
       <p v-if="configuration.read_at" data-testid="configuration-timestamp">{{ tr('读取快照', 'Snapshot') }} · {{ configuration.read_at }}</p>
       <div v-if="configuration.fields.length" class="configuration-table">
         <table>
-          <thead><tr><th>{{ tr('字段', 'Field') }}</th><th>{{ configuration.kind === 'otp' ? tr('熔丝值', 'Fuse') : tr('读取值', 'Read Value') }}</th><th v-if="configuration.kind === 'otp' || configuration.shadow_supported">{{ tr('影子值', 'Shadow') }}</th><th>{{ tr('配置目标', 'Target') }}</th></tr></thead>
+          <thead><tr><th>{{ tr('字段', 'Field') }}</th><th>{{ configuration.kind === 'otp' ? tr('熔丝值', 'Fuse') : tr('读取值', 'Read Value') }}</th><th v-if="configuration.kind === 'otp' || configuration.shadow_supported">{{ configuration.register_options ? tr('待提交值', 'Staged value') : tr('影子值', 'Shadow') }}</th><th>{{ tr('配置目标', 'Target') }}</th></tr></thead>
           <tbody><tr v-for="field in configuration.fields" :key="field.id" :data-testid="`configuration-field-${field.id}`">
-            <td :title="field.description"><b>{{ field.id }}</b><small>{{ field.label }}</small><small>{{ field.description }}</small></td>
+            <td :title="field.description"><b>{{ field.id }}</b><small>{{ field.id === 'FZ_IWDG_STOP' ? tr('STOP 模式独立看门狗', 'Independent watchdog in STOP') : field.label }}</small><small>{{ field.id === 'FZ_IWDG_STOP' ? tr('0 冻结，1 继续运行', '0 freezes the watchdog, 1 keeps it running') : field.description }}</small></td>
             <td>{{ display(field.current, field.bit_width) }}</td>
             <td v-if="configuration.kind === 'otp' || configuration.shadow_supported">{{ display(field.shadow, field.bit_width) }}</td>
             <td v-if="field.id !== 'RDP' && configuration.kind !== 'otp' && field.writable">
