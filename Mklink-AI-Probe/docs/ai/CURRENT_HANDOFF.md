@@ -5,11 +5,11 @@
 ## 当前断点
 
 - 更新时间：`2026-12-05`
-- 分支：`codex/v3-private-startup`
-- HEAD：`553927a8`
+- 分支：`codex/offline-multi-flm`
+- HEAD：`6f87b729`
 - 远端 HEAD：`本地候选`
 - 工作树：Windows 13494cbe，Skill d92d4654，SVD 738 份。
-- 当前任务：[V3 开机设置、HTTP 与灯效真机通过](../verification/v053-v3-private-startup.md)。
+- 当前任务：[脱机 HEX 多 FLM 制包验证](../verification/v053-offline-multi-flm.md)。
 - 状态：`线上 0.5.2，0.5.3 按版本号提示升级。V3 使用 MKP 和原生出厂设置。`
 
 ## 里程碑

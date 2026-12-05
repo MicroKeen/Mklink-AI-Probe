@@ -4,8 +4,8 @@
   "repository": {
     "url": "https://github.com/MicroKeen/Mklink-AI-Probe",
     "project_root": "Mklink-AI-Probe",
-    "branch": "codex/v3-private-startup",
-    "head": "553927a8",
+    "branch": "codex/offline-multi-flm",
+    "head": "6f87b729",
     "remote_head": "本地候选",
     "working_tree": "Windows 13494cbe，Skill d92d4654，SVD 738 份。"
   },
@@ -14,7 +14,7 @@
   },
   "current_session": {
     "status": "线上 0.5.2，0.5.3 按版本号提示升级。V3 使用 MKP 和原生出厂设置。",
-    "current_task": "[V3 开机设置、HTTP 与灯效真机通过](../verification/v053-v3-private-startup.md)。"
+    "current_task": "[脱机 HEX 多 FLM 制包验证](../verification/v053-offline-multi-flm.md)。"
   },
   "milestones": [
     {
