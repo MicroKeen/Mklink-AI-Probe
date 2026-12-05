@@ -82,6 +82,18 @@ def _profile(part: str, model: str, task_format: str | None = None):
     from . import stm32h743_options as h7
     capability = offline_security_capability(model, part, task_format)
     from . import stm32h7_field_options as h7fields
+    from . import stm32_stop_options as stops
+    target = stops.resolve(part) if model == 'V4' and task_format == 'mkp_v1' else None
+    if target:
+        h503 = target[0] == stops.H503
+        state = 'PRODUCT_STATE' if h503 else 'RDP'
+        fields = [dict(id=state, label=state, description='', writable=False, bit_width=8, current=None, shadow=None)]
+        fields.extend(dict(id=key, label=key, description='', writable=True, bit_width=1, current=None, shadow=None)
+                      for key in stops.field_bits(target[0]))
+        return dict(part_number=part, model=model, kind='option_bytes', supported=True, read_supported=True,
+                    fields=fields, security=capability, option_write_supported=True, stop_options=True,
+                    register_options=h503, shadow_supported=True, source='ST RM0492' if h503 else 'ST CMSIS / STM32CubeProgrammer',
+                    reason=capability['reason']), None
     h7_layout = h7fields.resolve(part)
     if h7.matches(part) or h7_layout:
         editable = capability.get('apply_method') == 'register-v2'
@@ -195,7 +207,7 @@ def describe_configuration(part_number: str, model: str = "V4", task_format: str
             result['reference_fields'] = index['dies'][die]
         from .cmsis_dap.security import security_capability
         result['online_security'] = security_capability(part).public()
-        if part.startswith(('STM32H5', 'STM32H7R', 'STM32H7S', 'STM32C5')):
+        if not result.get('stop_options') and part.startswith(('STM32H5', 'STM32H7R', 'STM32H7S', 'STM32C5')):
             result['reason'] = '该产品使用生命周期和调试认证。当前任务没有适用于该料号的认证与回退流程。'
         elif part.startswith(('STM32N6', 'STM32MP')):
             result['reason'] = '该产品使用独立的启动存储与安全生命周期，未提供适用的片内 Flash RDP 任务。'
@@ -231,6 +243,13 @@ def read_configuration(device, part_number: str, model: str = "V4", otp_words: b
             mask = (1 << field["bit_width"]) - 1
             field["current"] = None if raw is None else (raw >> field["bit_offset"]) & mask
             field["shadow"] = None if shadow is None else (shadow >> field["bit_offset"]) & mask
+    elif result.get('stop_options'):
+        from . import stm32_stop_options as stops
+        values = stops.snapshot(*stops.resolve(part_number), device.read_memory,
+                                allow_protected_rdp=result['security'].get('apply_method') == 'direct-word')
+        for field in result['fields']:
+            if field['id'] in values:
+                field['current'], field['shadow'] = values[field['id']]
     elif result.get('pair_options'):
         from . import stm32_pair_options as pairs
         profile, size = pairs.resolve(part_number)
@@ -389,7 +408,12 @@ def configuration_script(part_number: str, changes: dict, model: str = "V4", tas
         from . import stm32h743_options as h7
         from . import stm32_option_control as control
         from . import stm32_pair_options as pairs, stm32h7_field_options as h7fields
-        if model == 'V4' and pairs.resolve(part_number):
+        from . import stm32_stop_options as stops
+        if model == 'V4' and stops.resolve(part_number):
+            fields = {k: int(v) if v in ('0', '1') else v for k, v in changes.items()}
+            plan = stops.field_plan(part_number, fields, restore_voltage_mv)
+            payload.update(option_bytes=plan.changes, security_voltage_mv=plan.restore_mv)
+        elif model == 'V4' and pairs.resolve(part_number):
             fields = {k: int(v, 0) if isinstance(v, str) else v for k,v in changes.items()}
             plan = pairs.field_plan(part_number, fields, restore_voltage_mv)
             payload.update(option_bytes=plan.changes, security_voltage_mv=plan.restore_mv)

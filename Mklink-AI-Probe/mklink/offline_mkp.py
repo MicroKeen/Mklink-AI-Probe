@@ -165,10 +165,14 @@ def compile_project(payload, config, firmware_sources, algorithm_sources, servic
     from mklink import stm32l010_options as l0, stm32_pair_options as pairs
     required = 0
     required_page1 = 0
-    from mklink import stm32h7_field_options as h7fields
+    from mklink import stm32h7_field_options as h7fields, stm32_stop_options as stops
     is_register_job = config.model == 'V4' and h7.matches(config.target_part)
     if is_register_job and config.option_bytes:
         after.append((None, h7.encode(config.target_part, 1, config.option_bytes.changes['FZ_IWDG_STOP'])))
+    elif isinstance(config.option_bytes, stops.FieldPlan):
+        stop_profile, _ = stops.resolve(config.target_part)
+        required, required_page1 = stops.features(stop_profile)
+        after.append((None, stops.encode(config.option_bytes)))
     elif isinstance(config.option_bytes, h7.FieldPlan):
         after.append((None,h7fields.encode(config.target_part, config.option_bytes.changes)))
     elif isinstance(config.option_bytes, pairs.FieldPlan):
@@ -192,7 +196,7 @@ def compile_project(payload, config, firmware_sources, algorithm_sources, servic
         pair_security = plan.family == 'stm32-pair-rdp1'
         if pair_security:
             required |= pairs.MASK
-            required_page1 = pairs.RDP_PAGE_MASK
+            required_page1 |= pairs.RDP_PAGE_MASK
         if direct_security:
             required |= l0.MASK
         if control_security:
@@ -232,7 +236,9 @@ def compile_project(payload, config, firmware_sources, algorithm_sources, servic
         checks = tuple(dict.fromkeys((*h7fields.identity(*h7fields.resolve(config.target_part)), *checks)))
     if required & pairs.MASK:
         checks = tuple(dict.fromkeys((*pairs.identity(*pairs.resolve(config.target_part)), *checks)))
-    if required & l0.MASK:
+    if isinstance(config.option_bytes, stops.FieldPlan):
+        checks = tuple(dict.fromkeys((*stops.identity(*stops.resolve(config.target_part)), *checks)))
+    if config.security and config.security.family == 'stm32l010-direct-rdp1':
         checks = tuple(dict.fromkeys((*l0.IDENTITY, *checks)))
     profile = resolve_attach_profile(target_part)
     mode = {None: 4, 'software': 1, 'hardware': 2, 'power_cycle': 3}[config.reset_mode] if config.reset_after_download else 0

@@ -29,6 +29,7 @@ interface Configuration {
   reference_fields?: Record<string, string[]>
   reference_die?: string
   pair_options?: boolean
+  stop_options?: boolean
   control_options?: boolean
   register_options?: boolean
   shadow_supported?: boolean
@@ -49,7 +50,7 @@ function setField(id: string, event: Event) {
   const value = (event.target as HTMLInputElement).value
   const changes = { ...props.changes }
   if (value === '') delete changes[id]
-  else changes[id] = configuration.value?.control_options || configuration.value?.pair_options || id === 'FZ_IWDG_STOP' ? Number(value) : value
+  else changes[id] = configuration.value?.stop_options || configuration.value?.control_options || configuration.value?.pair_options || id === 'FZ_IWDG_STOP' ? Number(value) : value
   emit('update:changes', changes)
 }
 const configuration = ref<Configuration | null>(null)
@@ -132,7 +133,7 @@ onBeforeUnmount(cancel)
     <p v-if="!partNumber || !model">{{ tr('选择芯片和下载器型号后加载配置。', 'Select a chip and probe model to load configuration.') }}</p>
     <p v-if="error" class="configuration-error" role="alert">{{ error }}</p>
     <template v-if="configuration">
-      <p v-if="!hideUserOtp || configuration.kind !== 'otp' || !configuration.read_supported">{{ configuration.control_options ? tr('选择进入低功耗模式时是否复位。写入选项后，下载器会按所选电压恢复目标供电。', 'Choose whether entering low-power mode resets the target. After programming, the probe restores the selected supply voltage.') : configuration.register_options ? tr('STOP 模式下的看门狗可通过 V4 原生任务配置。部署需要下载器支持寄存器选项。', 'The STOP-mode watchdog can be configured in a V4 native job. Deployment requires register option support.') : configuration.reason }}</p>
+      <p v-if="!hideUserOtp || configuration.kind !== 'otp' || !configuration.read_supported">{{ configuration.stop_options ? (configuration.register_options ? tr('仅在 H503 开放状态下修改所选复位行为。', 'Changes the selected reset behavior on an OPEN H503.') : tr('写入所选 USER 位后，下载器按确认电压断电重载。', 'After writing the selected USER bits, the probe power-cycles the target at the confirmed voltage.')) : configuration.control_options ? tr('选择进入低功耗模式时是否复位。写入选项后，下载器会按所选电压恢复目标供电。', 'Choose whether entering low-power mode resets the target. After programming, the probe restores the selected supply voltage.') : configuration.register_options ? tr('STOP 模式下的看门狗可通过 V4 原生任务配置。部署需要下载器支持寄存器选项。', 'The STOP-mode watchdog can be configured in a V4 native job. Deployment requires register option support.') : configuration.reason }}</p>
       <HpmDeviceConfiguration v-if="configuration.kind === 'otp'" :part-number="partNumber" :model="model" :fields="configuration.fields" :read-at="configuration.read_at" :hide-user-otp="hideUserOtp" :write-api="configuration.jtag_otp_write_api" :probe-id="deviceStatus.probe_id" :generation="deviceStatus.device_generation" />
       <template v-else>
       <p v-if="configuration.read_at" data-testid="configuration-timestamp">{{ tr('读取快照', 'Snapshot') }} · {{ configuration.read_at }}</p>
@@ -140,7 +141,7 @@ onBeforeUnmount(cancel)
         <table>
           <thead><tr><th>{{ tr('字段', 'Field') }}</th><th>{{ configuration.kind === 'otp' ? tr('熔丝值', 'Fuse') : tr('读取值', 'Read Value') }}</th><th v-if="configuration.kind === 'otp' || configuration.shadow_supported">{{ configuration.register_options ? tr('待提交值', 'Staged value') : tr('影子值', 'Shadow') }}</th><th>{{ tr('配置目标', 'Target') }}</th></tr></thead>
           <tbody><tr v-for="field in configuration.fields" :key="field.id" :data-testid="`configuration-field-${field.id}`">
-            <td :title="field.description"><b>{{ field.id }}</b><small>{{ field.id === 'FZ_IWDG_STOP' ? tr('STOP 模式独立看门狗', 'Independent watchdog in STOP') : field.label }}</small><small>{{ field.id === 'FZ_IWDG_STOP' ? tr('0 冻结，1 继续运行', '0 freezes the watchdog, 1 keeps it running') : configuration.control_options && field.id !== 'RDP' ? tr('0 进入该模式时复位，1 不触发复位', '0 resets on entry, 1 allows entry without reset') : field.description }}</small></td>
+            <td :title="field.description"><b>{{ field.id }}</b><small>{{ field.id === 'FZ_IWDG_STOP' ? tr('STOP 模式独立看门狗', 'Independent watchdog in STOP') : field.label }}</small><small>{{ field.id === 'FZ_IWDG_STOP' ? tr('0 冻结，1 继续运行', '0 freezes the watchdog, 1 keeps it running') : (configuration.stop_options || configuration.control_options) && field.writable ? tr('0 进入该模式时复位，1 不触发复位', '0 resets on entry, 1 allows entry without reset') : field.description }}</small></td>
             <td>{{ display(field.current, field.bit_width) }}</td>
             <td v-if="configuration.kind === 'otp' || configuration.shadow_supported">{{ display(field.shadow, field.bit_width) }}</td>
             <td v-if="field.id !== 'RDP' && configuration.kind !== 'otp' && field.writable">

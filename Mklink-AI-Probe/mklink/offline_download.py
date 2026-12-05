@@ -232,7 +232,7 @@ def parse_offline_config(
         raise OfflineDownloadError("SWD " + str(error)) from error
     target_part = str(payload.get("target_part") or "").strip() or None
     from mklink import stm32h743_options as h7
-    from mklink import stm32h7_field_options as h7fields
+    from mklink import stm32h7_field_options as h7fields, stm32_stop_options as stops
     register_job = model == 'V4' and payload.get('task_format') == 'mkp_v1' and h7.matches(target_part)
     recovery_only = False
     if (model == 'V4' and payload.get('task_format') == 'mkp_v1' and not payload.get('firmwares')
@@ -247,7 +247,9 @@ def parse_offline_config(
         hpm_user_otp = resolve_hpm_otp(payload.get("hpm_user_otp"), target_part or '', model)
         changes = payload.get("option_bytes", {})
         from mklink import stm32_option_control as control, stm32_pair_options as pairs
-        if changes and model == 'V4' and payload.get('task_format') == 'mkp_v1' and h7fields.resolve(target_part):
+        if changes and model == 'V4' and payload.get('task_format') == 'mkp_v1' and stops.resolve(target_part):
+            option_bytes = stops.field_plan(target_part, changes, payload.get('security_voltage_mv'))
+        elif changes and model == 'V4' and payload.get('task_format') == 'mkp_v1' and h7fields.resolve(target_part):
             option_bytes = h7fields.field_plan(target_part, changes)
         elif register_job and changes:
             option_bytes = h7.field_plan(target_part, changes)
@@ -767,7 +769,8 @@ def validate_hpm_firmwares(config, sources):
 def _require_script_options(config):
     from mklink import stm32h743_options as h7
     from mklink import stm32_option_control as control, stm32_pair_options as pairs
-    if (isinstance(config.option_bytes, (h7.FieldPlan, control.FieldPlan, pairs.FieldPlan)) or
+    from mklink import stm32_stop_options as stops
+    if (isinstance(config.option_bytes, (h7.FieldPlan, control.FieldPlan, pairs.FieldPlan, stops.FieldPlan)) or
             (config.model == 'V4' and config.security and config.security.family in ('stm32h743-rdp1', 'stm32g474-rdp1', 'stm32-control-rdp1', 'stm32l010-direct-rdp1', 'stm32-pair-rdp1'))):
         raise OfflineDownloadError('This option job requires the native V4 MKP format')
 

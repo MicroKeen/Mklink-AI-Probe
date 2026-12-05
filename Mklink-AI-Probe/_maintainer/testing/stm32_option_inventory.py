@@ -71,6 +71,7 @@ def collect(pack_root, bundle_root, cube_db):
                 row[f'{model}_{fmt}'] = dict(protect=cap['lock_supported'], recover=cap['unlock_supported'],
                                               fields=names, standalone_unlock=cap.get('standalone_unlock', False),
                                               requires=cap.get('required_capability'),
+                                              field_feature_page1=cap.get('field_page1', 0),
                                               requires_flash_regions=cap.get('requires_flash_regions', False),
                                               unlock_erases_eeprom_and_backup=cap.get('apply_method') == 'direct-word')
         rows.append(row)

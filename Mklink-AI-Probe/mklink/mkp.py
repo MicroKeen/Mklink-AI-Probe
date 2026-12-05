@@ -451,10 +451,17 @@ def inspect_package(payload):
                 if kind == Kind.OPTION_REGISTER:
                     from mklink import stm32_option_control as control
                     action = control.inspect(data)
-                    if data[4] == 5:
+                    from mklink import stm32_stop_options as stops
+                    if stops.is_h503(data) and not manifest.get('required_features', 0) & (1 << 26):
+                        raise ValueError('H503 requires an explicit OPTION_REGISTER_V1 record')
+                    if data[4] in (5, 8):
+                        if data[4] == 8:
+                            page = stops.USER_PAGE | (stops.DENSITY_PAGE if data[7] else 0)
+                            if manifest.get('required_feature_page1', 0) & page != page:
+                                raise ValueError('Missing USER word or encoded-density capability')
                         from mklink import stm32l010_options as l0
                         if not manifest.get('required_features', 0) & l0.MASK:
-                            raise ValueError('MKOP v5 requires an explicit OPTION_DIRECT_WORD_V1 record')
+                            raise ValueError('Direct word access requires an explicit OPTION_DIRECT_WORD_V1 record')
                         manifest['requires_option_direct_word'] = True
                     elif data[4] in (3, 6):
                         if data[4] == 6:

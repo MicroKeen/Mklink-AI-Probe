@@ -183,6 +183,9 @@ def _wire_profiles():
 
 
 def inspect(payload):
+    from . import stm32_stop_options as stops
+    if payload[:5] == b'MKOP\x08' or stops.is_h503(payload):
+        return stops.inspect(payload)
     if payload[:5] == b'MKOP\x05':
         from . import stm32l010_options
         return stm32l010_options.inspect(payload)

@@ -211,7 +211,7 @@ const packageDirectory = computed({
 })
 const fixedSlot = ref(false)
 const hpmMode = computed(() => isHpmPart(targetPart.value))
-const checkedCapability = ref<{ probe_id: string; mkp_v1: boolean; hpm_v1?: boolean; counter_v1?: boolean; option_register_v1?: boolean; option_flash_regions_v1?: boolean; option_pair_reload_v1?: boolean; option_pair_rdp_v1?: boolean | null; option_direct_word_v1?: boolean; option_control_v1?: boolean; option_power_cycle_v1?: boolean } | null>(null)
+const checkedCapability = ref<{ probe_id: string; mkp_v1: boolean; hpm_v1?: boolean; counter_v1?: boolean; option_register_v1?: boolean; option_flash_regions_v1?: boolean; option_pair_reload_v1?: boolean; option_pair_rdp_v1?: boolean | null; option_feature_page1?: number | null; option_direct_word_v1?: boolean; option_control_v1?: boolean; option_power_cycle_v1?: boolean } | null>(null)
 let probeSelectionRevision = 0
 const currentPackageSupport = computed(() => disk.value?.mkp_v1 ?? (
   disk.value?.probe_id && checkedCapability.value?.probe_id === disk.value.probe_id ? checkedCapability.value.mkp_v1 : null
@@ -239,7 +239,12 @@ const pairRequested = computed(() => pairRdpRequested.value || (securityCapabili
 const directSupport = computed(() => disk.value?.option_direct_word_v1 ?? (
   disk.value?.probe_id && checkedCapability.value?.probe_id === disk.value.probe_id ? checkedCapability.value.option_direct_word_v1 ?? null : null
 ))
-const directRequested = computed(() => securityRequested.value && securityCapability.value?.apply_method === 'direct-word')
+const userWordPage = computed(() => Object.keys(optionByteChanges.value).length ? securityCapability.value?.field_page1 ?? 0 : 0)
+const featurePage = computed(() => disk.value?.option_feature_page1 ?? (
+  disk.value?.probe_id && checkedCapability.value?.probe_id === disk.value.probe_id ? checkedCapability.value.option_feature_page1 : null
+))
+const userWordReady = computed(() => (Number(featurePage.value) & userWordPage.value) === userWordPage.value)
+const directRequested = computed(() => userWordPage.value > 0 || securityRequested.value && securityCapability.value?.apply_method === 'direct-word')
 const controlSupport = computed(() => disk.value?.option_control_v1 ?? (
   disk.value?.probe_id && checkedCapability.value?.probe_id === disk.value.probe_id ? checkedCapability.value.option_control_v1 ?? null : null
 ))
@@ -514,6 +519,7 @@ async function refreshDisk(quiet = false, force = false): Promise<void> {
         option_flash_regions_v1: status.option_flash_regions_v1 ?? (checkedCapability.value?.probe_id === status.probe_id ? checkedCapability.value.option_flash_regions_v1 : undefined),
         option_pair_rdp_v1: status.option_pair_rdp_v1 ?? (checkedCapability.value?.probe_id === status.probe_id ? checkedCapability.value.option_pair_rdp_v1 : undefined),
         option_pair_reload_v1: status.option_pair_reload_v1 ?? (checkedCapability.value?.probe_id === status.probe_id ? checkedCapability.value.option_pair_reload_v1 : undefined),
+        option_feature_page1: status.option_feature_page1 ?? (checkedCapability.value?.probe_id === status.probe_id ? checkedCapability.value.option_feature_page1 : undefined),
         option_direct_word_v1: status.option_direct_word_v1 ?? (checkedCapability.value?.probe_id === status.probe_id ? checkedCapability.value.option_direct_word_v1 : undefined),
         option_control_v1: status.option_control_v1 ?? (checkedCapability.value?.probe_id === status.probe_id ? checkedCapability.value.option_control_v1 : undefined),
         option_power_cycle_v1: status.option_power_cycle_v1 ?? (checkedCapability.value?.probe_id === status.probe_id ? checkedCapability.value.option_power_cycle_v1 : undefined),
@@ -557,11 +563,13 @@ async function checkPackageCapability() {
   try {
     const identityHeaders = await selectDownloadProbe(probeId)
     const requestedPairRdp = pairRdpRequested.value
-    const result = requestedPairRdp
+    const result = userWordPage.value
+      ? await offline.packageCapability(probeId, identityHeaders, requestedPairRdp, true)
+      : requestedPairRdp
       ? await offline.packageCapability(probeId, identityHeaders, true)
       : await offline.packageCapability(probeId, identityHeaders)
     if (revision === probeSelectionRevision && disk.value?.probe_id === probeId && result.probe_id === probeId) {
-      checkedCapability.value = { ...result, option_pair_rdp_v1: requestedPairRdp ? result.option_pair_rdp_v1 : pairRdpSupport.value }
+      checkedCapability.value = { ...result, option_feature_page1: result.option_feature_page1 ?? featurePage.value, option_pair_rdp_v1: requestedPairRdp ? result.option_pair_rdp_v1 : pairRdpSupport.value }
     }
   } catch (value) {
     if (revision === probeSelectionRevision && disk.value?.probe_id === probeId) setError(value)
@@ -1153,7 +1161,7 @@ function buildRequest(): {
       erase_all_before_download: eraseAllBeforeDownload.value,
       unlock_before_download: unlockBeforeDownload.value,
       lock_after_download: lockAfterDownload.value,
-      security_voltage_mv: (securityRequested.value || controlRequested.value || pairRequested.value) && securityCapability.value?.voltage_options_mv.length ? securityVoltageMv.value : null,
+      security_voltage_mv: (securityRequested.value || controlRequested.value || pairRequested.value || userWordPage.value > 0) && securityCapability.value?.voltage_options_mv.length ? securityVoltageMv.value : null,
       option_bytes: optionByteChanges.value,
       hpm_user_otp: hpmOfflineOtp.value,
       algorithms: algorithmPayload,
@@ -1179,7 +1187,7 @@ async function previewRequest(request: ReturnType<typeof buildRequest>) {
 }
 
 async function confirmPackageVoltage(payload: OfflineConfigPayload): Promise<boolean> {
-  if ((controlRequested.value || pairRequested.value) && !await confirmRisk(tr(
+  if ((controlRequested.value || pairRequested.value || userWordPage.value > 0) && !await confirmRisk(tr(
     `此选项任务会断开目标电源，再通过下载器恢复到 ${securityVoltageMv.value} mV。请确认目标板供电路径允许此电压。继续？`,
     `This option job cycles target power through the probe at ${securityVoltageMv.value} mV. Does the board supply path support this voltage?`,
   ))) return false
@@ -1450,7 +1458,7 @@ onBeforeUnmount(() => {
             <option v-if="currentFormatSupport !== true" value="script">{{ tr('旧固件脚本 (.py)', 'Legacy script (.py)') }}</option>
           </select>
         </label>
-        <button v-if="packageModel && disk?.available && disk.probe_id && (currentFormatSupport === null || (counterEligible && counterSupport === null) || (pairRdpRequested && pairRdpSupport === null))" type="button" class="btn btn-sm" data-testid="offline-format-detect" @click="checkPackageCapability">{{ tr('识别此下载器的任务格式', 'Detect this probe’s task format') }}</button>
+        <button v-if="packageModel && disk?.available && disk.probe_id && (currentFormatSupport === null || (counterEligible && counterSupport === null) || (pairRdpRequested && pairRdpSupport === null) || (userWordPage && featurePage == null))" type="button" class="btn btn-sm" data-testid="offline-format-detect" @click="checkPackageCapability">{{ tr('识别此下载器的任务格式', 'Detect this probe’s task format') }}</button>
         <label v-if="nativePackage" class="security-option"><input v-model="connectUnderReset" type="checkbox">{{ tr('复位期间建立 SWD 连接', 'Connect SWD under reset') }}</label>
         <div class="field-title">{{ tr('芯片型号', 'Chip model') }}</div>
         <div ref="targetSearchBox" class="target-combobox" @focusout="targetSearchFocusOut">
@@ -1594,6 +1602,7 @@ onBeforeUnmount(() => {
             <span>{{ tr('下载成功后加锁', 'Lock after successful download') }}</span>
           </label>
           <label v-if="securityCapability?.voltage_options_mv.length" class="setting-row security-voltage"><span>{{ tr('断电恢复电压', 'Power Restore Voltage') }}</span><select :value="securityVoltageMv" class="form-select" data-testid="offline-security-voltage" @change="changeSecurityVoltage"><option v-for="voltage in securityCapability.voltage_options_mv" :key="voltage" :value="voltage">{{ (voltage / 1000).toFixed(voltage === 5000 ? 0 : 1) }} V</option></select></label>
+          <p v-if="userWordPage && disk?.available && !userWordReady" class="security-reason">{{ tr('请检查下载器能力。此任务需要支持 USER 选项字及对应容量编码的固件。', 'Check probe capabilities. This job needs USER word and matching density support.') }}</p>
           <p v-if="securityLoading" class="security-reason">{{ tr('正在按下载器型号和已选器件加载安全操作白名单。', 'Loading the security-operation whitelist for the probe and selected target.') }}</p>
           <p v-else-if="securityCapability && !securityCapability.supported" class="security-reason">{{ securityCapability.reason }}</p>
           <p v-else-if="securityCapability?.required_capability === 'OPTION_POWER_CYCLE_V1=1'" class="security-reason">{{ tr('G474 保护任务要求下载器支持受控断电重载。旧 V4 会在擦写前拒绝此包。', 'G474 protection requires verified power cycling. Older V4 firmware rejects this package before writing.') }}</p>
@@ -1614,7 +1623,7 @@ onBeforeUnmount(() => {
         <div class="deploy-actions">
           <button class="btn" data-testid="offline-preview" :disabled="operationBusy || !canBuild" @click="generatePreview">{{ tr('生成预览', 'Generate Preview') }}</button>
           <button v-if="nativePackage" class="btn" data-testid="offline-export" :disabled="operationBusy || !canBuild" @click="exportPackage">{{ tr('导出烧录包', 'Export package') }}</button>
-          <button class="btn btn-primary" data-testid="offline-deploy" :disabled="operationBusy || !canBuild || !disk?.available || deploymentUncertain || (trackPackage && counterSupport !== true) || (registerRequested && registerSupport !== true) || (needsPowerCycleFeature && powerCycleSupport !== true) || (controlRequested && controlSupport !== true) || (directRequested && directSupport !== true) || (pairRequested && pairSupport !== true) || (pairRdpRequested && pairRdpSupport !== true) || (securityRequested && securityCapability?.requires_flash_regions && regionsSupport !== true)" @click="deploy">{{ tr('部署到 U 盘', 'Deploy to USB Drive') }}</button>
+          <button class="btn btn-primary" data-testid="offline-deploy" :disabled="operationBusy || !canBuild || !disk?.available || deploymentUncertain || (trackPackage && counterSupport !== true) || (registerRequested && registerSupport !== true) || (needsPowerCycleFeature && powerCycleSupport !== true) || (controlRequested && controlSupport !== true) || (directRequested && (directSupport !== true || !userWordReady)) || (pairRequested && pairSupport !== true) || (pairRdpRequested && pairRdpSupport !== true) || (securityRequested && securityCapability?.requires_flash_regions && regionsSupport !== true)" @click="deploy">{{ tr('部署到 U 盘', 'Deploy to USB Drive') }}</button>
           <span v-if="screenJob && deployedScriptName" class="muted">{{ tr('在下载器屏幕上选择作业以执行', 'Select the job on the probe screen to run it') }} · {{ deployedScriptName }}</span>
           <button v-if="!screenJob" class="btn" data-testid="offline-trigger" :disabled="!canTrigger" @click="triggerOffline">{{ tr('触发测试', 'Run Test') }}</button>
         </div>

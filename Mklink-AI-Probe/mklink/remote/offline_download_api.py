@@ -1016,6 +1016,7 @@ def create_offline_download_router(
         regions_support = None
         pair_support = None
         pair_rdp_support = None
+        feature_page1 = None
         direct_support = None
         control_support = None
         power_cycle_support = None
@@ -1035,7 +1036,8 @@ def create_offline_download_router(
                 pair_support = live_feature(current, OPTION_PAIR_RELOAD)
                 cached = getattr(current, '_native_feature_page1', None)
                 if cached and cached[0] == current.live_connection_token:
-                    pair_rdp_support = bool(cached[1] & 1)
+                    feature_page1 = cached[1]
+                    pair_rdp_support = bool(feature_page1 & 1)
                 direct_support = live_feature(current, OPTION_DIRECT_WORD)
                 control_support = live_feature(current, OPTION_CONTROL)
                 power_cycle_support = live_feature(current, OPTION_POWER_CYCLE)
@@ -1050,6 +1052,7 @@ def create_offline_download_router(
             "option_flash_regions_v1": regions_support,
             "option_pair_reload_v1": pair_support,
             "option_pair_rdp_v1": pair_rdp_support,
+            "option_feature_page1": feature_page1,
             "option_direct_word_v1": direct_support,
             "option_control_v1": control_support,
             "option_power_cycle_v1": power_cycle_support,
@@ -1133,18 +1136,24 @@ def create_offline_download_router(
             from mklink.native_hpm import enabled
             from mklink.stm32h743_options import supported as supports_register_options
             from mklink.probe_info import OPTION_CONTROL, OPTION_DIRECT_WORD, OPTION_FLASH_REGIONS, OPTION_PAIR_RELOAD, OPTION_POWER_CYCLE, live_feature
-            return await asyncio.to_thread(native_operation, runtime, lambda bridge, probe_id, supported:
-                                           {'probe_id': probe_id, 'mkp_v1': supported, 'hpm_v1': enabled(bridge),
-                                            'counter_v1': job_counter.supported(bridge),
-                                            'option_register_v1': supports_register_options(bridge),
-                                            'option_flash_regions_v1': live_feature(bridge, OPTION_FLASH_REGIONS),
-                                            'option_pair_reload_v1': live_feature(bridge, OPTION_PAIR_RELOAD),
-                                            'option_pair_rdp_v1': (live_feature(bridge, OPTION_PAIR_RELOAD) and
-                                                                   bool(bridge.read_feature_page1() & 1))
-                                                                 if payload.get('option_pair_rdp') is True else None,
-                                            'option_direct_word_v1': live_feature(bridge, OPTION_DIRECT_WORD),
-                                            'option_control_v1': live_feature(bridge, OPTION_CONTROL),
-                                            'option_power_cycle_v1': live_feature(bridge, OPTION_POWER_CYCLE)})
+            def capabilities(bridge, probe_id, supported):
+                need_pairs = payload.get('option_pair_rdp') is True and live_feature(bridge, OPTION_PAIR_RELOAD)
+                need_user = payload.get('option_user_word') is True and live_feature(bridge, OPTION_DIRECT_WORD)
+                page1 = bridge.read_feature_page1() if need_pairs or need_user else 0
+                return {
+                    'probe_id': probe_id, 'mkp_v1': supported, 'hpm_v1': enabled(bridge),
+                    'counter_v1': job_counter.supported(bridge),
+                    **({'option_feature_page1': page1} if payload.get('option_user_word') is True else {}),
+                    'option_register_v1': supports_register_options(bridge),
+                    'option_flash_regions_v1': live_feature(bridge, OPTION_FLASH_REGIONS),
+                    'option_pair_reload_v1': live_feature(bridge, OPTION_PAIR_RELOAD),
+                    'option_pair_rdp_v1': bool(need_pairs and page1 & 1) if payload.get('option_pair_rdp') is True else None,
+                    'option_direct_word_v1': live_feature(bridge, OPTION_DIRECT_WORD),
+                    'option_control_v1': live_feature(bridge, OPTION_CONTROL),
+                    'option_power_cycle_v1': live_feature(bridge, OPTION_POWER_CYCLE),
+                }
+
+            return await asyncio.to_thread(native_operation, runtime, capabilities)
         except (ValueError, RuntimeError, OSError) as error:
             raise HTTPException(409, str(error)) from error
 

@@ -438,10 +438,20 @@ def offline_security_capability(model: str, part_number: str, task_format: str =
                     reason='保护与擦除式解锁需要 OPTION_PAIR_RDP_V1、可读取的真实选项与容量及已确认的恢复电压。',
                     unlock_erases_flash=True, reversible_lock=True, voltage_options_mv=[1800,3300,5000],
                     default_voltage_mv=None, required_capability=pairs.RDP_CAPABILITY)
-    from mklink import stm32l010_options as l0
+    from mklink import stm32l010_options as l0, stm32_stop_options as stops
+    fields = stops.resolve(part) if normalized_model == 'V4' and task_format == 'mkp_v1' else None
+    field_page1 = stops.features(fields[0])[1] if fields else 0
+    if fields and not l0.matches(part):
+        h503 = fields[0] == stops.H503
+        return dict(model=normalized_model, part_number=part, supported=False, unlock_supported=False,
+                    lock_supported=False, family=None, standalone_unlock=False, reversible_lock=False,
+                    unlock_erases_flash=False, apply_method='register-v2' if h503 else 'user-word',
+                    field_page1=field_page1, required_capability=h7.CAPABILITY if h503 else l0.CAPABILITY,
+                    voltage_options_mv=[] if h503 else [1800, 3300, 5000],
+                    default_voltage_mv=None, reason='可配置进入 STOP 或 Standby 时的复位行为。')
     if normalized_model == 'V4' and task_format == 'mkp_v1' and l0.matches(part):
         return dict(model=normalized_model, part_number=part, supported=True, unlock_supported=True,
-                    lock_supported=True, family='stm32l010-direct-rdp1', apply_method='direct-word',
+                    lock_supported=True, family='stm32l010-direct-rdp1', apply_method='direct-word', field_page1=field_page1,
                     reason='解除一级读保护将清除主 Flash、数据 EEPROM 和备份域。',
                     unlock_erases_flash=True, reversible_lock=True, voltage_options_mv=[1800, 3300, 5000],
                     default_voltage_mv=None, required_capability=l0.CAPABILITY, standalone_unlock=True)

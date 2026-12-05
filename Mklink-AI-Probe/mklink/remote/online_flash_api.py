@@ -1714,7 +1714,8 @@ def create_online_flash_router(services: OnlineFlashServices) -> APIRouter:
         if (include_option_profiles and installed is None and not vendor and part.startswith("STM32")
                 and all(item.part_number.upper() != part for item in result)):
             from mklink.stm32_option_control import resolve
-            if await _blocking(resolve, part):
+            from mklink.stm32_stop_options import resolve as resolve_stop
+            if await _blocking(resolve, part) or await _blocking(resolve_stop, part):
                 option = TargetRecord(part, "STMicroelectronics", source="option-profile")
                 result = [option, *result][:limit]
         return _json_primitive(result, hide_paths=True)

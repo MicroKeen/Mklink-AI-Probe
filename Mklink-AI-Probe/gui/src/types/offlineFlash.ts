@@ -16,6 +16,7 @@ export interface OfflineDiskStatus {
   option_flash_regions_v1?: boolean | null
   option_pair_reload_v1?: boolean | null
   option_pair_rdp_v1?: boolean | null
+  option_feature_page1?: number | null
   option_direct_word_v1?: boolean | null
   option_control_v1?: boolean | null
   option_power_cycle_v1?: boolean | null
@@ -143,7 +144,8 @@ export interface OfflineSecurityCapability {
   requires_flash_regions?: boolean
   standalone_unlock?: boolean
   required_capability?: string
-  apply_method?: 'ctrl-ap' | 'register-v2' | 'register-v3' | 'direct-word' | 'option-pairs'
+  apply_method?: 'ctrl-ap' | 'register-v2' | 'register-v3' | 'direct-word' | 'option-pairs' | 'user-word'
+  field_page1?: number
   model: string
   part_number: string
   supported: boolean
