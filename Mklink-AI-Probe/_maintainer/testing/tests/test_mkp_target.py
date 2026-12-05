@@ -85,3 +85,11 @@ def test_actual_vendor_algorithms_embed_dbank_before_destructive_records():
         assert records[2]['mask'] == 1 << 22 and records[2]['expected'] == flag
         with pytest.raises(ValueError):
             resolve_job_checks('STM32G474RET6', [replace(main, source_sha256=None)])
+
+def test_h743_internal_flash_checks_id_and_actual_density_only_on_selected_geometry():
+    main = algorithm('keil', 131072, 0x08000000, 0x200000)
+    external = algorithm('qspi', 65536, 0x90000000, 0x1000000)
+    assert resolve_job_checks('STM32H743IITx', [external, main]) == (
+        (32, 0x5c001000, 0xfff, 0x450), (16, 0x1ff1e880, 0xffff, 2048))
+    assert resolve_job_checks('STM32H743IITx', [external]) == ()
+    assert resolve_job_checks('STM32H743VGT6', [main]) == ()

@@ -39,6 +39,7 @@ import type {
 } from '../types/offlineFlash'
 
 interface AlgorithmRow extends Omit<OfflineAlgorithmCandidate, 'source_kind'> {
+  workspaces?: OfflineAlgorithmCandidate[]
   source_kind: 'upload' | 'pack' | 'profile' | 'existing'
   file: File | null
   source_path: string | null
@@ -48,6 +49,7 @@ interface FirmwareRow {
   id: string
   file: File | null
   source_path: string | null
+  original_name?: string
   source_stamp: string
   file_name: string
   format: 'bin' | 'hex'
@@ -61,7 +63,7 @@ type ProbeModel = 'V2' | 'V3' | 'V4'
 defineOptions({ name: 'OfflineFlashView' })
 
 const OFFLINE_STORAGE_KEY = 'mklink.offlineFlash.settings'
-function savedSettings(): { model?: ProbeModel; scriptName?: string; idcodeTimeout?: number; swdClock?: number; ispBaudRate?: number; verifyAfterDownload?: boolean } {
+function savedSettings(): { model?: ProbeModel; scriptName?: string; packageDirectory?: string; idcodeTimeout?: number; swdClock?: number; ispBaudRate?: number; verifyAfterDownload?: boolean } {
   try { return JSON.parse(localStorage.getItem(OFFLINE_STORAGE_KEY) || '{}') } catch { return {} }
 }
 const saved = savedSettings()
@@ -201,6 +203,12 @@ const nextId = (prefix: string) => `${prefix}-${++sequence}`
 const effectiveModel = computed(() => model.value)
 const formatOverride = ref<'mkp_v1' | 'script' | 'hpm_v1' | null>(null)
 const hpmJobName = ref('MKLINK.HPM')
+const folderOverride = ref(saved.packageDirectory ?? saved.scriptName?.replace(/\.py$/i, ''))
+const packageDirectory = computed({
+  get: () => folderOverride.value ?? (targetPart.value.replace(/[^A-Za-z0-9_-]/g, '') || 'MKLinkJob'),
+  set: (name: string) => { folderOverride.value = name },
+})
+const fixedSlot = ref(false)
 const hpmMode = computed(() => isHpmPart(targetPart.value))
 const checkedCapability = ref<{ probe_id: string; mkp_v1: boolean; hpm_v1?: boolean } | null>(null)
 let probeSelectionRevision = 0
@@ -222,10 +230,22 @@ const taskFormat = computed({
 const packageModel = computed(() => effectiveModel.value === 'V3' || effectiveModel.value === 'V4')
 const nativePackage = computed(() => packageModel.value && taskFormat.value === 'mkp_v1')
 const nativeHpmJob = computed(() => effectiveModel.value === 'V4' && taskFormat.value === 'hpm_v1')
+const screenJob = computed(() => nativeHpmJob.value || (effectiveModel.value === 'V4' && nativePackage.value && !fixedSlot.value))
+const folderError = computed(() => {
+  if (!screenJob.value) return ''
+  const name = packageDirectory.value
+  if (!/^[A-Za-z0-9_. -]+$/.test(name) || /^[. ]|[. ]$/.test(name) || /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9]) *(?:\.|$)/i.test(name)) {
+    return tr('请输入英文目录名。可用字母、数字、短横线、下划线，以及中间的点和空格。', 'Use an English folder name with letters, digits, hyphens, underscores, or internal dots and spaces.')
+  }
+  const names = nativeHpmJob.value ? [hpmJobName.value, ...firmwares.value.map(f => f.file_name)] : ['MKLINK.MKP']
+  return names.some(file => name.length + file.length + 2 > 63)
+    ? tr('目录和文件组成的完整路径最多为 63 字节。', 'The complete path is limited to 63 bytes.') : ''
+})
 const deployedPackageCrc = ref<number>()
 const connectUnderReset = ref(false)
 const effectiveScriptName = computed(() => (
-  nativePackage.value ? 'MKLINK.MKP' : nativeHpmJob.value ? hpmJobName.value :
+  screenJob.value ? packageDirectory.value + '/' + (nativeHpmJob.value ? hpmJobName.value : 'MKLINK.MKP') :
+  nativePackage.value ? 'MKLINK.MKP' :
   effectiveModel.value === 'V2' || effectiveModel.value === 'V3'
     ? 'offline_download.py'
     : scriptName.value
@@ -289,6 +309,7 @@ const canBuild = computed(() => (
   !!effectiveModel.value
   && (nativeHpmJob.value || ispMode.value || offlineClocks.value.includes(swdClock.value))
   && (nativePackage.value || !!disk.value?.available)
+  && !folderError.value
   && securityReady.value
   && (!ispMode.value || !ispOtpPending.value || !!ispOfflineOtp.value)
   && (ispMode.value || !hpmOtpPending.value || !!hpmOfflineOtp.value)
@@ -308,14 +329,14 @@ const canTrigger = computed(() => (
   !!disk.value?.available
   && !deploymentUncertain.value
   && !triggerUncertain.value
-  && !nativeHpmJob.value && !!deployedScriptName.value
+  && !screenJob.value && !!deployedScriptName.value
   && !!deployedModel.value
   && (!nativePackage.value || Number.isInteger(deployedPackageCrc.value))
   && !operationBusy.value
 ))
 
 watch(
-  [model, taskFormat, connectUnderReset, scriptName, automaticCount, idcodeTimeout, swdClock, targetPart, hpmWords, algorithms, firmwares, eraseAllBeforeDownload, unlockBeforeDownload, lockAfterDownload, securityVoltageMv, optionByteChanges, hpmOfflineOtp, hpmOtpPending, programmingProtocol, ispConfig, beepOnCompletion, beepDurationMs, resetAfterDownload, resetMode, resetVoltageMv, verifyAfterDownload],
+  [model, taskFormat, connectUnderReset, scriptName, packageDirectory, fixedSlot, hpmJobName, automaticCount, idcodeTimeout, swdClock, targetPart, hpmWords, algorithms, firmwares, eraseAllBeforeDownload, unlockBeforeDownload, lockAfterDownload, securityVoltageMv, optionByteChanges, hpmOfflineOtp, hpmOtpPending, programmingProtocol, ispConfig, beepOnCompletion, beepDurationMs, resetAfterDownload, resetMode, resetVoltageMv, verifyAfterDownload],
   () => {
     preview.value = null
     deployedScriptName.value = ''
@@ -326,11 +347,12 @@ watch(
   { deep: true },
 )
 
-watch([model, scriptName, idcodeTimeout, swdClock, verifyAfterDownload, () => ispConfig.value.baud_rate], () => {
+watch([model, scriptName, packageDirectory, idcodeTimeout, swdClock, verifyAfterDownload, () => ispConfig.value.baud_rate], () => {
   if (validIspBaud(ispConfig.value.baud_rate)) savedIspBaud = ispConfig.value.baud_rate
   localStorage.setItem(OFFLINE_STORAGE_KEY, JSON.stringify({
     model: model.value || undefined,
     scriptName: scriptName.value,
+    packageDirectory: folderOverride.value,
     idcodeTimeout: idcodeTimeout.value,
     swdClock: swdClock.value,
     ispBaudRate: savedIspBaud,
@@ -338,7 +360,7 @@ watch([model, scriptName, idcodeTimeout, swdClock, verifyAfterDownload, () => is
   }))
 })
 
-watch([model, targetPart], () => { void refreshSecurityCapability() })
+watch([model, targetPart, taskFormat], () => { void refreshSecurityCapability() })
 watch([ispOfflineOtp, ispOtpPending], () => {
   preview.value = null; deployedScriptName.value = ''; deployedModel.value = ''; triggerLines.value = []
 }, { deep: true })
@@ -530,7 +552,7 @@ async function refreshSecurityCapability(): Promise<void> {
   if (!model.value || !targetPart.value || hpmMode.value) return
   securityLoading.value = true
   try {
-    const capability = await offline.getSecurityStatus(model.value, targetPart.value)
+    const capability = await offline.getSecurityStatus(model.value, targetPart.value, taskFormat.value)
     if (requestSequence !== securityRequestSequence) return
     securityCapability.value = capability
     securityVoltageMv.value = capability.default_voltage_mv ?? 3300
@@ -731,15 +753,32 @@ function selectFirmwareAlgorithm(row: FirmwareRow): void {
 
 function mergeAlgorithms(items: OfflineAlgorithmCandidate[]): void {
   for (const item of items) {
+    const equivalent = algorithms.value.find(existing =>
+      !!item.content_sha256 && existing.content_sha256 === item.content_sha256 && existing.file_name === item.file_name
+      && existing.flash_base === item.flash_base && existing.flash_size === item.flash_size
+      && existing.processor === item.processor && existing.source_kind === 'pack')
+    if (equivalent?.workspaces) {
+      if (!equivalent.workspaces.some(option => option.source_token === item.source_token)) {
+        const preferPack = item.catalog_source === 'installed-pack' && equivalent.workspaces.length === 1
+        equivalent.workspaces.push(item)
+        if (preferPack && item.source_token) chooseWorkspace(equivalent, item.source_token)
+      }
+      continue
+    }
     const duplicate = algorithms.value.some(existing => (
       existing.file_name.toLowerCase() === item.file_name.toLowerCase()
       && existing.flash_base === item.flash_base
       && existing.ram_base === item.ram_base
       && (existing.source_token || existing.id) === (item.source_token || item.id)
     ))
-    if (!duplicate) algorithms.value.push({ ...item, file: null, source_path: null })
+    if (!duplicate) algorithms.value.push({ ...item, workspaces: [item], file: null, source_path: null })
   }
   firmwares.value.forEach(row => { void matchFirmware(row) })
+}
+
+function chooseWorkspace(row: AlgorithmRow, token: string) {
+  const selected = row.workspaces?.find(item => item.source_token === token)
+  if (selected) Object.assign(row, selected, { id: row.id })
 }
 
 async function addTargetAlgorithms(target: TargetRecord): Promise<void> {
@@ -767,7 +806,8 @@ async function addTargetAlgorithms(target: TargetRecord): Promise<void> {
     if (targetPart.value !== target.part_number) return
     if (!items.length) throw new Error(tr(`未找到 ${target.part_number} 的 FLM 算法`, `No FLM algorithm found for ${target.part_number}`))
     mergeAlgorithms(items)
-    notice.value = tr(`已加入 ${items.length} 个 ${target.part_number} 算法候选`, `Added ${items.length} algorithm candidates for ${target.part_number}`)
+    const count = algorithms.value.filter(item => item.source_kind !== 'upload').length
+    notice.value = tr(`已加入 ${count} 个 ${target.part_number} 算法候选`, `Added ${count} algorithm candidates for ${target.part_number}`)
   } catch (value) { if (targetPart.value === target.part_number) setError(value) }
   finally { if (targetPart.value === target.part_number) targetBusy.value = false }
 }
@@ -863,15 +903,18 @@ function addFirmwareSources(sources: Array<string | File>): void {
     // SD destinations must be unique, including files selected from different
     // folders or the same image added at two addresses.
     const usedNames = new Set(firmwares.value.map(item => item.file_name.toLowerCase()))
-    let destinationName = name
+    const safeName = /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(name) && !/^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])\./i.test(name)
+      ? name : 'image-' + (firmwares.value.length + 1) + '.' + suffix
+    let destinationName = safeName
     for (let copy = 2; usedNames.has(destinationName.toLowerCase()); copy++) {
-      destinationName = `${name.slice(0, -(suffix.length + 1))}-${copy}.${suffix}`
+      destinationName = `${safeName.slice(0, -(suffix.length + 1))}-${copy}.${suffix}`
     }
     firmwares.value.push({
       id: nextId('firmware'),
       file,
       source_path: path || null,
       source_stamp: '',
+      original_name: name,
       file_name: destinationName,
       format: suffix,
       base_address: suffix === 'bin' ? defaultBinBase() : '',
@@ -1015,6 +1058,7 @@ function buildRequest(): {
           reset_voltage_mv: !(nativePackage.value && lockAfterDownload.value) && resetAfterDownload.value && resetMode.value === 'power_cycle' ? resetVoltageMv.value : null,
         } : {}),
       } : {}),
+      ...(screenJob.value ? { package_directory: packageDirectory.value } : {}),
       script_name: nativeHpmJob.value ? hpmJobName.value : scriptName.value,
       auto_download_count: nativeHpmJob.value && !ispMode.value ? 1 : Number(automaticCount.value),
       ...(nativeHpmJob.value ? {} : {
@@ -1379,7 +1423,10 @@ onBeforeUnmount(() => {
               <button class="btn btn-sm" type="button" @click="chooseReplacement(item.id)">{{ tr('选择本地 FLM', 'Choose local FLM') }}</button>
             </div>
             <label>Flash<input v-model="item.flash_base" class="compact-input mono"></label>
-            <label>RAM<input v-model="item.ram_base" class="compact-input mono"></label>
+            <label v-if="item.workspaces && item.workspaces.length > 1">{{ tr('工作区', 'Workspace') }}<select class="compact-input" data-testid="offline-algorithm-workspace" :value="item.source_token ?? ''" @change="chooseWorkspace(item, ($event.target as HTMLSelectElement).value)">
+              <option v-for="choice in item.workspaces" :key="choice.id" :value="choice.source_token ?? ''">{{ choice.ram_base }} · {{ (choice.ram_size ?? 0) / 1024 }} KiB · {{ choice.origin }}</option>
+            </select></label>
+            <label v-else>RAM<input v-model="item.ram_base" class="compact-input mono"></label>
           </div>
           <p v-if="!algorithms.length" class="empty-state">{{ tr('尚未配置 FLM', 'No FLM configured') }}</p>
         </div>          </section>
@@ -1390,6 +1437,7 @@ onBeforeUnmount(() => {
           <div v-for="(item, index) in firmwares" :key="item.id" class="firmware-row" data-testid="offline-firmware-row">
             <div class="sequence-number">{{ ispMode ? 'BIN' : index + 1 }}</div>
             <div class="firmware-fields">
+              <small v-if="item.original_name && item.original_name !== item.file_name" class="file-name">{{ tr('源文件', 'Source file') }} · {{ item.original_name }}</small>
               <input v-model="item.file_name" class="compact-input mono file-name">
               <select v-if="!hpmMode" v-model="item.algorithm_id" @change="selectFirmwareAlgorithm(item)" class="compact-input">
                 <option value="" disabled>{{ tr('选择 FLM', 'Select FLM') }}</option>
@@ -1424,7 +1472,11 @@ onBeforeUnmount(() => {
           <section class="work-panel production-panel">
             <h2 class="section-title">{{ tr('烧录选项', 'Programming options') }}</h2>
             <fieldset :disabled="operationBusy" class="shared-controls">
-        <label v-if="!nativePackage" class="setting-row script-name-row"><span>{{ nativeHpmJob ? tr('HPM 作业文件名', 'HPM job filename') : tr('脚本文件名', 'Script File Name') }}</span><input v-model="scriptFieldName" class="form-input mono" data-testid="offline-script-name" :disabled="effectiveModel !== 'V4'"></label>
+        <label v-if="effectiveModel === 'V4' && nativePackage" class="setting-row"><span>{{ tr('运行方式', 'Run from') }}</span>
+          <select v-model="fixedSlot" class="form-input" data-testid="offline-job-mode"><option :value="false">{{ tr('下载器屏幕选择', 'Probe screen') }}</option><option :value="true">{{ tr('固定任务槽（可触发测试）', 'Fixed slot (Run Test)') }}</option></select></label>
+        <label v-if="screenJob" class="setting-row"><span>{{ tr('U 盘目录', 'USB folder') }}</span><input v-model="packageDirectory" class="form-input" data-testid="offline-job-folder"></label>
+        <small v-if="folderError" class="folder-hint bad" role="alert" data-testid="offline-folder-error">{{ folderError }}</small>
+        <label v-if="!nativePackage && !nativeHpmJob" class="setting-row script-name-row"><span>{{ tr('脚本文件名', 'Script File Name') }}</span><input v-model="scriptFieldName" class="form-input mono" data-testid="offline-script-name" :disabled="effectiveModel !== 'V4'"></label>
         <div v-if="!ispMode">
         <details class="security-settings">
           <summary class="security-title">
@@ -1449,7 +1501,7 @@ onBeforeUnmount(() => {
           <p v-if="securityLoading" class="security-reason">{{ tr('正在按下载器型号和已选器件加载安全操作白名单。', 'Loading the security-operation whitelist for the probe and selected target.') }}</p>
           <p v-else-if="securityCapability && !securityCapability.supported" class="security-reason">{{ securityCapability.reason }}</p>
           <p v-else-if="securityCapability?.apply_method === 'ctrl-ap'" class="security-reason">{{ tr('需要支持 CTRL-AP 恢复命令的 V4 固件；恢复会擦除程序及 UICR，随后重新烧录。不支持下载后加锁。', 'Requires V4 firmware with CTRL-AP recovery. Recovery erases program memory and UICR before reprogramming. Lock after download is unsupported.') }}</p>
-          <p v-else-if="securityCapability?.supported" class="security-reason">{{ tr('加锁与解锁只对已真机验证的器件开放；配置、器件 ID、容量和 FLM 均会严格校验。', 'Lock and unlock are enabled only for hardware-validated targets; configuration, device ID, density, and FLM are strictly verified.') }}</p>
+          <p v-else-if="securityCapability?.supported" class="security-reason">{{ tr('解锁会检查器件身份和容量。加锁在镜像校验成功后执行。', 'Unlock checks the device identity and capacity. Lock runs after successful image verification.') }}</p>
         </details>
         </div>
             </fieldset>
@@ -1461,8 +1513,8 @@ onBeforeUnmount(() => {
           <button class="btn" data-testid="offline-preview" :disabled="operationBusy || !canBuild" @click="generatePreview">{{ tr('生成预览', 'Generate Preview') }}</button>
           <button v-if="nativePackage" class="btn" data-testid="offline-export" :disabled="operationBusy || !canBuild" @click="exportPackage">{{ tr('导出烧录包', 'Export package') }}</button>
           <button class="btn btn-primary" data-testid="offline-deploy" :disabled="operationBusy || !canBuild || !disk?.available || deploymentUncertain" @click="deploy">{{ tr('部署到 U 盘', 'Deploy to USB Drive') }}</button>
-          <span v-if="nativeHpmJob && deployedScriptName" class="muted">{{ tr('在下载器屏幕上选择作业以执行', 'Select the job on the probe screen to run it') }} · {{ deployedScriptName }}</span>
-          <button v-if="!nativeHpmJob" class="btn" data-testid="offline-trigger" :disabled="!canTrigger" @click="triggerOffline">{{ tr('触发测试', 'Run Test') }}</button>
+          <span v-if="screenJob && deployedScriptName" class="muted">{{ tr('在下载器屏幕上选择作业以执行', 'Select the job on the probe screen to run it') }} · {{ deployedScriptName }}</span>
+          <button v-if="!screenJob" class="btn" data-testid="offline-trigger" :disabled="!canTrigger" @click="triggerOffline">{{ tr('触发测试', 'Run Test') }}</button>
         </div>
         <p v-if="ispMode && ispConnection !== 'idle'" role="status" :class="{ ok: ispConnection === 'connected' || ispConnection === 'cycle_done' }" data-testid="isp-connection">
           {{ ispConnection === 'cycle_done' ? tr('● ISP 已连接 · 本轮烧录完成', '● ISP connected · Round complete') : ispConnection === 'connected' ? tr('● ISP 已连接 · 正在烧录', '● ISP connected · Programming') : tr('○ 等待 ISP 握手', '○ Waiting for ISP handshake') }}
@@ -1499,6 +1551,7 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+.folder-hint { display: block; margin: 0 0 10px; color: var(--muted); }
 .workspace-tabs{display:flex;gap:3px;border-bottom:1px solid var(--border)}.workspace-tabs button{padding:12px 22px;background:var(--surface);border:1px solid var(--border);border-bottom:0;border-radius:7px 7px 0 0;color:var(--muted);cursor:pointer;font-size:13px}.workspace-tabs button[aria-selected=true]{background:var(--bg);color:var(--accent);box-shadow:inset 0 -2px var(--accent)}.workspace-tabs button:disabled{opacity:.5;cursor:default}.configuration-workspace{min-width:0}
 
 .trigger-output{margin-top:8px;border:1px solid var(--border);border-radius:5px;overflow:hidden}.trigger-output .trigger-log{margin:0;border-radius:0;min-height:100px;white-space:pre-wrap}

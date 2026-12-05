@@ -92,7 +92,9 @@ def _profile(part: str, model: str):
             fields=[],
             source="",
             security=capability,
-            reason=capability["reason"] or "该型号尚无配置读取描述",
+            option_write_supported=False,
+            reason=(f"{part} 尚无已验证的普通选项字写入配方。"
+                    + str(capability["reason"] or "该型号尚无配置读取描述")),
         ), None
     cfg = dict(
         line.split("=", 1)

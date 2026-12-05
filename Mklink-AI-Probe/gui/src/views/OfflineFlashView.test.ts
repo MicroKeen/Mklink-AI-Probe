@@ -1292,6 +1292,35 @@ describe('OfflineFlashView', () => {
     expect(log.element.scrollTop).toBe(500)
   })
 
+  it('validates the V4 screen directory and groups equal algorithm bytes across target RAM layouts', async () => {
+    offlineMocks.getStatus.mockResolvedValue({available: true, model: 'V4', mkp_v1: true})
+    onlineMocks.searchTargets.mockResolvedValue([{part_number: 'STM32H743IITx', installed: true}])
+    const base = {file_name: 'H7.FLM', flash_base: '0x08000000', flash_size: 2097152, available: true,
+      content_sha256: '1'.repeat(64), source_kind: 'pack', default: true}
+    offlineMocks.listAlgorithms.mockResolvedValue([
+      {...base, id: 'axi', source_token: 'axi', ram_base: '0x24000000', ram_size: 524288, catalog_source: 'daplink-builtin'},
+      {...base, id: 'vendor', source_token: 'vendor', ram_base: '0x20000000', ram_size: 32768, catalog_source: 'installed-pack'},
+    ])
+    const wrapper = mount(OfflineFlashView)
+    await flushPromises()
+    await wrapper.get('.target-result').trigger('click')
+    await flushPromises()
+    expect(wrapper.findAll('[data-testid="offline-algorithm-row"]')).toHaveLength(1)
+    const select = wrapper.get<HTMLSelectElement>('[data-testid="offline-algorithm-workspace"]')
+    expect(select.element.value).toBe('vendor')
+    await select.setValue('axi')
+    expect(select.element.value).toBe('axi')
+    const folder = wrapper.get<HTMLInputElement>('[data-testid="offline-job-folder"]')
+    expect(folder.element.value).toBe('STM32H743IITx')
+    await folder.setValue('产线')
+    expect(wrapper.get('[data-testid="offline-folder-error"]').exists()).toBe(true)
+    await folder.setValue('Board Rev 1')
+    expect(wrapper.find('[data-testid="offline-folder-error"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="offline-trigger"]').exists()).toBe(false)
+    await wrapper.get('[data-testid="offline-job-mode"]').setValue('true')
+    expect(wrapper.find('[data-testid="offline-trigger"]').exists()).toBe(true)
+  })
+
   it('selects the HPM screen job for a native V4 HPM target', async () => {
     offlineMocks.getStatus.mockResolvedValue({ available: true, model: 'V4', probe_id: 'hpmlink', mkp_v1: true, hpm_v1: true })
     onlineMocks.searchTargets.mockResolvedValue([{ part_number: 'HPM5301', vendor: 'HPMicro', installed: true, source: 'builtin' }])
@@ -1300,12 +1329,12 @@ describe('OfflineFlashView', () => {
     await wrapper.get('.target-result').trigger('click')
     await flushPromises()
     expect(wrapper.get<HTMLSelectElement>('[data-testid="offline-format"]').element.value).toBe('hpm_v1')
-    expect(wrapper.get<HTMLInputElement>('[data-testid="offline-script-name"]').element.value).toBe('MKLINK.HPM')
+    expect(wrapper.get<HTMLInputElement>('[data-testid="offline-job-folder"]').element.value).toBe('HPM5301')
     expect(wrapper.find('[data-testid="offline-trigger"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="offline-clock"]').exists()).toBe(false)
-    await wrapper.get('[data-testid="offline-script-name"]').setValue('LINE.HPM')
+    await wrapper.get('[data-testid="offline-job-folder"]').setValue('Line A')
     await wrapper.get('[data-testid="offline-protocol"]').setValue('hpm_rom_isp_uart')
-    expect(wrapper.get<HTMLInputElement>('[data-testid="offline-script-name"]').element.value).toBe('LINE.HPM')
+    expect(wrapper.get<HTMLInputElement>('[data-testid="offline-job-folder"]').element.value).toBe('Line A')
   })
 
   it.each(['HPM5301xEGx', 'HPM5300', 'HPM5E31', 'HPM6280', 'HPM6E80', 'HPM6750', 'HPM6880', 'HPM6P81'])('previews and deploys %s ISP images with offset addresses and voltage presets', async part => {

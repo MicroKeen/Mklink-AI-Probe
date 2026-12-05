@@ -192,6 +192,12 @@ def discover_algorithms(paths: object, part_number: str, disk_root: Optional[Pat
         "file_name": algorithm.file_name,
         "flash_base": _hex(algorithm.flash_start),
         "ram_base": _hex(algorithm.ram_start),
+        "ram_size": getattr(algorithm, "ram_size", 0),
+        "processor": getattr(algorithm, "processor", None),
+        "catalog_source": getattr(algorithm, "source_kind", None),
+        "content_sha256": (getattr(algorithm, "payload_sha256", None)
+                           or getattr(algorithm, "builtin_blob_sha256", None)
+                           or getattr(algorithm, "custom_sha256", None)),
         "flash_size": algorithm.flash_size,
         "default": algorithm.default,
         "source_kind": "pack",
@@ -212,7 +218,8 @@ def discover_algorithms(paths: object, part_number: str, disk_root: Optional[Pat
             candidate["flash_base"],
             candidate["ram_base"],
             candidate.get("flash_size"),
-            candidate["source_token"] if str(candidate["source_token"]).startswith("custom:") else None,
+            candidate.get("ram_size"), candidate.get("processor"),
+            candidate.get("content_sha256") or candidate["source_token"],
         )
         previous = unique.setdefault(key, candidate)
         if candidate.get("default"):
@@ -598,6 +605,9 @@ def export_local_project(project, output):
     package = local_package(payload)
     manifest = inspect_package(package)
     write_local_package(output, package)
+    if payload.get("package_directory"):
+        from mklink.offline_download import native_job_path
+        manifest["probe_path"] = native_job_path(payload["package_directory"], "MKLINK.MKP")
     return manifest
 
 
@@ -1044,8 +1054,8 @@ def create_offline_download_router(
             raise HTTPException(status_code=400, detail=str(error))
 
     @router.get("/security")
-    async def security(model: str, part_number: str) -> object:
-        return offline_security_capability(model, part_number)
+    async def security(model: str, part_number: str, task_format: str = "script") -> object:
+        return offline_security_capability(model, part_number, task_format)
 
     def native_operation(runtime, callback):
         from mklink.mkp_transport import supports_mkp
@@ -1125,7 +1135,7 @@ def create_offline_download_router(
             return Response(package, media_type='application/octet-stream',
                             headers={'Content-Disposition': 'attachment; filename="MKLINK.MKP"'})
         manifest = inspect_package(package)
-        return {'model': config.model, 'task_format': 'mkp_v1', 'script_name': 'MKLINK.MKP',
+        return {'model': config.model, 'task_format': 'mkp_v1', 'script_name': config.job_path('MKLINK.MKP'),
                 'package_crc': package_crc(package), 'manifest': manifest,
                 'script': json.dumps(manifest, indent=2, ensure_ascii=False)}
 
@@ -1164,7 +1174,7 @@ def create_offline_download_router(
         return {
             "model": config.model,
             "task_format": "hpm_v1" if config.native_hpm_job else "script",
-            "script_name": config.script_name,
+            "script_name": config.job_path(config.script_name),
             "script": generate_offline_script(config, firmware_sources=sources),
             "required_capabilities": required_verify_capabilities(config),
         }
@@ -1256,7 +1266,8 @@ def create_offline_download_router(
                         def install(bridge, probe_id, supported):
                             if not supported:
                                 raise HTTPException(409, 'Selected probe does not advertise MKP support')
-                            receipt = deploy_job(bridge, package, slot=1, probe_id=probe_id)
+                            options = {'directory': config.package_directory} if config.package_directory else {}
+                            receipt = deploy_job(bridge, package, slot=1, probe_id=probe_id, **options)
                             return {**receipt, 'model': config.model, 'task_format': 'mkp_v1', 'status': 'deployed',
                                     'script_name': receipt['filename'], 'files': [receipt['filename']]}
                         return await asyncio.to_thread(native_operation, runtime, install)
@@ -1322,6 +1333,8 @@ def create_offline_download_router(
                 raise HTTPException(409, 'Trigger port does not match the bound probe')
             port = selected['port']
         try:
+            if values.get('package_directory') or '/' in str(values.get('script_name', '')):
+                raise OfflineDownloadError('Select the named job on the probe screen to execute it')
             if values.get('task_format') == 'hpm_v1' or str(values.get('script_name', '')).lower().endswith('.hpm'):
                 raise OfflineDownloadError('Select the .HPM job on the probe screen to execute it')
             native = is_package_project(values)

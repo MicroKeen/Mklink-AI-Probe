@@ -36,7 +36,7 @@ def is_host_package_preview(payload):
 
 def validate_project(payload, config):
     known = {
-        'task_format', 'model', 'target_part', 'board', 'port', 'script_name',
+        'task_format', 'model', 'target_part', 'board', 'port', 'script_name', 'package_directory',
         'auto_download_count', 'wait_idcode_timeout_ms', 'swd_clock_hz',
         'erase_all_before_download', 'unlock_before_download', 'lock_after_download',
         'security_voltage_mv', 'option_bytes', 'programming_protocol', 'algorithms',

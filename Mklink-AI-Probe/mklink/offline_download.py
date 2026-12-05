@@ -93,6 +93,10 @@ class OfflineDownloadConfig:
     reset_voltage_mv: Optional[int] = None
 
     native_hpm_job: bool = False
+    package_directory: str = ""
+
+    def job_path(self, filename: str) -> str:
+        return f"{self.package_directory}/{filename}" if self.package_directory else filename
 
     @property
     def script_name(self) -> str:
@@ -147,6 +151,29 @@ def _file_name(value: object, label: str, suffixes: tuple[str, ...]) -> str:
         expected = "/".join(suffixes)
         raise OfflineDownloadError(f"{label} must use {expected}")
     return text
+
+
+def native_job_path(directory: str, filename: str) -> str:
+    """Return one screen-selectable FAT path, counted in the firmware's UTF-8 bytes."""
+    if directory and (not isinstance(directory, str) or not re.fullmatch(r"[A-Za-z0-9_. -]+", directory)
+                      or directory.startswith((".", " "))):
+        raise OfflineDownloadError("U 盘目录仅支持英文字母、数字、短横线、下划线及中间的空格和点")
+    for component in (directory, filename) if directory else (filename,):
+        if (not isinstance(component, str) or not component or component.endswith((".", " "))
+                or any(ord(char) < 32 or char in '<>:"/\\|?*' for char in component)
+                or re.fullmatch(r"(?i:CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³])", component.split(".")[0].rstrip())):
+            raise OfflineDownloadError("Invalid FAT job directory or filename")
+    relative = f"{directory}/{filename}" if directory else filename
+    if len(("/" + relative).encode("utf-8")) > 63:
+        raise OfflineDownloadError("The probe screen path exceeds 63 UTF-8 bytes including the leading slash")
+    return relative
+
+
+def checked_job_folder(root: Path, directory: str) -> Path:
+    folder = root / directory
+    if folder.resolve() != root.resolve() / directory or folder.is_symlink() or (folder.exists() and not folder.is_dir()):
+        raise OfflineDownloadError("Job directory does not identify a directory on the selected volume")
+    return folder
 
 
 def script_filename(model: str, requested_name: str) -> str:
@@ -363,7 +390,11 @@ def parse_offline_config(
         if firmware_id.casefold() in seen_firmware_ids:
             raise OfflineDownloadError("firmware ids must be unique")
         seen_firmware_ids.add(firmware_id.casefold())
-        file_name = _file_name(raw.get("file_name"), "firmware file name", (".bin", ".hex"))
+        name = raw.get("file_name")
+        if (payload.get("task_format") in ("mkp_v1", "hpm_v1") and isinstance(name, str)
+                and not name.isascii() and Path(name).name == name and "/" not in name and "\\" not in name):
+            name = f"image-{index + 1}{Path(name).suffix.lower()}"
+        file_name = _file_name(name, "firmware file name", (".bin", ".hex"))
         if isp is not None and len(file_name) > 240:
             raise OfflineDownloadError("ISP BIN file names must be at most 240 ASCII characters")
         if file_name.casefold() in seen_firmware_names:
@@ -434,8 +465,19 @@ def parse_offline_config(
     job_name = str(payload.get('script_name') or ('MKLINK.HPM' if native_hpm else 'offline_download.py'))
     if native_hpm:
         _file_name(job_name, 'HPM job name', ('.hpm',))
+    directory = payload.get('package_directory', '')
+    if not isinstance(directory, str) or directory and (model != 'V4' or not (native_hpm or payload.get('task_format') == 'mkp_v1')):
+        raise OfflineDownloadError('Named job directories require a native V4 screen job')
+    if native_hpm or directory:
+        native_job_path(directory, job_name if native_hpm else 'MKLINK.MKP')
+    if native_hpm:
+        for image in firmwares:
+            if directory:
+                native_job_path(directory, image.file_name)
+            if isp is not None and not image.file_name.endswith(('.bin', '.BIN')):
+                raise OfflineDownloadError('Native ISP image filenames must end in .bin or .BIN')
     return OfflineDownloadConfig(
-        native_hpm_job=native_hpm,        model=model,
+        native_hpm_job=native_hpm, model=model, package_directory=directory,
         requested_script_name=job_name,
         auto_download_count=count,
         wait_idcode_timeout_ms=timeout,
@@ -719,10 +761,11 @@ def _render_offline_script(config: OfflineDownloadConfig) -> str:
                  if config.hpm_flash_cfg else f'hpm.board("{config.board}")')
         calls = [setup]
         for firmware in config.firmwares:
+            image = ("/" if config.package_directory else "") + config.job_path(firmware.file_name)
             if firmware.format == 'hex':
-                calls.append(f'hpm.program_hex("{firmware.file_name}")')
+                calls.append(f'hpm.program_hex("{image}")')
             else:
-                calls.append(f'hpm.program_verified("{firmware.file_name}",0x{firmware.base_address:08X})')
+                calls.append(f'hpm.program_verified("{image}",0x{firmware.base_address:08X})')
         return recipe(calls)
     if config.model == "V2":
         return _generate_v2_script(config)
@@ -970,12 +1013,16 @@ def _transactional_copy(
                     staged.write_bytes(content or b"")
 
             if hpm_config is not None:
-                validate_hpm_firmwares(hpm_config, {fw.id: staged_root / fw.file_name for fw in hpm_config.firmwares})
+                validate_hpm_firmwares(hpm_config, {fw.id: staged_root / hpm_config.job_path(fw.file_name) for fw in hpm_config.firmwares})
             if recovery_callback is not None:
                 recovery_callback(stage)
             for relative, _source, _content in files:
                 relative = _relative_destination(relative)
                 destination = disk_root / relative
+                if hpm_config and hpm_config.package_directory:
+                    checked_job_folder(disk_root, hpm_config.package_directory)
+                    if destination.is_symlink() or destination.resolve() != disk_root / relative:
+                        raise OfflineDownloadError("Invalid file in job directory")
                 staged = staged_root / relative
                 destination.parent.mkdir(parents=True, exist_ok=True)
                 if destination.exists():
@@ -1094,10 +1141,12 @@ def deploy_offline_bundle(
     if not disk.is_dir():
         raise OfflineDownloadError("MICROKEEN disk is unavailable")
 
+    if config.package_directory:
+        checked_job_folder(disk, config.package_directory)
     plan = []
     seen_destinations = set()
     for firmware in config.firmwares:
-        relative = Path(firmware.file_name)
+        relative = Path(config.job_path(firmware.file_name))
         source = _source_for(
             firmware_sources,
             item_id=firmware.id,
@@ -1181,7 +1230,7 @@ def deploy_offline_bundle(
         ).encode("utf-8")
         plan.append((Path("CFG") / options.config_dir / "options.json", None, manifest))
 
-    script_relative = Path(config.script_name) if config.native_hpm_job else Path("python") / config.script_name
+    script_relative = Path(config.job_path(config.script_name)) if config.native_hpm_job else Path("python") / config.script_name
     if config.hpm_isp is not None:
         from mklink.hpm_isp import validate_images
         try:
@@ -1192,7 +1241,7 @@ def deploy_offline_bundle(
     plan.append((script_relative, None, _render_offline_script(config).encode("utf-8")))
     if config.is_hpm:
         deployed = _transactional_copy(disk, plan, recovery_callback,
-            hpm_hex_files=frozenset(f.file_name.casefold() for f in config.firmwares if f.format == "hex"),
+            hpm_hex_files=frozenset(config.job_path(f.file_name).casefold() for f in config.firmwares if f.format == "hex"),
             hpm_config=config)
     else:
         deployed = _transactional_copy(disk, plan, recovery_callback)
@@ -1200,6 +1249,6 @@ def deploy_offline_bundle(
         "status": "deployed",
         **({"task_format": "hpm_v1"} if config.native_hpm_job else {}),
         "model": config.model,
-        "script_name": config.script_name,
+        "script_name": script_relative.as_posix() if config.native_hpm_job else config.script_name,
         "files": deployed,
     }

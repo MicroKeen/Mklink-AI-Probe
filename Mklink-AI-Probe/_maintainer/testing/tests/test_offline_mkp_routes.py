@@ -166,6 +166,14 @@ def test_option_only_and_post_lock_select_separate_algorithms_and_reset_policy(p
     assert locked.status_code == 200, locked.text
     manifest = locked.json()['manifest']
     assert manifest['records'][-1]['action'] == 2 and manifest['policy']['completion_reset'] == 0
+    combined = preview(dict(config, model='V4', package_directory='Line A', unlock_before_download=True,
+                            option_bytes={'DATA0': 254}), files)
+    assert combined.status_code == 200, combined.text
+    assert combined.json()['script_name'] == 'Line A/MKLINK.MKP'
+    records = combined.json()['manifest']['records']
+    assert [r['action'] for r in records if r['kind'] == 'OPTION_ACTION'] == [3, 1, 2]
+    assert next(i for i, r in enumerate(records) if r['kind'] == 'PROGRAM') > next(
+        i for i, r in enumerate(records) if r.get('action') == 3)
     config.update(reset_after_download=True, reset_mode='hardware')
     rejected = preview(config, files)
     assert rejected.status_code == 422 and 'additional completion reset' in rejected.text

@@ -171,7 +171,7 @@ def generate_script(config, *, native=False) -> str:
         # The offline runner mounts SD as the current volume. FatFS 0: is USB
         # on V4, so root paths must not hard-code a drive number.
         path_lines.append(f'        path{index} = {json.dumps("/" + image.file_name)}')
-        program_args.extend((json.dumps("/" + image.file_name) if native else f"path{index}", str(image.base_address)))
+        program_args.extend((json.dumps("/" + config.job_path(image.file_name), ensure_ascii=False) if native else f"path{index}", str(image.base_address)))
     # Emit simple branches supported by the embedded interpreter, without
     # requiring dict lookup or a new firmware helper for error reporting.
     error_lines = []

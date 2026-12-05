@@ -121,9 +121,17 @@ def _active_file(root, slot):
     return path
 
 
-def deploy_job(bridge, payload: bytes, *, slot: int, execute=False, probe_id=None):
+def deploy_job(bridge, payload: bytes, *, slot: int, execute=False, probe_id=None, directory=""):
     from mklink.mkp import inspect_package
     name = slot_name(slot)
+    from mklink.capture_clock import firmware_lines
+    from mklink.offline_download import checked_job_folder, native_job_path
+    if not isinstance(directory, str):
+        raise ValueError('Expected a FAT job directory name')
+    if directory:
+        if slot != 1 or execute or not any(line.startswith('V4.') for line in firmware_lines(bridge)):
+            raise ValueError('Named MKP jobs require a V4 screen and cannot execute in a fixed slot')
+        name = native_job_path(directory, name)
     if not isinstance(payload, bytes):
         raise ValueError('Native job deployment requires immutable package bytes')
     manifest = inspect_package(payload)
@@ -134,19 +142,24 @@ def deploy_job(bridge, payload: bytes, *, slot: int, execute=False, probe_id=Non
     with bridge._native_command_slot(NATIVE_JOB_COMMAND):
         key, root = bound_disk(bridge, probe_id)
         _check_job_capabilities(bridge, manifest)
-        path = _active_file(root, slot)
+        folder = checked_job_folder(root, directory) if directory else root
+        if directory:
+            folder.mkdir(exist_ok=True)
+        path = _active_file(folder, slot)
         temporary = None
         try:
-            with tempfile.NamedTemporaryFile(dir=root, prefix='MKJ', suffix='.TMP', delete=False) as out:
+            with tempfile.NamedTemporaryFile(dir=folder, prefix='MKJ', suffix='.TMP', delete=False) as out:
                 temporary = Path(out.name)
                 if out.write(payload) != len(payload):
                     raise OSError('Incomplete native job package write')
                 sync_file(out)
             if sha256_file(temporary) != digest or bound_disk(bridge, key)[1] != root:
                 raise OSError('Native job file or selected volume changed during staging')
-            os.replace(temporary, _active_file(root, slot))
+            if directory:
+                checked_job_folder(root, directory)
+            os.replace(temporary, _active_file(folder, slot))
             temporary = None
-            sync_directory(root)
+            sync_directory(folder)
             if bound_disk(bridge, key)[1] != root or sha256_file(path) != digest:
                 raise OSError('Native job activation readback failed')
         finally:
@@ -154,7 +167,7 @@ def deploy_job(bridge, payload: bytes, *, slot: int, execute=False, probe_id=Non
                 # Never unlink a similarly named file on a replacement volume.
                 if bound_disk(bridge, key)[1] == root:
                     temporary.unlink(missing_ok=True)
-        result = {'probe_id': key, 'filename': name, 'slot': slot, 'package_crc': crc, 'sha256': digest}
+        result = {'probe_id': key, 'filename': name, 'slot': None if directory else slot, 'package_crc': crc, 'sha256': digest}
         if execute:
             result['receipt'] = _submit(bridge, manifest, slot)
         return result

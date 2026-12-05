@@ -253,3 +253,22 @@ def test_h7_packages_require_the_bound_probe_dualcore_capability_before_deploy_a
     assert jobs.deploy_job(bridge, package, slot=slot)['package_crc'] == crc
     assert jobs.run_deployed_job(bridge, crc, slot=slot)['receipt']['detail'] == 0
     assert [frame[0] for frame in link.frames[len(start_frames):]].count(0x1c) == 1
+
+def test_v4_named_deployment_never_replaces_or_submits_the_root_slot(native):
+    bridge, link, disk, _ = native
+    flash = MKLinkFlash(bridge)
+    assert flash.load_flm('FLM/chip.FLM', '0x08000000', '0x20000000', ram_size=8192)
+    assert flash.erase_sector(0x08000000)
+    payload = (disk / 'MKLJOB.MKP').read_bytes()
+    (disk / 'MKLINK.MKP').write_bytes(b'existing root task')
+    before = len(link.frames)
+    with pytest.raises(ValueError, match='V4 screen'):
+        jobs.deploy_job(bridge, payload, slot=1, directory='Line A')
+    bridge._firmware_capabilities = {'V4.7.6'}
+    result = jobs.deploy_job(bridge, payload, slot=1, directory='Line A')
+    assert result['slot'] is None and result['filename'] == 'Line A/MKLINK.MKP'
+    assert (disk / result['filename']).read_bytes() == payload
+    with pytest.raises(ValueError, match='fixed slot'):
+        jobs.deploy_job(bridge, payload, slot=1, directory='Line A', execute=True)
+    assert (disk / 'MKLINK.MKP').read_bytes() == b'existing root task'
+    assert len(link.frames) == before

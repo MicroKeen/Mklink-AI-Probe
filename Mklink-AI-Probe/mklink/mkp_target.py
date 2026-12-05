@@ -59,6 +59,12 @@ def resolve_job_checks(part, algorithms):
         return ((32, MIDR1_ADDRESS, MIDR1_MODEL_MASK, midr),
                 (32, 0x1b000000, 0xffffffff, 0xffffffff),
                 (32, 0x1b000004, 0xffffffff, 0xffffffff))
+    from mklink.cmsis_dap.security import stm32h743_bundle_part
+    if stm32h743_bundle_part(name) and any(
+        0x08000000 <= algorithm.flash_base < 0x08200000 for algorithm in algorithms
+    ):
+        # Same DBGMCU and factory density reads as the qualified online H743xI route.
+        return ((32, 0x5C001000, 0xFFF, 0x450), (16, 0x1FF1E880, 0xFFFF, 2048))
     if name.startswith('STM32F103'):
         return f103_identity_checks(name)
     if not name.startswith('STM32G474'):

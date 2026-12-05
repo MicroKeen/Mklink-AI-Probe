@@ -170,6 +170,8 @@ class RuntimeJobs:
                 native = is_package_project(arguments)
                 allowed = {'model', 'script_name', 'programming_protocol', 'task_format'}
                 if native:
+                    if arguments.get('package_directory') or '/' in str(arguments.get('script_name', '')):
+                        raise ValueError('Select the named job on the probe screen to execute it')
                     allowed.add('package_crc')
                     checksum = arguments.get('package_crc')
                     if type(checksum) is not int or not 0 <= checksum <= 0xffffffff:

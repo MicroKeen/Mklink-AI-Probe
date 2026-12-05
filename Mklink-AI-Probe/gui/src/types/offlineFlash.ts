@@ -16,6 +16,10 @@ export interface OfflineDiskStatus {
 }
 
 export interface OfflineAlgorithmCandidate {
+  ram_size?: number
+  processor?: string | null
+  catalog_source?: string | null
+  content_sha256?: string | null
   flash_size?: number
   default?: boolean
   id: string
@@ -83,6 +87,7 @@ export interface HpmIspOfflineOtp {
 }
 
 export interface OfflineConfigPayload {
+  package_directory?: string
   connect_under_reset?: boolean
   confirm_restore_voltage_mv?: number
   expected_package_sha256?: string

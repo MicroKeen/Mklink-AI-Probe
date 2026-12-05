@@ -88,8 +88,8 @@ export function useOfflineFlashApi() {
     return request(`/algorithms?part_number=${encodeURIComponent(partNumber)}`)
   }
 
-  function getSecurityStatus(model: string, partNumber: string): Promise<OfflineSecurityCapability> {
-    return request(`/security?model=${encodeURIComponent(model)}&part_number=${encodeURIComponent(partNumber)}`)
+  function getSecurityStatus(model: string, partNumber: string, format?: string): Promise<OfflineSecurityCapability> {
+    return request(`/security?model=${encodeURIComponent(model)}&part_number=${encodeURIComponent(partNumber)}${format ? `&task_format=${encodeURIComponent(format)}` : ''}`)
   }
 
   function projectForm(config: OfflineConfigPayload, firmwareFiles: File[], flmFiles: File[]) {

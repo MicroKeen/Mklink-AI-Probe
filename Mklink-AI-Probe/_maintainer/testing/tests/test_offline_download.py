@@ -1802,7 +1802,7 @@ def test_exact_catalog_precedes_family_default_and_preserves_separate_banks(monk
     from mklink.remote import offline_download_api as api
     def algorithm(name, address, size, source):
         return SimpleNamespace(algorithm_id=source, source_name=source, source_token=source, file_name=name,
-                               flash_start=address, ram_start=0x20000000, flash_size=size, default=source == "builtin")
+                               flash_start=address, ram_start=0x20000000, flash_size=size, payload_sha256="a" * 64, default=source == "builtin")
     main = "STM32F10x_512.FLM"
     records = [algorithm(main, 0x08000000, 524288, "builtin"), algorithm(main, 0x08000000, 524288, "pack"),
                algorithm("STM32F10x_OPT.FLM", 0x1ffff800, 16, "option")]
@@ -1811,3 +1811,34 @@ def test_exact_catalog_precedes_family_default_and_preserves_separate_banks(monk
         {"file_name": "STM32F10x_1024.FLM", "flash_base": api._hex(0x08000000)}])
     choices = api.discover_algorithms(None, "STM32F103RE", None)
     assert [(item["file_name"], item["flash_size"]) for item in choices] == [(main, 524288), ("STM32F10x_OPT.FLM", 16)]
+
+@pytest.mark.parametrize('name', ['..', '.', '/root', 'a/b', 'a\\\\b', 'C:job', 'end.', 'end ', 'COM1.txt', 'NUL', 'a?b', '产线', 'x'*52, '.a', ' a', 'CON .txt'])
+def test_v4_screen_rejects_invalid_fat_folder(name):
+    from mklink.offline_download import native_job_path, OfflineDownloadError
+    with pytest.raises(OfflineDownloadError):
+        native_job_path(name, 'MKLINK.MKP')
+
+
+def test_v4_screen_utf8_limit_includes_slash_and_filename():
+    from mklink.offline_download import native_job_path
+    folder = 'A' * 51
+    assert len(('/' + native_job_path(folder, 'MKLINK.MKP')).encode()) == 63
+
+def test_native_hpm_job_references_ascii_destinations_for_localized_images(tmp_path, monkeypatch):
+    from mklink import mkp_transport
+    from mklink.offline_download import parse_offline_config, deploy_offline_bundle
+    disk = tmp_path / 'volume'
+    disk.mkdir()
+    image = tmp_path / 'source.bin'
+    image.write_bytes(b'example')
+    (disk / 'app.bin').write_bytes(b'keep original')
+    config = parse_offline_config({'model': 'V4', 'task_format': 'hpm_v1',
+        'package_directory': 'Line A', 'target_part': 'HPM5301', 'board': 'hpm5301evklite',
+        'firmwares': [{'id': 'image', 'file_name': '应用.bin', 'format': 'bin', 'upload_index': 0,
+                       'base_address': '0x80000400', 'algorithm_id': ''}], 'algorithms': []})
+    monkeypatch.setattr(mkp_transport, 'bound_hpm_disk', lambda bridge: ('v4', disk))
+    result = deploy_offline_bundle(config, disk, firmware_sources={'image': image}, algorithm_sources={}, hpm_bridge=object())
+    assert result['script_name'] == 'Line A/MKLINK.HPM'
+    assert 'hpm.program_verified("/Line A/image-1.bin",0x80000400)' in (disk / result['script_name']).read_text(encoding='utf-8')
+    assert (disk / 'Line A/image-1.bin').read_bytes() == image.read_bytes()
+    assert (disk / 'app.bin').read_bytes() == b'keep original'
