@@ -6,10 +6,10 @@
 
 - 更新时间：`2026-12-05`
 - 分支：`codex/v3-native-flash-jobs`
-- HEAD：`13494cbe`
+- HEAD：`4e051b7a`
 - 远端 HEAD：`0cd20587`
 - 工作树：Windows 13494cbe，Skill d92d4654，SVD 738 份。
-- 当前任务：[L0/L1、H503 普通选项及蜂鸣验收](../verification/v053-stm32-option-coverage.md)，本机 13494cbe。
+- 当前任务：[0.5.3 远程连接超时及下载算法去重](../verification/v053-remote-health-flm.md)。Windows 候选安装包已验证。
 - 状态：`线上 0.5.2，0.5.3 按版本号提示升级。V3 使用 MKP 和原生出厂设置。`
 
 ## 里程碑
