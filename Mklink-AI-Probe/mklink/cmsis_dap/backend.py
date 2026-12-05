@@ -1258,7 +1258,8 @@ class PyOcdBackend:
                     # not just to the final reset after verification.
                     options["reset_type"] = "hardware"
                 if resolved_pack is not None:
-                    options["pack"] = resolved_pack
+                    from .builtin_pack_bundle import pyocd_pack_reference
+                    options["pack"] = pyocd_pack_reference(resolved_pack)
                 if uses_cm7_flash(target):
                     if resolved_pack is None:
                         raise FlashError(FlashErrorCode.TARGET_NOT_SUPPORTED,

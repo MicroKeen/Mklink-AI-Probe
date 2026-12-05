@@ -62,6 +62,22 @@ class GuiBridge:
         self.probe_id = info.get('probe_id')
         self.device_generation = info.get('device_generation', 0)
         self.active = 0
+        self._client = None
+
+    def _http_client(self) -> httpx.AsyncClient:
+        if self._client is None:
+            # Only literal plain-HTTP loopback URLs use this pool. Constructing
+            # a default TLS context would synchronously load the CA bundle.
+            self._client = httpx.AsyncClient(
+                trust_env=False, verify=False, follow_redirects=False, timeout=30,
+                limits=httpx.Limits(max_connections=64, max_keepalive_connections=16),
+            )
+        return self._client
+
+    async def aclose(self) -> None:
+        if self._client is not None:
+            client, self._client = self._client, None
+            await client.aclose()
 
     async def __call__(self, socket, request):
         p = request.params
@@ -98,13 +114,12 @@ class GuiBridge:
             try: body = base64.b64decode(encoded, validate=True)
             except ValueError: raise RequestValidationError('Invalid remote GUI body') from None
             headers['Content-Type'] = 'application/json'
-            async with httpx.AsyncClient(trust_env=False, timeout=30) as client:
-                async with client.stream(method, f"http://127.0.0.1:{self.info['port']}{path}",
-                                         content=body, headers=headers) as response:
-                    await socket.send(json.dumps(result_envelope({'status': response.status_code,
-                        'content_type': response.headers.get('content-type', 'application/octet-stream')}, request.request_id)))
-                    async for chunk in response.aiter_bytes():
-                        await socket.send(chunk)
+            async with self._http_client().stream(method, f"http://127.0.0.1:{self.info['port']}{path}",
+                                                  content=body, headers=headers) as response:
+                await socket.send(json.dumps(result_envelope({'status': response.status_code,
+                    'content_type': response.headers.get('content-type', 'application/octet-stream')}, request.request_id)))
+                async for chunk in response.aiter_bytes():
+                    await socket.send(chunk)
         finally:
             self.active -= 1
             await socket.close()

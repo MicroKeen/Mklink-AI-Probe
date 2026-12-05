@@ -7,12 +7,48 @@ import json
 from pathlib import Path
 import sys
 from typing import List, Mapping, Optional
+from zipfile import ZipFile
 
 from .models import TargetRecord
 
 
 class BuiltinPackBundleError(ValueError):
     """The packaged builtin algorithm bundle is malformed or corrupted."""
+
+
+FLM_REFERENCE_MAGIC = b"MKLink-FLM\x01"
+
+
+class _BuiltinPackZip(ZipFile):
+    """Present the original Pack member bytes to pyOCD without unpacking to disk."""
+
+    def __init__(self, path, root):
+        super().__init__(path)
+        self.bundle_root = root
+
+    def read(self, name, pwd=None):
+        data = super().read(name, pwd)
+        member = getattr(name, "filename", name)
+        if not member.lower().endswith(".flm") or not data.startswith(FLM_REFERENCE_MAGIC):
+            return data
+        reference = data[len(FLM_REFERENCE_MAGIC):]
+        if len(reference) != 33 or reference[0] not in (0, 1):
+            raise BuiltinPackBundleError("Invalid bundled FLM reference")
+        digest = reference[1:].hex()
+        root = (self.bundle_root.parent / "builtin_flm" / "blobs"
+                if reference[0] else self.bundle_root / "blobs")
+        payload = (root / digest[:2] / (digest + ".flm")).read_bytes()
+        if hashlib.sha256(payload).digest() != reference[1:]:
+            raise BuiltinPackBundleError("Bundled FLM integrity check failed")
+        return payload
+
+
+def pyocd_pack_reference(path):
+    """External and user-installed CMSIS-Packs use pyOCD's regular path handling."""
+    root = _default_bundle_root().resolve()
+    if Path(path).resolve().is_relative_to(root):
+        return _BuiltinPackZip(path, root)
+    return str(path)
 
 
 def _default_bundle_root() -> Path:

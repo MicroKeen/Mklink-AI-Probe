@@ -5,11 +5,11 @@
 ## 当前断点
 
 - 更新时间：`2026-12-05`
-- 分支：`codex/v3-native-flash-jobs`
-- HEAD：`bebc2ee0`
-- 远端 HEAD：`486306d7`
+- 分支：`codex/v053-remote-gui-flm-dedup`
+- HEAD：`eaca7915`
+- 远端 HEAD：`0cd20587`
 - 工作树：本机 Windows 桌面已覆盖至 82614ce6，完整 Skill 为 d92d4654。738 份 SVD 可检索。
-- 当前任务：[脱机烧录及限次](../verification/v053-offline-h743.md)。HPMLink 开机待测。
+- 当前任务：[远程超时、FLM 去重](../verification/v053-remote-health-flm.md)
 - 状态：`线上 0.5.2，0.5.3 按版本号提示升级。V3 使用 MKP 和原生出厂设置。`
 
 ## 里程碑
