@@ -213,17 +213,27 @@ def discover_algorithms(paths: object, part_number: str, disk_root: Optional[Pat
                              if item["flash_base"] not in starts]
     unique = {}
     for candidate in combined:
+        ram_size = candidate.get("ram_size")
+        workspace_size = ram_size
+        if ram_size and ram_size >= 8 and candidate.get("content_sha256"):
+            # The native FLM layout ends at an 8-byte-aligned stack pointer.
+            # Trailing bytes below the next alignment cannot fit another layout.
+            base = int(candidate["ram_base"], 16)
+            workspace_size = ((base + ram_size) & ~7) - base
         key = (
             candidate["file_name"].casefold(),
             candidate["flash_base"],
             candidate["ram_base"],
             candidate.get("flash_size"),
-            candidate.get("ram_size"), candidate.get("processor"),
+            workspace_size, candidate.get("processor"),
             candidate.get("content_sha256") or candidate["source_token"],
         )
         previous = unique.setdefault(key, candidate)
-        if candidate.get("default"):
-            previous["default"] = True
+        if ram_size and previous.get("ram_size") and ram_size < previous["ram_size"]:
+            # Keep a real Pack token and its exact, more conservative bounds.
+            unique[key] = candidate
+        if previous.get("default") or candidate.get("default"):
+            unique[key]["default"] = True
     return list(unique.values())
 
 
