@@ -133,7 +133,8 @@ def _pack_device_algorithms(pack_path: Path, part_number: str) -> list[tuple[obj
 
     from mklink.cmsis_dap.h7_dualcore import install_pack_compatibility
     install_pack_compatibility()
-    pack = CmsisPack(str(pack_path))
+    from mklink.cmsis_dap.builtin_pack_bundle import pyocd_pack_reference
+    pack = CmsisPack(pyocd_pack_reference(pack_path))
     devices = [
         device for device in pack.devices
         if str(device.part_number).casefold() == part_number.casefold()
