@@ -190,3 +190,15 @@ def test_pair_rdp_requires_extended_firmware_and_exact_physical_state(part):
         local_package({**config, 'unlock_before_download': False, 'lock_after_download': True})
     with pytest.raises(ValueError):
         generate_offline_script(parse_offline_config(config))
+
+
+def test_register_only_project_needs_no_main_algorithm_catalog(monkeypatch):
+    from mklink.remote import online_flash_api
+    def unexpected(*_):
+        pytest.fail('A register-only project must not depend on a main Flash algorithm')
+    monkeypatch.setattr(online_flash_api, '_resolved_target', unexpected)
+    cfg = dict(model='V4', task_format='mkp_v1', target_part='STM32G071G6', algorithms=[], firmwares=[],
+               security_voltage_mv=3300, option_bytes={'nRST_STOP':1})
+    manifest = inspect_package(local_package(cfg))
+    assert manifest['program_bytes'] == 0 and not manifest['algorithms']
+    assert [r.get('action') for r in manifest['records'] if 'action' in r] == [1]

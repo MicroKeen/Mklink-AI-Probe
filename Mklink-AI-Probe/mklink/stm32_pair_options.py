@@ -63,6 +63,15 @@ def option_algorithm(part):
     if not resolve(name):
         raise ValueError('No qualified option-pair layout for the selected part')
     algorithm = discover_builtin_option_algorithm(name) or discover_builtin_option_algorithm(name[:9] + 'x' + name[10])
+    if algorithm is None and len(name) == 11 and name[9] == 'X':
+        # A density alias can lack its own asset. Accept concrete package
+        # variants only when they share both the layout and the RAM workspace.
+        layout = resolve(name)
+        variants = [discover_builtin_option_algorithm(key) for key in _data()['parts']
+                    if key[:9] == name[:9] and key[10] == name[10] and resolve(key) == layout]
+        present = [item for item in variants if item is not None]
+        if present and len({(item.sha256, item.ram_start, item.ram_size) for item in present}) == 1:
+            algorithm = present[0]
     if algorithm is None or algorithm.sha256 != DIGESTS[name[5:7]]:
         raise ValueError('The exact F0/F3 vendor option FLM is unavailable')
     return algorithm

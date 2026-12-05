@@ -89,10 +89,13 @@ def compile_project(payload, config, firmware_sources, algorithm_sources, servic
     if for_use and config.reset_after_download and config.reset_mode == 'power_cycle':
         if type(payload.get('confirm_restore_voltage_mv')) is not int or payload['confirm_restore_voltage_mv'] != config.reset_voltage_mv:
             raise OfflineDownloadError(f'Confirm this package restore voltage explicitly: {config.reset_voltage_mv} mV')
-    target = _resolved_target(services.catalog, config.target_part)
-    regions, _, _ = _target_flash_configuration(services, target.part_number)
-    flash_ranges = _merged_flash_ranges(regions)
-    catalog = discover_flash_algorithms(target.part_number, paths=services.paths)
+    target_part = config.target_part
+    catalog = None
+    if config.firmwares:
+        target_part = _resolved_target(services.catalog, config.target_part).part_number
+        regions, _, _ = _target_flash_configuration(services, target_part)
+        flash_ranges = _merged_flash_ranges(regions)
+        catalog = discover_flash_algorithms(target_part, paths=services.paths)
     groups = {}
     algorithms = {algorithm.id.casefold(): algorithm for algorithm in config.algorithms}
     for firmware in config.firmwares:
@@ -146,7 +149,14 @@ def compile_project(payload, config, firmware_sources, algorithm_sources, servic
         raw = path.read_bytes()
         if hashlib.sha256(raw).hexdigest() != digest:
             raise OfflineDownloadError('Option algorithm integrity check failed')
-        sizes = [item.ram_size for item in catalog if item.ram_start == ram_start and item.ram_size > 0]
+        if pairs.resolve(config.target_part):
+            asset = pairs.option_algorithm(config.target_part)
+            if asset.sha256 != digest or asset.ram_start != ram_start or asset.ram_size <= 0:
+                raise OfflineDownloadError('Option FLM does not match the verified target workspace')
+            sizes = [asset.ram_size]
+        else:
+            options = catalog if catalog is not None else discover_flash_algorithms(target_part, paths=services.paths)
+            sizes = [item.ram_size for item in options if item.ram_start == ram_start and item.ram_size > 0]
         if not sizes:
             raise OfflineDownloadError('Option algorithm needs the selected target RAM workspace')
         return compile_flm(raw, ram_start=ram_start, ram_size=min(sizes))
@@ -211,7 +221,7 @@ def compile_project(payload, config, firmware_sources, algorithm_sources, servic
             after.append(security_action(2))
     job_algorithms = [algorithm for algorithm, _, _ in groups.values()]
     job_algorithms.extend(algorithm for algorithm, _ in before + after if algorithm is not None)
-    checks = resolve_job_checks(target.part_number, job_algorithms) if job_algorithms or not required & control.MASK else ()
+    checks = resolve_job_checks(target_part, job_algorithms) if job_algorithms or not required & control.MASK else ()
     if required & control.MASK:
         checks = tuple(dict.fromkeys((*control.identity(*control_profile), *checks)))
         if config.security and config.security.family == 'stm32-control-rdp1':
@@ -224,7 +234,7 @@ def compile_project(payload, config, firmware_sources, algorithm_sources, servic
         checks = tuple(dict.fromkeys((*pairs.identity(*pairs.resolve(config.target_part)), *checks)))
     if required & l0.MASK:
         checks = tuple(dict.fromkeys((*l0.IDENTITY, *checks)))
-    profile = resolve_attach_profile(target.part_number)
+    profile = resolve_attach_profile(target_part)
     mode = {None: 4, 'software': 1, 'hardware': 2, 'power_cycle': 3}[config.reset_mode] if config.reset_after_download else 0
     if config.security and config.security.lock_after_download:
         if payload.get('reset_after_download') is True or (payload.get('reset_after_download') is not False and payload.get('reset_mode') is not None):
@@ -239,7 +249,7 @@ def compile_project(payload, config, firmware_sources, algorithm_sources, servic
         clock_hz=config.swd_clock_hz, verify=config.verify_after_download,
         reset_run=False, attach_profile=profile, checks=checks, policy=policy,
         required_features=required or None, required_feature_page1=required_page1,
-        before_actions=before, after_actions=after, uses_cm7_flash=uses_cm7_flash(target.part_number),
+        before_actions=before, after_actions=after, uses_cm7_flash=uses_cm7_flash(target_part),
         connect_under_reset=payload.get('connect_under_reset', False), max_success_count=payload.get('max_success_count'),
     )
     if 'expected_package_sha256' in payload and hashlib.sha256(package).hexdigest() != payload['expected_package_sha256']:
