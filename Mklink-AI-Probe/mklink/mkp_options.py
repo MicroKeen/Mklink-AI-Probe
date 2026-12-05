@@ -8,12 +8,15 @@ from mklink import stm32f1_options
 _HEADER = struct.Struct('<4sBBH')
 
 
-def f103_identity_checks(part):
+def f1_identity_checks(part):
     geometry = stm32f1_options.geometry(part)
     if geometry is None:
-        raise ValueError(f'No validated F103 target identity for {part}')
+        raise ValueError(f'No validated F1 target identity for {part}')
     return ((32, 0xe0042000, 0xfff, geometry.device_id),
             (16, 0x1ffff7e0, 0xffff, geometry.flash_kib))
+
+
+f103_identity_checks = f1_identity_checks  # Existing SDK import.
 
 
 def encode_options(plan):

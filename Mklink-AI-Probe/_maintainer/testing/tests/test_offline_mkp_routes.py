@@ -179,6 +179,33 @@ def test_option_only_and_post_lock_select_separate_algorithms_and_reset_policy(p
     assert rejected.status_code == 422 and 'additional completion reset' in rejected.text
 
 
+@pytest.mark.parametrize(('part', 'device_id', 'density', 'mask0', 'mask3'), [
+    ('STM32F101C6T6', 0x412, 32, 255, 0),
+    ('STM32F102CBT6', 0x410, 128, 255, 255),
+])
+def test_pm0075_low_and_medium_density_combined_job(project, monkeypatch, part, device_id, density, mask0, mask3):
+    import struct
+    from mklink.stm32f1_options import fields
+    app, config, files = project
+    from mklink.cmsis_dap.algorithm_catalog import discover_flash_algorithms
+    _configure_offline_target_metadata(app, monkeypatch, target_part=part,
+                                      algorithms=discover_flash_algorithms(part, paths=None))
+    config.update(model='V4', target_part=part, unlock_before_download=True, lock_after_download=True,
+                  security_voltage_mv=3300, option_bytes={'DATA0': 254}, verify_after_download=True)
+    client = TestClient(app)
+    result = client.post('/api/offline-download/package?download=true',
+                         data={'config_json': json.dumps(config)}, files=files)
+    assert result.status_code == 200, result.text
+    records = inspect_package(result.content)['records']
+    assert [(r['address'], r['expected']) for r in records if r['kind'].startswith('CHECK')] == [
+        (0xe0042000, device_id), (0x1ffff7e0, density)]
+    assert [r['action'] for r in records if r['kind'] == 'OPTION_ACTION'] == [3, 1, 2]
+    assert struct.pack('<III', 0xe0042000, 0xfff, device_id) in result.content
+    field_masks = {f['id']: f['allowed_mask'] for f in fields(part)}
+    assert (field_masks['WRP0'], field_masks['WRP3']) == (mask0, mask3)
+    assert not any(fields(p) for p in ('STM32F100C6T6', 'STM32F101ZET6', 'STM32F103ZGT6'))
+
+
 @pytest.mark.parametrize('connected', [True, False])
 @pytest.mark.parametrize('shared', [True, False])
 def test_selected_native_probe_refuses_v4_or_unspecified_script_jobs(project, native, monkeypatch, connected, shared):

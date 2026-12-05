@@ -427,7 +427,11 @@ def offline_security_capability(model: str, part_number: str, task_format: str =
         and base.algorithm_path is not None
         and base.algorithm_sha256 == profile.algorithm_sha256
     )
-    if supported:
+    if (task_format == "mkp_v1" and part.upper().startswith("STM32F103")
+            and (geometry := _stm32f1_geometry(part)) and geometry.device_id == 0x430):
+        supported = False
+        reason = "STM32F103 XL 的原生 MKP 尚无已验证的双 Bank 保护任务。"
+    elif supported:
         reason = ""
     elif normalized_model not in ("V3", "V4"):
         reason = "脱机加锁/解锁仅支持带安全命令的 V3/V4 下载器"
