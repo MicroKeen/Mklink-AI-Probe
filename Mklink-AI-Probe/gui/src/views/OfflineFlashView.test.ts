@@ -1355,7 +1355,7 @@ describe('OfflineFlashView', () => {
     const select = wrapper.get<HTMLSelectElement>('[data-testid="offline-algorithm-workspace"]')
     const settings = wrapper.get('details.algorithm-settings')
     expect(settings.element.hasAttribute('open')).toBe(false)
-    expect(settings.text()).not.toContain('Keil.')
+    expect(settings.get('summary').text()).toBe('算法设置')
     expect(select.element.value).toBe('vendor')
     await select.setValue('axi')
     expect(select.element.value).toBe('axi')

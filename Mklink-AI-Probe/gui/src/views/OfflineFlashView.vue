@@ -1519,6 +1519,7 @@ onBeforeUnmount(() => {
             </div>
             <details class="algorithm-settings" :open="item.source_kind === 'upload'">
               <summary>{{ tr('算法设置', 'Algorithm settings') }}</summary>
+              <span>{{ item.origin === '本地文件' ? tr('本地文件', 'Local file') : item.origin }}</span>
               <label>Flash<input v-model="item.flash_base" class="compact-input mono"></label>
               <label v-if="item.workspaces && item.workspaces.length > 1">{{ tr('工作区', 'Workspace') }}<select class="compact-input" data-testid="offline-algorithm-workspace" :value="item.source_token ?? ''" @change="chooseWorkspace(item, ($event.target as HTMLSelectElement).value)">
                 <option v-for="choice in item.workspaces" :key="choice.id" :value="choice.source_token ?? ''">{{ choice.ram_base }} · {{ choice.ram_size }} B</option>
