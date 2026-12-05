@@ -522,3 +522,15 @@ def test_public_standalone_recovery_uses_only_the_authorized_option_recipe(proje
     for flags in ({'unlock_before_download':False}, {'unlock_before_download':True, 'lock_after_download':True}):
         config.update(flags)
         assert submit().status_code == 422
+
+
+def test_algorithm_token_only_normalizes_part_letter_case():
+    from mklink.offline_mkp import _same_algorithm_token
+    from base64 import urlsafe_b64encode
+    def token(part, provider='daplink', identity='a' * 64):
+        encoded = urlsafe_b64encode(part.encode()).decode().rstrip('=')
+        return f'catalog:{provider}:{encoded}:{identity}'
+    selected = token('STM32F100X4')
+    assert _same_algorithm_token(selected, token('STM32F100x4'))
+    for other in (token('STM32F100x6'), token('STM32F100x4', 'pack'), token('STM32F100x4', identity='b' * 64)):
+        assert not _same_algorithm_token(selected, other)

@@ -57,6 +57,19 @@ def validate_project(payload, config):
         raise OfflineDownloadError('MKP v1 requires an exact ARM/SWD part number and a V3 or V4 downloader')
 
 
+def _same_algorithm_token(selected, catalog_token):
+    if selected == catalog_token:
+        return True
+    if not selected or not catalog_token or not selected.startswith(('catalog:', 'custom:')):
+        return False
+    from mklink.cmsis_dap.algorithm_catalog import target_from_source_token
+    # The catalog encodes the request spelling in its token. Preserve the
+    # provider and exact algorithm identity, folding only the part name.
+    lhs, rhs = selected.rsplit(':', 2), catalog_token.rsplit(':', 2)
+    return (len(lhs) == len(rhs) == 3 and lhs[0] == rhs[0] and lhs[2] == rhs[2]
+            and target_from_source_token(selected).casefold() == target_from_source_token(catalog_token).casefold())
+
+
 def compile_project(payload, config, firmware_sources, algorithm_sources, services, *, for_use=True):
     from mklink.cmsis_dap.algorithm_catalog import discover_flash_algorithms
     from mklink.cmsis_dap.images import ImageInspector
@@ -85,7 +98,7 @@ def compile_project(payload, config, firmware_sources, algorithm_sources, servic
             records = [item for item in catalog if item.flash_start == selected.flash_base
                        and item.ram_start == selected.ram_base]
             if selected.source_kind == 'pack':
-                records = [item for item in records if item.source_token == selected.source_token]
+                records = [item for item in records if _same_algorithm_token(selected.source_token, item.source_token)]
             if not records or any(item.ram_size <= 0 for item in records):
                 raise OfflineDownloadError(f'No exact target RAM workspace for {selected.file_name}')
             algorithm = compile_flm(algorithm_sources[selected.id].read_bytes(), ram_start=selected.ram_base,
