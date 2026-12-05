@@ -340,11 +340,17 @@ def _compile_sections(elf, payload, ram_start, ram_size, ram_end, verify_returns
             entries['EraseChip'] = 0  # V4 ABI rejection stub; MKP supports sector erase only.
     program_buffer = _align(image_end, max(8, unit or 1))
     stack_floor = _align(program_buffer + page_size, 8)
-    stack_pointer = stack_floor + 1024
+    stack_bytes = 1024
+    # Keil STM32L0xx_DFP 2.2.0, STM32L0xx_16.FLM. All entry points
+    # are leaves. EraseSector saves 12 bytes and ProgramPage saves 20.
+    # Keep the full 1024-byte program buffer on the 2 KiB L010x4.
+    if digest == 'd5845cfeaa5d28777950de835bcc726fe231ee004ad853f739e6b9302616230d' and ram_size == 2048:
+        stack_bytes = 512
+    stack_pointer = stack_floor + stack_bytes
     if stack_pointer > ram_end or stack_pointer >= _END32:
         raise ValueError(f'FLM does not fit in target RAM [{ram_start:#010x}, {ram_end:#010x}): '
                          f'{ram_size} bytes available, {stack_pointer - ram_start} required '
-                         f'(image {image_end - ram_start}, page buffer {page_size}, stack 1024, '
+                         f'(image {image_end - ram_start}, page buffer {page_size}, stack {stack_bytes}, '
                          f'alignment {stack_floor - image_end - page_size})')
     blob = bytearray(image_end - ram_start)
     blob[:len(_STUB)] = _STUB

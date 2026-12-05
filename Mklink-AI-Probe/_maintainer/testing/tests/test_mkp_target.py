@@ -93,3 +93,20 @@ def test_h743_internal_flash_checks_id_and_actual_density_only_on_selected_geome
         (32, 0x5c001000, 0xfff, 0x450), (16, 0x1ff1e880, 0xffff, 2048))
     assert resolve_job_checks('STM32H743IITx', [external]) == ()
     assert resolve_job_checks('STM32H743VGT6', [main]) == ()
+
+
+def test_l010_2k_workspace_keeps_vendor_page_and_bounded_stack():
+    from mklink.cmsis_dap.algorithm_catalog import discover_flash_algorithms
+    candidates = discover_flash_algorithms('STM32L010K4Tx')
+    blobs = [a.builtin_blob_path for a in candidates if a.builtin_blob_sha256 ==
+             'd5845cfeaa5d28777950de835bcc726fe231ee004ad853f739e6b9302616230d']
+    if not blobs:
+        pytest.skip('Keil STM32L010 built-in FLM asset unavailable')
+    blob = Path(blobs[0]).read_bytes()
+    algo = compile_flm(blob, ram_start=0x20000000, ram_size=2048)
+    assert algo.stack_pointer - algo.stack_floor == 512
+    assert algo.page_size == algo.program_buffer_size == 1024
+    assert algo.stack_pointer <= 0x20000800
+    assert algo.program_buffer + 1024 <= algo.stack_floor
+    large = compile_flm(blob, ram_start=0x20000000, ram_size=4096)
+    assert large.stack_pointer - large.stack_floor == 1024
