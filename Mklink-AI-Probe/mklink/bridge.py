@@ -541,7 +541,7 @@ class MKLinkSerialBridge:
         from mklink.mux import MuxError, PROBE_INFO_CAPABILITY, PROBE_INFO_COMMAND
         from mklink.probe_info import (NATIVE_BOOTLOADER, NATIVE_JTAG_CLOCK, NATIVE_LED_BRIGHTNESS,
             NATIVE_TARGET_RESET, PIKA_FREE, PRIVATE_STARTUP_CONFIG, JOB_COUNTER, OPTION_REGISTER,
-            OPTION_POWER_CYCLE, decode_probe_info, feature_mask)
+            OPTION_CONTROL, OPTION_POWER_CYCLE, decode_probe_info, feature_mask)
 
         with self._cmd_lock:
             transport = recovered if recovered is not None else self._enter_mux_transport()
@@ -569,7 +569,7 @@ class MKLinkSerialBridge:
                     token = (self._diagnostic_id, id(self._serial), self._port.casefold())
                     self._native_feature_snapshot = (token, feature_mask(info_payload))
                     self._native_control_tokens = {
-                        name: token for name in (NATIVE_BOOTLOADER, NATIVE_TARGET_RESET, PIKA_FREE, NATIVE_LED_BRIGHTNESS, NATIVE_JTAG_CLOCK, PRIVATE_STARTUP_CONFIG, JOB_COUNTER, OPTION_REGISTER, OPTION_POWER_CYCLE)
+                        name: token for name in (NATIVE_BOOTLOADER, NATIVE_TARGET_RESET, PIKA_FREE, NATIVE_LED_BRIGHTNESS, NATIVE_JTAG_CLOCK, PRIVATE_STARTUP_CONFIG, JOB_COUNTER, OPTION_REGISTER, OPTION_POWER_CYCLE, OPTION_CONTROL)
                         if name in self._firmware_capabilities
                     }
                     self._native_closing = False

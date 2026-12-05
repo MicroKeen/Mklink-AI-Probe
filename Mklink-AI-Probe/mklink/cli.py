@@ -2120,6 +2120,8 @@ def main():
     config_parser.add_argument("--model", choices=("V2", "V3", "V4"), default="V4")
     config_parser.add_argument("--task-format", choices=("mkp_v1", "script"),
                                help="Select native MKP or legacy script for the chosen probe.")
+    config_parser.add_argument("--restore-voltage-mv", type=int, choices=(1800, 3300, 5000),
+                               help="Explicit board supply for a native power-reloaded option job")
     config_parser.add_argument("--output", help="Write the native task to a local .MKP file")
     config_parser.add_argument("--port")
     config_parser.add_argument("--project-root", default=None)

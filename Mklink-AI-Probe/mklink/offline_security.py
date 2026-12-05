@@ -424,6 +424,15 @@ def offline_security_capability(model: str, part_number: str, task_format: str =
                     lock_supported=True, family='stm32h743-rdp1', reason='需要 OPTION_REGISTER_V1；受保护时仍须验证器件容量。',
                     unlock_erases_flash=True, reversible_lock=True, voltage_options_mv=[], default_voltage_mv=None,
                     apply_method='register-v2', required_capability=h7.CAPABILITY, standalone_unlock=True)
+    from mklink import stm32_option_control as control
+    from mklink.cmsis_dap.security import _stm32g474_bundle_part
+    if (normalized_model == 'V4' and task_format == 'mkp_v1' and control.resolve(part)
+            and not _stm32g474_bundle_part(part)):
+        return dict(model=normalized_model, part_number=part, supported=True, unlock_supported=True,
+                    lock_supported=True, family='stm32-control-rdp1', apply_method='register-v3',
+                    reason='V4 使用受控断电重载。解除一级读保护会擦除整片 Flash。',
+                    unlock_erases_flash=True, reversible_lock=True, voltage_options_mv=[1800, 3300, 5000],
+                    default_voltage_mv=None, required_capability=control.CAPABILITY, standalone_unlock=True)
     base = security_capability(part)
     profile = _offline_profile(part, base.family)
     native_v4_g474 = normalized_model == 'V4' and task_format == 'mkp_v1' and base.family == _STM32G474_FAMILY
@@ -496,11 +505,13 @@ def resolve_offline_security(
     status = offline_security_capability(model, part_number, str(payload.get("task_format", "script")))
     if not status["supported"]:
         raise ValueError(str(status["reason"]))
-    if status.get("apply_method") == "register-v2":
-        if payload.get('security_voltage_mv') is not None:
+    if status.get("apply_method") in ("register-v2", "register-v3"):
+        from mklink.stm32_option_control import voltage
+        restore_mv = voltage(payload.get("security_voltage_mv")) if status["apply_method"] == "register-v3" else 0
+        if not restore_mv and payload.get('security_voltage_mv') is not None:
             raise ValueError('Register option jobs do not change target voltage')
         return OfflineSecurityPlan(family=status['family'], unlock_before_download=unlock, lock_after_download=lock,
-                                   voltage_mv=0, algorithm_file_name='', algorithm_path=None, algorithm_sha256='',
+                                   voltage_mv=restore_mv, algorithm_file_name='', algorithm_path=None, algorithm_sha256='',
                                    option_address=0, ram_base=0, config_dir='', unlock_config=b'', lock_config=b'')
     if status.get("apply_method") == "ctrl-ap":
         if lock:

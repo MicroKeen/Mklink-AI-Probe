@@ -87,6 +87,19 @@ def _profile(part: str, model: str, task_format: str | None = None):
                     fields=fields, source='ST RM0433', security=capability, shadow_supported=True,
                     option_write_supported=editable, register_options=True,
                     reason='V4 原生烧录包可配置 STOP 模式看门狗。部署需要 OPTION_REGISTER_V1。'), None
+    from . import stm32_option_control as control
+    resolved = control.resolve(part)
+    if resolved and model == 'V4' and task_format == 'mkp_v1':
+        p, size = resolved
+        fields = []
+        for name, mask in [('RDP', p['rdp']), *p['fields'].items()]:
+            fields.append(dict(id=name, label=name, bit_offset=(mask & -mask).bit_length() - 1,
+                               bit_width=mask.bit_count(), writable=name != 'RDP', current=None, shadow=None,
+                               description='0 进入低功耗时复位，1 保持运行。' if name != 'RDP' else 'RDP'))
+        return dict(part_number=part, model=model, kind='option_bytes', supported=True, read_supported=True,
+                    option_write_supported=True, control_options=True, fields=fields, security=capability,
+                    source='ST CMSIS / STM32CubeProgrammer', shadow_supported=False,
+                    reason='通过 V4 原生任务应用，完成后由下载器按所选电压恢复目标供电。'), None
     recipe = (
         _offline_profile(part, str(capability["family"]))
         if capability["supported"]
@@ -184,6 +197,16 @@ def read_configuration(device, part_number: str, model: str = "V4", otp_words: b
             mask = (1 << field["bit_width"]) - 1
             field["current"] = None if raw is None else (raw >> field["bit_offset"]) & mask
             field["shadow"] = None if shadow is None else (shadow >> field["bit_offset"]) & mask
+    elif result.get('control_options'):
+        from . import stm32_option_control as control
+        profile, size = control.resolve(part_number)
+        for width, address, mask, expected in control.identity(profile, size):
+            data = device.read_memory(address, width // 8)
+            if len(data) != width // 8 or int.from_bytes(data, 'little') & mask != expected:
+                raise ValueError('Target identity or Flash density does not match the selected part')
+        raw = word(profile['address'])
+        for field in result['fields']:
+            field['current'] = (raw >> field['bit_offset']) & ((1 << field['bit_width']) - 1)
     elif result.get('register_options'):
         from . import stm32h743_options as h7
         if 'HPM' in name:
@@ -256,7 +279,7 @@ def read_configuration(device, part_number: str, model: str = "V4", otp_words: b
 
 
 def configuration_script(part_number: str, changes: dict, model: str = "V4", task_format: str | None = None,
-                         *, package_output=None) -> dict:
+                         *, package_output=None, restore_voltage_mv=None) -> dict:
     from .offline_download import parse_offline_config, generate_offline_script
     from .offline_mkp import is_package_project
 
@@ -277,7 +300,12 @@ def configuration_script(part_number: str, changes: dict, model: str = "V4", tas
 
         payload["task_format"] = task_format
         from . import stm32h743_options as h7
-        if model == 'V4' and h7.matches(part_number):
+        from . import stm32_option_control as control
+        if model == 'V4' and control.resolve(part_number):
+            fields = {k: int(v) if v in ('0', '1') else v for k, v in changes.items()}
+            plan = control.field_plan(part_number, fields, restore_voltage_mv)
+            payload.update(option_bytes=plan.changes, security_voltage_mv=plan.restore_mv)
+        elif model == 'V4' and h7.matches(part_number):
             changes = dict(changes)
             if changes.get('FZ_IWDG_STOP') in ('0', '1'):
                 changes['FZ_IWDG_STOP'] = int(changes['FZ_IWDG_STOP'])
@@ -316,7 +344,8 @@ def run_offline_cli(args):
             if not separator or name in changes:
                 raise ValueError("Each --set must be a unique FIELD=VALUE")
             changes[name] = value
-        result = configuration_script(args.chip, changes, args.model, args.task_format, package_output=args.output)
+        result = configuration_script(args.chip, changes, args.model, args.task_format, package_output=args.output,
+                                      restore_voltage_mv=getattr(args, "restore_voltage_mv", None))
     else:
         raise ValueError('Offline configuration supports describe or generate only')
     print(json.dumps(result, ensure_ascii=False))

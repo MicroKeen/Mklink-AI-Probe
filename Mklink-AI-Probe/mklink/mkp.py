@@ -206,7 +206,7 @@ def _action_records(actions, allowed):
     rows = []
     for algorithm, action in actions:
         if algorithm is None:
-            from mklink.stm32h743_options import inspect
+            from mklink.stm32_option_control import inspect
             if inspect(action) not in allowed:
                 raise ValueError('Register option action occurs at the wrong stage')
             rows.append(_data_record(Kind.OPTION_REGISTER, 0, action))
@@ -439,9 +439,14 @@ def inspect_package(payload):
                 if address or (kind == Kind.OPTION_ACTION) != (prior == Kind.ALGO):
                     raise ValueError('An option action must follow its own MKLA')
                 if kind == Kind.OPTION_REGISTER:
-                    from mklink import stm32h743_options
-                    action = stm32h743_options.inspect(data)
-                    manifest['requires_option_register'] = True
+                    from mklink import stm32_option_control as control
+                    action = control.inspect(data)
+                    if data[4] == 3:
+                        if not manifest.get('required_features', 0) & control.MASK:
+                            raise ValueError('MKOP v3 requires an explicit OPTION_CONTROL_V1 record')
+                        manifest['requires_option_control'] = True
+                    else:
+                        manifest['requires_option_register'] = True
                 else:
                     action = validate_action(data)
                     if action in (2, 3) and b"id_expected=0x00000469" in data.splitlines():

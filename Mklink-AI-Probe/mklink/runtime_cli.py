@@ -28,8 +28,8 @@ def run(args):
         from mklink.peripheral_cli import run_offline_targets
         return run_offline_targets(args)
     if args.command == 'configuration':
-        if args.action != 'generate' and (getattr(args, 'task_format', None) or getattr(args, 'output', None)):
-            raise SystemExit('--task-format and --output apply to configuration generate')
+        if args.action != 'generate' and (getattr(args, 'output', None) or getattr(args, 'restore_voltage_mv', None)):
+            raise SystemExit('--output and --restore-voltage-mv apply to configuration generate')
         if args.action != 'read':
             from mklink.device_configuration import run_offline_cli
             return run_offline_cli(args)

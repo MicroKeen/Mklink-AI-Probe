@@ -124,4 +124,16 @@ describe('DeviceConfigurationPanel', () => {
     expect(wrapper.emitted('update:changes')?.at(-1)).toEqual([{ FZ_IWDG_STOP: 0 }])
     wrapper.unmount()
   })
+  it('emits numeric STOP choices for a power-reloaded V4 option job', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => response({
+      kind: 'option_bytes', read_supported: true, control_options: true, reason: '',
+      fields: [{ id: 'nRST_STOP', bit_width: 1, writable: true, current: null }],
+    })))
+    const wrapper = mount(DeviceConfigurationPanel, { props: { ...props, partNumber: 'STM32F407VGTx', taskFormat: 'mkp_v1' } })
+    await flushPromises()
+    expect(wrapper.text()).toContain('恢复目标供电')
+    await wrapper.get('[aria-label="nRST_STOP"]').setValue('1')
+    expect(wrapper.emitted('update:changes')?.at(-1)).toEqual([{ nRST_STOP: 1 }])
+    wrapper.unmount()
+  })
 })

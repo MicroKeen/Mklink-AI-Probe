@@ -112,7 +112,7 @@ def test_v4_g474_requires_a_bound_power_cycle_capability_before_deployment():
         assert (token in decode_probe_info(frame).splitlines()) == (product in (2, 3))
     assert not offline_security_capability('V4', 'STM32G474xE', 'script')['supported']
     assert offline_security_capability('V4', 'STM32G474xE', 'mkp_v1')['required_capability'] == token
-    assert not offline_security_capability('V4', 'STM32G474xB', 'mkp_v1')['supported']
+    assert offline_security_capability('V4', 'STM32G474xB', 'mkp_v1')['required_capability'] == 'OPTION_CONTROL_V1=1'
     probe = SimpleNamespace(_firmware_capabilities={'V4.7.6'}, live_connection_token='now',
                             _native_control_tokens={}, _native_feature_snapshot=('now', 0))
     job = {'g474_protection': True, 'required_features': mask, 'uses_cm7_flash': False}

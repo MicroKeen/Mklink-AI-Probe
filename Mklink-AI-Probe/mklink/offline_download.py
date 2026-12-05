@@ -245,9 +245,13 @@ def parse_offline_config(
     try:
         hpm_user_otp = resolve_hpm_otp(payload.get("hpm_user_otp"), target_part or '', model)
         changes = payload.get("option_bytes", {})
-        option_bytes = h7.field_plan(target_part, changes) if register_job and changes else resolve_option_plan(
-            target_part or "", model, changes
-        )
+        from mklink import stm32_option_control as control
+        if register_job and changes:
+            option_bytes = h7.field_plan(target_part, changes)
+        elif changes and model == 'V4' and payload.get('task_format') == 'mkp_v1' and control.resolve(target_part):
+            option_bytes = control.field_plan(target_part, changes, payload.get('security_voltage_mv'))
+        else:
+            option_bytes = resolve_option_plan(target_part or '', model, changes)
     except (ValueError, OSError) as error:
         raise OfflineDownloadError(str(error)) from error
     from mklink.hpm_config import is_hpm_target, normalize_hpm_configuration
@@ -757,8 +761,9 @@ def validate_hpm_firmwares(config, sources):
 
 def _require_script_options(config):
     from mklink import stm32h743_options as h7
-    if (isinstance(config.option_bytes, h7.FieldPlan) or
-            (config.model == 'V4' and config.security and config.security.family in ('stm32h743-rdp1', 'stm32g474-rdp1'))):
+    from mklink import stm32_option_control as control
+    if (isinstance(config.option_bytes, (h7.FieldPlan, control.FieldPlan)) or
+            (config.model == 'V4' and config.security and config.security.family in ('stm32h743-rdp1', 'stm32g474-rdp1', 'stm32-control-rdp1'))):
         raise OfflineDownloadError('This option job requires the native V4 MKP format')
 
 

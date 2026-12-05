@@ -211,7 +211,7 @@ const packageDirectory = computed({
 })
 const fixedSlot = ref(false)
 const hpmMode = computed(() => isHpmPart(targetPart.value))
-const checkedCapability = ref<{ probe_id: string; mkp_v1: boolean; hpm_v1?: boolean; counter_v1?: boolean; option_register_v1?: boolean; option_power_cycle_v1?: boolean } | null>(null)
+const checkedCapability = ref<{ probe_id: string; mkp_v1: boolean; hpm_v1?: boolean; counter_v1?: boolean; option_register_v1?: boolean; option_control_v1?: boolean; option_power_cycle_v1?: boolean } | null>(null)
 let probeSelectionRevision = 0
 const currentPackageSupport = computed(() => disk.value?.mkp_v1 ?? (
   disk.value?.probe_id && checkedCapability.value?.probe_id === disk.value.probe_id ? checkedCapability.value.mkp_v1 : null
@@ -224,6 +224,9 @@ const counterSupport = computed(() => disk.value?.counter_v1 ?? (
 ))
 const registerSupport = computed(() => disk.value?.option_register_v1 ?? (
   disk.value?.probe_id && checkedCapability.value?.probe_id === disk.value.probe_id ? checkedCapability.value.option_register_v1 ?? null : null
+))
+const controlSupport = computed(() => disk.value?.option_control_v1 ?? (
+  disk.value?.probe_id && checkedCapability.value?.probe_id === disk.value.probe_id ? checkedCapability.value.option_control_v1 ?? null : null
 ))
 const powerCycleSupport = computed(() => disk.value?.option_power_cycle_v1 ?? (
   disk.value?.probe_id && checkedCapability.value?.probe_id === disk.value.probe_id ? checkedCapability.value.option_power_cycle_v1 ?? null : null
@@ -319,6 +322,11 @@ watch([targetPart, model, diskProbe, programmingProtocol], () => setHpmOfflineOt
 const securityRequested = computed(() => unlockBeforeDownload.value || lockAfterDownload.value)
 const registerRecipe = computed(() => securityCapability.value?.apply_method === 'register-v2')
 const registerRequested = computed(() => registerRecipe.value && (securityRequested.value || Object.keys(optionByteChanges.value).length > 0))
+const controlRequested = computed(() => nativePackage.value && (
+  (securityRequested.value && securityCapability.value?.apply_method === 'register-v3')
+  || Object.keys(optionByteChanges.value).some(name => name === 'nRST_STOP' || name === 'nRST_STDBY')
+    && (securityCapability.value?.apply_method === 'register-v3' || securityCapability.value?.required_capability === 'OPTION_POWER_CYCLE_V1=1')
+))
 const needsPowerCycleFeature = computed(() => securityRequested.value && securityCapability.value?.required_capability === 'OPTION_POWER_CYCLE_V1=1')
 const securityReady = computed(() => (
   !securityRequested.value
@@ -487,6 +495,7 @@ async function refreshDisk(quiet = false, force = false): Promise<void> {
     }
     if (status.available && status.probe_id && typeof status.mkp_v1 === 'boolean') {
       checkedCapability.value = { probe_id: status.probe_id, mkp_v1: status.mkp_v1, hpm_v1: status.hpm_v1 ?? undefined,
+        option_control_v1: status.option_control_v1 ?? (checkedCapability.value?.probe_id === status.probe_id ? checkedCapability.value.option_control_v1 : undefined),
         option_power_cycle_v1: status.option_power_cycle_v1 ?? (checkedCapability.value?.probe_id === status.probe_id ? checkedCapability.value.option_power_cycle_v1 : undefined),
         option_register_v1: status.option_register_v1 ?? (checkedCapability.value?.probe_id === status.probe_id ? checkedCapability.value.option_register_v1 : undefined),
         counter_v1: status.counter_v1 ?? (checkedCapability.value?.probe_id === status.probe_id ? checkedCapability.value.counter_v1 : undefined) }
@@ -529,7 +538,7 @@ async function checkPackageCapability() {
     const identityHeaders = await selectDownloadProbe(probeId)
     const result = await offline.packageCapability(probeId, identityHeaders)
     if (revision === probeSelectionRevision && disk.value?.probe_id === probeId && result.probe_id === probeId
-        && (currentFormatSupport.value == null || (counterEligible.value && (counterSupport.value == null || registerSupport.value == null || powerCycleSupport.value == null)))) {
+        && (currentFormatSupport.value == null || (counterEligible.value && (counterSupport.value == null || registerSupport.value == null || powerCycleSupport.value == null || controlSupport.value == null)))) {
       checkedCapability.value = result
     }
   } catch (value) {
@@ -1110,7 +1119,7 @@ function buildRequest(): {
       erase_all_before_download: eraseAllBeforeDownload.value,
       unlock_before_download: unlockBeforeDownload.value,
       lock_after_download: lockAfterDownload.value,
-      security_voltage_mv: securityRequested.value && securityCapability.value?.voltage_options_mv.length ? securityVoltageMv.value : null,
+      security_voltage_mv: (securityRequested.value || controlRequested.value) && securityCapability.value?.voltage_options_mv.length ? securityVoltageMv.value : null,
       option_bytes: optionByteChanges.value,
       hpm_user_otp: hpmOfflineOtp.value,
       algorithms: algorithmPayload,
@@ -1136,6 +1145,10 @@ async function previewRequest(request: ReturnType<typeof buildRequest>) {
 }
 
 async function confirmPackageVoltage(payload: OfflineConfigPayload): Promise<boolean> {
+  if (controlRequested.value && !await confirmRisk(tr(
+    `此选项任务会断开目标电源，再通过下载器恢复到 ${securityVoltageMv.value} mV。请确认目标板供电路径允许此电压。继续？`,
+    `This option job cycles target power through the probe at ${securityVoltageMv.value} mV. Does the board supply path support this voltage?`,
+  ))) return false
   if (payload.task_format !== 'mkp_v1' || !payload.reset_after_download || payload.reset_mode !== 'power_cycle') return true
   const mv = payload.reset_voltage_mv
   if (!mv) return false
@@ -1550,6 +1563,7 @@ onBeforeUnmount(() => {
           <p v-if="securityLoading" class="security-reason">{{ tr('正在按下载器型号和已选器件加载安全操作白名单。', 'Loading the security-operation whitelist for the probe and selected target.') }}</p>
           <p v-else-if="securityCapability && !securityCapability.supported" class="security-reason">{{ securityCapability.reason }}</p>
           <p v-else-if="securityCapability?.required_capability === 'OPTION_POWER_CYCLE_V1=1'" class="security-reason">{{ tr('G474 保护任务要求下载器支持受控断电重载。旧 V4 会在擦写前拒绝此包。', 'G474 protection requires verified power cycling. Older V4 firmware rejects this package before writing.') }}</p>
+          <p v-else-if="securityCapability?.apply_method === 'register-v3'" class="security-reason">{{ tr('固件需支持 OPTION_CONTROL_V1。任务按所选电压恢复供电；解除读保护会擦除整片 Flash。', 'Firmware must support OPTION_CONTROL_V1. The probe restores the selected supply voltage. Removing read protection erases the entire Flash.') }}</p>
           <p v-else-if="registerRecipe" class="security-reason">{{ registerSupport === false ? tr('当前下载器固件未提供寄存器选项功能。可离线导出。', 'This probe firmware lacks register option support. Offline export is available.') : tr('部署需要 OPTION_REGISTER_V1。解除读保护会擦除整片 Flash，加锁前必须校验镜像。', 'Deployment requires OPTION_REGISTER_V1. Unlock erases the entire Flash. Lock requires a verified image.') }}</p>
           <p v-else-if="securityCapability?.apply_method === 'ctrl-ap'" class="security-reason">{{ tr('需要支持 CTRL-AP 恢复命令的 V4 固件；恢复会擦除程序及 UICR，随后重新烧录。不支持下载后加锁。', 'Requires V4 firmware with CTRL-AP recovery. Recovery erases program memory and UICR before reprogramming. Lock after download is unsupported.') }}</p>
           <p v-else-if="securityCapability?.supported" class="security-reason">{{ tr('解锁会检查器件身份和容量。加锁在镜像校验成功后执行。', 'Unlock checks the device identity and capacity. Lock runs after successful image verification.') }}</p>
@@ -1563,7 +1577,7 @@ onBeforeUnmount(() => {
         <div class="deploy-actions">
           <button class="btn" data-testid="offline-preview" :disabled="operationBusy || !canBuild" @click="generatePreview">{{ tr('生成预览', 'Generate Preview') }}</button>
           <button v-if="nativePackage" class="btn" data-testid="offline-export" :disabled="operationBusy || !canBuild" @click="exportPackage">{{ tr('导出烧录包', 'Export package') }}</button>
-          <button class="btn btn-primary" data-testid="offline-deploy" :disabled="operationBusy || !canBuild || !disk?.available || deploymentUncertain || (trackPackage && counterSupport !== true) || (registerRequested && registerSupport !== true) || (needsPowerCycleFeature && powerCycleSupport !== true)" @click="deploy">{{ tr('部署到 U 盘', 'Deploy to USB Drive') }}</button>
+          <button class="btn btn-primary" data-testid="offline-deploy" :disabled="operationBusy || !canBuild || !disk?.available || deploymentUncertain || (trackPackage && counterSupport !== true) || (registerRequested && registerSupport !== true) || (needsPowerCycleFeature && powerCycleSupport !== true) || (controlRequested && controlSupport !== true)" @click="deploy">{{ tr('部署到 U 盘', 'Deploy to USB Drive') }}</button>
           <span v-if="screenJob && deployedScriptName" class="muted">{{ tr('在下载器屏幕上选择作业以执行', 'Select the job on the probe screen to run it') }} · {{ deployedScriptName }}</span>
           <button v-if="!screenJob" class="btn" data-testid="offline-trigger" :disabled="!canTrigger" @click="triggerOffline">{{ tr('触发测试', 'Run Test') }}</button>
         </div>

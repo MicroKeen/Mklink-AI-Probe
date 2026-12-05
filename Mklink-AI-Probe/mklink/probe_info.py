@@ -14,6 +14,7 @@ PRIVATE_STARTUP_CONFIG = 'PRIVATE_STARTUP_CONFIG_V1=1'
 JOB_COUNTER = 'PACKAGE_COUNTER_V1=1'
 OPTION_REGISTER = 'OPTION_REGISTER_V1=1'
 OPTION_POWER_CYCLE = 'OPTION_POWER_CYCLE_V1=1'
+OPTION_CONTROL = 'OPTION_CONTROL_V1=1'
 OPTION_POWER_CYCLE_MASK = 1 << 27
 
 
@@ -90,6 +91,8 @@ def decode_probe_info(payload: bytes) -> str:
         lines.append(OPTION_REGISTER)
     if product in (2, 3) and features & OPTION_POWER_CYCLE_MASK:
         lines.append(OPTION_POWER_CYCLE)
+    if product in (2, 3) and features & (1 << 28):
+        lines.append(OPTION_CONTROL)
     for name, value in [('WATCH_TIMING', watch), ('UART_BAUD_PROFILE', uart), ('RS485_BAUD_PROFILE', rs485)]:
         if value:
             lines.append(f'{name}={value}')

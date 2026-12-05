@@ -143,9 +143,15 @@ def compile_project(payload, config, firmware_sources, algorithm_sources, servic
         return compile_flm(raw, ram_start=ram_start, ram_size=min(sizes))
 
     from mklink import stm32h743_options as h7
+    from mklink import stm32_option_control as control
+    required = 0
     is_register_job = config.model == 'V4' and h7.matches(config.target_part)
     if is_register_job and config.option_bytes:
         after.append((None, h7.encode(config.target_part, 1, config.option_bytes.changes['FZ_IWDG_STOP'])))
+    elif isinstance(config.option_bytes, control.FieldPlan):
+        required |= control.MASK
+        plan = config.option_bytes
+        after.append((None, control.encode(plan.part_number, 1, plan.restore_mv, plan.changes)))
     elif config.option_bytes:
         from mklink.mkp_options import encode_options
         plan = config.option_bytes
@@ -154,12 +160,19 @@ def compile_project(payload, config, firmware_sources, algorithm_sources, servic
     if config.security:
         from mklink.mkp_options import encode_security
         plan = config.security
+        control_security = plan.family == 'stm32-control-rdp1'
+        if control_security:
+            required |= control.MASK
+        elif config.model == 'V4' and plan.family == 'stm32g474-rdp1':
+            required |= OPTION_POWER_CYCLE_MASK
         def security_action(action):
+            if control_security:
+                return None, control.encode(config.target_part, action, plan.voltage_mv)
             if is_register_job:
                 return None, h7.encode(config.target_part, action)
             return algorithm, encode_security(plan, lock=action == 2)
 
-        algorithm = None if is_register_job else compile_option(plan.algorithm_path, plan.algorithm_sha256, plan.ram_base)
+        algorithm = None if is_register_job or control_security else compile_option(plan.algorithm_path, plan.algorithm_sha256, plan.ram_base)
         if plan.unlock_before_download:
             before.append(security_action(3))
         if plan.lock_after_download:
@@ -168,7 +181,9 @@ def compile_project(payload, config, firmware_sources, algorithm_sources, servic
             after.append(security_action(2))
     job_algorithms = [algorithm for algorithm, _, _ in groups.values()]
     job_algorithms.extend(algorithm for algorithm, _ in before + after if algorithm is not None)
-    checks = resolve_job_checks(target.part_number, job_algorithms)
+    checks = resolve_job_checks(target.part_number, job_algorithms) if job_algorithms or not required & control.MASK else ()
+    if required & control.MASK:
+        checks = tuple(dict.fromkeys((*control.identity(*control.resolve(config.target_part)), *checks)))
     profile = resolve_attach_profile(target.part_number)
     mode = {None: 4, 'software': 1, 'hardware': 2, 'power_cycle': 3}[config.reset_mode] if config.reset_after_download else 0
     if config.security and config.security.lock_after_download:
@@ -183,8 +198,7 @@ def compile_project(payload, config, firmware_sources, algorithm_sources, servic
         erase_mode='chip' if config.erase_all_before_download else 'sector',
         clock_hz=config.swd_clock_hz, verify=config.verify_after_download,
         reset_run=False, attach_profile=profile, checks=checks, policy=policy,
-        required_features=(OPTION_POWER_CYCLE_MASK if config.model == 'V4' and config.security
-                           and config.security.family == 'stm32g474-rdp1' else None),
+        required_features=required or None,
         before_actions=before, after_actions=after, uses_cm7_flash=uses_cm7_flash(target.part_number),
         connect_under_reset=payload.get('connect_under_reset', False), max_success_count=payload.get('max_success_count'),
     )

@@ -13,6 +13,7 @@ export interface PackageCounter {
 export interface OfflineDiskStatus {
   counter_v1?: boolean | null
   option_register_v1?: boolean | null
+  option_control_v1?: boolean | null
   option_power_cycle_v1?: boolean | null
   mkp_v1?: boolean | null
   hpm_v1?: boolean | null
@@ -137,7 +138,7 @@ export interface OfflineConfigPayload {
 export interface OfflineSecurityCapability {
   standalone_unlock?: boolean
   required_capability?: string
-  apply_method?: 'ctrl-ap' | 'register-v2'
+  apply_method?: 'ctrl-ap' | 'register-v2' | 'register-v3'
   model: string
   part_number: string
   supported: boolean

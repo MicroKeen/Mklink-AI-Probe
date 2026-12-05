@@ -136,6 +136,10 @@ def _check_job_capabilities(bridge, manifest, slot):
         snapshot = getattr(bridge, '_native_feature_snapshot', None)
         if slot != 1 or not snapshot or snapshot[0] != bridge.live_connection_token or snapshot[1] & required != required:
             raise ValueError(f'固件不满足脱机任务所需的原生能力 REQUIRE_FEATURES 0x{required:08X}')
+    if manifest.get('requires_option_control'):
+        from mklink.probe_info import OPTION_CONTROL
+        if slot != 1 or not live_feature(bridge, OPTION_CONTROL):
+            raise ValueError('This V4 job requires native OPTION_CONTROL_V1 and the offline slot')
     if manifest.get('requires_option_register'):
         from mklink.stm32h743_options import supported
         if slot != 1 or not supported(bridge):
