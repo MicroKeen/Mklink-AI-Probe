@@ -6,10 +6,10 @@
 
 - 更新时间：`2026-12-06`
 - 分支：`codex/v4-directory-trigger`
-- HEAD：`3eebfd1d`
+- HEAD：`0727431b`
 - 远端 HEAD：`本地候选`
-- 工作树：独立候选 77007494。
-- 当前任务：[UART ISP 离线重连与累计上限](../verification/v053-v4-directory-jobs.md)。
+- 工作树：独立上位机 29005919，生产界面 0727431b。
+- 当前任务：[脱机下载界面与镜像同名 MKP 包](../verification/v053-v4-directory-jobs.md)。
 - 状态：`线上 0.5.2，0.5.3 按版本号提示升级。V3 使用 MKP 和原生出厂设置。`
 
 ## 里程碑

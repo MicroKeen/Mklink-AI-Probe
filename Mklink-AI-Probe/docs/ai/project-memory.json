@@ -5,16 +5,16 @@
     "url": "https://github.com/MicroKeen/Mklink-AI-Probe",
     "project_root": "Mklink-AI-Probe",
     "branch": "codex/v4-directory-trigger",
-    "head": "3eebfd1d",
+    "head": "0727431b",
     "remote_head": "本地候选",
-    "working_tree": "独立候选 77007494。"
+    "working_tree": "独立上位机 29005919，生产界面 0727431b。"
   },
   "mission": {
     "product": "维护 MKLink 烧录、调试、桌面/Web、Skill/CLI/MCP。"
   },
   "current_session": {
     "status": "线上 0.5.2，0.5.3 按版本号提示升级。V3 使用 MKP 和原生出厂设置。",
-    "current_task": "[UART ISP 离线重连与累计上限](../verification/v053-v4-directory-jobs.md)。"
+    "current_task": "[脱机下载界面与镜像同名 MKP 包](../verification/v053-v4-directory-jobs.md)。"
   },
   "milestones": [
     {
