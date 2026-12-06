@@ -1,20 +1,20 @@
 {
   "schema_version": 1,
-  "updated_at": "2026-12-05",
+  "updated_at": "2026-12-06",
   "repository": {
     "url": "https://github.com/MicroKeen/Mklink-AI-Probe",
     "project_root": "Mklink-AI-Probe",
-    "branch": "codex/offline-multi-flm",
-    "head": "6f87b729",
+    "branch": "codex/v4-directory-trigger",
+    "head": "c75f1a04",
     "remote_head": "本地候选",
-    "working_tree": "Windows 13494cbe，Skill d92d4654，SVD 738 份。"
+    "working_tree": "独立交付目录已校验，Windows 既有安装保留。"
   },
   "mission": {
     "product": "维护 MKLink 烧录、调试、桌面/Web、Skill/CLI/MCP。"
   },
   "current_session": {
     "status": "线上 0.5.2，0.5.3 按版本号提示升级。V3 使用 MKP 和原生出厂设置。",
-    "current_task": "[脱机 HEX 多 FLM 制包验证](../verification/v053-offline-multi-flm.md)。"
+    "current_task": "[V4 目录触发实测，物理换板待测](../verification/v053-v4-directory-jobs.md)。"
   },
   "milestones": [
     {
