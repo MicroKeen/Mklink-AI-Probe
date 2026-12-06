@@ -9,16 +9,22 @@ export interface ReleaseHistoryEntry {
 
 export const releaseHistory: ReleaseHistoryEntry[] = [
   {
-    version: '0.5.3', date: '2026-12-01',
-    summary: '桌面升级与窗口关闭',
-    summaryEn: 'Desktop updates and window closing',
+    version: '0.5.3', date: '2026-12-06',
+    summary: '跨日记录、波形查看与脱机烧录',
+    summaryEn: 'Daily logs, waveform tools and offline flashing',
     changes: [
-      '启动时发现新版，可选择稍后升级或立即升级。确认升级后下载并校验安装包，结束旧后台，覆盖安装并重启。',
-      '关闭桌面窗口会直接退出该实例，其他已打开的实例可继续使用。',
+      'RTT 可连续记录超过 24 小时。RTT、串口和 SuperWatch 日志跨午夜自动换文件。',
+      'SuperWatch 变量和外设可一起分组、排序，勾选时保留波形历史。Memory 可切换多个地址。',
+      '脱机烧录可为一个 HEX 搭配多个 FLM。支持的下载器可自动换板烧录，并限制成功次数。',
+      '补齐 S32K3 下载算法，改进外设搜索，并扩展 STM32 选项字节支持。',
+      '下载器握手后即显示已连接。桌面升级可选立即或稍后，关闭窗口直接退出当前实例。',
     ],
     changesEn: [
-      'At startup, choose Upgrade Later or Upgrade Now when an update is available. Upgrade Now downloads and verifies the package, stops old backends, replaces the app and restarts it.',
-      'Closing a desktop window exits that instance. Other open instances continue running.',
+      'RTT can record beyond 24 hours. RTT, serial and SuperWatch logs roll over at midnight.',
+      'Group and reorder SuperWatch variables and peripherals together. Changing selections preserves waveform history. Switch between addresses in Memory.',
+      'Use multiple flash loaders for one HEX file. Compatible probes can flash successive boards automatically and limit successful runs.',
+      'Added missing S32K3 flash loaders, improved peripheral search and expanded STM32 option-byte support.',
+      'The app shows the connection as soon as the probe handshake finishes. Update now or later, and close a desktop window to exit that instance.',
     ],
   },
   {
