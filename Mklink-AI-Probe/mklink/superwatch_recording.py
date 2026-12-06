@@ -2,13 +2,11 @@
 from __future__ import annotations
 
 from collections import deque
-from datetime import datetime
 import json
 import math
 from pathlib import Path
 import threading
 import time
-import uuid
 
 
 class SuperWatchRecorder:
@@ -18,7 +16,6 @@ class SuperWatchRecorder:
             raise ValueError('Choose an existing absolute directory on the backend computer')
         from mklink.work_files import capture_directory
         directory = capture_directory(directory)
-        self._base = directory / ('superwatch-' + datetime.now().strftime('%Y%m%d-%H%M%S-') + uuid.uuid4().hex[:8])
         self._queue_limit = queue_bytes
         self._queue = deque()
         self._queued_bytes = 0
@@ -28,10 +25,10 @@ class SuperWatchRecorder:
                             parts=0, samples=0, bytes=0, error='', started_at=time.time())
         self._export = None
         if _local:
-            from mklink.recording_file import RecordingFile
-            path = self._base.with_suffix('.mklog')
-            self._capture = RecordingFile(path, 'superwatch', block_rows=min(2048, max_values))
-            self._status.update(path=str(path), parts=1)
+            from mklink.recording_file import DailyRecording
+            self._files = DailyRecording(directory, 'superwatch', self._status['started_at'],
+                                         block_rows=min(2048, max_values))
+            self._status.update(self._files.status())
         else:
             from mklink._recording_worker import RecordingWorker
             self._worker = RecordingWorker(directory, max_values)
@@ -55,7 +52,7 @@ class SuperWatchRecorder:
         self._export.start(self.status())
         return self.status()
 
-    def append(self, values, times, channels, *, boundaries=()):
+    def append(self, values, times, channels, *, boundaries=(), received_at=None):
         size = len(values) * 4 + len(times) * 8 + len(boundaries) * 8
         with self._condition:
             if self._closing or self._status['state'] != 'recording':
@@ -65,7 +62,8 @@ class SuperWatchRecorder:
                 self._closing = True
             else:
                 # Manager transfers these arrays and never modifies them again.
-                self._queue.append((values, times, tuple(channel['name'] for channel in channels), size, dict(boundaries)))
+                self._queue.append((values, times, tuple(channel['name'] for channel in channels), size, dict(boundaries),
+                                    time.time() if received_at is None else received_at))
                 self._queued_bytes += size
             self._condition.notify()
 
@@ -93,17 +91,17 @@ class SuperWatchRecorder:
                         self._condition.wait()
                     if not self._queue:
                         break
-                    values, times, names, size, boundaries = self._queue.popleft()
-                result = self._worker.append(values, times, names, boundaries)
+                    values, times, names, size, boundaries, received_at = self._queue.popleft()
+                result = self._worker.append(values, times, names, boundaries, received_at)
                 with self._condition:
-                    for key in ('path', 'parts', 'samples', 'bytes'):
+                    for key in ('path', 'paths', 'parts', 'samples', 'bytes'):
                         self._status[key] = result[key]
                     self._queued_bytes -= size
                 if result['state'] == 'failed':
                     raise RuntimeError(result['error'])
             result = self._worker.finish(self._status['error'])
             with self._condition:
-                for key in ('path', 'parts', 'samples', 'bytes'):
+                for key in ('path', 'paths', 'parts', 'samples', 'bytes'):
                     self._status[key] = result[key]
             if result['state'] != 'completed':
                 raise RuntimeError(result['error'] or 'Recording did not complete')
@@ -129,23 +127,40 @@ class SuperWatchRecorder:
             while True:
                 with self._condition:
                     self._condition.wait_for(lambda: self._queue or self._closing,
-                                             timeout=2 if self._capture.count else None)
+                                             timeout=2 if self._files.current.count else None)
                     if not self._queue and self._closing:
                         break
                     batch = self._queue.popleft() if self._queue else None
                 if batch is None:
-                    self._capture.flush_block()
+                    self._files.current.flush_block()
                     continue
-                values, times, names, size, boundaries = batch
+                values, times, names, size, boundaries, received_at = batch
                 width = len(names)
                 batch_bytes = 0
                 if not width or len(values) != len(times) * width:
                     raise ValueError('Recording batch layout mismatch')
+                # Device milliseconds are relative. Anchor each incoming batch's last
+                # sample to host receipt time, before either writer queue can delay it.
+                if not times:
+                    with self._condition:
+                        self._queued_bytes -= size
+                        self._condition.notify_all()
+                    continue
+                if not math.isfinite(times[0]):
+                    raise ValueError('Recording contains an invalid sample')
+                last = times[-1]
+                if not math.isfinite(last):
+                    last = next(t for t in reversed(times) if math.isfinite(t))
+                first_wall = received_at - (last - times[0]) / 1000
+                self._files.select(first_wall)
+                crosses_midnight = not self._files.contains(received_at)
                 for row, timestamp in enumerate(times):
                     point = {name: float(values[row * width + i]) for i, name in enumerate(names)
                              if math.isfinite(values[row * width + i])}
                     if not point or not math.isfinite(timestamp):
                         raise ValueError('Recording contains an invalid sample')
+                    if crosses_midnight:
+                        self._files.select(received_at - (last - timestamp) / 1000)
                     point['_t'] = timestamp / 1000
                     line = encode(point) + '\n'
                     if row in boundaries:
@@ -154,12 +169,13 @@ class SuperWatchRecorder:
                         line = json.dumps({'event': 'discontinuity', 'reason': boundaries[row]},
                                           separators=(',', ':')) + '\n' + line
                     data = line.encode('utf-8')
-                    self._capture.append(data, point['_t'], values=point, gap=boundaries.get(row, 0),
+                    self._files.current.append(data, point['_t'], values=point, gap=boundaries.get(row, 0),
                                          new_layout=previous_names != names)
                     batch_bytes += len(data)
                     previous_names = names
                 with self._condition:
                     self._queued_bytes -= size
+                    self._status.update(self._files.status())
                     self._status['samples'] += len(times)
                     self._status['bytes'] += batch_bytes
                     self._condition.notify_all()
@@ -167,12 +183,13 @@ class SuperWatchRecorder:
             error = str(exc) or type(exc).__name__
         finally:
             try:
-                self._capture.finish(error or self._status['error'])
+                self._files.current.finish(error or self._status['error'])
             except Exception as exc:
                 error = error or str(exc)
             with self._condition:
                 error = error or self._status['error']
                 self._queue.clear()
+                self._status.update(self._files.status())
                 self._status.update(active=False, state='failed' if error else 'completed',
                                     error=error, stopped_at=time.time())
                 self._condition.notify_all()

@@ -31,6 +31,7 @@ class RecordingWorker:
         try:
             from mklink._isolated_serial import _PipeInbox
             self._inbox = _PipeInbox(self.process.stdout, 65536, 'recording-worker-status')
+            self._paths = ()
             self.status = self._reply()
             self._outgoing = queue.Queue(maxsize=1)
             self._writer = threading.Thread(target=self._write, name='recording-worker-input', daemon=True)
@@ -57,6 +58,8 @@ class RecordingWorker:
         if not isinstance(result, dict) or 'state' not in result:
             raise RuntimeError(result.get('error', 'Invalid recording worker response')
                                if isinstance(result, dict) else 'Invalid recording worker response')
+        self._paths += tuple(result.pop('new_paths', ()))
+        result['paths'] = self._paths
         return result
 
     def _send(self, data):
@@ -77,8 +80,8 @@ class RecordingWorker:
             # EOF or the bounded ACK timeout reports failure to the caller.
             pass
 
-    def append(self, values, times, names, boundaries):
-        metadata = json.dumps([names, list(boundaries.items())], ensure_ascii=False).encode('utf-8')
+    def append(self, values, times, names, boundaries, received_at):
+        metadata = json.dumps([names, list(boundaries.items()), received_at], ensure_ascii=False).encode('utf-8')
         values, times = array('f', values).tobytes(), array('d', times).tobytes()
         if len(metadata) > 1048576 or len(values) + len(times) > MAX_BATCH:
             raise ValueError('Recording batch exceeds worker limit')
@@ -117,7 +120,13 @@ class RecordingWorker:
 def main(arguments=None):
     from mklink.superwatch_recording import SuperWatchRecorder
     recorder = None
+    sent_paths = 0
     def reply(value):
+        nonlocal sent_paths
+        if 'paths' in value:
+            paths = value.pop('paths')
+            value['new_paths'] = paths[sent_paths:]
+            sent_paths = len(paths)
         sys.stdout.write(json.dumps(value) + '\n')
         sys.stdout.flush()
     def read_exact(size):
@@ -147,11 +156,11 @@ def main(arguments=None):
                         recorder._status['error'] = 'Acquisition queue overflow; recording is incomplete'
                 reply(recorder.stop())
                 return 0
-            names, boundaries = json.loads(read_exact(metadata_size))
+            names, boundaries, received_at = json.loads(read_exact(metadata_size))
             values, times = array('f'), array('d')
             values.frombytes(read_exact(value_size))
             times.frombytes(read_exact(time_size))
-            recorder.append(values, times, [{'name': name} for name in names], boundaries=boundaries)
+            recorder.append(values, times, [{'name': name} for name in names], boundaries=boundaries, received_at=received_at)
             # At most one batch is in flight beyond the parent's bounded queue.
             with recorder._condition:
                 recorder._condition.wait_for(lambda: not recorder._queued_bytes or not recorder._status['active'])

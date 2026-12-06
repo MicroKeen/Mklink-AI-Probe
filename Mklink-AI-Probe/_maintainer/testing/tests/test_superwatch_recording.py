@@ -123,7 +123,7 @@ def test_overflow_and_disk_error_are_visible_not_success(tmp_path):
     recorder.append(array('f', [1]), array('d', [0]), [{'name': 'v'}])
     assert recorder.stop()['state'] == 'failed'
     recorder = SuperWatchRecorder(tmp_path, _local=True)
-    recorder._capture.stream.close()
+    recorder._files.current.stream.close()
     recorder.append(array('f', [1]), array('d', [0]), [{'name': 'v'}])
     result = recorder.stop()
     assert result['state'] == 'failed' and result['error'] and not result['active']

@@ -520,7 +520,7 @@ class RttStreamManager(RttChannelDecoder):
 
     def start(self, device, *, addr: str | None = None, channel: int = 0,
               mode: int = 0, search_size: int = 0,
-              duration: float = 86400, encoding: str = "utf-8",
+              duration: float | None = None, encoding: str = "utf-8",
               channels: list[int] | None = None, all_channels: bool = False,
               channel_encodings: dict[int, str] | None = None) -> None:
         with self._lifecycle_lock:
@@ -539,7 +539,7 @@ class RttStreamManager(RttChannelDecoder):
 
     def _start_locked(self, device, *, addr: str | None = None, channel: int = 0,
                       mode: int = 0, search_size: int = 0,
-                      duration: float = 86400, encoding: str = "utf-8",
+                      duration: float | None = None, encoding: str = "utf-8",
                       channels: list[int] | None = None, all_channels: bool = False,
                       channel_encodings: dict[int, str] | None = None) -> None:
         """Start RTT polling in a background thread."""
@@ -644,9 +644,9 @@ class RttStreamManager(RttChannelDecoder):
                         }
                         self._active_generation = generation
                 startup.ready()
-                start_time = time.time()
+                deadline = None if duration is None else time.monotonic() + duration
                 while not stop_event.is_set():
-                    if time.time() - start_time > duration:
+                    if deadline is not None and time.monotonic() >= deadline:
                         break
                     if not self._paused.is_set():
                         time.sleep(0.05)
