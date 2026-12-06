@@ -164,7 +164,7 @@ function trackOutputPosition() {
   const log = triggerLog.value
   if (log) followOutput = log.scrollHeight - log.clientHeight - log.scrollTop < 8
 }
-const displayedTriggerLines = computed(() => ispMode.value ? hpmIspOutput(triggerLines.value) : triggerLines.value)
+const displayedTriggerLines = computed(() => ispMode.value && !deployedFormat.value ? hpmIspOutput(triggerLines.value) : triggerLines.value)
 
 const triggerUncertain = ref(false)
 const deployedScriptName = ref('')
@@ -1379,7 +1379,9 @@ async function triggerOffline(): Promise<void> {
       undefined, identityHeaders, ispMode.value ? 'hpm_rom_isp_uart' : undefined,
       deployedPackageCrc.value, deployedFormat.value,
     )
-    if (result.lines.length) triggerLines.value = result.lines
+    if (deployedFormat.value && result.status === 'completed' && result.receipt?.detail === 0) {
+      triggerLines.value = [tr('下载器已确认完成', 'Probe confirmed completion') + ' · ' + deployedScriptName.value]
+    } else if (result.lines.length) triggerLines.value = result.lines
     triggerUncertain.value = result.status === 'unknown'
     ispConnection.value = 'idle'
     notice.value = result.status === 'completed' ? tr('脱机下载执行完成', 'Offline flashing completed')

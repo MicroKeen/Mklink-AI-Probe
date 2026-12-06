@@ -1479,6 +1479,15 @@ describe('OfflineFlashView', () => {
     await flushPromises()
     expect(offlineMocks.preview.mock.lastCall?.[0]).toMatchObject({ programming_protocol: 'hpm_rom_isp_uart', automatic_programming: true, max_success_count: 3 })
     expect(offlineMocks.preview.mock.lastCall?.[0]).not.toHaveProperty('jtag_clock_hz')
+    offlineMocks.deploy.mockResolvedValueOnce({ status: 'deployed', model: 'V4', task_format: 'hpm_v1',
+      script_name: 'HPM5301/app.MKP', package_crc: 0x12345678 })
+    offlineMocks.trigger.mockResolvedValueOnce({ status: 'completed', receipt: { detail: 0 }, lines: ["{'receipt': {'detail': 0}}"] })
+    await field('deploy').trigger('click')
+    await flushPromises()
+    await field('trigger').trigger('click')
+    await flushPromises()
+    expect(offlineMocks.trigger.mock.lastCall?.slice(-2)).toEqual([0x12345678, 'hpm_v1'])
+    expect(wrapper.get('[data-testid="trigger-output"]').text()).toContain('下载器已确认完成 · HPM5301/app.MKP')
   })
 
   it.each(['HPM5301xEGx', 'HPM5300', 'HPM5E31', 'HPM6280', 'HPM6E80', 'HPM6750', 'HPM6880', 'HPM6P81'])('previews and deploys %s ISP images with offset addresses and voltage presets', async part => {

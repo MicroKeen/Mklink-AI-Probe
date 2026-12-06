@@ -190,6 +190,7 @@ export interface OfflineDeployResult {
 }
 
 export interface OfflineTriggerResult {
+  receipt?: { detail: number }
   acquisition?: { errors: string[] }
   status: 'completed' | 'failed' | 'unknown'
   lines: string[]
