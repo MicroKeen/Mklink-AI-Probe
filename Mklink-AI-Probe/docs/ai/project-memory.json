@@ -1,20 +1,20 @@
 {
   "schema_version": 1,
-  "updated_at": "2026-12-06",
+  "updated_at": "2026-12-07",
   "repository": {
     "url": "https://github.com/MicroKeen/Mklink-AI-Probe",
     "project_root": "Mklink-AI-Probe",
     "branch": "codex/daily-capture-logs",
-    "head": "b50c838b",
+    "head": "5ca46080",
     "remote_head": "main 基线 f25931d1（PR #104）",
-    "working_tree": "日志改动 18ca8f11，生产前端 b50c838b。"
+    "working_tree": "0.5.3 本地覆盖包 4f3ae798，同包前端 5ca46080。"
   },
   "mission": {
     "product": "维护 MKLink 烧录、调试、桌面/Web、Skill/CLI/MCP。"
   },
   "current_session": {
     "status": "线上 0.5.2，0.5.3 按版本号提示升级。V3 使用 MKP 和原生出厂设置。",
-    "current_task": "[RTT、串口和 SuperWatch 跨日记录验收](../verification/v053-daily-capture.md)。"
+    "current_task": "[0.5.3 发布前覆盖验收](../verification/v053-release-install.md)，PR #105。"
   },
   "milestones": [
     {

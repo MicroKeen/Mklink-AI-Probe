@@ -4,12 +4,12 @@
 
 ## 当前断点
 
-- 更新时间：`2026-12-06`
+- 更新时间：`2026-12-07`
 - 分支：`codex/daily-capture-logs`
-- HEAD：`b50c838b`
+- HEAD：`5ca46080`
 - 远端 HEAD：`main 基线 f25931d1（PR #104）`
-- 工作树：日志改动 18ca8f11，生产前端 b50c838b。
-- 当前任务：[RTT、串口和 SuperWatch 跨日记录验收](../verification/v053-daily-capture.md)。
+- 工作树：0.5.3 本地覆盖包 4f3ae798，同包前端 5ca46080。
+- 当前任务：[0.5.3 发布前覆盖验收](../verification/v053-release-install.md)，PR #105。
 - 状态：`线上 0.5.2，0.5.3 按版本号提示升级。V3 使用 MKP 和原生出厂设置。`
 
 ## 里程碑
