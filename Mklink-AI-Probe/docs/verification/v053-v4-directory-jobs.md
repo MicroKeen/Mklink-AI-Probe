@@ -72,3 +72,5 @@
 - 软件验证通过 917 项后端和 98 项前端测试。生产 Web 页面在模拟探针上分别部署、触发 HPM JTAG 和 UART ISP，检查发出的任务类型、包名和 CRC、可见运行输出，以及旧文件过滤。独立 WebView2 桌面窗口渲染和关闭正常。候选 `F:/MKLink-Build/artifacts/MKLink-MKP-Only-688767e0` 校验了 567 个文件。测试记录在 `F:/MKLink-Build/offline-mkp-only-20261206`。
 - 普通 V4 固件 `12c4da91` 实报扩展页 1 为 0x000001FF。已安装版本 29005919 的 SDK 部署 `HPM5301_TEST/hello_world.MKP`，3d3d661b 的公开 HTTP 预览与卡上配方逐字节一致，CRC32 为 79DD93FA。历史 .HPM 的计数请求由固件以状态 2 拒绝。
 - 操作者在屏幕上运行任务，拔下并重新接回同一块 HPM5301。下载器计数与独立读取的 .STA 均从 0/2 到 2/2，pending=0。操作者确认满额后再次按开始显示 Limit reached，仍为 2/2。JTAG 读回 80,896 字节，与原始 BIN 逐字节一致。证据在 `F:/MKLink-Build/v4-hello-jtag-unified-20261206/screen-acceptance.json`。此轮实板覆盖普通 V4 的 HPM JTAG；HPMLink、UART ISP 在本轮统一扩展名下的实机测试待验证。
+
+本机最终覆盖安装 688767e0，原目录 D:/Program Files/Mklink AI Probe。NSIS 正常退出，3835 个安装文件哈希一致。通过原桌面快捷方式启动的进程由安装目录提供，8766 端口健康检查返回 ok。已安装的桌面和浏览器 Web 在模拟下载器上分别验证 JTAG、UART ISP 的部署、触发、完成包名及旧文件过滤。独立调用安装版 HTTP 接口生成三种同名 .MKP，并验证旧 .HPM 预览返回 422；未绑定的实例在触发请求到达设备前返回 409。记录见 `F:/MKLink-Build/reports/v053-install-688767e0/installed-check.json`。
