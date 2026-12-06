@@ -1,45 +1,45 @@
 {
   "schema": "mklink-firmware-v1",
-  "published_at": "2026-11-28T16:13:59Z",
+  "published_at": "2026-12-06T16:33:42Z",
   "firmwares": [
     {
       "family": "hpmlink",
       "model": "V4",
-      "version": "V4.7.5",
-      "name": "HPMLink_V4.7.5.uf2",
-      "size": 1648128,
-      "sha256": "a87e39ccf6584ab99b4d2c3f0cbe00436444ef39e19d83de71cef412b5a7aee7",
-      "uf2_blocks": 3219,
+      "version": "V4.8.0",
+      "name": "HPMLink_V4.8.0.uf2",
+      "size": 1435136,
+      "sha256": "07c9de98ffc6810094a429a4f292953e68a3abc3fc60634e2628e160b24b093e",
+      "uf2_blocks": 2803,
       "urls": {
-        "github": "https://github.com/MicroKeen/Mklink-AI-Probe/releases/download/firmware-assets/HPMLink_V4.7.5.uf2"
+        "github": "https://github.com/MicroKeen/Mklink-AI-Probe/releases/download/firmware-assets/HPMLink_V4.8.0.uf2"
       },
-      "build_id": "2026-11-27T10:49:12"
+      "build_id": "2026-12-06T16:14:46"
     },
     {
       "family": "microlink",
       "model": "V3",
-      "version": "V3.7.1",
-      "name": "MicroLink_V3.7.1.uf2",
-      "size": 861184,
-      "sha256": "95096e9420b7b3047310d55f36cb996b42f3f1333e9edc0bae18e856ea4eb04d",
-      "uf2_blocks": 1682,
+      "version": "V3.8.0",
+      "name": "MicroLink_V3.8.0.uf2",
+      "size": 456704,
+      "sha256": "ac169ed568580a301e888be3b9ae42ed3dc5ae00679d9891d4c3de1cdab3a3c3",
+      "uf2_blocks": 892,
       "urls": {
-        "github": "https://github.com/MicroKeen/Mklink-AI-Probe/releases/download/firmware-assets/MicroLink_V3.7.1.uf2"
+        "github": "https://github.com/MicroKeen/Mklink-AI-Probe/releases/download/firmware-assets/MicroLink_V3.8.0.uf2"
       },
-      "build_id": "2026-11-27T11:42:36"
+      "build_id": "2026-12-06T15:44:43"
     },
     {
       "family": "microlink",
       "model": "V4",
-      "version": "V4.7.5",
-      "name": "MicroLink_V4.7.5.uf2",
-      "size": 1648640,
-      "sha256": "3b20da792da9c72779ded64f88e9e1f7cf9bebcc43e335ac908607ebb77cf638",
-      "uf2_blocks": 3220,
+      "version": "V4.8.0",
+      "name": "MicroLink_V4.8.0.uf2",
+      "size": 1435136,
+      "sha256": "9178ec63a63e32d77156d455d4ec1e637807f575086a0eff4826ad1912b1df6b",
+      "uf2_blocks": 2803,
       "urls": {
-        "github": "https://github.com/MicroKeen/Mklink-AI-Probe/releases/download/firmware-assets/MicroLink_V4.7.5.uf2"
+        "github": "https://github.com/MicroKeen/Mklink-AI-Probe/releases/download/firmware-assets/MicroLink_V4.8.0.uf2"
       },
-      "build_id": "2026-11-27T10:49:12"
+      "build_id": "2026-12-06T16:14:46"
     }
   ]
 }
