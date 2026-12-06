@@ -37,7 +37,7 @@ async function refresh(list: boolean) {
     if (list) {
       const inventory = await api.counterPackages(probeId, headers)
       if (current !== generation || inventory.probe_id !== probeId) return
-      paths.value = inventory.paths
+      paths.value = inventory.paths.filter(path => path.toLowerCase().endsWith('.mkp'))
       searched.value = true
       const preferred = props.preferred && '/' + props.preferred.replace(/^\/+/, '')
       if (!paths.value.includes(selected.value)) {

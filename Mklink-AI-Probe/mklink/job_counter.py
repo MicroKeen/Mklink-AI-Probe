@@ -24,8 +24,8 @@ def supported(bridge):
 
 def counter_path(path):
     if (not isinstance(path, str) or not path.startswith('/') or not path.isascii() or len(path) > 63
-            or not path.casefold().endswith(('.mkp', '.hpm'))):
-        raise ValueError('Select an absolute ASCII .MKP or .HPM path of at most 63 bytes')
+            or not path.casefold().endswith('.mkp')):
+        raise ValueError('Select an absolute ASCII .MKP path of at most 63 bytes')
     for component in path[1:].split('/'):
         if (not component or any(not ch.isprintable() or ch in '<>:"\\|?*' for ch in component)
                 or component.endswith((' ', '.'))
@@ -173,13 +173,11 @@ def deployed_packages(root, *, fixed_slot_only=False, include_hpm=False, include
                 except ValueError:
                     continue
                 visit(entry)
-            elif entry.is_file() and name.upper() != '/MKLJOB.MKP' and entry.suffix.upper() in ('.MKP', '.HPM'):
-                hpm = entry.suffix.upper() == '.HPM'
-                if not hpm:
-                    with entry.open('rb') as stream:
-                        hpm = hpm_recipe_header(stream.read(8))
-                    if hpm and not unified_hpm:
-                        continue
+            elif entry.is_file() and name.upper() != '/MKLJOB.MKP' and entry.suffix.upper() == '.MKP':
+                with entry.open('rb') as stream:
+                    hpm = hpm_recipe_header(stream.read(8))
+                if hpm and not unified_hpm:
+                    continue
                 if hpm and not is_tracked_hpm(entry, jtag=include_hpm, isp=include_isp) or not hpm and not include_mkp:
                     continue
                 try:

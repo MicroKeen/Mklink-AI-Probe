@@ -237,20 +237,20 @@ def test_native_deployment_and_trigger_preserve_probe_id_and_CRC(project, native
     monkeypatch.setattr(bridge, 'read_feature_page1', lambda: 0)
     refused = client.post(path + '/trigger', json=args)
     assert refused.status_code == 422 and refused.json()['detail']['not_started']
-    monkeypatch.setattr(bridge, 'read_feature_page1', lambda: 8)
+    monkeypatch.setattr(bridge, 'read_feature_page1', lambda: 0x108)
     stale = client.post(path + '/trigger', json={**args, 'package_crc': args['package_crc'] ^ 1})
     assert stale.status_code == 409 and stale.json()['detail']['not_started']
     assert stale.headers['X-MKLink-Submission'] == 'not-started'
     assert client.post(path + '/trigger', json=args).status_code == 200
     recipe = b"HPMJOB1\nhpm.program_verified('/Line A/app.bin',2147483648)\n"
-    (folder / 'JOB.HPM').write_bytes(recipe)
-    args.update(task_format='hpm_v1', script_name='Line A/JOB.HPM', package_crc=zlib.crc32(recipe))
+    (folder / 'JOB.MKP').write_bytes(recipe)
+    args.update(task_format='hpm_v1', script_name='Line A/JOB.MKP', package_crc=zlib.crc32(recipe))
     monkeypatch.setattr('mklink.native_hpm.enabled', lambda b: b is bridge)
     ran = client.post(path + '/trigger', json=args)
     assert ran.status_code == 200, ran.text
     requests = [f[2][8:] for f in link.frames if f[0] == 0x1c]
     assert len(requests) == 3 and requests[1][8:] == b'/Line A/MKLINK.MKP'
-    assert requests[-1][0:2] == bytes((2, 1)) and requests[-1][8:] == b'/Line A/JOB.HPM'
+    assert requests[-1][0:2] == bytes((2, 1)) and requests[-1][8:] == b'/Line A/JOB.MKP'
 
     assert not any(w.startswith(b'load.') for w in link.writes)
 

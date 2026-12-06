@@ -22,7 +22,8 @@ def sparse(*addresses):
 
 
 def project(name, address, **overrides):
-    return dict(model="V4", target_part="HPM5301", board=BOARD, script_name="TEST.HPM",
+    overrides.setdefault("package_directory", "Line A")
+    return dict(model="V4", target_part="HPM5301", board=BOARD,
                 task_format="hpm_v1", algorithms=[], firmwares=[dict(id="app", file_name=name,
                 format=name.split(".")[-1], base_address=address, upload_index=0)], **overrides)
 
@@ -94,11 +95,13 @@ def test_staged_bundle_rejects_out_of_range_without_replacing_old_files(tmp_path
     volume.mkdir()
     (volume / "TEST.HPM").write_bytes(b"previous job")
     monkeypatch.setattr("mklink.mkp_transport.bound_hpm_disk", lambda bridge: ("probe", volume))
+    from types import SimpleNamespace
+    bridge = SimpleNamespace(_native_product_id=2, read_feature_page1=lambda: 0x100)
     src = tmp_path / "app.bin"
     src.write_bytes(b"XY")
     config = parse_offline_config(project("app.bin", END - 1))
     with pytest.raises(OfflineDownloadError, match=BOARD):
-        deploy_offline_bundle(config, volume, firmware_sources={"app": src}, algorithm_sources={}, hpm_bridge=object())
+        deploy_offline_bundle(config, volume, firmware_sources={"app": src}, algorithm_sources={}, hpm_bridge=bridge)
     assert [(item.name, item.read_bytes()) for item in volume.iterdir()] == [("TEST.HPM", b"previous job")]
 
 

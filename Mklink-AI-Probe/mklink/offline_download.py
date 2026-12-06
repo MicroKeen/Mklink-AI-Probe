@@ -189,18 +189,17 @@ def screen_package_name(filename: str) -> str:
 def deployed_native_path(values: Mapping[str, object]) -> str:
     """Validate the addressed file before a caller can dispatch any native trigger."""
     hpm = values.get('task_format') == 'hpm_v1'
-    suffixes = ('.mkp', '.hpm') if hpm else ('.mkp',)
     raw = values.get('script_name', '' if hpm else 'MKLINK.MKP')
     if not isinstance(raw, str) or not raw.isascii() or not raw:
         raise OfflineDownloadError('Expected the deployed ASCII job path')
     parts = raw.removeprefix('/').split('/')
-    if len(parts) not in (1, 2) or not all(parts) or not parts[-1].lower().endswith(suffixes):
+    if len(parts) not in (1, 2) or not all(parts) or not parts[-1].lower().endswith('.mkp'):
         raise OfflineDownloadError('Expected the deployed job path and matching task format')
     folder = parts[0] if len(parts) == 2 else ''
     name = parts[-1]
     if values.get('package_directory', folder) != folder:
         raise OfflineDownloadError('Job path does not match the deployment directory')
-    if hpm and not folder and name.lower().endswith('.mkp'):
+    if hpm and not folder:
         raise OfflineDownloadError('HPM .MKP jobs require a named directory')
     if folder or hpm:
         if values.get('model') != 'V4':
@@ -563,26 +562,18 @@ def parse_offline_config(
     if not isinstance(directory, str) or directory and (model != 'V4' or not (native_hpm or native_arm)):
         raise OfflineDownloadError('Named job directories require a native V4 screen job')
     requested = payload.get('script_name')
+    if isinstance(requested, str) and requested.lower().endswith('.hpm'):
+        raise OfflineDownloadError('请选择与第一个 BIN 或 HEX 同名的 .MKP 烧录包。')
     if native_hpm or directory:
-        # Existing SDK projects can still address a previously deployed .HPM recipe.
-        if native_hpm and isinstance(requested, str) and requested.lower().endswith('.hpm'):
-            job_name = requested
-        elif native_hpm and not requested and not directory:
-            job_name = 'MKLINK.HPM'  # Legacy root-level SDK project
-        else:
-            first = raw_firmwares[0] if raw_firmwares else {}
-            original = first.get('original_name') or first.get('file_name', 'MKLINK.bin')
-            if not isinstance(original, str) or Path(original).suffix.lower() not in ('.bin', '.hex'):
-                raise OfflineDownloadError('Expected the original BIN or HEX filename')
-            job_name = original.rsplit('.', 1)[0] + '.MKP'
-            if native_hpm and requested and requested != job_name:
-                raise OfflineDownloadError('Use the first image filename for the HPM .MKP job')
-        if job_name.lower().endswith('.mkp'):
-            if not directory:
-                raise OfflineDownloadError('请为同名 .MKP 任务填写一级 U 盘目录。')
-            screen_package_name(job_name)
-        else:
-            _file_name(job_name, 'HPM job name', ('.hpm',))
+        if not directory:
+            raise OfflineDownloadError('请为同名 .MKP 任务填写一级 U 盘目录。')
+        first = raw_firmwares[0] if raw_firmwares else {}
+        original = first.get('original_name') or first.get('file_name', 'MKLINK.bin')
+        if not isinstance(original, str) or Path(original).suffix.lower() not in ('.bin', '.hex'):
+            raise OfflineDownloadError('Expected the original BIN or HEX filename')
+        job_name = screen_package_name(original.rsplit('.', 1)[0] + '.MKP')
+        if native_hpm and requested is not None and requested != job_name:
+            raise OfflineDownloadError('HPM 烧录包必须与第一个镜像同名，并使用 .MKP 扩展名。')
         native_job_path(directory, job_name)
     else:
         job_name = str(requested or 'offline_download.py')
@@ -1286,9 +1277,10 @@ def deploy_offline_bundle(
         from mklink.mkp_transport import bound_hpm_disk
         if hpm_bridge is None or bound_hpm_disk(hpm_bridge)[1].resolve() != Path(disk_root).resolve():
             raise OfflineDownloadError('HPMJOB1 requires the application volume of the selected native V4')
-        if config.script_name.lower().endswith('.mkp'):
-            from mklink.mkp_transport import require_unified_hpm
-            require_unified_hpm(hpm_bridge)
+        from mklink.mkp_transport import require_unified_hpm
+        if not config.package_directory or not config.script_name.lower().endswith('.mkp'):
+            raise OfflineDownloadError('HPM .MKP 任务需要放在用户指定的目录内。')
+        require_unified_hpm(hpm_bridge)
         if config.jtag_clock_hz is not None:
             from mklink.probe_info import HPM_JOB_JTAG_CLOCK
             if not hpm_bridge.read_feature_page1() & HPM_JOB_JTAG_CLOCK:

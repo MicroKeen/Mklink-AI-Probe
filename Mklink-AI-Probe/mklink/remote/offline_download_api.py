@@ -1212,15 +1212,13 @@ def create_offline_download_router(
 
         def read(bridge, probe_id, supported):
             from mklink.probe_info import HPM_MKP_FILENAME
-            hpm_path = not listing and path.lower().endswith('.hpm')
             arm = supported and job_counter.supported(bridge)
-            check_hpm = listing or hpm_path or not arm
+            check_hpm = listing or not arm
             hpm_jtag = check_hpm and job_counter.hpm_supported(bridge, isp=False)
             hpm_isp = check_hpm and job_counter.hpm_supported(bridge, isp=True)
             hpm = hpm_jtag or hpm_isp
             unified_hpm = hpm and bool(bridge.read_feature_page1() & HPM_MKP_FILENAME)
-            available = (hpm or arm) if listing else (hpm if hpm_path else arm or unified_hpm)
-            if not available:
+            if not (arm or unified_hpm):
                 raise HTTPException(409, '当前下载器固件不支持此任务的烧录计数。')
             if listing:
                 get_volume = bound_disk if arm else bound_hpm_disk
@@ -1404,9 +1402,8 @@ def create_offline_download_router(
                         def install_hpm(bridge, probe_id, supported):
                             if not enabled(bridge) or bound_hpm_disk(bridge, probe_id)[1].resolve() != disk_root.resolve():
                                 raise HTTPException(409, 'HPMJOB1 requires the selected native V4 and its application volume')
-                            if config.script_name.lower().endswith('.mkp'):
-                                from mklink.mkp_transport import require_unified_hpm
-                                require_unified_hpm(bridge)
+                            from mklink.mkp_transport import require_unified_hpm
+                            require_unified_hpm(bridge)
                             reply = None
                             if config.hpm_isp is not None and config.max_success_count is None:
                                 reply = bridge.send_command(CAPABILITY_COMMAND)
@@ -1494,6 +1491,8 @@ def create_offline_download_router(
             raise HTTPException(422, "Unsupported offline programming protocol")
         if protocol == "hpm_rom_isp_uart" and str(values.get("model", "")).upper() != "V4":
             raise HTTPException(422, "USART ISP requires HPMLINK V4")
+        if str(values.get('script_name', '')).lower().endswith('.hpm'):
+            raise HTTPException(422, '请选择 .MKP 烧录包。')
         raw_port = values.get("port")
         port = str(raw_port) if raw_port else None
         runtime = getattr(request.app.state, 'shared_runtime', None)
@@ -1508,7 +1507,7 @@ def create_offline_download_router(
             if native:
                 from mklink.offline_download import deployed_native_path
                 name = deployed_native_path(values)
-            elif values.get('package_directory') or '/' in str(values.get('script_name', '')) or str(values.get('script_name', '')).lower().endswith('.hpm'):
+            elif values.get('package_directory') or '/' in str(values.get('script_name', '')):
                 raise OfflineDownloadError('Named jobs require the deployed native task format and CRC')
         except OfflineDownloadError as error:
             raise HTTPException(422, str(error)) from error

@@ -91,12 +91,12 @@ def test_hpmjob_rejects_unlisted_commands_and_unverified_disk(tmp_path):
     from mklink.native_hpm import recipe
     from mklink.offline_download import generate_offline_script, parse_offline_config, deploy_offline_bundle
     from test_hpm_isp_offline import payload
-    body = dict(payload(), task_format='hpm_v1', script_name='CUSTOM.HPM')
+    body = dict(payload(), task_format='hpm_v1', script_name='app.MKP', package_directory='Line')
     config = parse_offline_config(body)
     from hpm_recipe_fixture import render_recipe
     text = render_recipe(config)
     assert text.startswith('HPMJOB1\nhpm.isp_config(')
-    assert 'hpm.isp_program(' in text and '"/app.bin"' in text
+    assert 'hpm.isp_program(' in text and '"/Line/app.bin"' in text
     assert not any(word in text for word in ('import ', 'path0', 'if ', 'rc ='))
     with pytest.raises(ValueError, match='volume'):
         deploy_offline_bundle(config, tmp_path, firmware_sources={}, algorithm_sources={})
@@ -106,7 +106,7 @@ def test_hpmjob_rejects_unlisted_commands_and_unverified_disk(tmp_path):
             recipe([line])
 
 
-def test_native_hpm_http_deploy_writes_root_recipe_and_image(cold_probe, tmp_path, monkeypatch):
+def test_native_hpm_http_deploy_writes_named_package_and_image(cold_probe, tmp_path, monkeypatch):
     import json
     from types import SimpleNamespace
     from fastapi.testclient import TestClient
@@ -135,13 +135,14 @@ def test_native_hpm_http_deploy_writes_root_recipe_and_image(cold_probe, tmp_pat
         return {'job_id': 'file-test', 'request_id': request_id, 'state': 'succeeded', 'result': await run()}
     app.state.shared_runtime = SimpleNamespace(app=app, info=selected, require_identity=lambda: None,
                                               jobs=SimpleNamespace(record_deployment=record))
-    config = dict(payload(), task_format='hpm_v1', script_name='LINE.HPM')
+    monkeypatch.setattr(bridge, 'read_feature_page1', lambda: 0x108)
+    config = dict(payload(), task_format='hpm_v1', script_name='app.MKP', package_directory='Line')
     client = TestClient(app)
     response = client.post('/api/offline-download/deploy', data={'config_json': json.dumps(config)},
                            files={'firmware_files': ('app.bin', b'app-test')})
     assert response.status_code == 200, response.text
-    assert response.json()['script_name'] == 'LINE.HPM'
-    assert sorted(p.name for p in disk.iterdir()) == ['LINE.HPM', 'app.bin']
-    assert (disk / 'app.bin').read_bytes() == b'app-test'
-    assert (disk / 'LINE.HPM').read_bytes().startswith(b'HPMJOB1\n')
+    assert response.json()['script_name'] == 'Line/app.MKP'
+    assert sorted(p.name for p in (disk / 'Line').iterdir()) == ['app.MKP', 'app.bin']
+    assert (disk / 'Line/app.bin').read_bytes() == b'app-test'
+    assert (disk / 'Line/app.MKP').read_bytes().startswith(b'HPMJOB1\n')
     assert [w for w in wire.writes if w.startswith(b'hpm.')] == [b'hpm.isp_supported()\n']

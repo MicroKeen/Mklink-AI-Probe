@@ -289,6 +289,7 @@ const folderError = computed(() => {
     ? tr('目录和文件组成的完整路径最多为 63 字节。', 'The complete path is limited to 63 bytes.') : ''
 })
 const needsHpmFilenameUpdate = computed(() => nativeHpmJob.value && disk.value?.available && featurePage.value != null && !(featurePage.value & 256))
+const deployedFormat = ref<'mkp_v1' | 'hpm_v1'>()
 const deployedPackageCrc = ref<number>()
 const connectUnderReset = ref(false)
 const effectiveScriptName = computed(() => (
@@ -1304,6 +1305,7 @@ async function deploy(): Promise<void> {
     deployedModel.value = ''
     const result = await offline.deploy(request.payload, request.firmwareFiles, request.flmFiles, deploymentRequestId.value, identityHeaders)
     deploymentUncertain.value = false
+    deployedFormat.value = result.task_format ?? (request.payload.task_format === 'script' ? undefined : request.payload.task_format)
     deployedScriptName.value = result.script_name
     triggerUncertain.value = false
     deployedPackageCrc.value = result.package_crc
@@ -1330,6 +1332,7 @@ async function queryDeployment(deploymentError?: unknown): Promise<void> {
     const job = await offline.deploymentStatus(deploymentRequestId.value)
     if (job.state === 'succeeded' && job.result?.status === 'deployed') {
       deploymentUncertain.value = false
+      deployedFormat.value = job.result.task_format
       deployedScriptName.value = job.result.script_name
       deployedPackageCrc.value = job.result.package_crc
       deployedModel.value = job.result.model
@@ -1374,7 +1377,7 @@ async function triggerOffline(): Promise<void> {
         if (ispMode.value) ispConnection.value = hpmIspConnection(ispConnection.value, line)
       },
       undefined, identityHeaders, ispMode.value ? 'hpm_rom_isp_uart' : undefined,
-      ...(deployedPackageCrc.value === undefined ? [] : [deployedPackageCrc.value]),
+      deployedPackageCrc.value, deployedFormat.value,
     )
     if (result.lines.length) triggerLines.value = result.lines
     triggerUncertain.value = result.status === 'unknown'

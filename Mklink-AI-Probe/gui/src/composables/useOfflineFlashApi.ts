@@ -168,6 +168,7 @@ export function useOfflineFlashApi() {
     identityHeaders: Record<string, string> = {},
     programmingProtocol?: 'hpm_rom_isp_uart',
     packageCrc?: number,
+    packageFormat: 'mkp_v1' | 'hpm_v1' = 'mkp_v1',
   ): Promise<OfflineTriggerResult> {
     const headers = new Headers({
       ...identityHeaders,
@@ -180,7 +181,7 @@ export function useOfflineFlashApi() {
       body: JSON.stringify({
         model,
         script_name: scriptName,
-        ...(packageCrc === undefined ? {} : { task_format: scriptName.toLowerCase().endsWith('.hpm') ? 'hpm_v1' : 'mkp_v1', package_crc: packageCrc }),
+        ...(packageCrc === undefined ? {} : { task_format: packageFormat, package_crc: packageCrc }),
         ...(programmingProtocol ? { programming_protocol: programmingProtocol } : {}),
         ...(port ? { port } : {}),
       }),

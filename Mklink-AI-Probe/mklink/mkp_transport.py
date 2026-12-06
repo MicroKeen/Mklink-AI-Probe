@@ -292,8 +292,7 @@ def run_deployed_job(bridge, expected_crc: int, *, slot: int, probe_id=None, job
     if job_path is not None:
         if slot != 1 or not isinstance(job_path, str):
             raise ValueError('Named execution requires an offline job path')
-        legacy_hpm = job_path.lower().endswith('.hpm')
-        job_path = deployed_native_path({'model': 'V4', 'task_format': 'hpm_v1' if legacy_hpm or expected_hpm else 'mkp_v1', 'script_name': job_path})
+        job_path = deployed_native_path({'model': 'V4', 'task_format': 'hpm_v1' if expected_hpm else 'mkp_v1', 'script_name': job_path})
         name = job_path
     with bridge._native_command_slot(NATIVE_JOB_COMMAND):
         if job_path is None:
@@ -316,14 +315,13 @@ def run_deployed_job(bridge, expected_crc: int, *, slot: int, probe_id=None, job
                 with path.open('rb') as stream:
                     header = stream.read(8)
                 hpm = job_counter.hpm_recipe_header(header)
-                if (legacy_hpm and not hpm or expected_hpm is not None and hpm != expected_hpm
+                if (expected_hpm is not None and hpm != expected_hpm
                         or not hpm and not header.startswith(b'MKP1')):
                     raise DeployedJobChanged('部署文件内容与任务类型不符，请重新部署。')
                 if hpm:
-                    if not legacy_hpm:
-                        if not folder:
-                            raise JobNotStarted('HPM .MKP 任务需要放在用户指定的目录内。')
-                        require_unified_hpm(bridge)
+                    if not folder:
+                        raise JobNotStarted('HPM .MKP 任务需要放在用户指定的目录内。')
+                    require_unified_hpm(bridge)
                     from mklink.native_hpm import enabled
                     if not enabled(bridge) or not 8 <= path.stat().st_size <= 16384:
                         raise DeployedJobChanged('HPM 作业文件或下载器不匹配，请重新核对。')

@@ -1830,12 +1830,14 @@ def test_native_hpm_job_references_ascii_destinations_for_localized_images(tmp_p
     image.write_bytes(b'example')
     (disk / 'app.bin').write_bytes(b'keep original')
     config = parse_offline_config({'model': 'V4', 'task_format': 'hpm_v1',
-        'script_name': 'MKLINK.HPM', 'package_directory': 'Line A', 'target_part': 'HPM5301', 'board': 'hpm5301evklite',
-        'firmwares': [{'id': 'image', 'file_name': '应用.bin', 'format': 'bin', 'upload_index': 0,
+        'package_directory': 'Line A', 'target_part': 'HPM5301', 'board': 'hpm5301evklite',
+        'firmwares': [{'id': 'image', 'original_name': 'Demo.v1.bin', 'file_name': '应用.bin', 'format': 'bin', 'upload_index': 0,
                        'base_address': '0x80000400', 'algorithm_id': ''}], 'algorithms': []})
     monkeypatch.setattr(mkp_transport, 'bound_hpm_disk', lambda bridge: ('v4', disk))
-    result = deploy_offline_bundle(config, disk, firmware_sources={'image': image}, algorithm_sources={}, hpm_bridge=object())
-    assert result['script_name'] == 'Line A/MKLINK.HPM'
+    from types import SimpleNamespace
+    bridge = SimpleNamespace(_native_product_id=2, read_feature_page1=lambda: 0x100)
+    result = deploy_offline_bundle(config, disk, firmware_sources={'image': image}, algorithm_sources={}, hpm_bridge=bridge)
+    assert result['script_name'] == 'Line A/Demo.v1.MKP'
     assert 'hpm.program_verified("/Line A/image-1.bin",0x80000400)' in (disk / result['script_name']).read_text(encoding='utf-8')
     assert (disk / 'Line A/image-1.bin').read_bytes() == image.read_bytes()
     assert (disk / 'app.bin').read_bytes() == b'keep original'

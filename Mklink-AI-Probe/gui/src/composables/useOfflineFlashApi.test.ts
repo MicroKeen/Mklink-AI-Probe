@@ -71,6 +71,13 @@ describe('useOfflineFlashApi', () => {
     expect(new Headers(options.headers).get('X-MKLink-Request-Id')).toBe('receipt')
   })
 
+  it.each(['hpm_v1', 'mkp_v1'] as const)('submits a named .MKP with its deployment type %s', async format => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({ status: 'completed', lines: [] }))))
+    await useOfflineFlashApi().trigger('V4', 'Line A/Demo.MKP', undefined, undefined, {}, undefined, 123, format)
+    const options = vi.mocked(fetch).mock.calls[0][1]!
+    expect(JSON.parse(String(options.body))).toMatchObject({ script_name: 'Line A/Demo.MKP', package_crc: 123, task_format: format })
+  })
+
   it('delivers offline trigger lines before resolving the final result', async () => {
     const encoder = new TextEncoder()
     let finish: (() => void) | undefined
