@@ -249,3 +249,37 @@ def test_clock_bundle_matches_preview_and_requires_separate_bit(setup_job, monke
 def test_invalid_native_clock_rejected(rate):
     with pytest.raises(ValueError, match='JTAG'):
         parse_offline_config(hpm_project('app.bin', BASE, jtag_clock_hz=rate))
+
+@pytest.mark.parametrize('isp', [False, True])
+def test_image_named_mkp_uses_real_recipe_and_preserves_counter(setup_job, monkeypatch, isp):
+    device, link, root, _, raw = setup_job
+    del raw['script_name']
+    raw['firmwares'][0]['original_name'] = 'Demo (rev 1).v2.bin'
+    raw.update(package_directory='Line A', automatic_programming=True)
+    if isp:
+        raw.update(programming_protocol='hpm_rom_isp_uart', hpm_isp={})
+    deploy = Device.deploy_hpm_isp_job if isp else Device.deploy_hpm_jtag_job
+    capabilities = 0xf8
+    monkeypatch.setattr(device._bridge, 'read_feature_page1', lambda: capabilities)
+    with pytest.raises(JobNotStarted, match='升级'):
+        deploy(device, raw)
+    assert not (root/'Line A').exists()
+    capabilities |= 1 << 8
+    result = deploy(device, raw)
+    expected = 'Line A/Demo (rev 1).v2.MKP'
+    assert result['script_name'] == expected
+    path = root / expected
+    assert path.read_bytes().startswith(b'HPMJOB4 ISP' if isp else b'HPMJOB3 COUNT')
+    state = path.with_suffix('.MKP.STA')
+    original = state.read_bytes()
+    crc = result['package_crc']
+    link.counter_reply = b'\0' + struct.pack('<5I', 0, crc, 1, 1, 0)
+    assert deploy(device, raw) == result and state.read_bytes() == original
+    assert job_counter.deployed_packages(root, unified_hpm=True, include_hpm=not isp, include_isp=isp) == ['/'+expected]
+    assert job_counter.deployed_packages(root, unified_hpm=False) == []
+    with pytest.raises(JobNotStarted, match='类型'):
+        run_deployed_job(device._bridge, crc, slot=1, job_path=expected, expected_hpm=False)
+    assert not [f for f in link.frames if f[0] == 0x1c]
+    run_deployed_job(device._bridge, crc, slot=1, job_path=expected, expected_hpm=True)
+    name = ('/'+expected).encode('ascii')
+    assert [f[2][8:] for f in link.frames if f[0] == 0x1c] == [struct.pack('<BBHI', 2, 1, len(name), crc)+name]

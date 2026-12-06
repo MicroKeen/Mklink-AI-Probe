@@ -618,7 +618,7 @@ def export_local_project(project, output):
     write_local_package(output, package)
     if payload.get("package_directory"):
         from mklink.offline_download import native_job_path
-        manifest["probe_path"] = native_job_path(payload["package_directory"], "MKLINK.MKP")
+        manifest["probe_path"] = native_job_path(payload["package_directory"], parse_offline_config(payload).package_name)
     return manifest
 
 
@@ -1211,19 +1211,23 @@ def create_offline_download_router(
             raise HTTPException(422, str(error)) from error
 
         def read(bridge, probe_id, supported):
+            from mklink.probe_info import HPM_MKP_FILENAME
             hpm_path = not listing and path.lower().endswith('.hpm')
-            hpm_jtag = (listing or hpm_path) and job_counter.hpm_supported(bridge, isp=False)
-            hpm_isp = (listing or hpm_path) and job_counter.hpm_supported(bridge, isp=True)
-            hpm = hpm_jtag or hpm_isp
             arm = supported and job_counter.supported(bridge)
-            available = (arm or hpm) if listing else (hpm if hpm_path else arm)
+            check_hpm = listing or hpm_path or not arm
+            hpm_jtag = check_hpm and job_counter.hpm_supported(bridge, isp=False)
+            hpm_isp = check_hpm and job_counter.hpm_supported(bridge, isp=True)
+            hpm = hpm_jtag or hpm_isp
+            unified_hpm = hpm and bool(bridge.read_feature_page1() & HPM_MKP_FILENAME)
+            available = (hpm or arm) if listing else (hpm if hpm_path else arm or unified_hpm)
             if not available:
                 raise HTTPException(409, '当前下载器固件不支持此任务的烧录计数。')
             if listing:
                 get_volume = bound_disk if arm else bound_hpm_disk
                 _, root = get_volume(bridge, probe_id)
                 paths = job_counter.deployed_packages(root, fixed_slot_only=bridge._native_product_id == 1,
-                                                      include_hpm=hpm_jtag, include_isp=hpm_isp, include_mkp=arm)
+                                                      include_hpm=hpm_jtag, include_isp=hpm_isp, include_mkp=arm,
+                                                      unified_hpm=unified_hpm)
                 if get_volume(bridge, probe_id)[1] != root:
                     raise ValueError('Probe volume changed during package enumeration')
                 return {'probe_id': probe_id, 'paths': paths}
@@ -1268,9 +1272,9 @@ def create_offline_download_router(
             package = await asyncio.to_thread(compile_mkp, payload, config, *sources, for_use=download)
         if download:
             return Response(package, media_type='application/octet-stream',
-                            headers={'Content-Disposition': 'attachment; filename="MKLINK.MKP"'})
+                            headers={'Content-Disposition': f'attachment; filename="{config.package_name}"'})
         manifest = inspect_package(package)
-        return {'model': config.model, 'task_format': 'mkp_v1', 'script_name': config.job_path('MKLINK.MKP'),
+        return {'model': config.model, 'task_format': 'mkp_v1', 'script_name': config.job_path(config.package_name),
                 'package_crc': package_crc(package), 'manifest': manifest,
                 'script': json.dumps(manifest, indent=2, ensure_ascii=False)}
 
@@ -1400,6 +1404,9 @@ def create_offline_download_router(
                         def install_hpm(bridge, probe_id, supported):
                             if not enabled(bridge) or bound_hpm_disk(bridge, probe_id)[1].resolve() != disk_root.resolve():
                                 raise HTTPException(409, 'HPMJOB1 requires the selected native V4 and its application volume')
+                            if config.script_name.lower().endswith('.mkp'):
+                                from mklink.mkp_transport import require_unified_hpm
+                                require_unified_hpm(bridge)
                             reply = None
                             if config.hpm_isp is not None and config.max_success_count is None:
                                 reply = bridge.send_command(CAPABILITY_COMMAND)
@@ -1424,7 +1431,7 @@ def create_offline_download_router(
                         def install(bridge, probe_id, supported):
                             if not supported:
                                 raise HTTPException(409, 'Selected probe does not advertise MKP support')
-                            options = {'directory': config.package_directory} if config.package_directory else {}
+                            options = {'directory': config.package_directory, 'filename': config.package_name} if config.package_directory else {}
                             receipt = deploy_job(bridge, package, slot=1, probe_id=probe_id, **options)
                             return {**receipt, 'model': config.model, 'task_format': 'mkp_v1', 'status': 'deployed',
                                     'script_name': receipt['filename'], 'files': [receipt['filename']]}
@@ -1514,7 +1521,7 @@ def create_offline_download_router(
             def execute_native(bridge, probe_id, supported):
                 if not supported:
                     raise HTTPException(409, 'Selected probe does not advertise MKP support')
-                options = {'job_path': name} if '/' in name or values.get('task_format') == 'hpm_v1' else {}
+                options = {'job_path': name, 'expected_hpm': values.get('task_format') == 'hpm_v1'} if '/' in name or values.get('task_format') == 'hpm_v1' else {}
                 return run_deployed_job(bridge, expected, slot=1, probe_id=probe_id, **options)
             try:
                 receipt = await asyncio.to_thread(native_operation, runtime, execute_native)

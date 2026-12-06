@@ -625,10 +625,12 @@ class MKLinkSerialBridge:
         if self._native_product_id == 1 and path.upper() != '/MKLINK.MKP':
             raise ValueError('V3 only supports the /MKLINK.MKP button slot')
         token = native_control_token(self, JOB_COUNTER)
-        if path.lower().endswith('.hpm'):
+        legacy_hpm = path.lower().endswith('.hpm')
+        if legacy_hpm or (not token and path.count('/') == 2):
             from mklink.job_counter import hpm_supported
+            from mklink.probe_info import HPM_MKP_FILENAME
             token = self.live_connection_token
-            if not token or not hpm_supported(self):
+            if not token or not hpm_supported(self) or not (legacy_hpm or self.read_feature_page1() & HPM_MKP_FILENAME):
                 raise ValueError('当前下载器固件不支持 HPM 包计数。')
         return self._claimed_probe_request(JOB_COUNTER_COMMAND, path.encode('ascii'), token, decode_counter)
 

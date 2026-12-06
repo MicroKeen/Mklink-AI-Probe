@@ -34,6 +34,10 @@ def counter_path(path):
     return path
 
 
+def hpm_recipe_header(prefix):
+    return prefix[:7] in (b'HPMJOB1', b'HPMJOB2', b'HPMJOB3', b'HPMJOB4') and prefix[7:8] in (b' ', b'\r', b'\n')
+
+
 def is_tracked_hpm(path, *, jtag=True, isp=True):
     with path.open('rb') as stream:
         prefix = stream.read(7)
@@ -127,8 +131,13 @@ def existing_deployment(bridge, path, probe_path, manifest):
             raise ValueError('同一烧录包的计数文件缺失，无法重新部署。')
         if path.exists() and path.suffix.lower() == '.mkp':
             from mklink.mkp import inspect_package
-            previous = inspect_package(path.read_bytes())
-            if 'max_success_count' in previous:
+            with path.open('rb') as stream:
+                header = stream.read(8)
+            if hpm_recipe_header(header):
+                tracked = header.startswith((b'HPMJOB3', b'HPMJOB4'))
+            else:
+                tracked = 'max_success_count' in inspect_package(path.read_bytes())
+            if tracked:
                 raise ValueError('原任务计数文件缺失，请先核查已部署的任务。')
         return False
     if not path.is_file() or sha256_file(path) != manifest['sha256']:
@@ -142,7 +151,7 @@ def existing_deployment(bridge, path, probe_path, manifest):
     return True
 
 
-def deployed_packages(root, *, fixed_slot_only=False, include_hpm=False, include_mkp=True, include_isp=False):
+def deployed_packages(root, *, fixed_slot_only=False, include_hpm=False, include_mkp=True, include_isp=False, unified_hpm=False):
     if fixed_slot_only:
         path = root / 'MKLINK.MKP'
         return ['/MKLINK.MKP'] if path.is_file() and not path.is_symlink() else []
@@ -164,9 +173,15 @@ def deployed_packages(root, *, fixed_slot_only=False, include_hpm=False, include
                 except ValueError:
                     continue
                 visit(entry)
-            elif entry.is_file() and name.upper() != '/MKLJOB.MKP' and (include_mkp and entry.suffix.upper() == '.MKP'
-                    or (include_hpm or include_isp) and entry.suffix.upper() == '.HPM'
-                    and is_tracked_hpm(entry, jtag=include_hpm, isp=include_isp)):
+            elif entry.is_file() and name.upper() != '/MKLJOB.MKP' and entry.suffix.upper() in ('.MKP', '.HPM'):
+                hpm = entry.suffix.upper() == '.HPM'
+                if not hpm:
+                    with entry.open('rb') as stream:
+                        hpm = hpm_recipe_header(stream.read(8))
+                    if hpm and not unified_hpm:
+                        continue
+                if hpm and not is_tracked_hpm(entry, jtag=include_hpm, isp=include_isp) or not hpm and not include_mkp:
+                    continue
                 try:
                     found.append(counter_path(name))
                 except ValueError:

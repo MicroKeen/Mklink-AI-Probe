@@ -52,6 +52,10 @@ def protect_existing(root, config):
     path = root / config.job_path(config.script_name)
     if os.path.lexists(str(path) + '.STA') or (path.is_file() and job_counter.is_tracked_hpm(path)):
         raise HpmJobConflict('此位置已有计数任务，请选择新的 U 盘目录。')
+    if path.is_file() and path.suffix.lower() == '.mkp':
+        with path.open('rb') as stream:
+            if not job_counter.hpm_recipe_header(stream.read(8)):
+                raise HpmJobConflict('同名位置已有其他任务，请选择其他目录。')
     if any(re.fullmatch(r'I[0-9a-f]{24}\.(bin|hex)', fw.file_name, re.I) for fw in config.firmwares):
         raise OfflineDownloadError('镜像文件名保留给计数任务，请更改文件名。')
 

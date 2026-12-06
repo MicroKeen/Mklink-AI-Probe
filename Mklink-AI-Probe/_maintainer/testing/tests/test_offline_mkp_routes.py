@@ -274,7 +274,7 @@ def test_option_only_and_post_lock_select_separate_algorithms_and_reset_policy(p
     combined = preview(dict(config, model='V4', package_directory='Line A', unlock_before_download=True,
                             option_bytes={'DATA0': 254}), files)
     assert combined.status_code == 200, combined.text
-    assert combined.json()['script_name'] == 'Line A/MKLINK.MKP'
+    assert combined.json()['script_name'] == 'Line A/boot.MKP'
     records = combined.json()['manifest']['records']
     assert [r['action'] for r in records if r['kind'] == 'OPTION_ACTION'] == [3, 1, 2]
     assert next(i for i, r in enumerate(records) if r['kind'] == 'PROGRAM') > next(

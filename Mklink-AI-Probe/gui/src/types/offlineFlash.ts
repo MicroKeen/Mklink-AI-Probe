@@ -64,6 +64,7 @@ export interface OfflineAlgorithmConfig {
 }
 
 export interface OfflineFirmwareConfig {
+  original_name?: string
   id: string
   file_name: string
   format: 'bin' | 'hex'

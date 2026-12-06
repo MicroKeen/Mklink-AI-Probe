@@ -1830,7 +1830,7 @@ def test_native_hpm_job_references_ascii_destinations_for_localized_images(tmp_p
     image.write_bytes(b'example')
     (disk / 'app.bin').write_bytes(b'keep original')
     config = parse_offline_config({'model': 'V4', 'task_format': 'hpm_v1',
-        'package_directory': 'Line A', 'target_part': 'HPM5301', 'board': 'hpm5301evklite',
+        'script_name': 'MKLINK.HPM', 'package_directory': 'Line A', 'target_part': 'HPM5301', 'board': 'hpm5301evklite',
         'firmwares': [{'id': 'image', 'file_name': '应用.bin', 'format': 'bin', 'upload_index': 0,
                        'base_address': '0x80000400', 'algorithm_id': ''}], 'algorithms': []})
     monkeypatch.setattr(mkp_transport, 'bound_hpm_disk', lambda bridge: ('v4', disk))

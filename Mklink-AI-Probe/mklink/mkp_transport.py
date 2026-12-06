@@ -104,12 +104,12 @@ def completion_timeout(manifest, *, single_board=False):
     return wait + count * (per_board + policy['beep_ms'] / 1000 + 5)
 
 
-def _submit(bridge, manifest, slot, *, path=None):
+def _submit(bridge, manifest, slot, *, path=None, hpm=False):
     if path is None:
         request = struct.pack('<BBHI', 1, slot, 0, manifest['crc32'])
     else:
         encoded = ('/' + path).encode('ascii')
-        kind = 1 if path.lower().endswith('.hpm') else 0
+        kind = int(hpm)
         request = struct.pack('<BBHI', 2, kind, len(encoded), manifest['crc32']) + encoded
     try:
         return bridge._claimed_probe_request(NATIVE_JOB_COMMAND, request, _connection(bridge), _decode_receipt,
@@ -176,8 +176,8 @@ def _check_job_capabilities(bridge, manifest, slot):
         raise ValueError('This job requires the STM32H7 dual-core flash guard (OFFLINE_H7_DUALCORE=1)')
 
 
-def _active_file(root, slot):
-    path = root / slot_name(slot)
+def _active_file(root, slot, filename=None):
+    path = root / (filename or slot_name(slot))
     if path.is_symlink() or (path.exists() and not path.is_file()):
         raise ValueError('Invalid native job slot file')
     return path
@@ -197,17 +197,26 @@ def _require_named_test(bridge):
         raise JobNotStarted('当前固件不支持按路径触发测试，请在下载器屏幕上选择此任务。')
 
 
-def deploy_job(bridge, payload: bytes, *, slot: int, execute=False, probe_id=None, directory=""):
+def require_unified_hpm(bridge):
+    from mklink.probe_info import HPM_MKP_FILENAME
+    if getattr(bridge, '_native_product_id', None) not in (2, 3) or not bridge.read_feature_page1() & HPM_MKP_FILENAME:
+        raise JobNotStarted('请升级下载器固件以支持 .MKP 格式的 HPM 烧录任务。')
+
+
+def deploy_job(bridge, payload: bytes, *, slot: int, execute=False, probe_id=None, directory="", filename=None):
     from mklink.mkp import inspect_package
     name = slot_name(slot)
     from mklink.capture_clock import firmware_lines
-    from mklink.offline_download import checked_job_folder, native_job_path
+    from mklink.offline_download import checked_job_folder, native_job_path, screen_package_name
     if not isinstance(directory, str):
         raise ValueError('Expected a FAT job directory name')
+    if filename is not None and (not directory or not isinstance(filename, str)
+            or not filename.isascii() or not filename.lower().endswith('.mkp')):
+        raise ValueError('A named MKP requires a V4 job directory and a valid .MKP filename')
     if directory:
         if slot != 1 or not any(line.startswith('V4.') for line in firmware_lines(bridge)):
             raise ValueError('Named MKP jobs require a V4 screen and cannot execute in a fixed slot')
-        name = native_job_path(directory, name)
+        name = native_job_path(directory, screen_package_name(filename or name))
     if not isinstance(payload, bytes):
         raise ValueError('Native job deployment requires immutable package bytes')
     manifest = inspect_package(payload)
@@ -223,10 +232,16 @@ def deploy_job(bridge, payload: bytes, *, slot: int, execute=False, probe_id=Non
         folder = checked_job_folder(root, directory) if directory else root
         if directory:
             folder.mkdir(exist_ok=True)
-        path = _active_file(folder, slot)
+        path = _active_file(folder, slot, filename)
         result = {'probe_id': key, 'filename': name, 'slot': None if directory else slot, 'package_crc': crc, 'sha256': digest}
         tracked = 'max_success_count' in manifest
         state_path = path.with_name(path.name + '.STA')
+        header = b''
+        if slot == 1 and path.exists():
+            with path.open('rb') as stream:
+                header = stream.read(32)
+            if job_counter.hpm_recipe_header(header):
+                raise ValueError('同名位置已有 HPM 任务，请选择其他目录。')
         if tracked:
             result['max_success_count'] = manifest['max_success_count']
             if job_counter.existing_deployment(bridge, path, '/' + name.lstrip('/'), manifest):
@@ -236,11 +251,8 @@ def deploy_job(bridge, payload: bytes, *, slot: int, execute=False, probe_id=Non
         elif slot == 1:
             if os.path.lexists(state_path):
                 raise ValueError('该位置已有计数记录，无法覆盖。')
-            if path.exists():
-                with path.open('rb') as stream:
-                    header = stream.read(32)
-                if len(header) >= 20 and header[:4] == b'MKP1' and header[16] & 0x10:
-                    raise ValueError('原任务的计数文件缺失，请先核查已部署的任务。')
+            if len(header) >= 20 and header[:4] == b'MKP1' and header[16] & 0x10:
+                raise ValueError('原任务的计数文件缺失，请先核查已部署的任务。')
         temporary = None
         try:
             with tempfile.NamedTemporaryFile(dir=folder, prefix='MKJ', suffix='.TMP', delete=False) as out:
@@ -256,7 +268,7 @@ def deploy_job(bridge, payload: bytes, *, slot: int, execute=False, probe_id=Non
                 job_counter.create_record(state_path, manifest)
                 if bound_disk(bridge, key)[1] != root:
                     raise OSError('Probe volume changed before offline package activation')
-            os.replace(temporary, _active_file(folder, slot))
+            os.replace(temporary, _active_file(folder, slot, filename))
             temporary = None
             sync_directory(folder)
             if bound_disk(bridge, key)[1] != root or sha256_file(path) != digest:
@@ -271,7 +283,7 @@ def deploy_job(bridge, payload: bytes, *, slot: int, execute=False, probe_id=Non
         return result
 
 
-def run_deployed_job(bridge, expected_crc: int, *, slot: int, probe_id=None, job_path=None):
+def run_deployed_job(bridge, expected_crc: int, *, slot: int, probe_id=None, job_path=None, expected_hpm=None):
     from mklink.mkp import inspect_package
     from mklink.offline_download import checked_job_folder, deployed_native_path
     name = slot_name(slot)
@@ -280,8 +292,8 @@ def run_deployed_job(bridge, expected_crc: int, *, slot: int, probe_id=None, job
     if job_path is not None:
         if slot != 1 or not isinstance(job_path, str):
             raise ValueError('Named execution requires an offline job path')
-        hpm = job_path.lower().endswith('.hpm')
-        job_path = deployed_native_path({'model': 'V4', 'task_format': 'hpm_v1' if hpm else 'mkp_v1', 'script_name': job_path})
+        legacy_hpm = job_path.lower().endswith('.hpm')
+        job_path = deployed_native_path({'model': 'V4', 'task_format': 'hpm_v1' if legacy_hpm or expected_hpm else 'mkp_v1', 'script_name': job_path})
         name = job_path
     with bridge._native_command_slot(NATIVE_JOB_COMMAND):
         if job_path is None:
@@ -301,7 +313,17 @@ def run_deployed_job(bridge, expected_crc: int, *, slot: int, probe_id=None, job
                 path = parent / filename
                 if path.is_symlink() or not path.is_file() or path.resolve().parent != parent.resolve():
                     raise DeployedJobChanged('部署文件已移动或被替换，请重新部署。')
+                with path.open('rb') as stream:
+                    header = stream.read(8)
+                hpm = job_counter.hpm_recipe_header(header)
+                if (legacy_hpm and not hpm or expected_hpm is not None and hpm != expected_hpm
+                        or not hpm and not header.startswith(b'MKP1')):
+                    raise DeployedJobChanged('部署文件内容与任务类型不符，请重新部署。')
                 if hpm:
+                    if not legacy_hpm:
+                        if not folder:
+                            raise JobNotStarted('HPM .MKP 任务需要放在用户指定的目录内。')
+                        require_unified_hpm(bridge)
                     from mklink.native_hpm import enabled
                     if not enabled(bridge) or not 8 <= path.stat().st_size <= 16384:
                         raise DeployedJobChanged('HPM 作业文件或下载器不匹配，请重新核对。')
@@ -322,6 +344,6 @@ def run_deployed_job(bridge, expected_crc: int, *, slot: int, probe_id=None, job
                 raise
             except (ValueError, OSError, MuxError) as error:
                 raise DeployedJobChanged(str(error)) from error
-            receipt = _submit(bridge, manifest, slot, path=job_path)
+            receipt = _submit(bridge, manifest, slot, path=job_path, hpm=hpm)
         return {'probe_id': key, 'filename': name, 'slot': None if job_path else slot,
                 'package_crc': expected_crc, 'receipt': receipt}

@@ -275,7 +275,8 @@ def dispatch_capability(
             from mklink.mkp import inspect_package
             project = uploaded_project(params, upload_manager)
             package = local_package(project, for_use=False)
-            return {'model': raw['model'], 'task_format': 'mkp_v1', 'script_name': 'MKLINK.MKP',
+            config = parse_offline_config(project)
+            return {'model': raw['model'], 'task_format': 'mkp_v1', 'script_name': config.job_path(config.package_name),
                     'manifest': inspect_package(package)}
         config = parse_offline_config(raw)
         if config.is_hpm and params.get("firmware_files"):
@@ -285,7 +286,7 @@ def dispatch_capability(
             config = parse_offline_config(uploaded_project(params, upload_manager))
         return {
             "model": config.model,
-            "script_name": config.script_name,
+            "script_name": config.job_path(config.script_name),
             "script": generate_offline_script(config, firmware_sources={}),
         }
 

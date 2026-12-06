@@ -1597,6 +1597,9 @@ class Device:
         sources = {fw.id: Path(fw.source_path) for fw in config.firmwares}
         with self._bridge._native_command_slot(NATIVE_JOB_COMMAND):
             _, root = bound_hpm_disk(self._bridge)
+            if config.script_name.lower().endswith('.mkp'):
+                from mklink.mkp_transport import require_unified_hpm
+                require_unified_hpm(self._bridge)
             if config.max_success_count is None:
                 with self._bridge.idle_probe_console('HPM job deployment'):
                     self._bridge._leave_multiplex()

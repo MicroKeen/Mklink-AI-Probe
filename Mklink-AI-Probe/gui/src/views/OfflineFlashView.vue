@@ -9,7 +9,6 @@ import HpmFlashConfigPanel from "../components/HpmFlashConfigPanel.vue"
 import { useHpmFlashConfig } from "../composables/useHpmFlashConfig"
 import { computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from 'vue'
 import { consumerTarget, saveConsumerTarget, TARGET_SELECTION_CHANGED, PACKS_CHANGED } from '../lib/targetSelection'
-import { saveBlobFile } from '../lib/downloadTextFile'
 import { selectDownloadProbe } from '../lib/downloadProbe'
 import { hpmJtagOtpProfile, hpmOtpProfile } from '../lib/hpmOtpProfiles'
 import { hpmIspOutput, hpmIspConnection, type IspConnection } from '../lib/hpmIspOutput'
@@ -36,7 +35,6 @@ import type {
   OfflineConfigPayload,
   OfflineDiskStatus,
   OfflineFirmwareConfig,
-  OfflinePreview,
   OfflineSecurityCapability,
 } from '../types/offlineFlash'
 
@@ -159,30 +157,7 @@ const errorDetail = ref('')
 const notice = ref('')
 const deploymentRequestId = ref('')
 const deploymentUncertain = ref(false)
-const preview = ref<OfflinePreview | null>(null)
-const packageSummary = computed(() => {
-  const manifest = preview.value?.manifest
-  if (!manifest) return null
-  const hex = (n: number) => '0x' + n.toString(16).toUpperCase().padStart(8, '0')
-  const intervals: Array<[number, number]> = []
-  const verifyMethods = new Set<string>()
-  const actions: string[] = []
-  let algorithm: (typeof manifest.algorithms)[number] | undefined
-  for (const row of manifest.records) {
-    if (row.kind === 'ALGO') algorithm = manifest.algorithms.find(item => item.sha256 === row.sha256)
-    if (row.kind === 'ERASE_SECTOR' || row.kind === 'ERASE_CHIP') {
-      const previous = intervals.at(-1)
-      if (previous && previous[1] === row.address) previous[1] += row.length
-      else intervals.push([row.address, row.address + row.length])
-    }
-    if (row.kind === 'PROGRAM' && manifest.verify) verifyMethods.add(algorithm?.has_verify ? 'FLM Verify' : tr('逐字节读回', 'Byte-for-byte readback'))
-    if (row.kind === 'OPTION_ACTION') actions.push(row.action === 3 ? tr('解除保护（芯片可能整片擦除）', 'Unlock (may mass-erase the chip)') : row.action === 2 ? tr('烧后加锁', 'Lock after verification') : tr('修改选项字节', 'Apply option bytes'))
-  }
-  const ranges = intervals.map(([start, end]) => hex(start) + ' – ' + hex(end - 1))
-  return { ranges, verifyMethods: [...verifyMethods], actions }
-})
 const triggerLines = ref<string[]>([])
-const showRunOutput = ref(false)
 const triggerLog = ref<HTMLElement>()
 let followOutput = true
 function trackOutputPosition() {
@@ -207,7 +182,11 @@ let sequence = 0
 const nextId = (prefix: string) => `${prefix}-${++sequence}`
 
 const effectiveModel = computed(() => model.value)
-const hpmJobName = ref('MKLINK.HPM')
+const packageFilename = computed(() => {
+  const first = firmwares.value[0]
+  const name = first?.original_name || first?.file_name
+  return name ? name.replace(/\.(bin|hex)$/i, '.MKP') : 'MKLINK.MKP'
+})
 const folderOverride = ref(saved.packageDirectory ?? saved.scriptName?.replace(/\.py$/i, ''))
 const packageDirectory = computed({
   get: () => folderOverride.value ?? (targetPart.value.replace(/[^A-Za-z0-9_-]/g, '') || 'MKLinkJob'),
@@ -296,30 +275,29 @@ const directoryJob = computed(() => nativeHpmJob.value || (effectiveModel.value 
 const folderError = computed(() => {
   if (!directoryJob.value) return ''
   const name = packageDirectory.value
-  if (!/^[A-Za-z0-9_. -]+$/.test(name) || /^[. ]|[. ]$/.test(name) || /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9]) *(?:\.|$)/i.test(name)) {
-    return tr('请输入英文目录名。可用字母、数字、短横线、下划线，以及中间的点和空格。', 'Use an English folder name with letters, digits, hyphens, underscores, or internal dots and spaces.')
+  if (!/^[A-Za-z0-9_., %&()=\[\]{}-]+$/.test(name) || /^[. ]|[. ]$/.test(name) || /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9]) *(?:\.|$)/i.test(name)) {
+    return tr('请输入下载器屏幕可显示的英文目录名。首尾不能是空格或点。', 'Use a screen-compatible ASCII folder name without leading or trailing dots or spaces.')
   }
-  const names = nativeHpmJob.value ? [hpmJobName.value, ...firmwares.value.map(f =>
-    trackPackage.value ? 'I' + '0'.repeat(24) + '.' + f.format : f.file_name)] : ['MKLINK.MKP']
+  const filename = packageFilename.value
+  if (!/^[A-Za-z0-9_., %&()=[\]{}-]+\.MKP$/.test(filename) || /^[. ]/.test(filename)
+      || /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9]) *(?:\.|$)/i.test(filename)) {
+    return tr('请重命名第一个 BIN 或 HEX 文件，使用下载器屏幕可显示的英文文件名。', 'Rename the first BIN or HEX file using a screen-compatible ASCII filename.')
+  }
+  const names = nativeHpmJob.value ? [packageFilename.value, ...firmwares.value.map(f =>
+    trackPackage.value ? 'I' + '0'.repeat(24) + '.' + f.format : f.file_name)] : [packageFilename.value]
   return names.some(file => name.length + file.length + 2 > 63)
     ? tr('目录和文件组成的完整路径最多为 63 字节。', 'The complete path is limited to 63 bytes.') : ''
 })
+const needsHpmFilenameUpdate = computed(() => nativeHpmJob.value && disk.value?.available && featurePage.value != null && !(featurePage.value & 256))
 const deployedPackageCrc = ref<number>()
 const connectUnderReset = ref(false)
 const effectiveScriptName = computed(() => (
-  directoryJob.value ? packageDirectory.value + '/' + (nativeHpmJob.value ? hpmJobName.value : 'MKLINK.MKP') :
+  directoryJob.value ? packageDirectory.value + '/' + packageFilename.value :
   nativePackage.value ? 'MKLINK.MKP' :
   effectiveModel.value === 'V2' || effectiveModel.value === 'V3'
     ? 'offline_download.py'
     : scriptName.value
 ))
-const scriptFieldName = computed({
-  get: () => effectiveScriptName.value,
-  set: value => {
-    if (nativeHpmJob.value) hpmJobName.value = value
-    else if (effectiveModel.value === 'V4') scriptName.value = value
-  },
-})
 const ispMode = computed(() => hpmMode.value && programmingProtocol.value === 'hpm_rom_isp_uart')
 watch(() => [displayedTriggerLines.value.length, displayedTriggerLines.value.at(-1)], () => {
   if (!displayedTriggerLines.value.length) followOutput = true
@@ -412,9 +390,8 @@ const canTrigger = computed(() => (
 ))
 
 watch(
-  [model, taskFormat, trackPackage, maxSuccessCount, connectUnderReset, scriptName, packageDirectory, automaticProgramming, hpmJobName, automaticCount, idcodeTimeout, swdClock, jtagClock, targetPart, hpmWords, algorithms, firmwares, eraseAllBeforeDownload, unlockBeforeDownload, lockAfterDownload, securityVoltageMv, optionByteChanges, hpmOfflineOtp, hpmOtpPending, programmingProtocol, ispConfig, beepOnCompletion, beepDurationMs, resetAfterDownload, resetMode, resetVoltageMv, verifyAfterDownload],
+  [model, taskFormat, trackPackage, maxSuccessCount, connectUnderReset, scriptName, packageDirectory, automaticProgramming, automaticCount, idcodeTimeout, swdClock, jtagClock, targetPart, hpmWords, algorithms, firmwares, eraseAllBeforeDownload, unlockBeforeDownload, lockAfterDownload, securityVoltageMv, optionByteChanges, hpmOfflineOtp, hpmOtpPending, programmingProtocol, ispConfig, beepOnCompletion, beepDurationMs, resetAfterDownload, resetMode, resetVoltageMv, verifyAfterDownload],
   () => {
-    preview.value = null
     deployedScriptName.value = ''
     deployedModel.value = ''
     deployedPackageCrc.value = undefined
@@ -438,7 +415,7 @@ watch([model, scriptName, packageDirectory, idcodeTimeout, swdClock, jtagClock, 
 
 watch([model, targetPart, taskFormat], () => { void refreshSecurityCapability() })
 watch([ispOfflineOtp, ispOtpPending], () => {
-  preview.value = null; deployedScriptName.value = ''; deployedModel.value = ''; triggerLines.value = []
+  deployedScriptName.value = ''; deployedModel.value = ''; triggerLines.value = []
 }, { deep: true })
 
 function message(value: unknown): string {
@@ -531,7 +508,6 @@ async function refreshDisk(quiet = false, force = false): Promise<void> {
     if (previous?.probe_id && (previous.probe_id !== status.probe_id || previous.version !== status.version || !status.available)) {
       probeSelectionRevision++
       checkedCapability.value = null
-      preview.value = null
       deployedScriptName.value = ''
       deployedModel.value = ''
       notice.value = ''
@@ -565,7 +541,6 @@ async function refreshDisk(quiet = false, force = false): Promise<void> {
     if (disk.value?.model) { model.value = ''; modelChanged() }
     probeSelectionRevision++
     checkedCapability.value = null
-    preview.value = null
     deployedScriptName.value = ''
     deployedModel.value = ''
     notice.value = ''
@@ -630,7 +605,6 @@ function stopDiskPolling(): void {
 }
 
 function modelChanged(): void {
-  preview.value = null
   if (effectiveModel.value === 'V2') {
     automaticCount.value = 1
   }
@@ -1015,7 +989,6 @@ async function addManualFlmSource(source: string | File): Promise<void> {
   // FLM.  Once that replacement is present, the old warning must not keep
   // blocking the offline workflow or remain visible as if discovery failed.
   clearError()
-  preview.value = null
 }
 
 async function browseManualFlm(): Promise<void> {
@@ -1060,7 +1033,6 @@ async function replaceAlgorithm(event: Event): Promise<void> {
   algorithm.source_path = null
   await Promise.all(firmwares.value.map(matchFirmware))
   clearError()
-  preview.value = null
 }
 
 function removeAlgorithm(index: number): void {
@@ -1069,7 +1041,6 @@ function removeAlgorithm(index: number): void {
     if (item.algorithm_id === removed.id) item.manualSelection = false
     void matchFirmware(item)
   })
-  preview.value = null
 }
 
 function addFirmwareSources(sources: Array<string | File>): void {
@@ -1108,7 +1079,6 @@ function addFirmwareSources(sources: Array<string | File>): void {
     })
     void matchFirmware(firmwares.value[firmwares.value.length - 1])
   }
-  preview.value = null
 }
 
 function addFirmware(event: Event): void {
@@ -1147,7 +1117,6 @@ async function pollFirmwareSources(): Promise<void> {
       const status = await online.getImageSourceStatus(item.source_path)
       const stamp = `${status.size}:${status.mtime_ns}:${status.sha256 ?? ''}`
       if (item.source_stamp && stamp !== item.source_stamp) {
-        preview.value = null
         deployedScriptName.value = ''
         deployedModel.value = ''
         notice.value = tr(`已自动加载重新编译的 ${status.file_name}`, `Automatically loaded rebuilt ${status.file_name}`)
@@ -1182,7 +1151,6 @@ function moveFirmware(index: number, delta: number): void {
   const rows = [...firmwares.value]
   ;[rows[index], rows[target]] = [rows[target], rows[index]]
   firmwares.value = rows
-  preview.value = null
 }
 
 function buildRequest(): {
@@ -1225,6 +1193,7 @@ function buildRequest(): {
     return {
       id: item.id,
       file_name: item.file_name,
+      ...(directoryJob.value && item.original_name ? { original_name: item.original_name } : {}),
       format: item.format,
       base_address: item.format === 'bin' ? item.base_address : null,
       algorithm_id: item.algorithm_id === '@address' ? '' : item.algorithm_id,
@@ -1253,7 +1222,7 @@ function buildRequest(): {
         } : {}),
       } : {}),
       ...(directoryJob.value ? { package_directory: packageDirectory.value } : {}),
-      script_name: nativeHpmJob.value ? hpmJobName.value : scriptName.value,
+      script_name: directoryJob.value ? packageFilename.value : scriptName.value,
       auto_download_count: effectiveModel.value === 'V4' ? 1 : Number(automaticCount.value),
       ...(effectiveAuto.value ? { automatic_programming: true } : {}),
       ...(selectedJtagClock.value ? { jtag_clock_hz: selectedJtagClock.value } : {}),
@@ -1307,32 +1276,6 @@ async function confirmPackageVoltage(payload: OfflineConfigPayload): Promise<boo
   return true
 }
 
-async function exportPackage(): Promise<void> {
-  operationBusy.value = true
-  clearError()
-  try {
-    const request = buildRequest()
-    if (!await confirmPackageVoltage(request.payload)) return
-    if (preview.value?.manifest) request.payload.expected_package_sha256 = preview.value.manifest.sha256
-    const file = await offline.exportPackage(request.payload, request.firmwareFiles, request.flmFiles, await packageSourceHeaders(request.payload))
-    await saveBlobFile('MKLINK.MKP', file)
-  } catch (value) { setError(value) }
-  finally { operationBusy.value = false }
-}
-
-async function generatePreview(): Promise<void> {
-  if (operationBusy.value) return
-  operationBusy.value = true
-  clearError()
-  notice.value = ''
-  try {
-    if (!await resolveJobFormat()) return
-    preview.value = await previewRequest(buildRequest())
-    notice.value = tr(`已生成 ${preview.value.script_name}`, `Generated ${preview.value.script_name}`)
-  } catch (value) { setError(value) }
-  finally { operationBusy.value = false }
-}
-
 async function resolveJobFormat(): Promise<boolean> {
   const probe = disk.value?.probe_id
   if (probe && packageModel.value && currentFormatSupport.value == null) {
@@ -1353,10 +1296,8 @@ async function deploy(): Promise<void> {
     const identityHeaders = disk.value?.probe_id ? await selectDownloadProbe(disk.value.probe_id) : {}
     const request = buildRequest()
     if (!await confirmPackageVoltage(request.payload)) return
-    if (!preview.value) {
-      preview.value = await previewRequest(request)
-    }
-    if (nativePackage.value && preview.value?.manifest) request.payload.expected_package_sha256 = preview.value.manifest.sha256
+    const checked = await previewRequest(request)
+    if (nativePackage.value && checked?.manifest) request.payload.expected_package_sha256 = checked.manifest.sha256
     deploymentRequestId.value = crypto.randomUUID()
     deploymentUncertain.value = true
     deployedScriptName.value = ''
@@ -1421,7 +1362,6 @@ async function triggerOffline(): Promise<void> {
   followOutput = true
   triggerLines.value = []
   ispConnection.value = 'idle'
-  showRunOutput.value = true
   try {
     const identityHeaders = disk.value?.probe_id ? await selectDownloadProbe(disk.value.probe_id) : {}
     triggerUncertain.value = ispMode.value || nativePackage.value || nativeHpmJob.value
@@ -1548,7 +1488,7 @@ onBeforeUnmount(() => {
     <header class="status-strip">
       <div><span class="status-label">{{ tr('下载器', 'Probe') }}</span><b>{{ effectiveModel || tr('未选择', 'Not selected') }}</b></div>
       <div><span class="status-label">{{ tr('U 盘', 'USB Drive') }}</span><b :class="disk?.available ? 'ok' : 'bad'">{{ disk?.available ? disk.disk_path : tr('未发现', 'Not found') }}</b></div>
-      <div><span class="status-label">{{ nativePackage ? tr('烧录包', 'Package') : tr('脚本', 'Script') }}</span><b>{{ effectiveScriptName }}</b></div>
+      <div><span class="status-label">{{ (nativePackage || nativeHpmJob) ? tr('烧录包', 'Package') : tr('脚本', 'Script') }}</span><b>{{ effectiveScriptName }}</b></div>
       <div class="status-actions">
         <button class="btn" data-testid="offline-refresh-probe" :disabled="operationBusy || diskLoading" @click="refreshDisk(false, true)">{{ diskLoading ? tr('识别中…', 'Detecting…') : tr('刷新下载器', 'Refresh Probes') }}</button>
       </div>
@@ -1626,7 +1566,7 @@ onBeforeUnmount(() => {
           <label v-if="effectiveModel === 'V4'" class="security-option"><input :checked="effectiveAuto" :disabled="!autoAvailable" @change="automaticProgramming = ($event.target as HTMLInputElement).checked" type="checkbox" data-testid="offline-auto-program">{{ tr('自动烧录（换板后继续）', 'Auto program each new board after the first button press') }}</label>
           <p v-if="effectiveModel === 'V4' && !autoAvailable" class="warning">{{ ispMode && !ispUuidSupported(targetPart) ? tr('此型号尚未确认可用出厂 UUID 识别换板。', 'Board changes require a verified factory UUID for this target.') : tr('当前下载方式或固件不支持自动换板。', 'Automatic board changes are unavailable for this mode or firmware.') }}</p>
           <template v-if="packageModel">
-            <label class="security-option count-toggle"><input v-model="trackPackage" :disabled="!counterEligible || counterSupport === false || (ispMode && effectiveAuto)" type="checkbox" data-testid="offline-count-track">{{ tr('记录累计成功次数', 'Track successful boards') }}</label>
+            <label class="security-option count-toggle"><input v-model="trackPackage" :disabled="!counterEligible || counterSupport === false || (ispMode && effectiveAuto)" type="checkbox" data-testid="offline-count-track">{{ tr('限制成功次数', 'Limit successful runs') }}</label>
             <p v-if="ispMode && effectiveAuto" class="security-reason" data-testid="isp-auto-rearm">
             {{ tr('下载器持续监测 ROM，保持在线只烧一次。新版固件确认离线后，同一块板重新上线也可再烧；早期固件需要换另一块板。每次成功都计入上限。', 'The probe monitors the ROM and programs it once while it stays online. New firmware can program the same board after a confirmed disconnect and reconnect. Earlier firmware requires a different board. Each success counts toward the limit.') }}
           </p>
@@ -1718,10 +1658,10 @@ onBeforeUnmount(() => {
             <fieldset :disabled="operationBusy" class="shared-controls">
         <label v-if="directoryJob" class="setting-row"><span>{{ tr('U 盘目录', 'USB folder') }}</span><input v-model="packageDirectory" class="form-input" data-testid="offline-job-folder"></label>
         <small v-if="folderError" class="folder-hint bad" role="alert" data-testid="offline-folder-error">{{ folderError }}</small>
-        <label v-if="!nativePackage && !nativeHpmJob" class="setting-row script-name-row"><span>{{ tr('脚本文件名', 'Script File Name') }}</span><input v-model="scriptFieldName" class="form-input mono" data-testid="offline-script-name" :disabled="effectiveModel !== 'V4'"></label>
+        <label v-if="!nativePackage && !nativeHpmJob" class="setting-row script-name-row"><span>{{ tr('脚本文件名', 'Script File Name') }}</span><input :value="effectiveScriptName" @input="scriptName = ($event.target as HTMLInputElement).value" class="form-input mono" data-testid="offline-script-name" :disabled="effectiveModel !== 'V4'"></label>
         <div v-if="!ispMode">
-        <details class="security-settings">
-          <summary class="security-title">
+        <details class="erase-disclosure">
+          <summary class="erase-heading">
             <span>{{ tr('擦除与安全操作', 'Erase and Security Operations') }}</span>
             <em v-if="securityLoading">{{ tr('正在检查器件支持…', 'Checking target support…') }}</em>
             <em v-else-if="securityCapability" :class="securityCapability.supported ? 'ok' : 'bad'">{{ securityCapability.supported ? (securityCapability.apply_method === 'ctrl-ap' ? tr('CTRL-AP 恢复', 'CTRL-AP recovery') : tr('支持加锁/解锁', 'Lock/unlock supported')) : tr('加锁/解锁未支持', 'Lock/unlock unsupported') }}</em>
@@ -1748,7 +1688,7 @@ onBeforeUnmount(() => {
           <p v-else-if="securityCapability?.apply_method === 'register-v3'" class="security-reason">{{ tr('固件需支持 OPTION_CONTROL_V1。任务按所选电压恢复供电；解除读保护会擦除整片 Flash。', 'Firmware must support OPTION_CONTROL_V1. The probe restores the selected supply voltage. Removing read protection erases the entire Flash.') }}</p>
           <p v-else-if="pairRdpRequested && pairRdpSupport === false" class="security-reason">{{ tr('下载器固件缺少 F0/F3 读保护任务所需的扩展能力。', 'Probe firmware lacks the extended capability for F0/F3 read protection.') }}</p>
           <p v-else-if="securityCapability?.apply_method === 'direct-word'" class="security-reason">{{ tr('STM32L010 解锁将清除主 Flash、数据 EEPROM 和备份域，部署需要 OPTION_DIRECT_WORD_V1。', 'STM32L010 recovery erases main Flash, data EEPROM and the backup domain. Deployment requires OPTION_DIRECT_WORD_V1.') }}</p>
-          <p v-else-if="registerRecipe" class="security-reason">{{ registerSupport === false ? tr('当前下载器固件未提供寄存器选项功能。可离线导出。', 'This probe firmware lacks register option support. Offline export is available.') : tr('部署需要 OPTION_REGISTER_V1。解除读保护会擦除整片 Flash，加锁前必须校验镜像。', 'Deployment requires OPTION_REGISTER_V1. Unlock erases the entire Flash. Lock requires a verified image.') }}</p>
+          <p v-else-if="registerRecipe" class="security-reason">{{ registerSupport === false ? tr('当前下载器固件未提供寄存器选项功能。', 'This probe firmware lacks register option support.') : tr('部署需要 OPTION_REGISTER_V1。解除读保护会擦除整片 Flash，加锁前必须校验镜像。', 'Deployment requires OPTION_REGISTER_V1. Unlock erases the entire Flash. Lock requires a verified image.') }}</p>
           <p v-else-if="securityCapability?.apply_method === 'ctrl-ap'" class="security-reason">{{ tr('需要支持 CTRL-AP 恢复命令的 V4 固件；恢复会擦除程序及 UICR，随后重新烧录。不支持下载后加锁。', 'Requires V4 firmware with CTRL-AP recovery. Recovery erases program memory and UICR before reprogramming. Lock after download is unsupported.') }}</p>
           <p v-else-if="securityCapability?.supported" class="security-reason">{{ tr('解锁会检查器件身份和容量。加锁在镜像校验成功后执行。', 'Unlock checks the device identity and capacity. Lock runs after successful image verification.') }}</p>
         </details>
@@ -1759,10 +1699,9 @@ onBeforeUnmount(() => {
         <p v-if="ispMode && ispOtpPending" data-testid="offline-otp-summary">{{ ispOfflineOtp ? tr(`镜像 + OTP（${ispOfflineOtp.words.length} 个字）将一起部署`, `Images + OTP (${ispOfflineOtp.words.length} words) will be deployed together`) : tr('OTP 配置尚未确认，请在 OTP 操作中检查并确认。', 'Review and confirm the OTP configuration in OTP operations.') }}</p>
         <p v-if="!ispMode && hpmOtpPending" data-testid="offline-jtag-otp-summary">{{ hpmOfflineOtp ? tr('镜像校验成功后执行已确认的用户 OTP 配置。', 'Apply the confirmed user OTP configuration after image verification succeeds.') : tr('OTP 配置尚未确认，请在 OTP 操作中检查并确认。', 'Review and confirm the OTP configuration in OTP operations.') }}</p>
         <div class="deploy-actions">
-          <button class="btn" data-testid="offline-preview" :disabled="operationBusy || !canBuild" @click="generatePreview">{{ tr('生成预览', 'Generate Preview') }}</button>
-          <button v-if="nativePackage" class="btn" data-testid="offline-export" :disabled="operationBusy || !canBuild" @click="exportPackage">{{ tr('导出烧录包', 'Export package') }}</button>
-          <button class="btn btn-primary" data-testid="offline-deploy" :disabled="operationBusy || !canBuild || !disk?.available || deploymentUncertain || (trackPackage && counterSupport !== true) || (registerRequested && registerSupport !== true) || (needsPowerCycleFeature && powerCycleSupport !== true) || (controlRequested && controlSupport !== true) || (directRequested && (directSupport !== true || !userWordReady)) || (pairRequested && pairSupport !== true) || (pairRdpRequested && pairRdpSupport !== true) || (securityRequested && securityCapability?.requires_flash_regions && regionsSupport !== true)" @click="deploy">{{ tr('部署到 U 盘', 'Deploy to USB Drive') }}</button>
-          <span v-if="directoryJob && featurePage != null && !(featurePage & 8)" class="muted">{{ tr('当前固件需在下载器屏幕上启动此目录中的任务。', 'Start this folder’s job on the probe screen with this firmware.') }}</span>
+          <button class="btn btn-primary" data-testid="offline-deploy" :disabled="operationBusy || !canBuild || !disk?.available || deploymentUncertain || needsHpmFilenameUpdate || (trackPackage && counterSupport !== true) || (registerRequested && registerSupport !== true) || (needsPowerCycleFeature && powerCycleSupport !== true) || (controlRequested && controlSupport !== true) || (directRequested && (directSupport !== true || !userWordReady)) || (pairRequested && pairSupport !== true) || (pairRdpRequested && pairRdpSupport !== true) || (securityRequested && securityCapability?.requires_flash_regions && regionsSupport !== true)" @click="deploy">{{ tr('部署到 U 盘', 'Deploy to USB Drive') }}</button>
+          <span v-if="needsHpmFilenameUpdate" class="warning" data-testid="offline-hpm-filename-update">{{ tr('请升级下载器固件，以部署同名 .MKP 烧录包。', 'Update the probe firmware to deploy HPM jobs with the .MKP filename.') }}</span>
+          <span v-else-if="directoryJob && featurePage != null && !(featurePage & 8)" class="muted">{{ tr('当前固件需在下载器屏幕上启动此目录中的任务。', 'Start this folder’s job on the probe screen with this firmware.') }}</span>
           <span v-if="directoryJob && deployedScriptName" class="muted">{{ deployedScriptName }}</span>
           <button class="btn" data-testid="offline-trigger" :disabled="!canTrigger" @click="triggerOffline">{{ tr('触发测试', 'Run Test') }}</button>
         </div>
@@ -1777,20 +1716,9 @@ onBeforeUnmount(() => {
           <button v-if="deploymentUncertain" class="btn" :disabled="operationBusy" @click="deploymentUncertain = false; deploymentRequestId = ''">{{ tr('已核查磁盘，允许新部署', 'Disk inspected; allow a new deployment') }}</button>
         </div>
         </section>
-    <section class="run-workspace" :class="{ 'has-run-output': showRunOutput }" :aria-label="tr('预览与运行输出', 'Preview and run output')">
-        <div class="script-preview">
-          <div class="preview-title"><span>{{ preview?.script_name || effectiveScriptName }}</span><span>{{ preview?.model || effectiveModel }}</span></div>
-          <div v-if="preview?.manifest && packageSummary" data-testid="offline-package-summary" class="package-summary">
-            <p>{{ tr('主映像写入', 'Image data') }} <b>{{ preview.manifest.program_bytes }} B</b> · {{ tr('主映像擦除', 'Image erase') }} <b>{{ preview.manifest.erase_bytes }} B</b></p>
-            <p v-for="range in packageSummary.ranges" :key="range" class="mono">{{ range }}</p>
-            <p v-if="preview.manifest.program_bytes">{{ tr('校验', 'Verification') }} · {{ packageSummary.verifyMethods.join(' / ') || tr('关闭', 'Off') }}</p>
-            <p v-if="packageSummary.actions.length">{{ packageSummary.actions.join(' · ') }}</p>
-            <details><summary>{{ tr('完整烧录包清单', 'Full package manifest') }}</summary><pre>{{ preview.script }}</pre></details>
-          </div>
-          <pre v-else>{{ preview?.script || tr('等待生成配置', 'Waiting to generate configuration') }}</pre>
-        </div>
-        <div v-if="showRunOutput" class="trigger-output" data-testid="trigger-output">
-          <div class="preview-title">{{ tr('运行输出', 'Run output') }}</div>
+    <section class="run-workspace" :aria-label="tr('运行输出', 'Run output')">
+        <div class="trigger-output" data-testid="trigger-output">
+          <div class="output-title">{{ tr('运行输出', 'Run output') }}</div>
           <pre ref="triggerLog" class="trigger-log" @scroll="trackOutputPosition">{{ displayedTriggerLines.join('\n') || tr('等待触发测试', 'Waiting to run test') }}</pre>
         </div>
     </section>
@@ -1802,6 +1730,10 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+.erase-disclosure { margin: 8px 0 0; padding: 0; }
+.erase-heading { cursor: pointer; color: var(--fg); font-size: 12px; font-weight: 600; }
+.erase-heading::marker { color: var(--muted); }
+.erase-heading em { margin-inline-start: 8px; font-size: 10px; font-style: normal; font-weight: normal; }
 .algorithm-settings { grid-column: 1 / -1; color: var(--muted); font-size: 12px; }
 .algorithm-settings summary { cursor: pointer; }
 .algorithm-settings label { margin-top: 6px; }
@@ -1810,7 +1742,7 @@ onBeforeUnmount(() => {
 
 .trigger-output{margin-top:8px;border:1px solid var(--border);border-radius:5px;overflow:hidden}.trigger-output .trigger-log{margin:0;border-radius:0;min-height:100px;white-space:pre-wrap}
 .firmware-panel{outline:2px solid transparent;outline-offset:-2px}.firmware-panel.dragging{outline-color:var(--accent);background:color-mix(in srgb,var(--accent) 8%,var(--surface))}.visually-hidden{position:absolute!important;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
-.deployment-query{display:flex;flex-wrap:wrap;gap:7px;margin:10px 0;padding:10px;border:1px solid var(--border);border-radius:5px}.deployment-query label{width:100%;font-size:11px;color:var(--muted)}.deployment-query input{margin-top:5px}.deployment-query p{margin:0;font-size:11px;line-height:1.5;color:var(--muted)}.offline-page{min-height:0;display:flex;flex-direction:column;gap:10px}.status-strip{display:flex;align-items:center;gap:28px;min-height:46px;padding:8px 14px;border:1px solid var(--border);border-radius:6px;background:var(--surface)}.status-strip>div{display:flex;align-items:baseline;gap:8px;min-width:0}.status-strip b{font-size:12px;font-family:var(--font-mono);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.status-label{font-size:11px;color:var(--muted)}.status-actions{margin-left:auto}.ok{color:var(--success)}.bad{color:var(--danger)}.error-detail{display:block;margin-top:4px}.technical-error{margin-top:6px;color:var(--muted);font-size:11px}.technical-error code{display:block;margin-top:4px;white-space:pre-wrap;word-break:break-word;font:11px/1.45 var(--font-mono)}.offline-workspace{display:grid;grid-template-columns:minmax(260px,.9fr) minmax(360px,1.25fr) minmax(300px,1fr);gap:10px;min-height:620px}.work-panel{min-width:0;min-height:0;padding:14px;border:1px solid var(--border);border-radius:6px;background:var(--surface);overflow:auto}.panel-heading{height:34px;display:flex;align-items:flex-start;justify-content:space-between;gap:10px;border-bottom:1px solid var(--border-subtle);margin-bottom:10px}.panel-heading h2{font-size:14px}.file-button{position:relative;overflow:hidden}.file-button input{position:absolute;inset:0;opacity:0;cursor:pointer}.target-search{display:grid;grid-template-columns:1fr auto;gap:6px}.target-results{display:grid;gap:5px;max-height:150px;overflow:auto;margin:8px 0 12px}.target-result{display:flex;align-items:center;justify-content:space-between;text-align:left;padding:7px 9px;border:1px solid var(--border);border-radius:5px;background: var(--input-bg, #fff);color:var(--fg);cursor:pointer}.target-result span{display:grid}.target-result small{font-size:10px;color:var(--muted)}.target-result em{font-style:normal;font-size:10px;color:var(--accent)}.hpm-mode{padding:12px;border:1px solid var(--border);border-radius:5px;background:var(--bg);color:var(--success);font-size:12px}.algorithm-list,.firmware-list{display:grid;gap:7px}.algorithm-row,.firmware-row{border:1px solid var(--border);border-radius:5px;background:var(--input-bg)}.algorithm-row{padding:8px}.algorithm-row.unavailable{border-color:var(--warn)}.algorithm-warning{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 8px;margin-bottom:5px;border-radius:4px;background:var(--warn-bg);color:var(--warn);font-size:11px}.row-title{display:grid;grid-template-columns:1fr auto auto;align-items:center;gap:7px;margin-bottom:7px}.row-title span{font-size:10px;color:var(--muted)}.algorithm-row>label{display:grid;grid-template-columns:42px 1fr;align-items:center;gap:6px;margin-top:5px;font-size:10px;color:var(--muted)}.compact-input{width:100%;height:27px;padding:0 7px;border:1px solid var(--border);border-radius:4px;background: var(--input-bg, #fff);color:var(--fg);min-width:0}.mono{font-family:var(--font-mono)}.icon-command{width:27px;height:27px;border:1px solid var(--border);border-radius:4px;background:transparent;color:var(--muted);cursor:pointer}.icon-command:hover{color:var(--accent);border-color:var(--accent)}.icon-command:disabled{opacity:.35;cursor:not-allowed}.firmware-row{display:grid;grid-template-columns:34px 1fr 28px;padding:8px;gap:7px}.sequence-number{display:grid;place-items:center;width:28px;height:28px;border-radius:4px;background:var(--bg);font-family:var(--font-mono);font-weight:600}.firmware-fields{display:grid;grid-template-columns:minmax(120px,1.2fr) minmax(110px,1fr);gap:6px}.firmware-fields .file-name{grid-column:1/-1}.embedded-address{align-self:center;font-size:11px;color:var(--muted)}.row-actions{display:grid;gap:4px}.setting-row{display:grid;grid-template-columns:108px 1fr auto;align-items:center;gap:8px;margin-bottom:9px}.setting-row>span{font-size:12px;color:var(--muted);text-align:right}.setting-row em{font-size:10px;color:var(--muted);font-style:normal}.security-settings{margin:12px 0;padding:10px;border:1px solid var(--border);border-radius:5px;background:var(--bg)}.security-title{display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;font-size:12px;font-weight:600}.security-title em{font-size:10px;font-style:normal}.security-option{display:flex;align-items:flex-start;gap:7px;margin:7px 0;font-size:11px;line-height:1.45}.security-option input{margin-top:2px}.security-voltage{margin:9px 0 4px}.security-reason{margin:7px 0 0;color:var(--muted);font-size:10px;line-height:1.5}.deploy-actions{display:flex;flex-wrap:wrap;gap:7px;margin:14px 0}.script-preview{border:1px solid var(--border);border-radius:5px;overflow:hidden}.preview-title{display:flex;justify-content:space-between;padding:6px 9px;background:var(--bg);font-size:10px;color:var(--muted)}.script-preview pre,.trigger-log{margin:0;padding:10px;max-height:310px;overflow:auto;background:#16191d;color:#d9dee5;font:11px/1.55 var(--font-mono);white-space:pre}.trigger-log{margin-top:8px;border-radius:5px}.empty-state{padding:20px 8px;text-align:center;color:var(--dim);font-size:12px}@media(max-width:1100px){.offline-workspace{grid-template-columns:1fr 1.25fr}.settings-panel{grid-column:1/-1}}@media(max-width:760px){.status-strip{align-items:flex-start;flex-wrap:wrap}.status-actions{margin-left:0}.offline-workspace{grid-template-columns:1fr}.settings-panel{grid-column:auto}.firmware-fields{grid-template-columns:1fr}.firmware-fields .file-name{grid-column:auto}}
+.deployment-query{display:flex;flex-wrap:wrap;gap:7px;margin:10px 0;padding:10px;border:1px solid var(--border);border-radius:5px}.deployment-query label{width:100%;font-size:11px;color:var(--muted)}.deployment-query input{margin-top:5px}.deployment-query p{margin:0;font-size:11px;line-height:1.5;color:var(--muted)}.offline-page{min-height:0;display:flex;flex-direction:column;gap:10px}.status-strip{display:flex;align-items:center;gap:28px;min-height:46px;padding:8px 14px;border:1px solid var(--border);border-radius:6px;background:var(--surface)}.status-strip>div{display:flex;align-items:baseline;gap:8px;min-width:0}.status-strip b{font-size:12px;font-family:var(--font-mono);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.status-label{font-size:11px;color:var(--muted)}.status-actions{margin-left:auto}.ok{color:var(--success)}.bad{color:var(--danger)}.error-detail{display:block;margin-top:4px}.technical-error{margin-top:6px;color:var(--muted);font-size:11px}.technical-error code{display:block;margin-top:4px;white-space:pre-wrap;word-break:break-word;font:11px/1.45 var(--font-mono)}.offline-workspace{display:grid;grid-template-columns:minmax(260px,.9fr) minmax(360px,1.25fr) minmax(300px,1fr);gap:10px;min-height:620px}.work-panel{min-width:0;min-height:0;padding:14px;border:1px solid var(--border);border-radius:6px;background:var(--surface);overflow:auto}.panel-heading{height:34px;display:flex;align-items:flex-start;justify-content:space-between;gap:10px;border-bottom:1px solid var(--border-subtle);margin-bottom:10px}.panel-heading h2{font-size:14px}.file-button{position:relative;overflow:hidden}.file-button input{position:absolute;inset:0;opacity:0;cursor:pointer}.target-search{display:grid;grid-template-columns:1fr auto;gap:6px}.target-results{display:grid;gap:5px;max-height:150px;overflow:auto;margin:8px 0 12px}.target-result{display:flex;align-items:center;justify-content:space-between;text-align:left;padding:7px 9px;border:1px solid var(--border);border-radius:5px;background: var(--input-bg, #fff);color:var(--fg);cursor:pointer}.target-result span{display:grid}.target-result small{font-size:10px;color:var(--muted)}.target-result em{font-style:normal;font-size:10px;color:var(--accent)}.hpm-mode{padding:12px;border:1px solid var(--border);border-radius:5px;background:var(--bg);color:var(--success);font-size:12px}.algorithm-list,.firmware-list{display:grid;gap:7px}.algorithm-row,.firmware-row{border:1px solid var(--border);border-radius:5px;background:var(--input-bg)}.algorithm-row{padding:8px}.algorithm-row.unavailable{border-color:var(--warn)}.algorithm-warning{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 8px;margin-bottom:5px;border-radius:4px;background:var(--warn-bg);color:var(--warn);font-size:11px}.row-title{display:grid;grid-template-columns:1fr auto auto;align-items:center;gap:7px;margin-bottom:7px}.row-title span{font-size:10px;color:var(--muted)}.algorithm-row>label{display:grid;grid-template-columns:42px 1fr;align-items:center;gap:6px;margin-top:5px;font-size:10px;color:var(--muted)}.compact-input{width:100%;height:27px;padding:0 7px;border:1px solid var(--border);border-radius:4px;background: var(--input-bg, #fff);color:var(--fg);min-width:0}.mono{font-family:var(--font-mono)}.icon-command{width:27px;height:27px;border:1px solid var(--border);border-radius:4px;background:transparent;color:var(--muted);cursor:pointer}.icon-command:hover{color:var(--accent);border-color:var(--accent)}.icon-command:disabled{opacity:.35;cursor:not-allowed}.firmware-row{display:grid;grid-template-columns:34px 1fr 28px;padding:8px;gap:7px}.sequence-number{display:grid;place-items:center;width:28px;height:28px;border-radius:4px;background:var(--bg);font-family:var(--font-mono);font-weight:600}.firmware-fields{display:grid;grid-template-columns:minmax(120px,1.2fr) minmax(110px,1fr);gap:6px}.firmware-fields .file-name{grid-column:1/-1}.embedded-address{align-self:center;font-size:11px;color:var(--muted)}.row-actions{display:grid;gap:4px}.setting-row{display:grid;grid-template-columns:108px 1fr auto;align-items:center;gap:8px;margin-bottom:9px}.setting-row>span{font-size:12px;color:var(--muted);text-align:right}.setting-row em{font-size:10px;color:var(--muted);font-style:normal}.security-settings{margin:12px 0;padding:10px;border:1px solid var(--border);border-radius:5px;background:var(--bg)}.security-option{display:flex;align-items:flex-start;gap:7px;margin:7px 0;font-size:11px;line-height:1.45}.security-option input{margin-top:2px}.security-voltage{margin:9px 0 4px}.security-reason{margin:7px 0 0;color:var(--muted);font-size:10px;line-height:1.5}.deploy-actions{display:flex;flex-wrap:wrap;gap:7px;margin:14px 0}.output-title{display:flex;justify-content:space-between;padding:6px 9px;background:var(--bg);font-size:10px;color:var(--muted)}.trigger-log{margin:0;padding:10px;max-height:310px;overflow:auto;background:#16191d;color:#d9dee5;font:11px/1.55 var(--font-mono);white-space:pre}.trigger-log{margin-top:8px;border-radius:5px}.empty-state{padding:20px 8px;text-align:center;color:var(--dim);font-size:12px}@media(max-width:1100px){.offline-workspace{grid-template-columns:1fr 1.25fr}.settings-panel{grid-column:1/-1}}@media(max-width:760px){.status-strip{align-items:flex-start;flex-wrap:wrap}.status-actions{margin-left:0}.offline-workspace{grid-template-columns:1fr}.settings-panel{grid-column:auto}.firmware-fields{grid-template-columns:1fr}.firmware-fields .file-name{grid-column:auto}}
 .step-heading{height:auto;min-height:44px;align-items:flex-start}.step-title{display:flex;gap:8px;min-width:0}.step-title>span{display:grid;place-items:center;flex:0 0 27px;height:27px;border-radius:5px;background:color-mix(in srgb,var(--accent) 13%,var(--bg));color:var(--accent);font:600 11px var(--font-mono)}.step-title h2{margin:0}.step-title small{display:block;margin-top:2px;color:var(--muted);font-size:9px;font-weight:400}.target-combobox{position:relative}.target-results{position:absolute;z-index:30;top:34px;left:0;right:0;max-height:260px;margin:4px 0;padding:4px;border:1px solid var(--accent);border-radius:5px;background:var(--surface);box-shadow:0 10px 24px rgba(0,0,0,.18)}.target-result.active{border-color:var(--accent);background:color-mix(in srgb,var(--accent) 8%,var(--surface))}.selected-target{display:flex;align-items:center;justify-content:space-between;margin:8px 0 10px;padding:7px 9px;border-radius:5px;background:var(--bg);font-size:10px;color:var(--muted)}.selected-target b{color:var(--success);font-family:var(--font-mono)}.action-guide{margin:-7px 0 12px;color:var(--muted);font-size:10px;line-height:1.5}
 .security-reason.erase-all-warning{padding:8px;border-left:3px solid var(--warn);background:color-mix(in srgb,var(--warn) 10%,var(--bg));color:var(--warn);font-size:11px}
 
@@ -1820,8 +1752,7 @@ onBeforeUnmount(() => {
 @media(max-width:650px){.offline-layout{grid-template-columns:1fr}.shared-device-panel .shared-controls{display:grid;grid-template-columns:1fr 1fr;column-gap:14px}.shared-device-panel .target-combobox,.shared-device-panel .selected-target,.shared-device-panel :deep(.isp-settings),.shared-device-panel .security-settings,.shared-device-panel .field-title{grid-column:1/-1}.workspace-tabs button{flex:1;padding:12px}.production-panel .setting-row{grid-template-columns:100px 1fr auto}}
 .image-workspace{grid-template-columns:minmax(0,1fr)}
 .image-actions{display:flex;gap:6px;flex-wrap:wrap}.firmware-panel .panel-heading{height:auto;min-height:34px;flex-wrap:wrap}.image-loaders{margin-top:12px;border-top:1px solid var(--border-subtle);padding-top:8px}.image-loaders>summary{cursor:pointer;color:var(--muted);font-size:12px}
-.run-workspace{margin-top:12px;min-width:0;grid-template-columns:minmax(0,1fr);align-items:stretch}.run-workspace.has-run-output{grid-template-columns:repeat(2,minmax(0,1fr))}.run-workspace .trigger-output{margin-top:0}.run-workspace .script-preview,.run-workspace .trigger-output{display:flex;flex-direction:column;min-width:0;min-height:0;background:#16191d}.run-workspace .preview-title{min-height:28px;box-sizing:border-box;align-items:center}.run-workspace pre{min-height:100px;box-sizing:border-box}
-@media(max-width:650px){.run-workspace.has-run-output{grid-template-columns:minmax(0,1fr)}}
+.run-workspace{margin-top:12px;min-width:0;grid-template-columns:minmax(0,1fr);align-items:stretch}.run-workspace .trigger-output{margin-top:0}.run-workspace .trigger-output{display:flex;flex-direction:column;min-width:0;min-height:0;background:#16191d}.run-workspace .output-title{min-height:28px;box-sizing:border-box;align-items:center}.run-workspace pre{min-height:100px;box-sizing:border-box}
 .shared-device-panel>.section-title{display:flex;align-items:center;min-height:46px;margin:-16px -16px 16px;padding:0 16px;border-bottom:1px solid var(--border)}
 .workspace-tabs{min-height:46px;box-sizing:border-box}.workspace-tabs button{padding:12px 18px}
 .shared-device-panel .form-input,.shared-device-panel .form-select,.shared-device-panel .target-search .btn{min-height:36px;box-sizing:border-box}
@@ -1831,7 +1762,4 @@ onBeforeUnmount(() => {
 .production-panel .form-input{min-height:36px;box-sizing:border-box}.deployment-toolbar .deploy-actions{margin:10px 0 0}
 .shared-device-panel .protocol-row,.shared-device-panel .clock-row{grid-column:1/-1}
 .production-panel .script-name-row{grid-column:1/-1}
-.package-summary { padding: 0.7rem 1rem; overflow: auto; }
-.package-summary p { margin: 0 0 0.45rem; }
-.package-summary summary { cursor: pointer; }
 </style>

@@ -104,9 +104,13 @@ class OfflineDownloadConfig:
         return f"{self.package_directory}/{filename}" if self.package_directory else filename
 
     @property
+    def package_name(self) -> str:
+        return self.requested_script_name if self.package_directory or self.native_hpm_job else "MKLINK.MKP"
+
+    @property
     def script_name(self) -> str:
         if self.native_hpm_job:
-            return _file_name(self.requested_script_name, 'HPM job name', ('.hpm',))
+            return self.requested_script_name
         return script_filename(self.model, self.requested_script_name)
 
     @property
@@ -160,9 +164,9 @@ def _file_name(value: object, label: str, suffixes: tuple[str, ...]) -> str:
 
 def native_job_path(directory: str, filename: str) -> str:
     """Return one screen-selectable FAT path, counted in the firmware's UTF-8 bytes."""
-    if directory and (not isinstance(directory, str) or not re.fullmatch(r"[A-Za-z0-9_. -]+", directory)
+    if directory and (not isinstance(directory, str) or not re.fullmatch(r"[A-Za-z0-9_., %&()=\[\]{}-]+", directory)
                       or directory.startswith((".", " "))):
-        raise OfflineDownloadError("U 盘目录仅支持英文字母、数字、短横线、下划线及中间的空格和点")
+        raise OfflineDownloadError("请输入下载器屏幕可显示的英文 U 盘目录名")
     for component in (directory, filename) if directory else (filename,):
         if (not isinstance(component, str) or not component or component.endswith((".", " "))
                 or any(ord(char) < 32 or char in '<>:"/\\|?*' for char in component)
@@ -174,20 +178,30 @@ def native_job_path(directory: str, filename: str) -> str:
     return relative
 
 
+def screen_package_name(filename: str) -> str:
+    if (not isinstance(filename, str) or not re.fullmatch(r'[A-Za-z0-9_., %&()=\[\]{}-]+\.MKP', filename, re.I)
+            or filename.startswith(('.', ' '))):
+        raise OfflineDownloadError('请重命名第一个 BIN 或 HEX 文件，使用下载器屏幕可显示的英文文件名。')
+    native_job_path('', filename)
+    return filename
+
+
 def deployed_native_path(values: Mapping[str, object]) -> str:
     """Validate the addressed file before a caller can dispatch any native trigger."""
     hpm = values.get('task_format') == 'hpm_v1'
-    suffix = '.hpm' if hpm else '.mkp'
+    suffixes = ('.mkp', '.hpm') if hpm else ('.mkp',)
     raw = values.get('script_name', '' if hpm else 'MKLINK.MKP')
     if not isinstance(raw, str) or not raw.isascii() or not raw:
         raise OfflineDownloadError('Expected the deployed ASCII job path')
     parts = raw.removeprefix('/').split('/')
-    if len(parts) not in (1, 2) or not all(parts) or not parts[-1].lower().endswith(suffix):
+    if len(parts) not in (1, 2) or not all(parts) or not parts[-1].lower().endswith(suffixes):
         raise OfflineDownloadError('Expected the deployed job path and matching task format')
     folder = parts[0] if len(parts) == 2 else ''
     name = parts[-1]
     if values.get('package_directory', folder) != folder:
         raise OfflineDownloadError('Job path does not match the deployment directory')
+    if hpm and not folder and name.lower().endswith('.mkp'):
+        raise OfflineDownloadError('HPM .MKP jobs require a named directory')
     if folder or hpm:
         if values.get('model') != 'V4':
             raise OfflineDownloadError('Named offline jobs require V4')
@@ -448,7 +462,8 @@ def parse_offline_config(
         seen_firmware_ids.add(firmware_id.casefold())
         name = raw.get("file_name")
         if (payload.get("task_format") in ("mkp_v1", "hpm_v1") and isinstance(name, str)
-                and not name.isascii() and Path(name).name == name and "/" not in name and "\\" not in name):
+                and not _SAFE_FILE_NAME.fullmatch(name) and Path(name).name == name and "/" not in name and "\\" not in name
+                and all(ord(c) >= 32 and c not in '<>:"|?*' for c in name)):
             name = f"image-{index + 1}{Path(name).suffix.lower()}"
         file_name = _file_name(name, "firmware file name", (".bin", ".hex"))
         if isp is not None and len(file_name) > 240:
@@ -544,14 +559,33 @@ def parse_offline_config(
         raise OfflineDownloadError('UART ISP 自动换板需要计数及支持出厂 UUID 的目标型号。')
     if native_hpm and isp is None and count != 1:
         raise OfflineDownloadError('Native HPM JTAG jobs support one board per screen selection')
-    job_name = str(payload.get('script_name') or ('MKLINK.HPM' if native_hpm else 'offline_download.py'))
-    if native_hpm:
-        _file_name(job_name, 'HPM job name', ('.hpm',))
     directory = payload.get('package_directory', '')
-    if not isinstance(directory, str) or directory and (model != 'V4' or not (native_hpm or payload.get('task_format') == 'mkp_v1')):
+    if not isinstance(directory, str) or directory and (model != 'V4' or not (native_hpm or native_arm)):
         raise OfflineDownloadError('Named job directories require a native V4 screen job')
+    requested = payload.get('script_name')
     if native_hpm or directory:
-        native_job_path(directory, job_name if native_hpm else 'MKLINK.MKP')
+        # Existing SDK projects can still address a previously deployed .HPM recipe.
+        if native_hpm and isinstance(requested, str) and requested.lower().endswith('.hpm'):
+            job_name = requested
+        elif native_hpm and not requested and not directory:
+            job_name = 'MKLINK.HPM'  # Legacy root-level SDK project
+        else:
+            first = raw_firmwares[0] if raw_firmwares else {}
+            original = first.get('original_name') or first.get('file_name', 'MKLINK.bin')
+            if not isinstance(original, str) or Path(original).suffix.lower() not in ('.bin', '.hex'):
+                raise OfflineDownloadError('Expected the original BIN or HEX filename')
+            job_name = original.rsplit('.', 1)[0] + '.MKP'
+            if native_hpm and requested and requested != job_name:
+                raise OfflineDownloadError('Use the first image filename for the HPM .MKP job')
+        if job_name.lower().endswith('.mkp'):
+            if not directory:
+                raise OfflineDownloadError('请为同名 .MKP 任务填写一级 U 盘目录。')
+            screen_package_name(job_name)
+        else:
+            _file_name(job_name, 'HPM job name', ('.hpm',))
+        native_job_path(directory, job_name)
+    else:
+        job_name = str(requested or 'offline_download.py')
     if native_hpm:
         for image in firmwares:
             if directory and maximum is None:
@@ -1252,6 +1286,9 @@ def deploy_offline_bundle(
         from mklink.mkp_transport import bound_hpm_disk
         if hpm_bridge is None or bound_hpm_disk(hpm_bridge)[1].resolve() != Path(disk_root).resolve():
             raise OfflineDownloadError('HPMJOB1 requires the application volume of the selected native V4')
+        if config.script_name.lower().endswith('.mkp'):
+            from mklink.mkp_transport import require_unified_hpm
+            require_unified_hpm(hpm_bridge)
         if config.jtag_clock_hz is not None:
             from mklink.probe_info import HPM_JOB_JTAG_CLOCK
             if not hpm_bridge.read_feature_page1() & HPM_JOB_JTAG_CLOCK:
