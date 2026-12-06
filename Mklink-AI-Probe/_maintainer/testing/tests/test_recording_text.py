@@ -3,6 +3,7 @@ from array import array
 import json
 from pathlib import Path
 import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -52,8 +53,8 @@ def test_export_status_survives_transient_windows_reader(tmp_path, monkeypatch, 
             error.winerror = winerror
             raise error
         original(source, target)
-    monkeypatch.setattr(module.os, 'replace', replace)
-    monkeypatch.setattr(module.time, 'sleep', waits.append)
+    monkeypatch.setattr(module, 'os', SimpleNamespace(replace=replace))
+    monkeypatch.setattr(module, 'time', SimpleNamespace(sleep=waits.append))
     module._save_status(path, {'export_state': 'completed'})
     assert json.loads(path.read_text())['export_state'] == 'completed'
     assert len(attempts) == 3 and waits == [.02, .02]
@@ -72,8 +73,8 @@ def test_export_status_permanent_denial_preserves_previous_manifest(tmp_path, mo
         error = PermissionError('persistent access failure')
         error.winerror = winerror
         raise error
-    monkeypatch.setattr(module.os, 'replace', replace)
-    monkeypatch.setattr(module.time, 'sleep', lambda _: None)
+    monkeypatch.setattr(module, 'os', SimpleNamespace(replace=replace))
+    monkeypatch.setattr(module, 'time', SimpleNamespace(sleep=lambda _: None))
     with pytest.raises(PermissionError):
         module._save_status(path, {'export_state': 'completed'})
     assert len(attempts) == attempts_expected and path.read_text() == previous
