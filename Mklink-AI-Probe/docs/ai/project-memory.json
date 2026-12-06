@@ -4,17 +4,17 @@
   "repository": {
     "url": "https://github.com/MicroKeen/Mklink-AI-Probe",
     "project_root": "Mklink-AI-Probe",
-    "branch": "codex/v4-directory-trigger",
-    "head": "00aca1d2",
-    "remote_head": "PR #104",
-    "working_tree": "已安装 688767e0，生产前端 70926f1b。"
+    "branch": "codex/daily-capture-logs",
+    "head": "b50c838b",
+    "remote_head": "main 基线 f25931d1（PR #104）",
+    "working_tree": "日志改动 18ca8f11，生产前端 b50c838b。"
   },
   "mission": {
     "product": "维护 MKLink 烧录、调试、桌面/Web、Skill/CLI/MCP。"
   },
   "current_session": {
     "status": "线上 0.5.2，0.5.3 按版本号提示升级。V3 使用 MKP 和原生出厂设置。",
-    "current_task": "[0.5.3 合并验收](../verification/v053-v4-directory-jobs.md)。HPM5301 整片回读、RTT 和 SuperWatch 通过。"
+    "current_task": "[RTT、串口和 SuperWatch 跨日记录验收](../verification/v053-daily-capture.md)。"
   },
   "milestones": [
     {
