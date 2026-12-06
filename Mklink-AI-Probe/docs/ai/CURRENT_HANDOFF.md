@@ -6,10 +6,10 @@
 
 - 更新时间：`2026-12-06`
 - 分支：`codex/v4-directory-trigger`
-- HEAD：`253516ae`
+- HEAD：`3eebfd1d`
 - 远端 HEAD：`本地候选`
-- 工作树：独立候选 73235cdd。
-- 当前任务：[脱机界面、ISP 计数与 JTAG 时钟](../verification/v053-v4-directory-jobs.md)。
+- 工作树：独立候选 77007494。
+- 当前任务：[UART ISP 离线重连与累计上限](../verification/v053-v4-directory-jobs.md)。
 - 状态：`线上 0.5.2，0.5.3 按版本号提示升级。V3 使用 MKP 和原生出厂设置。`
 
 ## 里程碑
