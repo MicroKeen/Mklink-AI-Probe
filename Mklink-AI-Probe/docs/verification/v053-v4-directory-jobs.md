@@ -36,3 +36,12 @@
 - 上位机源码 `0c9adcf7`，生产前端 `a1bd942b`。相关后端回归 885 项、前端 94 项通过。最后解耦 ARM 包能力后，另跑 99 项后端用例通过。生产 Web 页面使用模拟下载器验证 JTAG 上限输入、显示实时次数及 UART ISP 隐藏计数选项。本地独立桌面窗口已启动并响应。测试记录位于 `F:/MKLink-Build/hpm-jtag-host-count-20261206/`。
 
 普通 V4 固件 `a67b092e` 接 HPM5301，经 SDK 首次触发上限为 1 的目录任务，80,944 字节镜像用时 2.44 秒。独立读回 1 MiB 与预期逐字节一致。重复部署同包仍为 1/1。台架恢复原 Flash 后给下载器断电，用户从下载器屏幕重试，显示“Limit reached 1/1”。固定候选 `0c9adcf7` 的共享 HTTP 再次触发返回 422，固件原因为 `0x53540006`，前后读数均为 1/1、pending=0。再次读回 1 MiB 与原始备份完全一致。凭据为 `F:/MKLink-Build/v4-hpm-jtag-quota-20261206/acceptance.json` 与同目录的 `cold-http.json`。HPMLink 此项尚待同条件实物复验。
+
+## 2026-12-06 脱机生产设置和 UART ISP 换板
+
+上位机源码为 `73235cdd`，生产 Web 资源为 `253516ae`。桌面与 Web 的 ARM SWD、HPM JTAG 和 HPM UART ISP 在同一栏显示自动烧录、累计成功次数及上限。上限 0 表示不限次数。下载类型下方按接口显示时钟或串口速率。页面从所选设备的能力选择任务格式。
+
+- 新 V4/HPMLink 的扩展能力页 1 bit 6 提供非 OTP 的 UART ISP 镜像任务计数。自动模式同时启用计数，并要求目标具备可验证的出厂 UUID。HPM SDK v1.12.1 中已核对 HPM5301、HPM5361、HPM5E31、HPM6360、HPM6750、HPM6880、HPM6E80、HPM6P81。相应确切料号列于 `mklink/hpm_flash_defaults.json`。固件在板端再次读 UUID。UART 超时、重启和同一块板重复响应不会作为新板触发。
+- 扩展页 1 bit 7 提供按作业指定 JTAG 时钟。默认沿用下载器时钟；缺位固件可继续用原有作业。原有 JTAG 计数使用 bit 5，与 ISP 独立。计数按镜像内容和配方绑定，重复部署相同作业保留次数。SDK 入口为 `Device.deploy_hpm_isp_job` 和 `Device.deploy_hpm_jtag_job`。
+- 软件测试通过 907 项相关后端用例和 95 项前端用例。独立桌面窗口响应正常。生产 Web 页面用模拟下载器验证三种下载方式的控件位置、上限、时钟和 640 px 窄屏。核对全部 567 个交付文件及与工作区一致的 93 个生产 Web 资源。交付位于 `F:/MKLink-Build/artifacts/MKLink-Offline-Controls-73235cdd`，截屏和运行记录在 `F:/MKLink-Build/offline-controls-20261206`。
+- 固件 `6f9bca66` 的普通 V4 和 HPMLink 均已构建。生产固件解析并执行由公开 HTTP 入口生成的 UART（CRC32 `6F108AD0`）和 JTAG（CRC32 `8310CDBF`）原始配方。ISP ROM 模型在 0x80000400 收到 128 字节，达上限后重试未发起第二次写入。旧固件 `a67b092e` 在驱动调用前拒绝两份新配方。固件证据见 `F:/MKLink-Build/v4-isp-count-clock-20261206/verified.json`。本轮尚待真机验证 UART UUID 读取、实体换板和 JTAG 离线时钟，历史 JTAG 限次实测见上节。

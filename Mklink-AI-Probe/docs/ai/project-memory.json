@@ -5,16 +5,16 @@
     "url": "https://github.com/MicroKeen/Mklink-AI-Probe",
     "project_root": "Mklink-AI-Probe",
     "branch": "codex/v4-directory-trigger",
-    "head": "0c9adcf7",
+    "head": "253516ae",
     "remote_head": "本地候选",
-    "working_tree": "独立交付目录已校验，Windows 既有安装保留。"
+    "working_tree": "独立候选 73235cdd。"
   },
   "mission": {
     "product": "维护 MKLink 烧录、调试、桌面/Web、Skill/CLI/MCP。"
   },
   "current_session": {
     "status": "线上 0.5.2，0.5.3 按版本号提示升级。V3 使用 MKP 和原生出厂设置。",
-    "current_task": "[V4 HPM JTAG 限次实板通过](../verification/v053-v4-directory-jobs.md)。"
+    "current_task": "[脱机界面、ISP 计数与 JTAG 时钟](../verification/v053-v4-directory-jobs.md)。"
   },
   "milestones": [
     {
