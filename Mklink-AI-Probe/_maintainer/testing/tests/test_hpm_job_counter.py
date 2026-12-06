@@ -139,3 +139,35 @@ def test_headers_and_jtag_only():
     for invalid in (calls[:1], [*calls, 'hpm.isp_program("a.bin",0)']):
         with pytest.raises(ValueError):
             recipe(invalid, max_success_count=0)
+
+
+def test_failed_counter_creation_never_publishes_recipe(setup_job, monkeypatch):
+    device, _, root, _, raw = setup_job
+    def fail_hide(_):
+        raise OSError('cannot hide record')
+    monkeypatch.setattr(job_counter, 'hide_record', fail_hide)
+    with pytest.raises(OSError, match='hide record'):
+        Device.deploy_hpm_jtag_job(device, raw)
+    path = root / 'Line A' / 'TEST.HPM'
+    assert not path.exists() and path.with_suffix('.HPM.STA').exists()
+    with pytest.raises(ValueError, match='计数记录'):
+        Device.deploy_hpm_jtag_job(device, raw)
+    assert not path.exists()
+
+
+def test_named_trigger_uses_entire_crlf_recipe_for_crc(setup_job):
+    device, link, root, _, _ = setup_job
+    folder = root / 'Manual'
+    folder.mkdir()
+    recipe_bytes = b'HPMJOB3 COUNT 0\r\nhpm.board("hpm5301evklite")\r\nhpm.program("app.bin",0x80000000)\r\n'
+    path = folder / 'SELECT.HPM'
+    path.write_bytes(recipe_bytes)
+    expected = zlib.crc32(recipe_bytes)
+    options = dict(slot=1, job_path='Manual/SELECT.HPM')
+    with pytest.raises(ValueError, match='未提交'):
+        run_deployed_job(device._bridge, zlib.crc32(recipe_bytes.replace(b'\r', b'')), **options)
+    assert not any(op == 0x1c for op, _, _ in link.frames)
+    run_deployed_job(device._bridge, expected, **options)
+    body = [data[8:] for op, _, data in link.frames if op == 0x1c]
+    name = b'/Manual/SELECT.HPM'
+    assert body == [struct.pack('<BBHI', 2, 1, len(name), expected) + name]
