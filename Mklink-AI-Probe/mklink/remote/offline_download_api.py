@@ -1179,11 +1179,12 @@ def create_offline_download_router(
             def capabilities(bridge, probe_id, supported):
                 need_pairs = payload.get('option_pair_rdp') is True and live_feature(bridge, OPTION_PAIR_RELOAD)
                 need_user = payload.get('option_user_word') is True and live_feature(bridge, OPTION_DIRECT_WORD)
-                page1 = bridge.read_feature_page1() if need_pairs or need_user else 0
+                need_directory = payload.get('directory_jobs') is True and supported and bridge._native_product_id in (2, 3)
+                page1 = bridge.read_feature_page1() if need_pairs or need_user or need_directory else 0
                 return {
                     'probe_id': probe_id, 'mkp_v1': supported, 'hpm_v1': enabled(bridge),
                     'counter_v1': job_counter.supported(bridge),
-                    **({'option_feature_page1': page1} if payload.get('option_user_word') is True else {}),
+                    **({'option_feature_page1': page1} if payload.get('option_user_word') is True or need_directory else {}),
                     'option_register_v1': supports_register_options(bridge),
                     'option_flash_regions_v1': live_feature(bridge, OPTION_FLASH_REGIONS),
                     'option_pair_reload_v1': live_feature(bridge, OPTION_PAIR_RELOAD),
@@ -1480,28 +1481,34 @@ def create_offline_download_router(
                 raise HTTPException(409, 'Trigger port does not match the bound probe')
             port = selected['port']
         try:
-            if values.get('package_directory') or '/' in str(values.get('script_name', '')):
-                raise OfflineDownloadError('Select the named job on the probe screen to execute it')
-            if values.get('task_format') == 'hpm_v1' or str(values.get('script_name', '')).lower().endswith('.hpm'):
-                raise OfflineDownloadError('Select the .HPM job on the probe screen to execute it')
-            native = is_package_project(values)
+            native = is_package_project(values) or values.get('task_format') == 'hpm_v1'
+            if native:
+                from mklink.offline_download import deployed_native_path
+                name = deployed_native_path(values)
+            elif values.get('package_directory') or '/' in str(values.get('script_name', '')) or str(values.get('script_name', '')).lower().endswith('.hpm'):
+                raise OfflineDownloadError('Named jobs require the deployed native task format and CRC')
         except OfflineDownloadError as error:
             raise HTTPException(422, str(error)) from error
         if native:
             from mklink.mux import MuxTargetError
-            from mklink.mkp_transport import run_deployed_job
+            from mklink.mkp_transport import JobNotStarted, run_deployed_job
             expected = values.get('package_crc')
             if type(expected) is not int or not 0 <= expected <= 0xffffffff:
                 raise HTTPException(422, 'MKP execution requires the CRC from the deployment receipt')
             def execute_native(bridge, probe_id, supported):
                 if not supported:
                     raise HTTPException(409, 'Selected probe does not advertise MKP support')
-                return run_deployed_job(bridge, expected, slot=1, probe_id=probe_id)
+                options = {'job_path': name} if '/' in name or values.get('task_format') == 'hpm_v1' else {}
+                return run_deployed_job(bridge, expected, slot=1, probe_id=probe_id, **options)
             try:
                 receipt = await asyncio.to_thread(native_operation, runtime, execute_native)
             except MuxTargetError as error:
                 raise HTTPException(409 if error.status == 6 else 422, str(error)) from error
-            except (ValueError, ConnectionError, RuntimeError) as error:
+            except JobNotStarted as error:
+                raise HTTPException(422, detail={'message': str(error), 'not_started': True}) from error
+            except ValueError as error:
+                raise HTTPException(422, str(error)) from error
+            except (ConnectionError, RuntimeError, OSError) as error:
                 raise HTTPException(503, str(error)) from error
             return {**receipt, 'lines': [str(receipt)], 'status': 'completed'}
         active_bridge = _connected_bridge(port)

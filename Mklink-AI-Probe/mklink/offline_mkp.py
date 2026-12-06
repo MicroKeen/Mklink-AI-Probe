@@ -37,7 +37,7 @@ def is_host_package_preview(payload):
 def validate_project(payload, config):
     known = {
         'task_format', 'model', 'target_part', 'board', 'port', 'script_name', 'package_directory', 'max_success_count',
-        'auto_download_count', 'wait_idcode_timeout_ms', 'swd_clock_hz',
+        'automatic_programming', 'auto_download_count', 'wait_idcode_timeout_ms', 'swd_clock_hz',
         'erase_all_before_download', 'unlock_before_download', 'lock_after_download',
         'security_voltage_mv', 'option_bytes', 'programming_protocol', 'algorithms',
         'firmwares', 'beep_on_completion', 'beep_duration_ms', 'reset_after_download',
@@ -268,7 +268,11 @@ def compile_project(payload, config, firmware_sources, algorithm_sources, servic
         if payload.get('reset_after_download') is True or (payload.get('reset_after_download') is not False and payload.get('reset_mode') is not None):
             raise OfflineDownloadError('Post-program protection performs its own reload; clear the additional completion reset')
         mode = 0
-    policy = (config.auto_download_count, config.wait_idcode_timeout_ms,
+    if config.automatic_programming:
+        from .probe_info import AUTOMATIC_BOARD_CHANGE
+        required |= 1 << 17  # Native offline job executor.
+        required_page1 |= AUTOMATIC_BOARD_CHANGE
+    policy = (0 if config.automatic_programming else config.auto_download_count, config.wait_idcode_timeout_ms,
               config.beep_duration_ms if config.beep_on_completion else 0,
               mode, config.reset_voltage_mv if mode == 3 else 0)
     package = build_offline_groups(

@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 import shutil
 import tempfile
+import zlib
 from typing import Callable, Mapping, Optional, Sequence, Union
 
 from mklink.file_content import copy_verified
@@ -93,6 +94,7 @@ class OfflineDownloadConfig:
     reset_mode: Optional[str] = None
     reset_voltage_mv: Optional[int] = None
 
+    automatic_programming: bool = False
     native_hpm_job: bool = False
     package_directory: str = ""
 
@@ -170,6 +172,28 @@ def native_job_path(directory: str, filename: str) -> str:
     return relative
 
 
+def deployed_native_path(values: Mapping[str, object]) -> str:
+    """Validate the addressed file before a caller can dispatch any native trigger."""
+    hpm = values.get('task_format') == 'hpm_v1'
+    suffix = '.hpm' if hpm else '.mkp'
+    raw = values.get('script_name', '' if hpm else 'MKLINK.MKP')
+    if not isinstance(raw, str) or not raw.isascii() or not raw:
+        raise OfflineDownloadError('Expected the deployed ASCII job path')
+    parts = raw.removeprefix('/').split('/')
+    if len(parts) not in (1, 2) or not all(parts) or not parts[-1].lower().endswith(suffix):
+        raise OfflineDownloadError('Expected the deployed job path and matching task format')
+    folder = parts[0] if len(parts) == 2 else ''
+    name = parts[-1]
+    if values.get('package_directory', folder) != folder:
+        raise OfflineDownloadError('Job path does not match the deployment directory')
+    if folder or hpm:
+        if values.get('model') != 'V4':
+            raise OfflineDownloadError('Named offline jobs require V4')
+    elif name.upper() != 'MKLINK.MKP':
+        raise OfflineDownloadError('The fixed offline slot is MKLINK.MKP')
+    return native_job_path(folder, name)
+
+
 def checked_job_folder(root: Path, directory: str) -> Path:
     folder = root / directory
     if folder.resolve() != root.resolve() / directory or folder.is_symlink() or (folder.exists() and not folder.is_dir()):
@@ -204,12 +228,17 @@ def parse_offline_config(
     if model == "AUTO" or model not in _MODELS:
         raise OfflineDownloadError("probe model could not be detected")
 
+    automatic = _strict_bool(payload.get("automatic_programming", False), "automatic programming")
+    if automatic and (model != 'V4' or payload.get('task_format') not in ('mkp_v1', 'hpm_v1')):
+        raise OfflineDownloadError('Automatic board replacement requires a native V4 job')
     count = _positive_int(
         payload.get("auto_download_count", 1),
         "automatic download count",
         1,
         9999,
     )
+    if automatic and count != 1:
+        raise OfflineDownloadError('Continuous automatic programming cannot have a finite board count')
     if model == "V2" and count != 1:
         raise OfflineDownloadError("V2 automatic download count must be 1")
     timeout = _positive_int(
@@ -497,6 +526,8 @@ def parse_offline_config(
         raise OfflineDownloadError('HPMJOB1 requires a V4 HPM target and firmware images. JTAG OTP is unavailable in this file format.')
     if native_hpm and any(key in payload for key in ('swd_clock_hz', 'wait_idcode_timeout_ms', 'beep_on_completion', 'beep_duration_ms')):
         raise OfflineDownloadError('HPMJOB1 inherits the probe clock and screen policy; set ISP completion inside hpm_isp')
+    if automatic and isp is not None:
+        raise OfflineDownloadError('UART ISP 无法确认实体换板，请单次烧录。')
     if native_hpm and isp is None and count != 1:
         raise OfflineDownloadError('Native HPM JTAG jobs support one board per screen selection')
     job_name = str(payload.get('script_name') or ('MKLINK.HPM' if native_hpm else 'offline_download.py'))
@@ -514,7 +545,7 @@ def parse_offline_config(
             if isp is not None and not image.file_name.endswith(('.bin', '.BIN')):
                 raise OfflineDownloadError('Native ISP image filenames must end in .bin or .BIN')
     return OfflineDownloadConfig(
-        native_hpm_job=native_hpm, model=model, package_directory=directory,
+        automatic_programming=automatic, native_hpm_job=native_hpm, model=model, package_directory=directory,
         requested_script_name=job_name,
         auto_download_count=count,
         wait_idcode_timeout_ms=timeout,
@@ -821,7 +852,7 @@ def _render_offline_script(config: OfflineDownloadConfig) -> str:
                 calls.append(f'hpm.program_hex("{image}")')
             else:
                 calls.append(f'hpm.program_verified("{image}",0x{firmware.base_address:08X})')
-        return recipe(calls)
+        return recipe(calls, automatic=config.automatic_programming)
     if config.model == "V2":
         return _generate_v2_script(config)
     read_idcode = ("hpm.read_idcode()" if config.is_hpm else
@@ -1202,6 +1233,10 @@ def deploy_offline_bundle(
         from mklink.mkp_transport import bound_hpm_disk
         if hpm_bridge is None or bound_hpm_disk(hpm_bridge)[1].resolve() != Path(disk_root).resolve():
             raise OfflineDownloadError('HPMJOB1 requires the application volume of the selected native V4')
+        if config.automatic_programming:
+            from mklink.probe_info import AUTOMATIC_BOARD_CHANGE
+            if not hpm_bridge.read_feature_page1() & AUTOMATIC_BOARD_CHANGE:
+                raise OfflineDownloadError('当前下载器固件不支持按键启动后自动换板。')
     else:
         require_verify_capabilities(config, firmware_capability_response or "")
     if config.hpm_isp is not None:
@@ -1313,7 +1348,8 @@ def deploy_offline_bundle(
                 upload_index=f.upload_index, description="firmware") for f in config.firmwares})
         except ValueError as error:
             raise OfflineDownloadError(str(error)) from error
-    plan.append((script_relative, None, _render_offline_script(config).encode("utf-8")))
+    script_bytes = _render_offline_script(config).encode("utf-8")
+    plan.append((script_relative, None, script_bytes))
     if config.is_hpm:
         deployed = _transactional_copy(disk, plan, recovery_callback,
             hpm_hex_files=frozenset(config.job_path(f.file_name).casefold() for f in config.firmwares if f.format == "hex"),
@@ -1322,7 +1358,7 @@ def deploy_offline_bundle(
         deployed = _transactional_copy(disk, plan, recovery_callback)
     return {
         "status": "deployed",
-        **({"task_format": "hpm_v1"} if config.native_hpm_job else {}),
+        **({"task_format": "hpm_v1", "package_crc": zlib.crc32(script_bytes)} if config.native_hpm_job else {}),
         "model": config.model,
         "script_name": script_relative.as_posix() if config.native_hpm_job else config.script_name,
         "files": deployed,

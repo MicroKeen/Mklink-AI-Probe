@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import struct
 import tempfile
+import zlib
 
 from mklink import job_counter
 from mklink._types import DeviceState, FLM_LOAD_TIMEOUT
@@ -88,7 +89,7 @@ def _decode_receipt(reply):
             'detail': detail, 'error_address': address}
 
 
-def completion_timeout(manifest):
+def completion_timeout(manifest, *, single_board=False):
     """The first board waits for insertion, subsequent boards for removal and insertion."""
     from mklink.stm32h743_options import TIMEOUT_MS
     option_count = sum(row['kind'] == 'OPTION_REGISTER' or bool(row.get('power_reload')) for row in manifest.get('records', ()))
@@ -96,16 +97,23 @@ def completion_timeout(manifest):
     policy = manifest.get('policy')
     if not policy:
         return per_board
-    count = policy['board_count']
+    count = 1 if single_board else policy['board_count']
+    if not count:
+        raise ValueError('Continuous packages start at the probe; use a named single-board test')
     wait = (2 * count - 1) * policy['wait_ms'] / 1000
     return wait + count * (per_board + policy['beep_ms'] / 1000 + 5)
 
 
-def _submit(bridge, manifest, slot):
-    request = struct.pack('<BBHI', 1, slot, 0, manifest['crc32'])
+def _submit(bridge, manifest, slot, *, path=None):
+    if path is None:
+        request = struct.pack('<BBHI', 1, slot, 0, manifest['crc32'])
+    else:
+        encoded = ('/' + path).encode('ascii')
+        kind = 1 if path.lower().endswith('.hpm') else 0
+        request = struct.pack('<BBHI', 2, kind, len(encoded), manifest['crc32']) + encoded
     try:
         return bridge._claimed_probe_request(NATIVE_JOB_COMMAND, request, _connection(bridge), _decode_receipt,
-                                             job_timeout=completion_timeout(manifest))
+                                             job_timeout=completion_timeout(manifest, single_board=path is not None))
     except MuxTargetError as exc:
         if len(exc.response) == _RECEIPT.size:
             record, detail, address = _RECEIPT.unpack(exc.response)
@@ -175,6 +183,16 @@ def _active_file(root, slot):
     return path
 
 
+class JobNotStarted(ValueError):
+    """A named job was rejected during host preflight, before any run request."""
+
+
+def _require_named_test(bridge):
+    from mklink.probe_info import NAMED_JOB_TEST
+    if getattr(bridge, '_native_product_id', 0) not in (2, 3) or not bridge.read_feature_page1() & NAMED_JOB_TEST:
+        raise JobNotStarted('当前固件不支持按路径触发测试，请在下载器屏幕上选择此任务。')
+
+
 def deploy_job(bridge, payload: bytes, *, slot: int, execute=False, probe_id=None, directory=""):
     from mklink.mkp import inspect_package
     name = slot_name(slot)
@@ -183,7 +201,7 @@ def deploy_job(bridge, payload: bytes, *, slot: int, execute=False, probe_id=Non
     if not isinstance(directory, str):
         raise ValueError('Expected a FAT job directory name')
     if directory:
-        if slot != 1 or execute or not any(line.startswith('V4.') for line in firmware_lines(bridge)):
+        if slot != 1 or not any(line.startswith('V4.') for line in firmware_lines(bridge)):
             raise ValueError('Named MKP jobs require a V4 screen and cannot execute in a fixed slot')
         name = native_job_path(directory, name)
     if not isinstance(payload, bytes):
@@ -196,6 +214,8 @@ def deploy_job(bridge, payload: bytes, *, slot: int, execute=False, probe_id=Non
     with bridge._native_command_slot(NATIVE_JOB_COMMAND):
         key, root = bound_disk(bridge, probe_id)
         _check_job_capabilities(bridge, manifest, slot)
+        if directory and execute:
+            _require_named_test(bridge)
         folder = checked_job_folder(root, directory) if directory else root
         if directory:
             folder.mkdir(exist_ok=True)
@@ -207,7 +227,7 @@ def deploy_job(bridge, payload: bytes, *, slot: int, execute=False, probe_id=Non
             result['max_success_count'] = manifest['max_success_count']
             if job_counter.existing_deployment(bridge, path, '/' + name.lstrip('/'), manifest):
                 if execute:
-                    result['receipt'] = _submit(bridge, manifest, slot)
+                    result['receipt'] = _submit(bridge, manifest, slot, path=name) if directory else _submit(bridge, manifest, slot)
                 return result
         elif slot == 1:
             if os.path.lexists(state_path):
@@ -243,21 +263,42 @@ def deploy_job(bridge, payload: bytes, *, slot: int, execute=False, probe_id=Non
                 if bound_disk(bridge, key)[1] == root:
                     temporary.unlink(missing_ok=True)
         if execute:
-            result['receipt'] = _submit(bridge, manifest, slot)
+            result['receipt'] = _submit(bridge, manifest, slot, path=name) if directory else _submit(bridge, manifest, slot)
         return result
 
 
-def run_deployed_job(bridge, expected_crc: int, *, slot: int, probe_id=None):
+def run_deployed_job(bridge, expected_crc: int, *, slot: int, probe_id=None, job_path=None):
     from mklink.mkp import inspect_package
+    from mklink.offline_download import checked_job_folder, deployed_native_path
     name = slot_name(slot)
     if type(expected_crc) is not int or not 0 <= expected_crc <= 0xffffffff:
         raise ValueError('Expected package CRC must be uint32')
+    if job_path is not None:
+        if slot != 1 or not isinstance(job_path, str):
+            raise ValueError('Named execution requires an offline job path')
+        hpm = job_path.lower().endswith('.hpm')
+        job_path = deployed_native_path({'model': 'V4', 'task_format': 'hpm_v1' if hpm else 'mkp_v1', 'script_name': job_path})
+        name = job_path
     with bridge._native_command_slot(NATIVE_JOB_COMMAND):
         key, root = bound_disk(bridge, probe_id)
-        path = _active_file(root, slot)
-        manifest = inspect_package(path.read_bytes())
-        _check_job_capabilities(bridge, manifest, slot)
+        if job_path is None:
+            path = _active_file(root, slot)
+        else:
+            _require_named_test(bridge)
+            folder, _, filename = job_path.rpartition('/')
+            parent = checked_job_folder(root, folder) if folder else root
+            path = parent / filename
+            if path.is_symlink() or not path.is_file() or path.resolve().parent != parent.resolve():
+                raise JobNotStarted('The deployed file is missing or the path has changed')
+        if job_path is not None and hpm:
+            from mklink.native_hpm import enabled
+            if not enabled(bridge) or not 8 <= path.stat().st_size <= 16384:
+                raise JobNotStarted('Invalid HPM job or probe capability')
+            manifest = {'crc32': zlib.crc32(path.read_bytes())}
+        else:
+            manifest = inspect_package(path.read_bytes())
+            _check_job_capabilities(bridge, manifest, slot)
         if manifest['crc32'] != expected_crc or bound_disk(bridge, key)[1] != root:
-            raise MuxError('Native job slot or volume changed before execution')
-        return {'probe_id': key, 'filename': name, 'slot': slot, 'package_crc': expected_crc,
-                'receipt': _submit(bridge, manifest, slot)}
+            raise MuxError('Native job file or volume changed before execution')
+        return {'probe_id': key, 'filename': name, 'slot': None if job_path else slot, 'package_crc': expected_crc,
+                'receipt': _submit(bridge, manifest, slot, path=job_path) if job_path else _submit(bridge, manifest, slot)}

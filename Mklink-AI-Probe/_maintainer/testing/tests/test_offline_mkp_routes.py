@@ -226,6 +226,29 @@ def test_native_deployment_and_trigger_preserve_probe_id_and_CRC(project, native
     assert result.status_code == 200, result.text
     assert result.json()['status'] == 'completed' and result.json()['receipt']['record_index'] is None
     assert [f[0] for f in link.frames].count(0x1c) == 1 and not (disk / 'MKLJOB.MKP').exists()
+    import zlib
+    bridge._native_product_id = 3
+    bridge._firmware_capabilities = {'V4.7.6', 'PIKA_FREE_V1=1'}
+    folder = disk / 'Line A'
+    folder.mkdir()
+    (folder / 'MKLINK.MKP').write_bytes((disk / 'MKLINK.MKP').read_bytes())
+    args = {'model': 'V4', 'task_format': 'mkp_v1', 'script_name': 'Line A/MKLINK.MKP',
+            'package_crc': deployed['package_crc']}
+    monkeypatch.setattr(bridge, 'read_feature_page1', lambda: 0)
+    refused = client.post(path + '/trigger', json=args)
+    assert refused.status_code == 422 and refused.json()['detail']['not_started']
+    monkeypatch.setattr(bridge, 'read_feature_page1', lambda: 8)
+    assert client.post(path + '/trigger', json=args).status_code == 200
+    recipe = b"HPMJOB1\nhpm.program_verified('/Line A/app.bin',2147483648)\n"
+    (folder / 'JOB.HPM').write_bytes(recipe)
+    args.update(task_format='hpm_v1', script_name='Line A/JOB.HPM', package_crc=zlib.crc32(recipe))
+    monkeypatch.setattr('mklink.native_hpm.enabled', lambda b: b is bridge)
+    ran = client.post(path + '/trigger', json=args)
+    assert ran.status_code == 200, ran.text
+    requests = [f[2][8:] for f in link.frames if f[0] == 0x1c]
+    assert len(requests) == 3 and requests[1][8:] == b'/Line A/MKLINK.MKP'
+    assert requests[-1][0:2] == bytes((2, 1)) and requests[-1][8:] == b'/Line A/JOB.HPM'
+
     assert not any(w.startswith(b'load.') for w in link.writes)
 
 
@@ -607,3 +630,19 @@ def test_algorithm_token_only_normalizes_part_letter_case():
     assert _same_algorithm_token(selected, token('STM32F100x4'))
     for other in (token('STM32F100x6'), token('STM32F100x4', 'pack'), token('STM32F100x4', identity='b' * 64)):
         assert not _same_algorithm_token(selected, other)
+
+
+def test_continuous_multi_flm_export_requires_board_change_feature(dual_flash):
+    client, config, files = dual_flash
+    config.update(model='V4', automatic_programming=True, package_directory='Line A', max_success_count=12)
+    def export():
+        return client.post('/api/offline-download/package?download=true',
+                           data={'config_json': json.dumps(config)}, files=files)
+    result = export()
+    assert result.status_code == 200, result.text
+    manifest = inspect_package(result.content)
+    assert manifest['required_feature_page1'] & 16
+    assert manifest['policy']['board_count'] == 0
+    assert manifest['max_success_count'] == 12
+    config['model'] = 'V3'
+    assert export().status_code == 422

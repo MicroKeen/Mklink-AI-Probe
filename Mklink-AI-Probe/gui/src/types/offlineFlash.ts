@@ -125,6 +125,7 @@ export interface OfflineConfigPayload {
   model: 'V2' | 'V3' | 'V4'
   port?: string | null
   script_name: string
+  automatic_programming?: boolean
   auto_download_count: number
   wait_idcode_timeout_ms?: number
   swd_clock_hz?: number

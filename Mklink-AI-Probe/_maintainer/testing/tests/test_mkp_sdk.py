@@ -268,7 +268,38 @@ def test_v4_named_deployment_never_replaces_or_submits_the_root_slot(native):
     result = jobs.deploy_job(bridge, payload, slot=1, directory='Line A')
     assert result['slot'] is None and result['filename'] == 'Line A/MKLINK.MKP'
     assert (disk / result['filename']).read_bytes() == payload
-    with pytest.raises(ValueError, match='fixed slot'):
+    with pytest.raises(jobs.JobNotStarted):
         jobs.deploy_job(bridge, payload, slot=1, directory='Line A', execute=True)
     assert (disk / 'MKLINK.MKP').read_bytes() == b'existing root task'
     assert len(link.frames) == before
+
+
+def test_named_mkp_submits_selected_path_crc_once(native, monkeypatch):
+    bridge, link, disk, _ = native
+    flash = MKLinkFlash(bridge)
+    assert flash.load_flm('/FLM/chip.FLM', '0x08000000', '0x20000000', ram_size=8192)
+    image = disk / 'source.bin'
+    image.write_bytes(bytes(range(128)))
+    assert flash.burn_bin(str(image), '0x08000000')['success']
+    payload = (disk / 'MKLJOB.MKP').read_bytes()
+    crc = inspect_package(payload)['crc32']
+    folder = disk / 'Line A'
+    folder.mkdir()
+    (folder / 'MKLINK.MKP').write_bytes(payload)
+    sentinel = disk / 'MKLINK.MKP'
+    sentinel.write_bytes(b'unrelated root job')
+    name = 'Line A/MKLINK.MKP'
+    bridge._native_product_id = 2
+    monkeypatch.setattr(bridge, 'read_feature_page1', lambda: 0)
+    initial = len([x for x in link.frames if x[0] == 0x1c])
+    with pytest.raises(jobs.JobNotStarted):
+        jobs.run_deployed_job(bridge, crc, slot=1, job_path=name)
+    monkeypatch.setattr(bridge, 'read_feature_page1', lambda: 8)
+    with pytest.raises(MuxError, match='changed'):
+        jobs.run_deployed_job(bridge, crc ^ 1, slot=1, job_path=name)
+    result = jobs.run_deployed_job(bridge, crc, slot=1, job_path=name)
+    assert result['filename'] == name and result['slot'] is None
+    frames = [x[2][8:] for x in link.frames if x[0] == 0x1c]
+    path = ('/' + name).encode('ascii')
+    assert frames[initial:] == [struct.pack('<BBHI', 2, 0, len(path), crc) + path]
+    assert sentinel.read_bytes() == b'unrelated root job'

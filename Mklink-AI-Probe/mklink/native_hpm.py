@@ -43,10 +43,12 @@ def operation(line, *, offline=False):
     return match[1] if match and match[1] in allowed else None
 
 
-def recipe(calls):
+def recipe(calls, *, automatic=False):
     if not calls or any(not operation(line, offline=True) for line in calls):
         raise ValueError('Invalid or oversized HPMJOB1 command')
-    text = '\n'.join(('HPMJOB1', *calls, ''))
+    if automatic and any(operation(line, offline=True).startswith('isp_') for line in calls):
+        raise ValueError('UART ISP does not detect physical board exchange')
+    text = '\n'.join(('HPMJOB2 AUTO' if automatic else 'HPMJOB1', *calls, ''))
     if len(text.encode('utf-8')) > 16384:
         raise ValueError('HPMJOB1 exceeds the firmware limit of 16 KiB')
     return text

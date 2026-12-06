@@ -57,7 +57,7 @@ describe('OfflineFlashView', () => {
     await limit.setValue('1000000')
     expect(wrapper.text()).toContain('999999')
     await limit.setValue('17')
-    expect(wrapper.get('[data-testid="offline-automatic-count"]').element).toHaveProperty('value', '1')
+    expect(wrapper.find('[data-testid="offline-automatic-count"]').exists()).toBe(false)
     await wrapper.get('[data-testid="offline-count-track"]').setValue(false)
     expect(wrapper.find('[data-testid="offline-count-limit"]').exists()).toBe(false)
   })
@@ -147,12 +147,13 @@ describe('OfflineFlashView', () => {
       expect(wrapper.get<HTMLInputElement>('[data-testid="offline-verify"]').element.checked).toBe(false)
     } finally { wrapper.unmount() }
   })
-  it.each(['STM32F103RE', 'HPM5301'])('shows replacement timing only for multiple boards: %s', async part => {
+  it('keeps the finite replacement settings for V3', async () => {
+    const part = 'STM32F103RE'
     onlineMocks.searchTargets.mockResolvedValue([{ part_number: part, vendor: part.startsWith('HPM') ? 'HPMicro' : 'STMicroelectronics', installed: true, source: 'builtin' }])
     const wrapper = mount(OfflineFlashView)
     try {
       await flushPromises()
-      await wrapper.get('[data-testid="offline-model"]').setValue('V4')
+      await wrapper.get('[data-testid="offline-model"]').setValue('V3')
       await wrapper.get('.target-result').trigger('click')
       await flushPromises()
       const count = wrapper.get('[data-testid="offline-automatic-count"]')
@@ -178,9 +179,7 @@ describe('OfflineFlashView', () => {
       Object.defineProperty(input.element, 'files', { configurable: true, value: [new File(['hex'], 'firmware.hex')] })
       await input.trigger('change')
       expect(wrapper.find('[data-testid="offline-connection-timeout"]').exists()).toBe(false)
-      await wrapper.get('[data-testid="offline-automatic-count"]').setValue('2')
-      expect(wrapper.text()).toContain('目标连接／换板等待时间（ms）')
-      expect(wrapper.text()).not.toContain('IDCODE 超时')
+      expect(wrapper.find('[data-testid="offline-automatic-count"]').exists()).toBe(false)
       const reset = wrapper.get('[data-testid="offline-reset-mode"]')
       expect(reset.findAll('option').map(option => option.attributes('value'))).toEqual(['software', 'hardware', 'power_cycle'])
       for (const mode of ['software', 'hardware', 'power_cycle']) {
@@ -1397,9 +1396,12 @@ describe('OfflineFlashView', () => {
     expect(wrapper.get('[data-testid="offline-folder-error"]').exists()).toBe(true)
     await folder.setValue('Board Rev 1')
     expect(wrapper.find('[data-testid="offline-folder-error"]').exists()).toBe(false)
-    expect(wrapper.find('[data-testid="offline-trigger"]').exists()).toBe(false)
-    await wrapper.get('[data-testid="offline-job-mode"]').setValue('true')
-    expect(wrapper.find('[data-testid="offline-trigger"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="offline-job-mode"]').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="offline-trigger"]').attributes('disabled')).toBeDefined()
+    const automatic = wrapper.get<HTMLInputElement>('[data-testid="offline-auto-program"]')
+    expect(automatic.element.checked).toBe(false)
+    await automatic.setValue(true)
+    expect(automatic.element.checked).toBe(true)
   })
 
   it('selects the HPM screen job for a native V4 HPM target', async () => {
@@ -1411,7 +1413,7 @@ describe('OfflineFlashView', () => {
     await flushPromises()
     expect(wrapper.get<HTMLSelectElement>('[data-testid="offline-format"]').element.value).toBe('hpm_v1')
     expect(wrapper.get<HTMLInputElement>('[data-testid="offline-job-folder"]').element.value).toBe('HPM5301')
-    expect(wrapper.find('[data-testid="offline-trigger"]').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="offline-trigger"]').attributes('disabled')).toBeDefined()
     expect(wrapper.find('[data-testid="offline-clock"]').exists()).toBe(false)
     await wrapper.get('[data-testid="offline-job-folder"]').setValue('Line A')
     await wrapper.get('[data-testid="offline-protocol"]').setValue('hpm_rom_isp_uart')
@@ -1484,8 +1486,8 @@ describe('OfflineFlashView', () => {
     expect(offlineMocks.preview.mock.lastCall![0].hpm_isp.completion.restore_voltage_mv).toBeNull()
     await wrapper.get('[data-testid="isp-reset"]').setValue('power_cycle')
     expect(wrapper.get<HTMLInputElement>('[data-testid="isp-voltage-3300"]').element.checked).toBe(true)
-    const count = wrapper.findAll('label').find(label => label.text().includes('自动烧录次数'))!
-    await count.get('input').setValue('10')
+    expect(wrapper.find('[data-testid="offline-automatic-count"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="offline-auto-program"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="isp-confirm-cycles"]').exists()).toBe(false)
     expect(wrapper.text()).not.toContain('等待目标退出 ISP')
     expect(wrapper.get('[data-testid="offline-deploy"]').attributes('disabled')).toBeUndefined()
@@ -1493,7 +1495,7 @@ describe('OfflineFlashView', () => {
     expect(previewButton.attributes('disabled')).toBeUndefined()
     await previewButton.trigger('click')
     await flushPromises()
-    expect(offlineMocks.preview.mock.lastCall![0].auto_download_count).toBe(10)
+    expect(offlineMocks.preview.mock.lastCall![0].auto_download_count).toBe(1)
     await wrapper.get('[data-testid="offline-deploy"]').trigger('click')
     await flushPromises()
     const config = offlineMocks.deploy.mock.calls[0][0]
@@ -1507,7 +1509,7 @@ describe('OfflineFlashView', () => {
     expect(config.hpm_isp.completion.beep_duration_ms).toBe(275)
     expect(wrapper.find('[data-testid="trigger-output"]').exists()).toBe(false)
     const previewText = wrapper.get('.script-preview').text()
-    expect(config.auto_download_count).toBe(10)
+    expect(config.auto_download_count).toBe(1)
     expect(config.hpm_isp.rearm_mode).toBe('isp_reconnect')
     expect(config.hpm_isp.confirm_reconnect_cycles).toBeUndefined()
     expect(config.firmwares.map((f: { base_address: string }) => f.base_address)).toEqual(['0x80000400', '0x80010400'])

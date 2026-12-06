@@ -75,10 +75,9 @@ def register_workflow_tools(server, client):
         To list deployed MKP files use counter-packages with config={probe_id}. For the on-device count use
         counter with config={probe_id, path}, using the absolute MKP path from the list.
         The preview uses real image and algorithm bytes. Trigger that package
-        using model, task_format and package_crc from the deployment receipt. For native V4
-        HPM JTAG or UART ISP, preview/deploy with task_format='hpm_v1' and a .HPM filename.
-        Select that job on the probe screen to execute it. For
-        legacy scripts use model, script_name and programming_protocol. Deploy
+        using model, task_format, script_name (full path) and package_crc from its
+        deployment receipt. V4 tests one board at that path on supported firmware;
+        V3 uses its fixed slot. For legacy scripts use model, script_name and programming_protocol. Deploy
         installs the task. Trigger can erase/program/reset the target. Both require confirm and a stable
         request_id kept BEFORE submission. Trigger returns a job; poll job_status.
         Query original job after an uncertain reply, never blindly resubmit.

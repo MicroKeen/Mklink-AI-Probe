@@ -167,12 +167,12 @@ class RuntimeJobs:
             from mklink.offline_download import offline_trigger_command, OfflineDownloadError
             try:
                 from mklink.offline_mkp import is_package_project
-                native = is_package_project(arguments)
+                native = is_package_project(arguments) or arguments.get('task_format') == 'hpm_v1'
                 allowed = {'model', 'script_name', 'programming_protocol', 'task_format'}
                 if native:
-                    if arguments.get('package_directory') or '/' in str(arguments.get('script_name', '')):
-                        raise ValueError('Select the named job on the probe screen to execute it')
-                    allowed.add('package_crc')
+                    from mklink.offline_download import deployed_native_path
+                    deployed_native_path(arguments)
+                    allowed.update(('package_crc', 'package_directory'))
                     checksum = arguments.get('package_crc')
                     if type(checksum) is not int or not 0 <= checksum <= 0xffffffff:
                         raise ValueError('MKP execution requires the CRC from the deployment receipt')
@@ -382,6 +382,7 @@ class RuntimeJobs:
                 job['result'] = result
             elif job['action'] == 'offline_deploy':
                 job['result'] = {key: result[key] for key in ('status', 'model', 'script_name')}
+                job['result'].update({key: result[key] for key in ('package_crc', 'task_format') if key in result})
                 job['result'].update(files=[], file_count=len(result['files']), truncated=True)
             else:
                 job['result'] = {'summary': encoded[:16384], 'truncated': True}

@@ -81,8 +81,8 @@ export function useOfflineFlashApi() {
     return request('/status' + (query.size ? `?${query}` : ''))
   }
 
-  function packageCapability(probeId: string, identityHeaders: Record<string, string>, checkPairRdp = false, checkUserWord = false): Promise<{ probe_id: string; mkp_v1: boolean; hpm_v1?: boolean; counter_v1?: boolean; option_register_v1?: boolean; option_flash_regions_v1?: boolean; option_pair_reload_v1?: boolean; option_pair_rdp_v1?: boolean | null; option_feature_page1?: number | null; option_direct_word_v1?: boolean; option_control_v1?: boolean; option_power_cycle_v1?: boolean }> {
-    return request('/package-capability', { method: 'POST', body: JSON.stringify({ probe_id: probeId, ...(checkPairRdp && { option_pair_rdp: true }), ...(checkUserWord && { option_user_word: true }) }), headers: identityHeaders })
+  function packageCapability(probeId: string, identityHeaders: Record<string, string>, checkPairRdp = false, checkUserWord = false, directoryJobs = false): Promise<{ probe_id: string; mkp_v1: boolean; hpm_v1?: boolean; counter_v1?: boolean; option_register_v1?: boolean; option_flash_regions_v1?: boolean; option_pair_reload_v1?: boolean; option_pair_rdp_v1?: boolean | null; option_feature_page1?: number | null; option_direct_word_v1?: boolean; option_control_v1?: boolean; option_power_cycle_v1?: boolean }> {
+    return request('/package-capability', { method: 'POST', body: JSON.stringify({ probe_id: probeId, ...(checkPairRdp && { option_pair_rdp: true }), ...(checkUserWord && { option_user_word: true }), ...(directoryJobs && { directory_jobs: true }) }), headers: identityHeaders })
   }
 
   function counterPackages(probeId: string, headers: Record<string, string>): Promise<{ probe_id: string; paths: string[] }> {
@@ -179,7 +179,8 @@ export function useOfflineFlashApi() {
       headers,
       body: JSON.stringify({
         model,
-        ...(packageCrc === undefined ? { script_name: scriptName } : { task_format: 'mkp_v1', package_crc: packageCrc }),
+        script_name: scriptName,
+        ...(packageCrc === undefined ? {} : { task_format: scriptName.toLowerCase().endsWith('.hpm') ? 'hpm_v1' : 'mkp_v1', package_crc: packageCrc }),
         ...(programmingProtocol ? { programming_protocol: programmingProtocol } : {}),
         ...(port ? { port } : {}),
       }),
