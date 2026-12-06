@@ -1573,6 +1573,29 @@ class Device:
         startup_update(expected_config, changes, confirm_user, confirm_5v)
         return self._bridge.private_startup_config(expected_revision=expected_config['revision'], changes=changes)
 
+    def deploy_hpm_jtag_job(self, project: dict) -> dict:
+        """Deploy a native HPM JTAG project using local source paths on the bound V4."""
+        from mklink.mkp_transport import bound_hpm_disk
+        from mklink.mux import NATIVE_JOB_COMMAND
+        from mklink.offline_download import deploy_offline_bundle, parse_offline_config
+        if not self.probe_connected:
+            raise DeviceNotConnectedError("Probe not connected")
+        config = parse_offline_config(project)
+        if not config.native_hpm_job or config.hpm_isp is not None:
+            raise ValueError('Select a native HPM JTAG project')
+        if any(not fw.source_path for fw in config.firmwares):
+            raise ValueError('The SDK requires a local source_path for each image')
+        sources = {fw.id: Path(fw.source_path) for fw in config.firmwares}
+        with self._bridge._native_command_slot(NATIVE_JOB_COMMAND):
+            _, root = bound_hpm_disk(self._bridge)
+            if config.max_success_count is None:
+                with self._bridge.idle_probe_console('HPM job deployment'):
+                    self._bridge._leave_multiplex()
+                    return deploy_offline_bundle(config, root, firmware_sources=sources,
+                                                 algorithm_sources={}, hpm_bridge=self._bridge)
+            return deploy_offline_bundle(config, root, firmware_sources=sources,
+                                         algorithm_sources={}, hpm_bridge=self._bridge)
+
     def read_offline_job_counter(self, path: str) -> dict:
         """Read the selected V4 offline package's on-device production count."""
         if not self.probe_connected:

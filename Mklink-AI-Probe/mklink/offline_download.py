@@ -96,6 +96,7 @@ class OfflineDownloadConfig:
 
     automatic_programming: bool = False
     native_hpm_job: bool = False
+    max_success_count: Optional[int] = None
     package_directory: str = ""
 
     def job_path(self, filename: str) -> str:
@@ -519,9 +520,13 @@ def parse_offline_config(
     if not firmwares and (security or erase_all_before_download) and not recovery_only:
         raise OfflineDownloadError('Configuration-only scripts cannot erase firmware or change read protection')
 
-    if 'max_success_count' in payload and (not native_arm or hpm_target):
-        raise OfflineDownloadError('成功次数跟踪需要 ARM 原生 MKP 作业及下载器计数能力')
     native_hpm = payload.get('task_format') == 'hpm_v1'
+    maximum = payload.get('max_success_count')
+    if 'max_success_count' in payload:
+        if type(maximum) is not int or not 0 <= maximum <= 999999:
+            raise OfflineDownloadError('累计成功上限须为 0 到 999999 的整数。')
+        if not ((native_arm and not hpm_target) or (native_hpm and hpm_target and isp is None)):
+            raise OfflineDownloadError('成功次数跟踪需要 ARM 原生 MKP 或 HPM JTAG 原生编程任务。')
     if native_hpm and (model != 'V4' or not hpm_target or hpm_user_otp or not firmwares):
         raise OfflineDownloadError('HPMJOB1 requires a V4 HPM target and firmware images. JTAG OTP is unavailable in this file format.')
     if native_hpm and any(key in payload for key in ('swd_clock_hz', 'wait_idcode_timeout_ms', 'beep_on_completion', 'beep_duration_ms')):
@@ -540,13 +545,13 @@ def parse_offline_config(
         native_job_path(directory, job_name if native_hpm else 'MKLINK.MKP')
     if native_hpm:
         for image in firmwares:
-            if directory:
+            if directory and maximum is None:
                 native_job_path(directory, image.file_name)
             if isp is not None and not image.file_name.endswith(('.bin', '.BIN')):
                 raise OfflineDownloadError('Native ISP image filenames must end in .bin or .BIN')
     return OfflineDownloadConfig(
         automatic_programming=automatic, native_hpm_job=native_hpm, model=model, package_directory=directory,
-        requested_script_name=job_name,
+        max_success_count=maximum, requested_script_name=job_name,
         auto_download_count=count,
         wait_idcode_timeout_ms=timeout,
         swd_clock_hz=swd_clock,
@@ -832,6 +837,10 @@ def generate_offline_script(config: OfflineDownloadConfig, *, firmware_sources=N
     # HTTP previews and concrete bundles always pass sources and validate their bytes.
     isp_template = (config.hpm_isp is not None and not config.native_hpm_job
                     and firmware_sources is None and not any(fw.source_path for fw in config.firmwares))
+    if config.native_hpm_job and config.max_success_count is not None:
+        from mklink.hpm_job_counter import prepared_job
+        with prepared_job(config, firmware_sources) as (recipe_bytes, _images):
+            return recipe_bytes.decode('ascii')
     if config.is_hpm and not isp_template:
         validate_hpm_firmwares(config, firmware_sources or {})
     return _render_offline_script(config)
@@ -852,7 +861,7 @@ def _render_offline_script(config: OfflineDownloadConfig) -> str:
                 calls.append(f'hpm.program_hex("{image}")')
             else:
                 calls.append(f'hpm.program_verified("{image}",0x{firmware.base_address:08X})')
-        return recipe(calls, automatic=config.automatic_programming)
+        return recipe(calls, automatic=config.automatic_programming, max_success_count=config.max_success_count)
     if config.model == "V2":
         return _generate_v2_script(config)
     read_idcode = ("hpm.read_idcode()" if config.is_hpm else
@@ -1253,6 +1262,12 @@ def deploy_offline_bundle(
 
     if config.package_directory:
         checked_job_folder(disk, config.package_directory)
+    if config.native_hpm_job:
+        from mklink.hpm_job_counter import deploy_tracked, protect_existing
+        if config.max_success_count is not None:
+            return deploy_tracked(config, disk, firmware_sources, hpm_bridge)
+        protect_existing(disk, config)
+
     plan = []
     seen_destinations = set()
     for firmware in config.firmwares:

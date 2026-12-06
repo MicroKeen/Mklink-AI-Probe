@@ -1404,8 +1404,9 @@ describe('OfflineFlashView', () => {
     expect(automatic.element.checked).toBe(true)
   })
 
-  it('selects the HPM screen job for a native V4 HPM target', async () => {
-    offlineMocks.getStatus.mockResolvedValue({ available: true, model: 'V4', probe_id: 'hpmlink', mkp_v1: true, hpm_v1: true })
+  it.each([0x18, 0x38])('gates HPM JTAG tracking on the live capability page %i', async page => {
+    offlineMocks.getStatus.mockResolvedValue({ available: true, model: 'V4', probe_id: 'hpmlink', mkp_v1: true,
+      hpm_v1: true, counter_v1: true, option_feature_page1: page })
     onlineMocks.searchTargets.mockResolvedValue([{ part_number: 'HPM5301', vendor: 'HPMicro', installed: true, source: 'builtin' }])
     const wrapper = mount(OfflineFlashView)
     await flushPromises()
@@ -1415,8 +1416,15 @@ describe('OfflineFlashView', () => {
     expect(wrapper.get<HTMLInputElement>('[data-testid="offline-job-folder"]').element.value).toBe('HPM5301')
     expect(wrapper.get('[data-testid="offline-trigger"]').attributes('disabled')).toBeDefined()
     expect(wrapper.find('[data-testid="offline-clock"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="offline-count-track"]').exists()).toBe(!!(page & 32))
+    if (page & 32) {
+      await wrapper.get('[data-testid="offline-count-limit"]').setValue(1)
+      await wrapper.get('[data-testid="offline-count-track"]').setValue(false)
+      expect(wrapper.find('[data-testid="offline-count-limit"]').exists()).toBe(false)
+    }
     await wrapper.get('[data-testid="offline-job-folder"]').setValue('Line A')
     await wrapper.get('[data-testid="offline-protocol"]').setValue('hpm_rom_isp_uart')
+    expect(wrapper.find('[data-testid="offline-count-track"]').exists()).toBe(false)
     expect(wrapper.get<HTMLInputElement>('[data-testid="offline-job-folder"]').element.value).toBe('Line A')
   })
 

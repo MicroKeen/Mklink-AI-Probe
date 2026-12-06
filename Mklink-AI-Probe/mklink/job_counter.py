@@ -24,14 +24,25 @@ def supported(bridge):
 
 def counter_path(path):
     if (not isinstance(path, str) or not path.startswith('/') or not path.isascii() or len(path) > 63
-            or not path.casefold().endswith('.mkp')):
-        raise ValueError('Select an absolute ASCII .MKP path of at most 63 bytes')
+            or not path.casefold().endswith(('.mkp', '.hpm'))):
+        raise ValueError('Select an absolute ASCII .MKP or .HPM path of at most 63 bytes')
     for component in path[1:].split('/'):
         if (not component or any(not ch.isprintable() or ch in '<>:"\\|?*' for ch in component)
                 or component.endswith((' ', '.'))
                 or re.fullmatch(r'CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9]', component.partition('.')[0].rstrip(), re.I)):
             raise ValueError('Invalid FAT package path')
     return path
+
+
+def is_tracked_hpm(path):
+    with path.open('rb') as stream:
+        return stream.read(7) == b'HPMJOB3'
+
+
+def hpm_supported(bridge):
+    from mklink.probe_info import HPM_JTAG_PACKAGE_COUNTER
+    return (getattr(bridge, '_native_product_id', None) in (2, 3)
+            and bool(bridge.read_feature_page1() & HPM_JTAG_PACKAGE_COUNTER))
 
 
 def decode_counter(payload):
@@ -110,7 +121,7 @@ def existing_deployment(bridge, path, probe_path, manifest):
     if not os.path.lexists(state_file):
         if path.exists() and sha256_file(path) == manifest['sha256']:
             raise ValueError('同一烧录包的计数文件缺失，无法重新部署。')
-        if path.exists():
+        if path.exists() and path.suffix.lower() == '.mkp':
             from mklink.mkp import inspect_package
             previous = inspect_package(path.read_bytes())
             if 'max_success_count' in previous:
@@ -127,7 +138,7 @@ def existing_deployment(bridge, path, probe_path, manifest):
     return True
 
 
-def deployed_packages(root, *, fixed_slot_only=False):
+def deployed_packages(root, *, fixed_slot_only=False, include_hpm=False, include_mkp=True):
     if fixed_slot_only:
         path = root / 'MKLINK.MKP'
         return ['/MKLINK.MKP'] if path.is_file() and not path.is_symlink() else []
@@ -149,7 +160,8 @@ def deployed_packages(root, *, fixed_slot_only=False):
                 except ValueError:
                     continue
                 visit(entry)
-            elif entry.is_file() and name.upper() != '/MKLJOB.MKP' and entry.suffix.upper() == '.MKP':
+            elif entry.is_file() and name.upper() != '/MKLJOB.MKP' and (include_mkp and entry.suffix.upper() == '.MKP'
+                    or include_hpm and entry.suffix.upper() == '.HPM' and is_tracked_hpm(entry)):
                 try:
                     found.append(counter_path(name))
                 except ValueError:

@@ -305,7 +305,10 @@ def run_deployed_job(bridge, expected_crc: int, *, slot: int, probe_id=None, job
                     from mklink.native_hpm import enabled
                     if not enabled(bridge) or not 8 <= path.stat().st_size <= 16384:
                         raise DeployedJobChanged('HPM 作业文件或下载器不匹配，请重新核对。')
-                    manifest = {'crc32': zlib.crc32(path.read_bytes())}
+                    recipe = path.read_bytes()
+                    if recipe.startswith(b'HPMJOB3') and not job_counter.hpm_supported(bridge):
+                        raise JobNotStarted('当前下载器固件不支持 HPM JTAG 包计数。')
+                    manifest = {'crc32': zlib.crc32(recipe)}
                 else:
                     manifest = inspect_package(path.read_bytes())
                     _check_job_capabilities(bridge, manifest, slot)

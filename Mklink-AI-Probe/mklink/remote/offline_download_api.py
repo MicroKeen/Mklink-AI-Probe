@@ -1210,11 +1210,16 @@ def create_offline_download_router(
             raise HTTPException(422, str(error)) from error
 
         def read(bridge, probe_id, supported):
-            if not supported or not job_counter.supported(bridge):
-                raise HTTPException(409, '当前下载器固件不支持读取烧录次数 (PACKAGE_COUNTER_V1)。')
+            hpm_path = not listing and path.lower().endswith('.hpm')
+            hpm = (listing or hpm_path) and job_counter.hpm_supported(bridge)
+            arm = job_counter.supported(bridge)
+            available = (arm or hpm) if listing else (hpm if hpm_path else arm)
+            if not supported or not available:
+                raise HTTPException(409, '当前下载器固件不支持此任务的烧录计数。')
             if listing:
                 _, root = bound_disk(bridge, probe_id)
-                paths = job_counter.deployed_packages(root, fixed_slot_only=bridge._native_product_id == 1)
+                paths = job_counter.deployed_packages(root, fixed_slot_only=bridge._native_product_id == 1,
+                                                      include_hpm=hpm, include_mkp=arm)
                 if bound_disk(bridge, probe_id)[1] != root:
                     raise ValueError('Probe volume changed during package enumeration')
                 return {'probe_id': probe_id, 'paths': paths}
@@ -1397,6 +1402,13 @@ def create_offline_download_router(
                                 if config.hpm_isp_otp:
                                     from mklink.hpm_isp import OTP_JOB_CAPABILITY_COMMAND
                                     reply += '\n' + bridge.send_command(OTP_JOB_CAPABILITY_COMMAND)
+                            if config.max_success_count is not None:
+                                from mklink.hpm_job_counter import HpmJobConflict
+                                try:
+                                    return deploy_offline_bundle(config, disk_root, firmware_sources=firmware_sources,
+                                        algorithm_sources=algorithm_sources, hpm_bridge=bridge)
+                                except HpmJobConflict as error:
+                                    raise HTTPException(409, str(error)) from error
                             with bridge.idle_probe_console('HPM job deployment'):
                                 bridge._leave_multiplex()
                                 return deploy_offline_bundle(config, disk_root, firmware_sources=firmware_sources,

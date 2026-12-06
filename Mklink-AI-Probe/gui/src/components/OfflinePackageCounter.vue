@@ -75,7 +75,7 @@ watch(() => props.probeId, () => {
       :aria-label="tr('已部署的烧录包', 'Deployed package')" data-testid="offline-counter-package" @change="refresh(false)">
       <option v-for="path in paths" :key="path" :value="path">{{ path }}</option>
     </select>
-    <p v-else-if="searched && !error">{{ tr('此下载器上没有可查看的 MKP 包。', 'No MKP packages found on this probe.') }}</p>
+    <p v-else-if="searched && !error">{{ tr('此下载器上没有可查看计数的任务。', 'No packages with available counters found on this probe.') }}</p>
     <div v-if="result && (result.state === 0 || result.state === 4)" class="counter-reading" data-testid="offline-counter-reading">
       {{ tr('已成功', 'Successful') }} <b>{{ result.used }}</b> / {{ result.maximum || tr('不限', 'Unlimited') }}
     </div>

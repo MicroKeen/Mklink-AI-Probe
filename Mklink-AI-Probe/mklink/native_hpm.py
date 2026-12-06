@@ -43,12 +43,21 @@ def operation(line, *, offline=False):
     return match[1] if match and match[1] in allowed else None
 
 
-def recipe(calls, *, automatic=False):
+def recipe(calls, *, automatic=False, max_success_count=None):
     if not calls or any(not operation(line, offline=True) for line in calls):
         raise ValueError('Invalid or oversized HPMJOB1 command')
     if automatic and any(operation(line, offline=True).startswith('isp_') for line in calls):
         raise ValueError('UART ISP does not detect physical board exchange')
-    text = '\n'.join(('HPMJOB2 AUTO' if automatic else 'HPMJOB1', *calls, ''))
+    header = 'HPMJOB2 AUTO' if automatic else 'HPMJOB1'
+    if max_success_count is not None:
+        if type(max_success_count) is not int or not 0 <= max_success_count <= 999999:
+            raise ValueError('HPM success limit must be an integer from 0 to 999999')
+        operations = {operation(call, offline=True) for call in calls}
+        programs = {'program', 'program_hex', 'program_verified'}
+        if operations - programs - {'board', 'flash_cfg'} or not operations & programs:
+            raise ValueError('Tracked HPM jobs require JTAG programming operations')
+        header = f'HPMJOB3 COUNT {max_success_count}' + (' AUTO' if automatic else '')
+    text = '\n'.join((header, *calls, ''))
     if len(text.encode('utf-8')) > 16384:
         raise ValueError('HPMJOB1 exceeds the firmware limit of 16 KiB')
     return text

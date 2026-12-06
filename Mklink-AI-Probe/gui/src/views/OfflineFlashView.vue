@@ -222,7 +222,7 @@ const currentPackageSupport = computed(() => disk.value?.mkp_v1 ?? (
 const hpmSupport = computed(() => disk.value?.hpm_v1 ?? (
   disk.value?.probe_id && checkedCapability.value?.probe_id === disk.value.probe_id ? checkedCapability.value.hpm_v1 ?? null : null
 ))
-const counterSupport = computed(() => disk.value?.counter_v1 ?? (
+const armCounterSupport = computed(() => disk.value?.counter_v1 ?? (
   disk.value?.probe_id && checkedCapability.value?.probe_id === disk.value.probe_id ? checkedCapability.value.counter_v1 ?? null : null
 ))
 const registerSupport = computed(() => disk.value?.option_register_v1 ?? (
@@ -270,7 +270,10 @@ const taskFormat = computed({
 })
 const packageModel = computed(() => effectiveModel.value === 'V3' || effectiveModel.value === 'V4')
 const nativePackage = computed(() => packageModel.value && taskFormat.value === 'mkp_v1')
-const counterEligible = computed(() => nativePackage.value && !hpmMode.value)
+const hpmCounterSupport = computed(() => featurePage.value == null ? null : !!(featurePage.value & 32))
+const counterSupport = computed(() => hpmMode.value ? hpmCounterSupport.value : armCounterSupport.value)
+const counterEligible = computed(() => (nativePackage.value && !hpmMode.value)
+  || (nativeHpmJob.value && !ispMode.value && hpmCounterSupport.value === true))
 const trackPackage = computed({
   get: () => counterEligible.value && (trackOverride.value ?? (counterSupport.value ?? true)),
   set: (enabled: boolean) => { trackOverride.value = enabled },
@@ -285,7 +288,8 @@ const folderError = computed(() => {
   if (!/^[A-Za-z0-9_. -]+$/.test(name) || /^[. ]|[. ]$/.test(name) || /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9]) *(?:\.|$)/i.test(name)) {
     return tr('请输入英文目录名。可用字母、数字、短横线、下划线，以及中间的点和空格。', 'Use an English folder name with letters, digits, hyphens, underscores, or internal dots and spaces.')
   }
-  const names = nativeHpmJob.value ? [hpmJobName.value, ...firmwares.value.map(f => f.file_name)] : ['MKLINK.MKP']
+  const names = nativeHpmJob.value ? [hpmJobName.value, ...firmwares.value.map(f =>
+    trackPackage.value ? 'I' + '0'.repeat(24) + '.' + f.format : f.file_name)] : ['MKLINK.MKP']
   return names.some(file => name.length + file.length + 2 > 63)
     ? tr('目录和文件组成的完整路径最多为 63 字节。', 'The complete path is limited to 63 bytes.') : ''
 })

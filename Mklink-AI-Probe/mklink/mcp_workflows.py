@@ -71,7 +71,7 @@ def register_workflow_tools(server, client):
         See references/probe-workflows.md for payloads. preview/deploy use the same
         configuration as GUI; source_path refers to backend-local firmware/FLM.
         For a V3 or V4 native SWD package set task_format='mkp_v1' in the preview/deploy
-        config. On counter-capable V3/V4 ARM jobs max_success_count=0 tracks without a limit; 1..999999 caps successes.
+        config. On counter-capable V3/V4 ARM and V4 HPM JTAG jobs max_success_count=0 tracks without a limit; 1..999999 caps successes.
         To list deployed MKP files use counter-packages with config={probe_id}. For the on-device count use
         counter with config={probe_id, path}, using the absolute MKP path from the list.
         The preview uses real image and algorithm bytes. Trigger that package
