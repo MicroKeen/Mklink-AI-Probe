@@ -11,7 +11,7 @@ describe('ISP LCD output', () => {
       event('progress', { progress: 45 }), event('image_done'),
       event('image_begin', { image_first: 2, image_last: 2, image_total: 2 }), event('image_done')]
     for (const line of images) expect(hpmIspConnection('connected', line)).toBe('connected')
-    expect(hpmIspConnection('cycle_done', event('reset_wait'))).toBe('cycle_done')
+    expect(hpmIspConnection('cycle_done', event('reset_wait'))).toBe('connected')
     expect(hpmIspOutput([event('connected'), ...images, event('cycle_done', { completed: 1 }),
       event('reset_wait'), event('waiting', { stage: 'reconnect', cycle: 2 })]))
       .toEqual(['ISP connected', 'ISP BIN 1/2', 'ISP BIN 2/2', 'ISP done 1/10',
@@ -33,12 +33,12 @@ describe('ISP LCD output', () => {
     let state = hpmIspConnection('idle', event('waiting'))
     state = hpmIspConnection(state, event('connected'))
     state = hpmIspConnection(state, event('cycle_done', { completed: 1 }))
-    expect(state).toBe('cycle_done')
+    expect(state).toBe('connected')
     state = hpmIspConnection(state, event('waiting', { stage: 'reconnect', cycle: 2 }))
-    expect(state).toBe('cycle_done')
+    expect(state).toBe('connected')
     expect(hpmIspConnection('connected', event('waiting', { stage: 'reconnect' }))).toBe('connected')
     expect(hpmIspConnection('idle', event('waiting', { stage: 'reconnect' }))).toBe('waiting')
-    expect(hpmIspConnection(state, 'HPM_ISP broken')).toBe('cycle_done')
+    expect(hpmIspConnection(state, 'HPM_ISP broken')).toBe('connected')
     state = hpmIspConnection(state, event('disconnected'))
     expect(state).toBe('waiting')
     state = hpmIspConnection(state, event('connected'))
@@ -46,6 +46,18 @@ describe('ISP LCD output', () => {
     expect(hpmIspConnection(state, event('result'))).toBe('idle')
     expect(hpmIspOutput([event('disconnected'), 'ISP disconnected'])).toEqual(['ISP disconnected'])
   })
+  it('requires a reported disconnect to leave the online state and accepts the same board on reconnect', () => {
+    const uuid = '00112233445566778899aabbccddeeff'
+    let state = hpmIspConnection('idle', event('connected', { uuid }))
+    for (const line of [event('waiting'), event('progress'), event('waiting', { stage: 'reconnect' }), 'Timeout']) {
+      state = hpmIspConnection(state, line)
+      expect(state).toBe('connected')
+    }
+    state = hpmIspConnection(state, event('disconnected'))
+    expect(state).toBe('waiting')
+    expect(hpmIspConnection(state, event('connected', { uuid }))).toBe('connected')
+  })
+
   it('matches LCD messages across rounds without script or protocol dumps', () => {
     expect(hpmIspOutput([
       'import hpm', 'rc = hpm.isp_program("job", 10)',
