@@ -58,9 +58,17 @@
 
 0.5.3 上位机源码 `29005919`，生产前端 `0727431b`。普通 V4 和 HPMLink 的 ARM、HPM JTAG 与 UART ISP 目录任务采用用户填写的一级目录和第一个 BIN/HEX 的文件名。例如 `Line A/Demo.v1.hex` 对应 `Line A/Demo.v1.MKP`。多镜像以当前列表顺序为准，纯配置 ARM 包名为 `MKLINK.MKP`。目录和包名受下载器屏幕字符集与 63 字节绝对路径上限约束。V3 按键使用根目录固定槽。界面保留部署、触发和运行输出，部署时自动检查任务。擦除与安全操作默认折叠，次数复选框为“限制成功次数”。
 
-- 新 HPM 目录包由固件扩展页 1 bit 8 声明支持。按路径触发携带内容类型和 CRC，计数归属于具体目录和包。旧版已部署的 HPM 任务仍可列出和触发。
+- 新 HPM 目录包由固件扩展页 1 bit 8 声明支持。按路径触发携带内容类型和 CRC，计数归属于具体目录和包。当时的 29005919 可列出和触发历史 .HPM 文件。后续版本的规则见下节。
 - 909 项后端相关测试、96 项前端测试、生产构建与 567 个交付文件 SHA-256 校验通过。独立桌面窗口启动并正常关闭。生产 Web 使用模拟下载器状态验证三种任务、可编辑目录、小三角折叠、操作按钮和输出区，覆盖 1440 px、640 px 两种宽度。软件凭据位于 `F:/MKLink-Build/offline-unified-mkp-20261206`，独立入口位于 `F:/MKLink-Build/artifacts/MKLink-Unified-MKP-29005919`。
 - 普通 V4 和 HPMLink 配套固件 `0b80a521` 已完成 SES 构建。公开 HTTP 入口生成三份 `Demo.v1.MKP`，ARM 为 20660 字节，JTAG 为 176 字节，ISP 为 239 字节。生产固件的 FatFs、屏幕调度、按目录触发和查数均通过模型，其中两份 HPM 包各自达到 5/5，重挂载后保留计数。类型不符时执行次数为零。证据为 `F:/MKLink-Build/v4-package-content-20261206/interop.json`。该模型覆盖内容识别和执行。普通 V4 首次刷入此镜像后，实际 INFO 扩展页 1 为 0x000000FF。product_ext 原为 8 位，第 8 位在回报前被截断；上位机因而在写盘之前拒绝 HPM 的 .MKP 部署。
 
 - 固件修订 `0a3036df` 使用 32 位字段，已加入完整 INFO 回复帧回归。旧镜像 `0b80a521` 的真机结果取代先前基于模型的部署判断。新版验收须记录实机能力位和部署结果。
 - 本机已覆盖安装上位机 `29005919`，原桌面快捷方式启动正常，安装后 3835 个文件校验一致。安装版独立生成 ARM、HPM JTAG 和 UART ISP 三个镜像同名包。F746 双 FLM 验证使用目录中 64 KiB 的 RAM 工作区。记录见 `F:/MKLink-Build/reports/v053-install-29005919/installed-check.json`。
+
+## V4 脱机包仅使用 .MKP
+
+上位机候选源码 `688767e0`，共享后端 `3d3d661b`，生产 Web 资源 `70926f1b`。普通 V4 和 HPMLink 的 ARM、HPM JTAG、UART ISP 命名任务只使用用户目录中的 .MKP。SDK、HTTP 和 GUI 在部署、按路径触发和查询计数时拒绝 .HPM，列表过滤历史扩展名，磁盘上的旧文件保留。HPMJOB 配方需要下载器实际声明扩展页 1 bit 8。桌面和 Web 使用部署回执中的任务类型及 CRC，下载器返回成功后，运行输出显示已完成的包名。
+
+- 软件验证通过 917 项后端和 98 项前端测试。生产 Web 页面在模拟探针上分别部署、触发 HPM JTAG 和 UART ISP，检查发出的任务类型、包名和 CRC、可见运行输出，以及旧文件过滤。独立 WebView2 桌面窗口渲染和关闭正常。候选 `F:/MKLink-Build/artifacts/MKLink-MKP-Only-688767e0` 校验了 567 个文件。测试记录在 `F:/MKLink-Build/offline-mkp-only-20261206`。
+- 普通 V4 固件 `12c4da91` 实报扩展页 1 为 0x000001FF。已安装版本 29005919 的 SDK 部署 `HPM5301_TEST/hello_world.MKP`，3d3d661b 的公开 HTTP 预览与卡上配方逐字节一致，CRC32 为 79DD93FA。历史 .HPM 的计数请求由固件以状态 2 拒绝。
+- 操作者在屏幕上运行任务，拔下并重新接回同一块 HPM5301。下载器计数与独立读取的 .STA 均从 0/2 到 2/2，pending=0。操作者确认满额后再次按开始显示 Limit reached，仍为 2/2。JTAG 读回 80,896 字节，与原始 BIN 逐字节一致。证据在 `F:/MKLink-Build/v4-hello-jtag-unified-20261206/screen-acceptance.json`。此轮实板覆盖普通 V4 的 HPM JTAG；HPMLink、UART ISP 在本轮统一扩展名下的实机测试待验证。

@@ -6,10 +6,10 @@
 
 - 更新时间：`2026-12-06`
 - 分支：`codex/v4-directory-trigger`
-- HEAD：`30d0b921`
+- HEAD：`70926f1b`
 - 远端 HEAD：`本地候选`
-- 工作树：本机已覆盖安装上位机 29005919，生产界面 0727431b。
-- 当前任务：[镜像同名 MKP](../verification/v053-v4-directory-jobs.md)；普通 V4 的 0b80a521 漏报扩展页 bit 8，固件 0a3036df 修正。
+- 工作树：安装 29005919，候选 688767e0。
+- 当前任务：[仅 .MKP](../verification/v053-v4-directory-jobs.md)。V4/HPM5301 同板 2/2，读回一致。
 - 状态：`线上 0.5.2，0.5.3 按版本号提示升级。V3 使用 MKP 和原生出厂设置。`
 
 ## 里程碑

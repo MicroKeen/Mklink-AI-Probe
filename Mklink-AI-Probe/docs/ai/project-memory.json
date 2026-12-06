@@ -5,16 +5,16 @@
     "url": "https://github.com/MicroKeen/Mklink-AI-Probe",
     "project_root": "Mklink-AI-Probe",
     "branch": "codex/v4-directory-trigger",
-    "head": "30d0b921",
+    "head": "70926f1b",
     "remote_head": "本地候选",
-    "working_tree": "本机已覆盖安装上位机 29005919，生产界面 0727431b。"
+    "working_tree": "安装 29005919，候选 688767e0。"
   },
   "mission": {
     "product": "维护 MKLink 烧录、调试、桌面/Web、Skill/CLI/MCP。"
   },
   "current_session": {
     "status": "线上 0.5.2，0.5.3 按版本号提示升级。V3 使用 MKP 和原生出厂设置。",
-    "current_task": "[镜像同名 MKP](../verification/v053-v4-directory-jobs.md)；普通 V4 的 0b80a521 漏报扩展页 bit 8，固件 0a3036df 修正。"
+    "current_task": "[仅 .MKP](../verification/v053-v4-directory-jobs.md)。V4/HPM5301 同板 2/2，读回一致。"
   },
   "milestones": [
     {
