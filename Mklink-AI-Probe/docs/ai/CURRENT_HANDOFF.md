@@ -9,7 +9,7 @@
 - HEAD：`c75f1a04`
 - 远端 HEAD：`本地候选`
 - 工作树：独立交付目录已校验，Windows 既有安装保留。
-- 当前任务：[V4 目录触发实测，物理换板待测](../verification/v053-v4-directory-jobs.md)。
+- 当前任务：[V4 自动换板 3 次，屏显待验](../verification/v053-v4-directory-jobs.md)。
 - 状态：`线上 0.5.2，0.5.3 按版本号提示升级。V3 使用 MKP 和原生出厂设置。`
 
 ## 里程碑

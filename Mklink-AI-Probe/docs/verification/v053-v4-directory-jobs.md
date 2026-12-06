@@ -14,5 +14,11 @@
 ## 普通 V4 实板
 
 - 固件会话在普通 V4 通用版实读扩展能力页 `0x1F`。真实 HTTP 单板触发 `/DIRCHECK6/MKLINK.MKP` 返回成功，累计计数从 0/1 到 1/1，再次触发收到已达上限。最终主机对过期 CRC 返回 HTTP 409 和未提交标志，计数保持 1/1。
-- 已复核 H743 整片 2 MiB、选项字节、设置和运行状态。两块板实际拔插连续烧录交由现场验收。已备好的 `/H7SWAP/MKLINK.MKP` 当前成功 0 次，无累计上限，该测试包擦写 `0x08020000–0x0803FFFF`。
+- 已复核 H743 整片 2 MiB、选项字节、设置和运行状态。交付时 `/H7SWAP/MKLINK.MKP` 为 0 次、无累计上限，该测试包擦写 `0x08020000–0x0803FFFF`。
 - 现场回执位于 `F:/MKLink-Build/v4-directory-integration-20261206/` 的 real-http.json、final-http.json 和 handoff.json。
+
+### 现场自动换板和屏幕显示
+
+用户现场完成连续 3 轮。下载器当时显示 0% 和 0 次，但同目录 .STA 与下载器计数查询均为 3 次，pending=0。固件修订 `b19487ce` 缩短了进度信号名称，以适配 MicroBoot 的 20 字节上限；批次持有存储时，屏幕从已写入并回读成功的记录取得当前包的计数。该修订已刷入普通 V4 通用版，重启后同一包仍为 3 次。屏幕在下一轮烧录中实际显示的进度和次数待现场复核。
+
+修复前后原始回执为 `F:/MKLink-Build/v4-directory-screen-fix-20261206/count-before.json` 和同目录的 `count-rebooted.json`。上位机继续使用 `c75f1a04`。
