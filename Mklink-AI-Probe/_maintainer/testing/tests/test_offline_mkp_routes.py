@@ -238,6 +238,9 @@ def test_native_deployment_and_trigger_preserve_probe_id_and_CRC(project, native
     refused = client.post(path + '/trigger', json=args)
     assert refused.status_code == 422 and refused.json()['detail']['not_started']
     monkeypatch.setattr(bridge, 'read_feature_page1', lambda: 8)
+    stale = client.post(path + '/trigger', json={**args, 'package_crc': args['package_crc'] ^ 1})
+    assert stale.status_code == 409 and stale.json()['detail']['not_started']
+    assert stale.headers['X-MKLink-Submission'] == 'not-started'
     assert client.post(path + '/trigger', json=args).status_code == 200
     recipe = b"HPMJOB1\nhpm.program_verified('/Line A/app.bin',2147483648)\n"
     (folder / 'JOB.HPM').write_bytes(recipe)

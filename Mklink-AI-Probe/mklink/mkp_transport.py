@@ -187,6 +187,10 @@ class JobNotStarted(ValueError):
     """A named job was rejected during host preflight, before any run request."""
 
 
+class DeployedJobChanged(JobNotStarted):
+    """The deployed file or its USB volume could not be verified."""
+
+
 def _require_named_test(bridge):
     from mklink.probe_info import NAMED_JOB_TEST
     if getattr(bridge, '_native_product_id', 0) not in (2, 3) or not bridge.read_feature_page1() & NAMED_JOB_TEST:
@@ -280,25 +284,37 @@ def run_deployed_job(bridge, expected_crc: int, *, slot: int, probe_id=None, job
         job_path = deployed_native_path({'model': 'V4', 'task_format': 'hpm_v1' if hpm else 'mkp_v1', 'script_name': job_path})
         name = job_path
     with bridge._native_command_slot(NATIVE_JOB_COMMAND):
-        key, root = bound_disk(bridge, probe_id)
         if job_path is None:
-            path = _active_file(root, slot)
-        else:
-            _require_named_test(bridge)
-            folder, _, filename = job_path.rpartition('/')
-            parent = checked_job_folder(root, folder) if folder else root
-            path = parent / filename
-            if path.is_symlink() or not path.is_file() or path.resolve().parent != parent.resolve():
-                raise JobNotStarted('The deployed file is missing or the path has changed')
-        if job_path is not None and hpm:
-            from mklink.native_hpm import enabled
-            if not enabled(bridge) or not 8 <= path.stat().st_size <= 16384:
-                raise JobNotStarted('Invalid HPM job or probe capability')
-            manifest = {'crc32': zlib.crc32(path.read_bytes())}
-        else:
-            manifest = inspect_package(path.read_bytes())
+            key, root = bound_disk(bridge, probe_id)
+            manifest = inspect_package(_active_file(root, slot).read_bytes())
             _check_job_capabilities(bridge, manifest, slot)
-        if manifest['crc32'] != expected_crc or bound_disk(bridge, key)[1] != root:
-            raise MuxError('Native job file or volume changed before execution')
-        return {'probe_id': key, 'filename': name, 'slot': None if job_path else slot, 'package_crc': expected_crc,
-                'receipt': _submit(bridge, manifest, slot, path=job_path) if job_path else _submit(bridge, manifest, slot)}
+            if manifest['crc32'] != expected_crc or bound_disk(bridge, key)[1] != root:
+                raise MuxError('Native job file or volume changed before execution')
+            receipt = _submit(bridge, manifest, slot)
+        else:
+            # Only errors before the first run frame qualify as not started.
+            try:
+                key, root = bound_disk(bridge, probe_id)
+                _require_named_test(bridge)
+                folder, _, filename = job_path.rpartition('/')
+                parent = checked_job_folder(root, folder) if folder else root
+                path = parent / filename
+                if path.is_symlink() or not path.is_file() or path.resolve().parent != parent.resolve():
+                    raise DeployedJobChanged('部署文件已移动或被替换，请重新部署。')
+                if hpm:
+                    from mklink.native_hpm import enabled
+                    if not enabled(bridge) or not 8 <= path.stat().st_size <= 16384:
+                        raise DeployedJobChanged('HPM 作业文件或下载器不匹配，请重新核对。')
+                    manifest = {'crc32': zlib.crc32(path.read_bytes())}
+                else:
+                    manifest = inspect_package(path.read_bytes())
+                    _check_job_capabilities(bridge, manifest, slot)
+                if manifest['crc32'] != expected_crc or bound_disk(bridge, key)[1] != root:
+                    raise DeployedJobChanged('部署文件或 U 盘已改变，未提交烧录。请重新部署后测试。')
+            except JobNotStarted:
+                raise
+            except (ValueError, OSError, MuxError) as error:
+                raise DeployedJobChanged(str(error)) from error
+            receipt = _submit(bridge, manifest, slot, path=job_path)
+        return {'probe_id': key, 'filename': name, 'slot': None if job_path else slot,
+                'package_crc': expected_crc, 'receipt': receipt}

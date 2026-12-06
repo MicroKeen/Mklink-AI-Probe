@@ -295,7 +295,7 @@ def test_named_mkp_submits_selected_path_crc_once(native, monkeypatch):
     with pytest.raises(jobs.JobNotStarted):
         jobs.run_deployed_job(bridge, crc, slot=1, job_path=name)
     monkeypatch.setattr(bridge, 'read_feature_page1', lambda: 8)
-    with pytest.raises(MuxError, match='changed'):
+    with pytest.raises(jobs.DeployedJobChanged):
         jobs.run_deployed_job(bridge, crc ^ 1, slot=1, job_path=name)
     result = jobs.run_deployed_job(bridge, crc, slot=1, job_path=name)
     assert result['filename'] == name and result['slot'] is None

@@ -1491,7 +1491,7 @@ def create_offline_download_router(
             raise HTTPException(422, str(error)) from error
         if native:
             from mklink.mux import MuxTargetError
-            from mklink.mkp_transport import JobNotStarted, run_deployed_job
+            from mklink.mkp_transport import DeployedJobChanged, JobNotStarted, run_deployed_job
             expected = values.get('package_crc')
             if type(expected) is not int or not 0 <= expected <= 0xffffffff:
                 raise HTTPException(422, 'MKP execution requires the CRC from the deployment receipt')
@@ -1505,7 +1505,9 @@ def create_offline_download_router(
             except MuxTargetError as error:
                 raise HTTPException(409 if error.status == 6 else 422, str(error)) from error
             except JobNotStarted as error:
-                raise HTTPException(422, detail={'message': str(error), 'not_started': True}) from error
+                raise HTTPException(409 if isinstance(error, DeployedJobChanged) else 422,
+                                    detail={'message': str(error), 'not_started': True},
+                                    headers={'X-MKLink-Submission': 'not-started'}) from error
             except ValueError as error:
                 raise HTTPException(422, str(error)) from error
             except (ConnectionError, RuntimeError, OSError) as error:
