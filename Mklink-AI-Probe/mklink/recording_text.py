@@ -148,6 +148,12 @@ def _save_status(path, value):
         temporary.unlink(missing_ok=True)
 
 
+def recording_part(job, index):
+    if 'sources' in job:
+        return Path(job['sources'][index - 1])
+    return Path(job.get('source') or job['base'] + f'-{index:04d}.jsonl')
+
+
 def export_text(manifest_path):
     """Stream closed recordings; export results are separate from capture status."""
     manifest_path = Path(manifest_path)
@@ -158,9 +164,13 @@ def export_text(manifest_path):
     try:
         traffic = _RttText() if job['kind'] == 'rtt' else None
         for index in range(1, job['parts'] + 1):
-            source = Path(job.get('source') or job['base'] + f'-{index:04d}.jsonl')
-            suffix = '.txt' if job.get('source') else f'-{index:04d}.txt'
-            target = Path(job.get('output_base', job['base']) + suffix)
+            source = recording_part(job, index)
+            if job.get('sources'):
+                retry = job.get('retry_suffix', '')
+                target = source.with_name(source.stem + retry + '.txt')
+            else:
+                suffix = '.txt' if job.get('source') else f'-{index:04d}.txt'
+                target = Path(job.get('output_base', job['base']) + suffix)
             with open_log_file(target, 'x', encoding='utf-8', newline='\n', buffering=65536) as output:
                 partial = target
                 output.write(f"# MKLink {job['kind']} readable log — {source.name}\n"
@@ -242,13 +252,17 @@ class ManualExport:
                 raise ValueError('No closed recording parts available for conversion')
             # An explicit retry has its own output names. Previously completed
             # parts and files belonging to the user are never replaced.
-            output_base = base if attempt == 1 else f'{base}-retry-{attempt}'
+            retry_suffix = '' if attempt == 1 else f'-retry-{attempt}'
+            output_base = base + retry_suffix
             manifest = Path(output_base + '-export.json')
             job = dict(initial, output_base=output_base, kind=self.kind, base=base, parts=recording['parts'],
                        started_at=recording['started_at'], complete=recording['state'] == 'completed',
                        source_error=recording.get('error', ''))
             if path.suffix == '.mklog':
                 job['source'] = str(path)
+                if recording.get('paths'):
+                    job['sources'] = list(recording['paths'])
+                    job['retry_suffix'] = retry_suffix
             with manifest.open('x', encoding='utf-8') as stream:
                 json.dump(job, stream, ensure_ascii=False)
             created = True

@@ -32,6 +32,7 @@ class FileLogger:
         self._lock = threading.Lock()
         self._csv_header_written = False
         self._rotation_index = 0
+        self._last_entry = None
 
     def start(self, *, exclusive: bool = False) -> None:
         with self._lock:
@@ -40,6 +41,7 @@ class FileLogger:
             from mklink.work_files import capture_directory
             capture_directory(self._path.resolve().parent)
             self._file = open(self._path, "x" if exclusive else "w", encoding="utf-8", newline="")
+            self._last_entry = None
             if self._format == "csv":
                 self._csv_header_written = False
 
@@ -50,6 +52,9 @@ class FileLogger:
                 raise RuntimeError('Log is not open')
 
             now = datetime.now() if timestamp is None else datetime.fromtimestamp(timestamp)
+            if self._last_entry is not None and now.date() != self._last_entry.date():
+                self._rotate(self._last_entry)
+            self._last_entry = now
             annotations = frames if frames is not None else ([{'fields': json_fields(decoded)}] if decoded else [])
 
             if self._format == "txt":
@@ -121,10 +126,13 @@ class FileLogger:
         if size < self._max_size:
             return
 
+        self._rotate(self._last_entry)
+
+    def _rotate(self, timestamp: datetime) -> None:
         stream, self._file = self._file, None
         stream.close()
 
-        stamp = datetime.now().strftime('%Y%m%d_%H%M%S')
+        stamp = timestamp.strftime('%Y%m%d_%H%M%S')
         while True:
             index = self._rotation_index
             self._rotation_index += 1
@@ -148,3 +156,4 @@ class FileLogger:
         # Do not truncate a file created at the base path by another writer.
         self._file = open(self._path, "x", encoding="utf-8", newline="")
         self._csv_header_written = False
+        self._last_entry = None

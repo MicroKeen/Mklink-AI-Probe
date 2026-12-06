@@ -50,7 +50,7 @@ def test_overflow_or_disk_failure_is_reported_instead_of_success(tmp_path):
     assert status['state'] == 'failed' and not status['active']
     assert footer(status['path'])['complete'] is False
     recorder = TrafficRecorder(tmp_path, 'serial')
-    recorder._capture.stream.close()
+    recorder._files.current.stream.close()
     recorder.append('COM1', b'hello', 'RX', 's')
     assert recorder.stop()['state'] == 'failed'
 

@@ -1,7 +1,9 @@
 """One append-only capture with independently readable blocks and a seek index."""
+from datetime import datetime, timedelta
 import json
 import struct
 import time
+import uuid
 import zlib
 
 
@@ -117,6 +119,46 @@ class RecordingFile:
             self.stream.close()
             self.index.clear()
 
+
+
+class DailyRecording:
+    """Only the disk writer switches files, in the same order as queued data."""
+    def __init__(self, directory, kind, started_at, **block_options):
+        self.directory = directory
+        self.kind = kind
+        self.options = block_options
+        self.session = uuid.uuid4().hex[:12]
+        self.started_at = started_at
+        self.paths = ()
+        self._open(started_at)
+
+    def _open(self, stamp):
+        local = datetime.fromtimestamp(stamp)
+        midnight = local.replace(hour=0, minute=0, second=0, microsecond=0, fold=0)
+        number = len(self.paths) + 1
+        name = f'{self.kind}-{local:%Y%m%d-%H%M%S}-{self.session}-{number:04d}.mklog'
+        path = self.directory / name
+        start = midnight.timestamp()
+        end = (midnight + timedelta(days=1)).timestamp()
+        self.current = RecordingFile(path, self.kind, **self.options)
+        self.paths += (str(path),)
+        self.start, self.end = start, end
+
+    def contains(self, stamp):
+        return self.start <= stamp < self.end
+
+    def select(self, stamp):
+        # Buffered input may predate the recording. Keep its original timestamp
+        # in the data and append it to the first recording day.
+        stamp = max(stamp, self.started_at)
+        if self.contains(stamp):
+            return False
+        self.current.finish()
+        self._open(stamp)
+        return True
+
+    def status(self):
+        return dict(path=self.paths[-1], paths=self.paths, parts=len(self.paths))
 
 def capture_blocks(path):
     """Iterate acquisition records for text and Excel export, one block at a time."""

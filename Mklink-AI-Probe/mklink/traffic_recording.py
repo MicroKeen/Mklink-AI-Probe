@@ -1,11 +1,9 @@
 """Bounded, loss-reporting raw RX/TX recording, independent of GUI consumers."""
 from collections import deque
-from datetime import datetime
 import json
 from pathlib import Path
 import threading
 import time
-import uuid
 
 
 class TrafficRecorder:
@@ -16,8 +14,6 @@ class TrafficRecorder:
             raise ValueError('Choose an existing absolute directory on the backend computer')
         from mklink.work_files import capture_directory
         directory = capture_directory(directory)
-        self._base = directory / (kind + '-' + datetime.now().strftime('%Y%m%d-%H%M%S-') + uuid.uuid4().hex[:12])
-        self._kind = kind
         self._queue_limit, self._queued_bytes = queue_bytes, 0
         self._condition = threading.Condition()
         self._queue = deque()
@@ -28,11 +24,10 @@ class TrafficRecorder:
             self._export = ManualExport(kind)
         self._status = dict(state='recording', active=True, path='', directory=str(directory),
                             samples=0, bytes=0, parts=0, error='', started_at=time.time())
-        from mklink.recording_file import RecordingFile
-        path = self._base.with_suffix('.mklog')
-        self._capture = RecordingFile(path, self._kind, block_bytes=min(256 * 1024, part_bytes),
-                                      block_rows=min(2048, part_events))
-        self._status.update(path=str(path), parts=1)
+        from mklink.recording_file import DailyRecording
+        self._files = DailyRecording(directory, kind, self._status['started_at'],
+                                     block_bytes=min(256 * 1024, part_bytes), block_rows=min(2048, part_events))
+        self._status.update(self._files.status())
         self._thread = threading.Thread(target=self._run, name=kind + '-traffic-recording', daemon=True)
         self._thread.start()
 
@@ -53,6 +48,7 @@ class TrafficRecorder:
         if not data:
             return
         # Bounded chunks keep both the queue and individual JSON lines bounded.
+        stamp = time.time() if timestamp is None else timestamp
         for offset in range(0, len(data), 16384):
             chunk = bytes(data[offset:offset + 16384])
             with self._condition:
@@ -64,7 +60,7 @@ class TrafficRecorder:
                     self._closing = True
                 else:
                     self._queue.append((dict(type='data', source=str(source), direction=direction,
-                        session=session or '', time=time.time() if timestamp is None else timestamp,
+                        session=session or '', time=stamp,
                         lost_bytes=lost_bytes), chunk, size))
                     self._queued_bytes += size
                 self._condition.notify()
@@ -89,17 +85,20 @@ class TrafficRecorder:
             while True:
                 with self._condition:
                     self._condition.wait_for(lambda: self._queue or self._closing,
-                                             timeout=2 if self._capture.count else None)
+                                             timeout=2 if self._files.current.count else None)
                     if not self._queue and self._closing:
                         break
                     batch = self._queue.popleft() if self._queue else None
                 if batch is None:
-                    self._capture.flush_block()
+                    self._files.current.flush_block()
                     continue
                 row, chunk, weight = batch
+                if self._files.select(row['time']):
+                    with self._condition:
+                        self._status.update(self._files.status())
                 row['hex'] = chunk.hex()
                 line = json.dumps(row, ensure_ascii=False, separators=(',', ':'), allow_nan=False) + '\n'
-                self._capture.append(line.encode('utf-8'), row['time'], source=row['source'],
+                self._files.current.append(line.encode('utf-8'), row['time'], source=row['source'],
                                      lost=row['lost_bytes'] > 0)
                 with self._condition:
                     self._queued_bytes -= weight
@@ -111,7 +110,7 @@ class TrafficRecorder:
             with self._condition:
                 error = error or self._status['error']
             try:
-                self._capture.finish(error)
+                self._files.current.finish(error)
             except Exception as exc:
                 error = error or str(exc)
             with self._condition:
