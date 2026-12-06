@@ -1575,14 +1575,23 @@ class Device:
 
     def deploy_hpm_jtag_job(self, project: dict) -> dict:
         """Deploy a native HPM JTAG project using local source paths on the bound V4."""
+        return Device._deploy_hpm_job(self, project, isp=False)
+
+    def deploy_hpm_isp_job(self, project: dict) -> dict:
+        """Deploy a UART ISP image job using local source paths on the bound V4."""
+        return Device._deploy_hpm_job(self, project, isp=True)
+
+    def _deploy_hpm_job(self, project, *, isp):
         from mklink.mkp_transport import bound_hpm_disk
         from mklink.mux import NATIVE_JOB_COMMAND
         from mklink.offline_download import deploy_offline_bundle, parse_offline_config
         if not self.probe_connected:
             raise DeviceNotConnectedError("Probe not connected")
         config = parse_offline_config(project)
-        if not config.native_hpm_job or config.hpm_isp is not None:
-            raise ValueError('Select a native HPM JTAG project')
+        if not config.native_hpm_job or (config.hpm_isp is not None) != isp:
+            raise ValueError('Select a matching native HPM project')
+        if isp and config.hpm_isp_otp is not None:
+            raise ValueError('This SDK entry point is for firmware images only')
         if any(not fw.source_path for fw in config.firmwares):
             raise ValueError('The SDK requires a local source_path for each image')
         sources = {fw.id: Path(fw.source_path) for fw in config.firmwares}
@@ -1591,8 +1600,12 @@ class Device:
             if config.max_success_count is None:
                 with self._bridge.idle_probe_console('HPM job deployment'):
                     self._bridge._leave_multiplex()
-                    return deploy_offline_bundle(config, root, firmware_sources=sources,
-                                                 algorithm_sources={}, hpm_bridge=self._bridge)
+                    reply = None
+                    if isp:
+                        from mklink.hpm_isp import CAPABILITY_COMMAND
+                        reply = self._bridge.send_command(CAPABILITY_COMMAND)
+                    return deploy_offline_bundle(config, root, firmware_sources=sources, algorithm_sources={},
+                                                 isp_capability_response=reply, hpm_bridge=self._bridge)
             return deploy_offline_bundle(config, root, firmware_sources=sources,
                                          algorithm_sources={}, hpm_bridge=self._bridge)
 

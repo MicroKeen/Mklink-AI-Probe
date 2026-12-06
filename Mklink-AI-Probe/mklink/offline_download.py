@@ -96,6 +96,7 @@ class OfflineDownloadConfig:
 
     automatic_programming: bool = False
     native_hpm_job: bool = False
+    jtag_clock_hz: Optional[int] = None
     max_success_count: Optional[int] = None
     package_directory: str = ""
 
@@ -521,18 +522,26 @@ def parse_offline_config(
         raise OfflineDownloadError('Configuration-only scripts cannot erase firmware or change read protection')
 
     native_hpm = payload.get('task_format') == 'hpm_v1'
+    jtag_clock = payload.get('jtag_clock_hz')
+    if jtag_clock is not None:
+        from mklink.native_hpm import valid_job_clock
+        if not (native_hpm and hpm_target and isp is None and valid_job_clock(jtag_clock)):
+            raise OfflineDownloadError('Select a supported clock for a native HPM JTAG job')
     maximum = payload.get('max_success_count')
     if 'max_success_count' in payload:
         if type(maximum) is not int or not 0 <= maximum <= 999999:
             raise OfflineDownloadError('累计成功上限须为 0 到 999999 的整数。')
-        if not ((native_arm and not hpm_target) or (native_hpm and hpm_target and isp is None)):
-            raise OfflineDownloadError('成功次数跟踪需要 ARM 原生 MKP 或 HPM JTAG 原生编程任务。')
+        if not ((native_arm and not hpm_target) or (native_hpm and hpm_target and not isp_otp and not hpm_user_otp)):
+            raise OfflineDownloadError('成功次数跟踪需要 ARM 原生 MKP 或无 OTP 的 HPM 原生编程任务。')
     if native_hpm and (model != 'V4' or not hpm_target or hpm_user_otp or not firmwares):
         raise OfflineDownloadError('HPMJOB1 requires a V4 HPM target and firmware images. JTAG OTP is unavailable in this file format.')
     if native_hpm and any(key in payload for key in ('swd_clock_hz', 'wait_idcode_timeout_ms', 'beep_on_completion', 'beep_duration_ms')):
         raise OfflineDownloadError('HPMJOB1 inherits the probe clock and screen policy; set ISP completion inside hpm_isp')
-    if automatic and isp is not None:
-        raise OfflineDownloadError('UART ISP 无法确认实体换板，请单次烧录。')
+    if isp is not None and maximum is not None and count != 1:
+        raise OfflineDownloadError('计数任务每次只允许烧录一块板。')
+    from mklink.hpm_config import isp_uuid_supported
+    if automatic and isp is not None and (maximum is None or not isp_uuid_supported(target_part)):
+        raise OfflineDownloadError('UART ISP 自动换板需要计数及支持出厂 UUID 的目标型号。')
     if native_hpm and isp is None and count != 1:
         raise OfflineDownloadError('Native HPM JTAG jobs support one board per screen selection')
     job_name = str(payload.get('script_name') or ('MKLINK.HPM' if native_hpm else 'offline_download.py'))
@@ -550,7 +559,7 @@ def parse_offline_config(
             if isp is not None and not image.file_name.endswith(('.bin', '.BIN')):
                 raise OfflineDownloadError('Native ISP image filenames must end in .bin or .BIN')
     return OfflineDownloadConfig(
-        automatic_programming=automatic, native_hpm_job=native_hpm, model=model, package_directory=directory,
+        automatic_programming=automatic, native_hpm_job=native_hpm, jtag_clock_hz=jtag_clock, model=model, package_directory=directory,
         max_success_count=maximum, requested_script_name=job_name,
         auto_download_count=count,
         wait_idcode_timeout_ms=timeout,
@@ -861,7 +870,8 @@ def _render_offline_script(config: OfflineDownloadConfig) -> str:
                 calls.append(f'hpm.program_hex("{image}")')
             else:
                 calls.append(f'hpm.program_verified("{image}",0x{firmware.base_address:08X})')
-        return recipe(calls, automatic=config.automatic_programming, max_success_count=config.max_success_count)
+        return recipe(calls, automatic=config.automatic_programming, max_success_count=config.max_success_count,
+                      jtag_clock_hz=config.jtag_clock_hz)
     if config.model == "V2":
         return _generate_v2_script(config)
     read_idcode = ("hpm.read_idcode()" if config.is_hpm else
@@ -1242,13 +1252,18 @@ def deploy_offline_bundle(
         from mklink.mkp_transport import bound_hpm_disk
         if hpm_bridge is None or bound_hpm_disk(hpm_bridge)[1].resolve() != Path(disk_root).resolve():
             raise OfflineDownloadError('HPMJOB1 requires the application volume of the selected native V4')
+        if config.jtag_clock_hz is not None:
+            from mklink.probe_info import HPM_JOB_JTAG_CLOCK
+            if not hpm_bridge.read_feature_page1() & HPM_JOB_JTAG_CLOCK:
+                raise OfflineDownloadError('当前下载器固件不支持指定脱机 JTAG 时钟。')
         if config.automatic_programming:
-            from mklink.probe_info import AUTOMATIC_BOARD_CHANGE
-            if not hpm_bridge.read_feature_page1() & AUTOMATIC_BOARD_CHANGE:
+            from mklink.probe_info import AUTOMATIC_BOARD_CHANGE, HPM_ISP_PACKAGE_COUNTER
+            feature = HPM_ISP_PACKAGE_COUNTER if config.hpm_isp is not None else AUTOMATIC_BOARD_CHANGE
+            if not hpm_bridge.read_feature_page1() & feature:
                 raise OfflineDownloadError('当前下载器固件不支持按键启动后自动换板。')
     else:
         require_verify_capabilities(config, firmware_capability_response or "")
-    if config.hpm_isp is not None:
+    if config.hpm_isp is not None and not (config.native_hpm_job and config.max_success_count is not None):
         from mklink.hpm_isp import require_capability, require_otp_job_capability
         try:
             require_capability(isp_capability_response or "")

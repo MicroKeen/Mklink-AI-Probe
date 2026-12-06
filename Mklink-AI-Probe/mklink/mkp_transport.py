@@ -306,8 +306,12 @@ def run_deployed_job(bridge, expected_crc: int, *, slot: int, probe_id=None, job
                     if not enabled(bridge) or not 8 <= path.stat().st_size <= 16384:
                         raise DeployedJobChanged('HPM 作业文件或下载器不匹配，请重新核对。')
                     recipe = path.read_bytes()
-                    if recipe.startswith(b'HPMJOB3') and not job_counter.hpm_supported(bridge):
-                        raise JobNotStarted('当前下载器固件不支持 HPM JTAG 包计数。')
+                    if recipe.startswith((b'HPMJOB3', b'HPMJOB4')) and not job_counter.hpm_supported(bridge, isp=recipe.startswith(b'HPMJOB4')):
+                        raise JobNotStarted('当前下载器固件不支持所选 HPM 下载方式的包计数。')
+                    if any(line.startswith(b'hpm.jtag_clock(') for line in recipe.splitlines()):
+                        from mklink.probe_info import HPM_JOB_JTAG_CLOCK
+                        if not bridge.read_feature_page1() & HPM_JOB_JTAG_CLOCK:
+                            raise JobNotStarted('当前下载器固件不支持指定脱机 JTAG 时钟。')
                     manifest = {'crc32': zlib.crc32(recipe)}
                 else:
                     manifest = inspect_package(path.read_bytes())

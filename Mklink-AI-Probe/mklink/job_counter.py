@@ -34,15 +34,19 @@ def counter_path(path):
     return path
 
 
-def is_tracked_hpm(path):
+def is_tracked_hpm(path, *, jtag=True, isp=True):
     with path.open('rb') as stream:
-        return stream.read(7) == b'HPMJOB3'
+        prefix = stream.read(7)
+        return (jtag and prefix == b'HPMJOB3') or (isp and prefix == b'HPMJOB4')
 
 
-def hpm_supported(bridge):
-    from mklink.probe_info import HPM_JTAG_PACKAGE_COUNTER
+def hpm_supported(bridge, *, isp=None):
+    from mklink.probe_info import HPM_ISP_PACKAGE_COUNTER, HPM_JTAG_PACKAGE_COUNTER
+    mask = HPM_ISP_PACKAGE_COUNTER if isp else HPM_JTAG_PACKAGE_COUNTER
+    if isp is None:
+        mask |= HPM_ISP_PACKAGE_COUNTER
     return (getattr(bridge, '_native_product_id', None) in (2, 3)
-            and bool(bridge.read_feature_page1() & HPM_JTAG_PACKAGE_COUNTER))
+            and bool(bridge.read_feature_page1() & mask))
 
 
 def decode_counter(payload):
@@ -138,7 +142,7 @@ def existing_deployment(bridge, path, probe_path, manifest):
     return True
 
 
-def deployed_packages(root, *, fixed_slot_only=False, include_hpm=False, include_mkp=True):
+def deployed_packages(root, *, fixed_slot_only=False, include_hpm=False, include_mkp=True, include_isp=False):
     if fixed_slot_only:
         path = root / 'MKLINK.MKP'
         return ['/MKLINK.MKP'] if path.is_file() and not path.is_symlink() else []
@@ -161,7 +165,8 @@ def deployed_packages(root, *, fixed_slot_only=False, include_hpm=False, include
                     continue
                 visit(entry)
             elif entry.is_file() and name.upper() != '/MKLJOB.MKP' and (include_mkp and entry.suffix.upper() == '.MKP'
-                    or include_hpm and entry.suffix.upper() == '.HPM' and is_tracked_hpm(entry)):
+                    or (include_hpm or include_isp) and entry.suffix.upper() == '.HPM'
+                    and is_tracked_hpm(entry, jtag=include_hpm, isp=include_isp)):
                 try:
                     found.append(counter_path(name))
                 except ValueError:

@@ -5,6 +5,7 @@ This module does not open a UART or perform target operations.
 
 from dataclasses import dataclass
 from collections.abc import Mapping
+import hashlib
 import json
 import re
 import uuid
@@ -157,7 +158,7 @@ def generate_script(config, *, native=False) -> str:
     isp = config.hpm_isp
     # Each deployment gets a fresh identifier, even when replacing a BIN at
     # the same name/address. Trigger reads the identifier from the saved script.
-    job_id = uuid.uuid4().hex
+    job_id = "" if native and config.max_success_count is not None else uuid.uuid4().hex
     args = [isp.baud_rate, isp.connect_timeout_ms, isp.command_timeout_ms,
             isp.config_address, isp.memory_id, isp.flash_base, isp.flash_size, isp.sector_size,
             *(list(isp.nor_options) + [0] * (4 - len(isp.nor_options)))]
@@ -193,11 +194,16 @@ def generate_script(config, *, native=False) -> str:
             calls += ['hpm.isp_otp_job_clear()',
                       f'hpm.isp_otp_job_config("{otp.profile}",{otp.chip_id},{otp.rom_version},{otp.soc_revision})']
             calls.extend(f'hpm.isp_otp_job_add({word},{expected},{desired})' for word, expected, desired in otp.words)
+        if config.max_success_count is not None:
+            # Counted images already have content-addressed paths. Keep the ROM job
+            # identifier stable when the same project is previewed or redeployed.
+            identity = json.dumps([args, program_args[1:]], separators=(',', ':')).encode('ascii')
+            program_args[0] = json.dumps(hashlib.sha256(identity).hexdigest()[:32])
         calls.append(f"hpm.isp_program({', '.join(program_args)})")
         if otp:
             calls.append('hpm.isp_otp_job_clear()')
         from mklink.native_hpm import recipe
-        return recipe(calls)
+        return recipe(calls, automatic=config.automatic_programming, max_success_count=config.max_success_count)
     otp_lines = []
     if otp is not None:
         otp_lines = [

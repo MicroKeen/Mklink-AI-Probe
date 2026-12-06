@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 
 from mklink import job_counter
 from mklink.device import Device
-from mklink.mkp_transport import run_deployed_job
+from mklink.mkp_transport import JobNotStarted, run_deployed_job
 from mklink.native_hpm import recipe
 from mklink.offline_download import generate_offline_script, parse_offline_config
 from test_hpm_board_range import BASE, project as hpm_project, sparse
@@ -94,7 +94,8 @@ def test_missing_corrupt_and_old_firmware(setup_job, monkeypatch):
         deploy()
 
 
-def test_http_tracked_hpm_preview_deploy_and_live_counter(setup_job, project, monkeypatch):
+@pytest.mark.parametrize('isp', [False, True])
+def test_http_tracked_hpm_preview_deploy_and_live_counter(setup_job, project, monkeypatch, isp):
     device, link, root, _, raw = setup_job
     app, _, _ = project
     key = 'usb-counter'
@@ -108,13 +109,19 @@ def test_http_tracked_hpm_preview_deploy_and_live_counter(setup_job, project, mo
                                               jobs=SimpleNamespace(record_deployment=record))
     client = TestClient(app)
     prefix = '/api/offline-download/'
-    raw['firmwares'] = hpm_project('app.hex', None)['firmwares']
+    if isp:
+        monkeypatch.setattr(device._bridge, 'read_feature_page1', lambda: 0x48)
+        raw.update(programming_protocol='hpm_rom_isp_uart', hpm_isp={})
+        filename, contents, address = 'app.bin', b'UART-image', BASE
+    else:
+        filename, contents, address = 'app.hex', sparse(BASE), None
+    raw['firmwares'] = hpm_project(filename, address)['firmwares']
     raw.update(max_success_count=0, automatic_programming=True)
-    args = dict(data={'config_json': json.dumps(raw)}, files={'firmware_files': ('app.hex', sparse(BASE))})
+    args = dict(data={'config_json': json.dumps(raw)}, files={'firmware_files': (filename, contents)})
     preview = client.post(prefix+'preview-images', **args)
     assert preview.status_code == 200, preview.text
     text = preview.json()['script']
-    assert text.startswith('HPMJOB3 COUNT 0 AUTO\n')
+    assert text.startswith(('HPMJOB4 ISP' if isp else 'HPMJOB3 COUNT') + ' 0 AUTO\n')
     deployed = client.post(prefix+'deploy', **args)
     assert deployed.status_code == 200, deployed.text
     assert (root / 'Line A/TEST.HPM').read_bytes() == text.encode()
@@ -171,3 +178,74 @@ def test_named_trigger_uses_entire_crlf_recipe_for_crc(setup_job):
     body = [data[8:] for op, _, data in link.frames if op == 0x1c]
     name = b'/Manual/SELECT.HPM'
     assert body == [struct.pack('<BBHI', 2, 1, len(name), expected) + name]
+
+
+@pytest.mark.parametrize('automatic,maximum', [(False, 1), (True, 0), (True, 7)])
+def test_uart_counted_bundle_stable_identity_and_independent_capability(setup_job, monkeypatch, automatic, maximum):
+    device, link, root, source, raw = setup_job
+    raw.update(programming_protocol='hpm_rom_isp_uart', hpm_isp={}, automatic_programming=automatic,
+               max_success_count=maximum)
+    with pytest.raises(ValueError, match='不支持'):
+        Device.deploy_hpm_isp_job(device, raw)
+    assert not (root / 'Line A').exists()
+    monkeypatch.setattr(device._bridge, 'read_feature_page1', lambda: 0x48)
+    preview = generate_offline_script(parse_offline_config(raw))
+    assert preview.splitlines()[0] == f'HPMJOB4 ISP {maximum}' + (' AUTO' if automatic else '')
+    assert len(preview.splitlines()) == 3
+    name = 'I' + hashlib.sha256(source.read_bytes()).hexdigest()[:24] + '.bin'
+    assert f'"/Line A/{name}"' in preview
+    result = Device.deploy_hpm_isp_job(device, raw)
+    path = root / result['script_name']
+    assert path.read_bytes() == preview.encode('ascii')
+    assert job_counter.deployed_packages(root, include_isp=True) == ['/Line A/TEST.HPM']
+    assert job_counter.deployed_packages(root, include_hpm=True) == []
+    crc = zlib.crc32(path.read_bytes())
+    link.counter_reply = b'\0' + struct.pack('<5I', 0, crc, 1, maximum, 0)
+    assert Device.read_offline_job_counter(device, '/Line A/TEST.HPM')['used'] == 1
+    assert Device.deploy_hpm_isp_job(device, raw) == result
+    source.write_bytes(b'new image')
+    with pytest.raises(ValueError, match='其他任务'):
+        Device.deploy_hpm_isp_job(device, raw)
+    monkeypatch.setattr(device._bridge, 'read_feature_page1', lambda: 0x38)
+    with pytest.raises(JobNotStarted, match='不支持'):
+        run_deployed_job(device._bridge, crc, slot=1, job_path='Line A/TEST.HPM')
+    assert not any(op == 0x1c for op, _, _ in link.frames)
+
+
+@pytest.mark.parametrize('part,allowed', [('HPM5301', True), ('HPM6E80IVM', True), ('HPM5301xEGx', True),
+                                          ('HPM5300', False), ('HPM5301-other', False), ('HPM6280', False)])
+def test_uart_auto_uses_exact_uuid_profiles(part, allowed):
+    values = hpm_project('app.bin', BASE, max_success_count=7, programming_protocol='hpm_rom_isp_uart',
+                         hpm_isp={}, automatic_programming=True)
+    values['target_part'] = part
+    if allowed:
+        assert parse_offline_config(values).automatic_programming
+    else:
+        with pytest.raises(ValueError, match='UUID'):
+            parse_offline_config(values)
+        values['automatic_programming'] = False
+        assert parse_offline_config(values).max_success_count == 7
+
+
+@pytest.mark.parametrize('rate', [1000, 1234567, 10000000, 20000000, 30000000])
+def test_clock_bundle_matches_preview_and_requires_separate_bit(setup_job, monkeypatch, rate):
+    device, link, root, _, raw = setup_job
+    raw['jtag_clock_hz'] = rate
+    with pytest.raises(ValueError, match='时钟'):
+        Device.deploy_hpm_jtag_job(device, raw)
+    assert not (root / 'Line A').exists()
+    monkeypatch.setattr(device._bridge, 'read_feature_page1', lambda: 0xb8)
+    result = Device.deploy_hpm_jtag_job(device, raw)
+    path = root / result['script_name']
+    assert path.read_text().splitlines()[:2] == ['HPMJOB3 COUNT 1', f'hpm.jtag_clock({rate})']
+    assert generate_offline_script(parse_offline_config(raw)).encode() == path.read_bytes()
+    monkeypatch.setattr(device._bridge, 'read_feature_page1', lambda: 0x38)
+    with pytest.raises(JobNotStarted, match='时钟'):
+        run_deployed_job(device._bridge, result['package_crc'], slot=1, job_path='Line A/TEST.HPM')
+    assert not any(op == 0x1c for op, _, _ in link.frames)
+
+
+@pytest.mark.parametrize('rate', [999, 10000001, 30000001, True, '20000000'])
+def test_invalid_native_clock_rejected(rate):
+    with pytest.raises(ValueError, match='JTAG'):
+        parse_offline_config(hpm_project('app.bin', BASE, jtag_clock_hz=rate))

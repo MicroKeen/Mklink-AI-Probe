@@ -1,4 +1,4 @@
-"""Publish counted HPM JTAG recipes after their immutable images and counter are durable."""
+"""Publish counted HPM recipes after their immutable images and counter are durable."""
 from contextlib import contextmanager
 from dataclasses import replace
 import hashlib
@@ -61,8 +61,8 @@ def deploy_tracked(config, root, sources, bridge):
     from mklink.mux import NATIVE_JOB_COMMAND
 
     with bridge._native_command_slot(NATIVE_JOB_COMMAND):
-        if not job_counter.hpm_supported(bridge):
-            raise HpmJobConflict('当前下载器固件不支持 HPM JTAG 包计数。')
+        if not job_counter.hpm_supported(bridge, isp=config.hpm_isp is not None):
+            raise HpmJobConflict('当前下载器固件不支持所选 HPM 下载方式的包计数。')
         key, volume = bound_hpm_disk(bridge)
         if volume.resolve() != root:
             raise OfflineDownloadError('Selected HPM probe volume changed')

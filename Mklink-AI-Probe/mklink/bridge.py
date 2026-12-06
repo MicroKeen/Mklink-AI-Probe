@@ -629,7 +629,7 @@ class MKLinkSerialBridge:
             from mklink.job_counter import hpm_supported
             token = self.live_connection_token
             if not token or not hpm_supported(self):
-                raise ValueError('当前下载器固件不支持 HPM JTAG 包计数。')
+                raise ValueError('当前下载器固件不支持 HPM 包计数。')
         return self._claimed_probe_request(JOB_COUNTER_COMMAND, path.encode('ascii'), token, decode_counter)
 
     def private_startup_config(self, *, expected_revision=None, changes=None) -> dict:

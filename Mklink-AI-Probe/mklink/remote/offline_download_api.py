@@ -1212,7 +1212,9 @@ def create_offline_download_router(
 
         def read(bridge, probe_id, supported):
             hpm_path = not listing and path.lower().endswith('.hpm')
-            hpm = (listing or hpm_path) and job_counter.hpm_supported(bridge)
+            hpm_jtag = (listing or hpm_path) and job_counter.hpm_supported(bridge, isp=False)
+            hpm_isp = (listing or hpm_path) and job_counter.hpm_supported(bridge, isp=True)
+            hpm = hpm_jtag or hpm_isp
             arm = supported and job_counter.supported(bridge)
             available = (arm or hpm) if listing else (hpm if hpm_path else arm)
             if not available:
@@ -1221,7 +1223,7 @@ def create_offline_download_router(
                 get_volume = bound_disk if arm else bound_hpm_disk
                 _, root = get_volume(bridge, probe_id)
                 paths = job_counter.deployed_packages(root, fixed_slot_only=bridge._native_product_id == 1,
-                                                      include_hpm=hpm, include_mkp=arm)
+                                                      include_hpm=hpm_jtag, include_isp=hpm_isp, include_mkp=arm)
                 if get_volume(bridge, probe_id)[1] != root:
                     raise ValueError('Probe volume changed during package enumeration')
                 return {'probe_id': probe_id, 'paths': paths}
@@ -1399,7 +1401,7 @@ def create_offline_download_router(
                             if not enabled(bridge) or bound_hpm_disk(bridge, probe_id)[1].resolve() != disk_root.resolve():
                                 raise HTTPException(409, 'HPMJOB1 requires the selected native V4 and its application volume')
                             reply = None
-                            if config.hpm_isp is not None:
+                            if config.hpm_isp is not None and config.max_success_count is None:
                                 reply = bridge.send_command(CAPABILITY_COMMAND)
                                 if config.hpm_isp_otp:
                                     from mklink.hpm_isp import OTP_JOB_CAPABILITY_COMMAND

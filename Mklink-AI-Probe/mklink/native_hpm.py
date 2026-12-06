@@ -43,20 +43,33 @@ def operation(line, *, offline=False):
     return match[1] if match and match[1] in allowed else None
 
 
-def recipe(calls, *, automatic=False, max_success_count=None):
+def valid_job_clock(hz):
+    return type(hz) is int and (1000 <= hz <= 10000000 or hz in (20000000, 30000000))
+
+
+def recipe(calls, *, automatic=False, max_success_count=None, jtag_clock_hz=None):
     if not calls or any(not operation(line, offline=True) for line in calls):
         raise ValueError('Invalid or oversized HPMJOB1 command')
-    if automatic and any(operation(line, offline=True).startswith('isp_') for line in calls):
+    names = [operation(line, offline=True) for line in calls]
+    isp = any(name.startswith('isp_') for name in names)
+    if jtag_clock_hz is not None and (isp or not valid_job_clock(jtag_clock_hz)):
+        raise ValueError('Invalid offline JTAG clock or protocol')
+    if automatic and isp and max_success_count is None:
         raise ValueError('UART ISP does not detect physical board exchange')
     header = 'HPMJOB2 AUTO' if automatic else 'HPMJOB1'
     if max_success_count is not None:
         if type(max_success_count) is not int or not 0 <= max_success_count <= 999999:
             raise ValueError('HPM success limit must be an integer from 0 to 999999')
-        operations = {operation(call, offline=True) for call in calls}
+        operations = set(names)
         programs = {'program', 'program_hex', 'program_verified'}
-        if operations - programs - {'board', 'flash_cfg'} or not operations & programs:
+        if isp:
+            if names != ['isp_config', 'isp_program'] or not re.match(r'hpm\.isp_program\("[a-f0-9]{32}",\s*1\s*,', calls[1]):
+                raise ValueError('Tracked UART ISP requires one non-OTP programming cycle')
+        elif operations - programs - {'board', 'flash_cfg'} or not operations & programs:
             raise ValueError('Tracked HPM jobs require JTAG programming operations')
-        header = f'HPMJOB3 COUNT {max_success_count}' + (' AUTO' if automatic else '')
+        header = ('HPMJOB4 ISP ' if isp else 'HPMJOB3 COUNT ') + str(max_success_count) + (' AUTO' if automatic else '')
+    if jtag_clock_hz is not None:
+        calls = [f'hpm.jtag_clock({jtag_clock_hz})', *calls]
     text = '\n'.join((header, *calls, ''))
     if len(text.encode('utf-8')) > 16384:
         raise ValueError('HPMJOB1 exceeds the firmware limit of 16 KiB')

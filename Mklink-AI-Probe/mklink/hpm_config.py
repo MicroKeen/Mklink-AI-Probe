@@ -40,6 +40,10 @@ HPM_ROM_TARGETS = tuple(sorted({
 }))
 
 
+def isp_uuid_supported(part_number):
+    return str(part_number or '').strip().upper() in _DEFAULTS['isp_uuid_targets']
+
+
 def is_hpm_target(
     part_number: object = None,
     *,

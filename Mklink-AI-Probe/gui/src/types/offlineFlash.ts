@@ -112,7 +112,7 @@ export interface OfflineConfigPayload {
   confirm_restore_voltage_mv?: number
   expected_package_sha256?: string
   max_success_count?: number
-  task_format?: 'mkp_v1' | 'hpm_v1'
+  task_format?: 'mkp_v1' | 'hpm_v1' | 'script'
   programming_protocol?: 'debug' | 'hpm_rom_isp_uart'
   hpm_isp?: HpmIspConfig
   hpm_isp_otp?: HpmIspOfflineOtp
@@ -128,6 +128,7 @@ export interface OfflineConfigPayload {
   automatic_programming?: boolean
   auto_download_count: number
   wait_idcode_timeout_ms?: number
+  jtag_clock_hz?: number
   swd_clock_hz?: number
   target_part?: string | null
   board?: string | null
