@@ -120,6 +120,7 @@ def test_http_tracked_hpm_preview_deploy_and_live_counter(setup_job, project, mo
     assert (root / 'Line A/TEST.HPM').read_bytes() == text.encode()
     crc = zlib.crc32(text.encode())
     link.counter_reply = b'\0' + struct.pack('<5I', 0, crc, 5, 0, 0)
+    device._bridge._native_job_token = None  # HPM counters are independent of the ARM MKP transport bit.
     assert client.post(prefix+'counter-packages', json={'probe_id':key}).json()['paths'] == ['/Line A/TEST.HPM']
     assert client.post(prefix+'counter', json={'probe_id':key, 'path':'/Line A/TEST.HPM'}).json()['used'] == 5
 

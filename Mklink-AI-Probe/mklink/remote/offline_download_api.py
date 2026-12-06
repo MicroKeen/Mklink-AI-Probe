@@ -1179,7 +1179,8 @@ def create_offline_download_router(
             def capabilities(bridge, probe_id, supported):
                 need_pairs = payload.get('option_pair_rdp') is True and live_feature(bridge, OPTION_PAIR_RELOAD)
                 need_user = payload.get('option_user_word') is True and live_feature(bridge, OPTION_DIRECT_WORD)
-                need_directory = payload.get('directory_jobs') is True and supported and bridge._native_product_id in (2, 3)
+                need_directory = (payload.get('directory_jobs') is True and (supported or enabled(bridge))
+                                  and bridge._native_product_id in (2, 3))
                 page1 = bridge.read_feature_page1() if need_pairs or need_user or need_directory else 0
                 return {
                     'probe_id': probe_id, 'mkp_v1': supported, 'hpm_v1': enabled(bridge),
@@ -1200,7 +1201,7 @@ def create_offline_download_router(
 
     async def counter_operation(request, payload, *, listing):
         from mklink import job_counter
-        from mklink.mkp_transport import bound_disk
+        from mklink.mkp_transport import bound_disk, bound_hpm_disk
         runtime = getattr(request.app.state, 'shared_runtime', None)
         if runtime is None or not payload.get('probe_id') or payload['probe_id'] != runtime.info.get('probe_id'):
             raise HTTPException(409, 'Select the matching shared probe before reading package counters')
@@ -1212,15 +1213,16 @@ def create_offline_download_router(
         def read(bridge, probe_id, supported):
             hpm_path = not listing and path.lower().endswith('.hpm')
             hpm = (listing or hpm_path) and job_counter.hpm_supported(bridge)
-            arm = job_counter.supported(bridge)
+            arm = supported and job_counter.supported(bridge)
             available = (arm or hpm) if listing else (hpm if hpm_path else arm)
-            if not supported or not available:
+            if not available:
                 raise HTTPException(409, '当前下载器固件不支持此任务的烧录计数。')
             if listing:
-                _, root = bound_disk(bridge, probe_id)
+                get_volume = bound_disk if arm else bound_hpm_disk
+                _, root = get_volume(bridge, probe_id)
                 paths = job_counter.deployed_packages(root, fixed_slot_only=bridge._native_product_id == 1,
                                                       include_hpm=hpm, include_mkp=arm)
-                if bound_disk(bridge, probe_id)[1] != root:
+                if get_volume(bridge, probe_id)[1] != root:
                     raise ValueError('Probe volume changed during package enumeration')
                 return {'probe_id': probe_id, 'paths': paths}
             return {'probe_id': probe_id, 'path': path, **bridge.read_offline_job_counter(path)}
