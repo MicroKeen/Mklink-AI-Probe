@@ -14,7 +14,7 @@
   },
   "current_session": {
     "status": "线上 0.5.2，0.5.3 按版本号提示升级。V3 使用 MKP 和原生出厂设置。",
-    "current_task": "[V4 自动换板 3 次，屏显待验](../verification/v053-v4-directory-jobs.md)。"
+    "current_task": "[V4 自动换板累计 5 次，屏显已验](../verification/v053-v4-directory-jobs.md)。"
   },
   "milestones": [
     {
