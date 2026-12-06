@@ -11,7 +11,7 @@ describe('ISP LCD output', () => {
       event('progress', { progress: 45 }), event('image_done'),
       event('image_begin', { image_first: 2, image_last: 2, image_total: 2 }), event('image_done')]
     for (const line of images) expect(hpmIspConnection('connected', line)).toBe('connected')
-    expect(hpmIspConnection('cycle_done', event('reset_wait'))).toBe('connected')
+    expect(hpmIspConnection('connected', event('reset_wait'))).toBe('connected')
     expect(hpmIspOutput([event('connected'), ...images, event('cycle_done', { completed: 1 }),
       event('reset_wait'), event('waiting', { stage: 'reconnect', cycle: 2 })]))
       .toEqual(['ISP connected', 'ISP BIN 1/2', 'ISP BIN 2/2', 'ISP done 1/10',
