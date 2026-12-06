@@ -1,3 +1,4 @@
+import hashlib
 from pathlib import Path
 from types import SimpleNamespace
 from zipfile import ZipFile
@@ -16,7 +17,10 @@ def test_processor_algorithms_selected_before_range_merge(tmp_path, part, revers
     if reverse: algos.reverse()
     pdsc = f'''<package><vendor>Keil</vendor><name>STM32H7xx_DFP</name><releases><release version="4.1.3"/></releases><devices><family Dfamily="STM32H7" Dvendor="STMicroelectronics:13"><processor Pname="CM7" Dcore="Cortex-M7"/><processor Pname="CM4" Dcore="Cortex-M4"/><device Dname="{part}">{''.join(algos)}</device></family></devices></package>'''
     path=tmp_path/'test.pack'
-    with ZipFile(path,'w') as z:z.writestr('test.pdsc',pdsc)
+    member = b'shared algorithm payload'
+    with ZipFile(path, 'w') as archive:
+        archive.writestr('test.pdsc', pdsc)
+        archive.writestr('same.FLM', member)
     install_pack_compatibility()
     C=import_pyocd_attr('pyocd.target.pack.cmsis_pack','CmsisPack')
     pack=C(str(path));d=pack.devices[0]
@@ -28,8 +32,9 @@ def test_processor_algorithms_selected_before_range_merge(tmp_path, part, revers
     records=_pack_algorithms(record,part)
     assert len(records)==1 and records[0].processor=='CM7'
     assert records[0].ram_start==0x20000000
+    assert records[0].payload_sha256 == hashlib.sha256(member).hexdigest()
     from mklink.remote.offline_download_api import _pack_device_algorithms
-    # This XML-only fixture tests explicit RAM metadata; real FLM memory maps
+    # This fixture tests member identity and explicit RAM metadata; real FLM memory maps
     # are covered by the unchanged-archive DFP matrix.
     monkeypatch.setattr('mklink.remote.offline_download_api._default_ram_start', lambda device: 0)
     offline = _pack_device_algorithms(path, part)

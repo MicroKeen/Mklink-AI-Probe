@@ -3,6 +3,7 @@ import hashlib
 import json
 import re
 from pathlib import Path
+from unittest.mock import Mock
 import tomllib
 from zipfile import ZipFile
 
@@ -37,6 +38,7 @@ def source_tree_digest(source: Path, relative_names: list[str]) -> str:
 def builder(monkeypatch, tmp_path):
     # A test launched through the workspace must never delete the shared cache.
     monkeypatch.delenv("CARGO_TARGET_DIR", raising=False)
+    monkeypatch.delenv("MKLINK_BUILTIN_FLM_ROOT", raising=False)
     monkeypatch.setenv("MKLINK_BUILD_WORK_DIR", str(tmp_path / "build-work"))
     spec = importlib.util.spec_from_file_location("mklink_tauri_builder", BUILDER_PATH)
     assert spec is not None and spec.loader is not None
@@ -45,12 +47,13 @@ def builder(monkeypatch, tmp_path):
     monkeypatch.setattr(module, "build_web_assets", lambda: tmp_path / "gui" / "dist")
     monkeypatch.setattr(module, "refresh_distribution_metadata", lambda: {})
     from types import SimpleNamespace
-    monkeypatch.setattr(module, "load_builtin_pack_assets", lambda: SimpleNamespace(
+    pack_assets = SimpleNamespace(
         prepare_bundle=lambda _: tmp_path / "builtin_packs",
         validate_bundle=lambda _: {"svd_target_count": 1},
-        stage_windows_packs=lambda *_: None,
+        stage_desktop_packs=Mock(),
         compress_svd_members=lambda _, destination: destination.write_bytes(b'test archive'),
-    ))
+    )
+    monkeypatch.setattr(module, "load_builtin_pack_assets", lambda: pack_assets)
     support = tmp_path / "build-work/pyinstaller/dist/mklink-sidecar/_internal"
     (support / "pyocd/debug/svd").mkdir(parents=True)
     (support / "base_library.zip").write_bytes(b"stdlib")
@@ -509,7 +512,7 @@ def test_product_version_and_signed_updater_are_configured():
 
     assert 'tauri-plugin-updater = "2"' in cargo
     assert 'tauri-plugin-process = "2"' in cargo
-    assert ".plugin(tauri_plugin_updater::Builder::new().build())" in lib_rs
+    assert ".plugin(version_update::updater().build())" in lib_rs
     assert ".plugin(tauri_plugin_process::init())" in lib_rs
     assert "@tauri-apps/plugin-updater" in package["dependencies"]
     assert "@tauri-apps/plugin-process" in package["dependencies"]
@@ -1050,8 +1053,11 @@ def test_sidecar_collects_generated_builtin_pack_bundle(builder, monkeypatch, tm
 
     command = commands[0]
     add_data_index = command.index("--add-data")
-    assert command[add_data_index + 1].endswith(";mklink/builtin_packs")
     assert generated[0][0] == [pack_root]
+    source, staged, manifest, blobs = builder.load_builtin_pack_assets().stage_desktop_packs.call_args.args
+    assert source == generated[0][1] and staged.name == "builtin_packs_compact"
+    assert manifest == {"svd_target_count": 1} and not blobs
+    assert command[add_data_index + 1] == f"{staged};mklink/builtin_packs"
 
 
 def test_sidecar_collects_local_builtin_flm_bundle(

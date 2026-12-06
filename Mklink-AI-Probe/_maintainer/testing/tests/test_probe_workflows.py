@@ -38,13 +38,14 @@ def test_offline_accepts_all_advertised_clocks_but_checks_firmware_before_copy(h
 def test_generated_script_aborts_on_rejected_clock_before_any_target_command(monkeypatch):
     import sys
     from test_hpm_jtag_offline_cycles import config
-    from mklink.offline_download import parse_offline_config, generate_offline_script
+    from hpm_recipe_fixture import render_recipe
+    from mklink.offline_download import parse_offline_config
     monkeypatch.setitem(sys.modules, 'PikaStdLib', SimpleNamespace())
     monkeypatch.setitem(sys.modules, 'cmd', SimpleNamespace(set_swd_clock=Mock(return_value=-1)))
     monkeypatch.setitem(sys.modules, 'hpm', SimpleNamespace())  # No target operations may be reached.
     output = []
     scope = {'print': lambda *args: output.append(' '.join(map(str, args)))}
-    exec(generate_offline_script(parse_offline_config(config())), scope)
+    exec(render_recipe(parse_offline_config(config())), scope)
     assert scope['abort'] is True and any('clock rejected' in line for line in output)
 
 

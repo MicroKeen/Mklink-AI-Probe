@@ -74,3 +74,9 @@
 - 操作者在屏幕上运行任务，拔下并重新接回同一块 HPM5301。下载器计数与独立读取的 .STA 均从 0/2 到 2/2，pending=0。操作者确认满额后再次按开始显示 Limit reached，仍为 2/2。JTAG 读回 80,896 字节，与原始 BIN 逐字节一致。证据在 `F:/MKLink-Build/v4-hello-jtag-unified-20261206/screen-acceptance.json`。此轮实板覆盖普通 V4 的 HPM JTAG；HPMLink、UART ISP 在本轮统一扩展名下的实机测试待验证。
 
 本机最终覆盖安装 688767e0，原目录 D:/Program Files/Mklink AI Probe。NSIS 正常退出，3835 个安装文件哈希一致。通过原桌面快捷方式启动的进程由安装目录提供，8766 端口健康检查返回 ok。已安装的桌面和浏览器 Web 在模拟下载器上分别验证 JTAG、UART ISP 的部署、触发、完成包名及旧文件过滤。独立调用安装版 HTTP 接口生成三种同名 .MKP，并验证旧 .HPM 预览返回 422；未绑定的实例在触发请求到达设备前返回 409。记录见 `F:/MKLink-Build/reports/v053-install-688767e0/installed-check.json`。
+
+## 0.5.3 上位机合并验收
+
+普通 V4 使用固件 `12c4da91` 和上位机 SDK `688767e0` 对 HPM5301 完成了在线与脱机往返。SDK 示例 ELF 的首个加载地址为 `0x80000400`。台架给 BIN 前补 1024 字节 FF，再从 `0x80000000` 烧录，在线校验共 81,920 字节。随后通过 `/HPM5301_REL/hello_world.MKP` 恢复原镜像，累计成功数从 0/1 到 1/1。满额后再次触发被拒绝，计数文件内容一致。复位后独立读回的 1 MiB 与期望逐字节相符，RTT 双向通信和 25 ms SuperWatch 收样通过。台架记录在 `F:/MKLink-Build/prerelease-hpm5301-20261206-run1/acceptance.json`。
+
+软件回归分别检查显式换 AXF 时停止旧采集，以及重新解析同一 AXF 时保留采集和已取得的数据。握手测试使用带完整版本行的旧固件应答，双核算法目录测试校验 Pack 中的 FLM 成员，打包测试核对交给 PyInstaller 的压缩资源目录。完整回归结果和对应提交见[上位机 PR #104](https://github.com/MicroKeen/Mklink-AI-Probe/pull/104)。

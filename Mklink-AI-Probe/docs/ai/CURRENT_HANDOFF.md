@@ -6,10 +6,10 @@
 
 - 更新时间：`2026-12-06`
 - 分支：`codex/v4-directory-trigger`
-- HEAD：`70926f1b`
-- 远端 HEAD：`本地候选`
-- 工作树：已覆盖安装 688767e0，生产前端 70926f1b。
-- 当前任务：[仅 .MKP](../verification/v053-v4-directory-jobs.md)。V4/HPM5301 同板 2/2，读回一致。
+- HEAD：`00aca1d2`
+- 远端 HEAD：`PR #104`
+- 工作树：已安装 688767e0，生产前端 70926f1b。
+- 当前任务：[0.5.3 合并验收](../verification/v053-v4-directory-jobs.md)。HPM5301 整片回读、RTT 和 SuperWatch 通过。
 - 状态：`线上 0.5.2，0.5.3 按版本号提示升级。V3 使用 MKP 和原生出厂设置。`
 
 ## 里程碑
