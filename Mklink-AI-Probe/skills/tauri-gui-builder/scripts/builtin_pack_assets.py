@@ -65,42 +65,66 @@ def validate_bundle(root: Path) -> dict:
     for source in sorted({Path(record.pack_path) for record in records}):
         with ZipFile(source) as archive:
             members = set(archive.namelist())
+            indexed = set()
             for name in sorted(members):
                 if not name.lower().endswith('.pdsc'):
                     continue
-                for target in pdsc_targets(archive.read(name), source, archive=True):
+                for target in pdsc_targets(archive.read(name), source, archive=True, descriptor_member=name):
                     # Runtime uses this exact member, so do not merely count PDSC entries.
                     if target.svd not in members:
                         raise ValueError(f"missing SVD for {target.target}: {target.svd}")
                     if not archive.getinfo(target.svd).file_size:
                         raise ValueError(f"empty SVD: {target.svd}")
                     targets.add(target.target)
+                    indexed.add(target.svd)
+            missing = {name for name in members if name.lower().endswith('.svd')} - indexed
+            if missing:
+                raise ValueError(f"unindexed SVD in {source.name}: {sorted(missing)}")
     if not any(name.upper().startswith("STM32F407VE") for name in targets):
         raise ValueError("built-in peripherals must include STM32F407VE")
     return {**manifest, "svd_target_count": len(targets)}
 
 
-def compress_svd_members(source: Path, destination: Path) -> None:
-    """Keep ZIP member names and bytes. Use lossless LZMA for offline SVD reads."""
+def compress_svd_members(source: Path, destination: Path, flm_reference=None) -> None:
+    """Keep member names and use lossless LZMA for offline SVD reads."""
     with ZipFile(source) as original, ZipFile(destination, 'w') as compact:
         compact.comment = original.comment
         for member in original.infolist():
             data = original.read(member)
+            if flm_reference is not None and member.filename.lower().endswith('.flm'):
+                data = flm_reference(data)
             method = ZIP_LZMA if member.filename.lower().endswith(('.svd', '.xml')) else member.compress_type
             compact.writestr(copy.copy(member), data, compress_type=method)
 
 
-def stage_windows_packs(source: Path, destination: Path, manifest: dict) -> None:
+def stage_desktop_packs(source: Path, destination: Path, manifest: dict, flm_blobs=()) -> None:
     """Stage only the Packs declared by the validated distributor manifest."""
     destination.mkdir(parents=True)
     staged = copy.deepcopy(manifest)
     staged.pop('svd_target_count')  # Computed by validate_bundle, not part of the Pack manifest.
+    from mklink.cmsis_dap.builtin_pack_bundle import FLM_REFERENCE_MAGIC
+    shared = {blob['sha256'] for blob in flm_blobs
+              if Path(blob['file']).as_posix() == f"blobs/{blob['sha256'][:2]}/{blob['sha256']}.flm"}
+
+    def flm_reference(data):
+        digest = hashlib.sha256(data)
+        name = digest.hexdigest()
+        in_flm_bundle = name in shared
+        if not in_flm_bundle:
+            path = destination / 'blobs' / name[:2] / (name + '.flm')
+            path.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                with path.open('xb') as output:
+                    output.write(data)
+            except FileExistsError:
+                pass  # Another staged Pack already owns the same bytes.
+        return FLM_REFERENCE_MAGIC + bytes([in_flm_bundle]) + digest.digest()
 
     def stage(pack):
         path = Path(pack['file'])
         target = destination / path
         target.parent.mkdir(parents=True, exist_ok=True)
-        compress_svd_members(source / path, target)
+        compress_svd_members(source / path, target, flm_reference)
         pack['sha256'] = hashlib.sha256(target.read_bytes()).hexdigest()
 
     with ThreadPoolExecutor(max_workers=4) as pool:

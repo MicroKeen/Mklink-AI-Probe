@@ -1,7 +1,6 @@
-# VCC 输出测量（0.2.3）
+# VCC 输出测量
 
-读取的是下载器 VCC 输出的 ADC 滤波测量值，不是设定电压，也不是目标 VREF。
-需要支持 `cmd.get_power()` 的配套固件；仅升级 CLI/Skill 不能让旧固件具备接口。
+读数来自下载器 VCC 输出端的 ADC。桌面、Web、CLI、SDK 和 MCP 使用同一套测量单位和有效性规则。上位机根据本次握手选择固件支持的查询方式。
 
 | 下载器 | 电压 | 电流 | 功率 |
 |---|---|---|---|
@@ -10,10 +9,10 @@
 
 ## 调用
 
-- MCP：建立连接后调用 `get_power()`，使用已有空闲命令会话。
+- MCP 可用 `get_power(probe=...)` 指定下载器。已连接时可用 `get_power()` 读取当前下载器。
 - CLI：`python -m mklink power-read --port COM4 --json`，端口替换为实际命令口。
 - Python：已连接的 `Device` 调用 `device.get_power()`。
-- 固件 Pika 命令：`cmd.get_power()`。
+- 下载器通过原生 INFO 声明 `NATIVE_POWER_V1=1` 时，读取使用 MUX GET。其余支持测量的 V3/V4 固件沿用 `cmd.get_power()`。
 
 当前 V2 固件未提供功耗查询、可编程供电、蜂鸣和自动扫描/跟随 Vref 接口。收到型号不支持提示时停止，不把缺少读数当成零，也不要承诺升级即可获得支持。
 

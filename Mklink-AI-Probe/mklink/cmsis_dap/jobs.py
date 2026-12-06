@@ -223,11 +223,8 @@ class OnlineFlashJobManager:
             backend.connect(**connect_options)
             regions = tuple(backend.memory_regions())
             end = address + size
-            if end < address or not any(
-                address >= region.start and end <= region.end
-                for region in regions
-                if region.is_flash or region.is_ram
-            ):
+            # memory_regions() already filters the live map to Flash and RAM.
+            if not any(region.start <= address and end <= region.end for region in regions):
                 raise FlashError(
                     FlashErrorCode.IMAGE_OUT_OF_RANGE,
                     "requested memory range is outside the target memory map",
@@ -419,10 +416,10 @@ class OnlineFlashJobManager:
                                     connect_options["reset_voltage_mv"] = (
                                         job.request.reset_voltage_mv
                                     )
-                                from mklink.s32k3 import MODELS
-                                if (job.request.target_part in MODELS and ("reset" in job.request.actions or job.request.flash_prepare_reset)
-                                        and "erase" in job.request.actions
-                                        and job.request.reset_mode in ("default", "software", "system", "hardware")):
+                                from mklink.s32k3 import permits_flash_prepare_reset
+                                if (("reset" in job.request.actions or job.request.flash_prepare_reset)
+                                        and permits_flash_prepare_reset(job.request.target_part, job.request.actions,
+                                                                        job.request.reset_mode)):
                                     connect_options["allow_flash_prepare_reset"] = True
                                 if job.request.security_family is not None:
                                     connect_options.update(

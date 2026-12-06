@@ -13,7 +13,7 @@ from typing import Callable, Dict, List, Mapping, Optional
 import uuid
 
 from fastapi import APIRouter, Body, File, Form, HTTPException, Request, UploadFile
-from fastapi.responses import StreamingResponse
+from fastapi.responses import Response, StreamingResponse
 
 from mklink.cmsis_dap.pyocd_runtime import import_pyocd_attr
 from mklink.offline_download import (
@@ -30,6 +30,7 @@ from mklink.offline_download import (
     script_filename,
 )
 from mklink.offline_security import offline_security_capability
+from mklink.offline_mkp import compile_project, is_host_package_preview, is_package_project
 
 
 _UPLOAD_CHUNK = 1024 * 1024
@@ -43,7 +44,6 @@ def detect_probe_model(port: Optional[str] = None, bridge: Optional[object] = No
     from mklink.discovery import find_mklink_cdc_port
     from mklink.firmware_check import read_bridge_version, read_device_version
 
-    last_error: Optional[BaseException] = None
     for attempt in range(2):
         resolved_port = port or (None if bridge is not None else find_mklink_cdc_port())
         if bridge is not None or resolved_port:
@@ -54,7 +54,7 @@ def detect_probe_model(port: Optional[str] = None, bridge: Optional[object] = No
                     else read_device_version(resolved_port)
                 )
             except (ConnectionError, TimeoutError, OSError) as error:
-                last_error = error
+                raise OfflineDownloadError(f"Probe identity query failed: {error}") from error
             else:
                 if version is not None:
                     if version.major not in (2, 3, 4):
@@ -64,8 +64,6 @@ def detect_probe_model(port: Optional[str] = None, bridge: Optional[object] = No
                     return {"model": f"V{version.major}", "version": str(version)}
         if attempt == 0:
             time.sleep(0.5)
-    if last_error is not None:
-        raise OfflineDownloadError(f"cmd.get_version() failed: {last_error}")
     raise OfflineDownloadError("cmd.get_version() did not return a version")
 
 
@@ -135,7 +133,8 @@ def _pack_device_algorithms(pack_path: Path, part_number: str) -> list[tuple[obj
 
     from mklink.cmsis_dap.h7_dualcore import install_pack_compatibility
     install_pack_compatibility()
-    pack = CmsisPack(str(pack_path))
+    from mklink.cmsis_dap.builtin_pack_bundle import pyocd_pack_reference
+    pack = CmsisPack(pyocd_pack_reference(pack_path))
     devices = [
         device for device in pack.devices
         if str(device.part_number).casefold() == part_number.casefold()
@@ -194,6 +193,12 @@ def discover_algorithms(paths: object, part_number: str, disk_root: Optional[Pat
         "file_name": algorithm.file_name,
         "flash_base": _hex(algorithm.flash_start),
         "ram_base": _hex(algorithm.ram_start),
+        "ram_size": getattr(algorithm, "ram_size", 0),
+        "processor": getattr(algorithm, "processor", None),
+        "catalog_source": getattr(algorithm, "source_kind", None),
+        "content_sha256": (getattr(algorithm, "payload_sha256", None)
+                           or getattr(algorithm, "builtin_blob_sha256", None)
+                           or getattr(algorithm, "custom_sha256", None)),
         "flash_size": algorithm.flash_size,
         "default": algorithm.default,
         "source_kind": "pack",
@@ -209,16 +214,27 @@ def discover_algorithms(paths: object, part_number: str, disk_root: Optional[Pat
                              if item["flash_base"] not in starts]
     unique = {}
     for candidate in combined:
+        ram_size = candidate.get("ram_size")
+        workspace_size = ram_size
+        if ram_size and ram_size >= 8 and candidate.get("content_sha256"):
+            # The native FLM layout ends at an 8-byte-aligned stack pointer.
+            # Trailing bytes below the next alignment cannot fit another layout.
+            base = int(candidate["ram_base"], 16)
+            workspace_size = ((base + ram_size) & ~7) - base
         key = (
             candidate["file_name"].casefold(),
             candidate["flash_base"],
             candidate["ram_base"],
             candidate.get("flash_size"),
-            candidate["source_token"] if str(candidate["source_token"]).startswith("custom:") else None,
+            workspace_size, candidate.get("processor"),
+            candidate.get("content_sha256") or candidate["source_token"],
         )
         previous = unique.setdefault(key, candidate)
-        if candidate.get("default"):
-            previous["default"] = True
+        if ram_size and previous.get("ram_size") and ram_size < previous["ram_size"]:
+            # Keep a real Pack token and its exact, more conservative bounds.
+            unique[key] = candidate
+        if previous.get("default") or candidate.get("default"):
+            unique[key]["default"] = True
     return list(unique.values())
 
 
@@ -318,6 +334,10 @@ def _validate_bin_firmware_ranges(
     firmware_sources: Optional[Mapping[str, Path]] = None,
 ) -> None:
     resolved_sources = firmware_sources or {}
+    if config.is_hpm:
+        from mklink.offline_download import validate_hpm_firmwares
+        validate_hpm_firmwares(config, resolved_sources)
+        return
     bin_sources = [
         (
             firmware,
@@ -334,10 +354,6 @@ def _validate_bin_firmware_ranges(
         if source is not None
     ]
     if not bin_sources:
-        return
-    # HPM offline images use the ROM API and have no selected CMSIS FLM. Keep
-    # that existing workflow outside this ARM/FLM-specific safety gate.
-    if config.is_hpm:
         return
     if not config.target_part:
         raise OfflineDownloadError("BIN firmware validation requires target_part")
@@ -448,9 +464,10 @@ def _profile_source(token: str, disk_root: Path) -> Path:
     resolved = resolve_keil_flm_path(file_name)
     if resolved:
         return Path(resolved)
-    existing = disk_root / "FLM" / file_name
-    if existing.is_file():
-        return existing
+    if disk_root is not None:
+        existing = disk_root / "FLM" / file_name
+        if existing.is_file():
+            return existing
     raise OfflineDownloadError(f"FLM file is unavailable: {file_name}")
 
 
@@ -513,6 +530,128 @@ def _copy_upload(upload: UploadFile, destination: Path, total: list[int]) -> Pat
                 raise OfflineDownloadError("offline upload size limit exceeded")
             stream.write(chunk)
     return destination
+
+
+def _resolve_sources(config, firmware_files, flm_files, temp, disk_root, paths, *, package=False):
+    total = [0]
+    uploaded_firmwares = []
+    for index, upload in enumerate(firmware_files):
+        uploaded_firmwares.append(
+            _copy_upload(upload, temp / f"firmware-{index}", total)
+        )
+    firmware_sources: Dict[str, Path] = {}
+    for firmware in config.firmwares:
+        if firmware.source_path:
+            source = Path(firmware.source_path).expanduser().resolve()
+            if source.suffix.casefold() != f".{firmware.format}" or not source.is_file():
+                raise OfflineDownloadError(
+                    f"local firmware source is unavailable: {firmware.file_name}"
+                )
+            if source.stat().st_size <= 0 or source.stat().st_size > _MAX_UPLOAD_SIZE:
+                raise OfflineDownloadError(
+                    f"local firmware source has an invalid size: {firmware.file_name}"
+                )
+            firmware_sources[firmware.id] = source
+        elif firmware.upload_index is not None and firmware.upload_index < len(uploaded_firmwares):
+            firmware_sources[firmware.id] = uploaded_firmwares[firmware.upload_index]
+        else:
+            raise OfflineDownloadError(
+                f"missing firmware source: {firmware.file_name}"
+            )
+    uploaded_flms = []
+    for index, upload in enumerate(flm_files):
+        uploaded_flms.append(
+            _copy_upload(upload, temp / f"flm-{index}", total)
+        )
+    algorithm_sources: Dict[str, Path] = {}
+    for algorithm in config.algorithms:
+        if algorithm.source_kind == "upload":
+            if algorithm.source_path:
+                source = Path(algorithm.source_path).expanduser().resolve()
+                if source.suffix.casefold() != ".flm" or not source.is_file():
+                    raise OfflineDownloadError(
+                        f"local FLM source is unavailable: {algorithm.file_name}"
+                    )
+                size = source.stat().st_size
+                if size <= 0 or size > _MAX_UPLOAD_SIZE:
+                    raise OfflineDownloadError(
+                        f"local FLM source has an invalid size: {algorithm.file_name}"
+                    )
+                algorithm_sources[algorithm.id] = source
+            elif (
+                algorithm.upload_index is None
+                or algorithm.upload_index >= len(uploaded_flms)
+            ):
+                raise OfflineDownloadError("missing uploaded FLM source")
+            else:
+                algorithm_sources[algorithm.id] = uploaded_flms[algorithm.upload_index]
+        elif algorithm.source_kind == "profile":
+            algorithm_sources[algorithm.id] = _profile_source(algorithm.source_token or "", disk_root)
+        elif algorithm.source_kind == "pack":
+            algorithm_sources[algorithm.id] = _pack_source(
+                paths,
+                algorithm.source_token or "",
+                temp / f"pack-{algorithm.id}.flm",
+            )
+        elif (package or any(row.algorithm_ids for row in config.firmwares)) and algorithm.source_kind == 'existing' and disk_root is not None:
+            relative = Path('FLM') / algorithm.file_name
+            source = (disk_root / relative).resolve()
+            if source.is_relative_to(disk_root.resolve()) and source.is_file():
+                algorithm_sources[algorithm.id] = source
+    return firmware_sources, algorithm_sources
+
+
+def export_local_project(project, output):
+    """Compile explicitly selected local files without probing USB or reading any probe volume."""
+    from mklink.mkp import inspect_package
+    project = Path(project).expanduser().resolve(strict=True)
+    payload = json.loads(project.read_text(encoding='utf-8-sig'))
+    if not isinstance(payload, dict) or not is_package_project(payload):
+        raise OfflineDownloadError('Select model V3 or V4 and task_format mkp_v1')
+    for row in [*payload.get('algorithms', []), *payload.get('firmwares', [])]:
+        if not isinstance(row, dict):
+            raise OfflineDownloadError('Expected an algorithm or firmware object')
+        if row.get('source_path'):
+            row['source_path'] = str((project.parent / row['source_path']).resolve())
+    package = local_package(payload)
+    manifest = inspect_package(package)
+    write_local_package(output, package)
+    if payload.get("package_directory"):
+        from mklink.offline_download import native_job_path
+        manifest["probe_path"] = native_job_path(payload["package_directory"], parse_offline_config(payload).package_name)
+    return manifest
+
+
+def write_local_package(output, package):
+    import os
+    output = Path(output).expanduser().resolve()
+    if output.suffix.casefold() != '.mkp':
+        raise OfflineDownloadError('Output file must have a .MKP extension')
+    with tempfile.NamedTemporaryFile(dir=output.parent, prefix='.' + output.name + '-', delete=False) as stream:
+        temporary = Path(stream.name)
+        try:
+            stream.write(package)
+            stream.flush()
+            os.fsync(stream.fileno())
+            stream.close()
+            temporary.replace(output)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+
+def local_package(payload, *, for_use=True):
+    from mklink.remote.online_flash_api import create_default_online_flash_services, shutdown_online_flash_services
+    from mklink.remote.resource_manager import ResourceManager
+    config = parse_offline_config(payload)
+    services = create_default_online_flash_services(ResourceManager())
+    try:
+        with tempfile.TemporaryDirectory(prefix='mklink-project-') as temp:
+            sources = _resolve_sources(config, [], [], Path(temp), None, services.paths, package=True)
+            if any(item.id not in sources[1] for item in config.algorithms):
+                raise OfflineDownloadError('Local export needs algorithm files from this PC or an installed Pack')
+            return compile_project(payload, config, *sources, services, for_use=for_use)
+    finally:
+        shutdown_online_flash_services(services)
 
 
 def _deployment_inputs(payload, firmware_sources, algorithm_sources, temp):
@@ -628,6 +767,12 @@ def create_offline_download_router(
             return None
         return getattr(device, "_bridge", None)
 
+    def require_script_bridge(bridge):
+        from mklink.mkp_transport import supports_mkp
+        from mklink.probe_info import pika_free
+        if supports_mkp(bridge) or pika_free(bridge):
+            raise HTTPException(409, 'This probe uses MKP. Preview and deploy task_format=mkp_v1, then trigger with the package_crc from the deployment.')
+
     def _send_trigger(
         command: str,
         active_bridge: Optional[object],
@@ -637,19 +782,11 @@ def create_offline_download_router(
     ) -> str:
         from mklink.bridge import MKLinkSerialBridge
 
-        if active_bridge is not None:
-            if on_output is None:
-                return active_bridge.send_command(command, timeout=timeout, echo=True)
-            return active_bridge.send_command(
-                command,
-                timeout=timeout,
-                echo=False,
-                on_output=on_output,
-            )
-        bridge = MKLinkSerialBridge(resolved_port)
+        bridge = active_bridge if active_bridge is not None else MKLinkSerialBridge(resolved_port)
         try:
-            if not bridge.connect():
+            if active_bridge is None and not bridge.connect():
                 raise ConnectionError("Unable to connect to MKLink CDC port")
+            require_script_bridge(bridge)
             if on_output is None:
                 return bridge.send_command(command, timeout=timeout, echo=True)
             return bridge.send_command(
@@ -659,7 +796,8 @@ def create_offline_download_router(
                 on_output=on_output,
             )
         finally:
-            bridge.close()
+            if active_bridge is None:
+                bridge.close()
 
     async def _check_isp_capability(port=None, *, otp=False):
         from mklink.discovery import find_mklink_cdc_port
@@ -686,25 +824,44 @@ def create_offline_download_router(
         finally:
             resource_manager.release(owner)
 
-    async def _check_verify_capability(config, runtime, disk_root):
-        if not required_verify_capabilities(config):
-            return None
-        from mklink.probes import select_probe
+    async def _check_script_capability(config, runtime, disk_root):
+        from mklink.firmware_check import read_bridge_version_response
+        from mklink.probes import bound_probe, select_probe
         from mklink.probe_volumes import resolve_volume
         from mklink.remote.resource_manager import ResourceError
+        from mklink.transport_factory import create_bridge
+        requirements = required_verify_capabilities(config)
+        bound_id = runtime.info.get('probe_id') if runtime else bound_probe()
         owner = f"user:offline-download:verify-capability:{uuid.uuid4().hex}"
         try:
             if runtime is not None:
                 await asyncio.to_thread(runtime.require_identity)
-            selected = await asyncio.to_thread(select_probe, runtime.info['probe_id'] if runtime else None)
+            selected = await asyncio.to_thread(select_probe, bound_id)
             volume = await asyncio.to_thread(resolve_volume, selected['probe_id'])
             if Path(volume['root']).resolve() != disk_root.resolve():
                 raise OfflineDownloadError("Capability probe does not match the deployment disk")
             resource_manager.acquire_many(_resources(), owner, preempt=False)
-            response = await asyncio.to_thread(_send_trigger, 'cmd.get_version()',
-                _connected_bridge(selected['port']), selected['port'], None, 5)
-            require_verify_capabilities(config, response)
-            return response
+            bridge = _connected_bridge(selected['port'])
+            if runtime is not None:
+                recovery = runtime.app.state.mklink_state.get('connection_recovery') or {}
+                if recovery.get('state') not in (None, 'idle'):
+                    raise OfflineDownloadError('Wait for probe connection recovery before deployment')
+            if bridge is None and callable(device_provider) and device_provider() is not None:
+                raise OfflineDownloadError('Selected probe connection changed before capability verification')
+            def verify():
+                connection = bridge if bridge is not None else create_bridge(selected['port'])
+                try:
+                    if bridge is None and not connection.connect(recover_stream=False):
+                        raise HTTPException(409, 'Selected probe is busy or unavailable')
+                    require_script_bridge(connection)
+                    if requirements:
+                        response = read_bridge_version_response(connection)
+                        require_verify_capabilities(config, response)
+                        return response
+                finally:
+                    if bridge is None:
+                        connection.close()
+            return await asyncio.to_thread(verify)
         except ResourceError as error:
             raise HTTPException(409, str(error)) from error
         except (ValueError, OSError, ConnectionError, RuntimeError) as error:
@@ -867,7 +1024,50 @@ def create_offline_download_router(
                     version = cached[1]
         else:
             version_cache.clear()
+        regions_support = None
+        pair_support = None
+        pair_rdp_support = None
+        feature_page1 = None
+        direct_support = None
+        control_support = None
+        power_cycle_support = None
+        option_support = None
+        counter_support = None
+        package_support = None
+        hpm_jobs = None
+        if root and version and version.major in (3, 4) and runtime is not None and choices.get('probe_id') == runtime.info.get('probe_id'):
+            from mklink.mkp_transport import supports_mkp
+            current = _connected_bridge(selected['port'])
+            if current is not None and getattr(current, 'live_connection_token', None):
+                from mklink.native_hpm import enabled
+                from mklink import job_counter
+                from mklink.stm32h743_options import supported as supports_register_options
+                from mklink.probe_info import OPTION_CONTROL, OPTION_DIRECT_WORD, OPTION_FLASH_REGIONS, OPTION_PAIR_RELOAD, OPTION_POWER_CYCLE, live_feature
+                regions_support = live_feature(current, OPTION_FLASH_REGIONS)
+                pair_support = live_feature(current, OPTION_PAIR_RELOAD)
+                cached = getattr(current, '_native_feature_page1', None)
+                if cached and cached[0] == current.live_connection_token:
+                    feature_page1 = cached[1]
+                    pair_rdp_support = bool(feature_page1 & 1)
+                direct_support = live_feature(current, OPTION_DIRECT_WORD)
+                control_support = live_feature(current, OPTION_CONTROL)
+                power_cycle_support = live_feature(current, OPTION_POWER_CYCLE)
+                option_support = supports_register_options(current)
+                counter_support = job_counter.supported(current)
+                hpm_jobs = enabled(current)
+                package_support = supports_mkp(current)
         return {
+            "mkp_v1": package_support,
+            "counter_v1": counter_support,
+            "option_register_v1": option_support,
+            "option_flash_regions_v1": regions_support,
+            "option_pair_reload_v1": pair_support,
+            "option_pair_rdp_v1": pair_rdp_support,
+            "option_feature_page1": feature_page1,
+            "option_direct_word_v1": direct_support,
+            "option_control_v1": control_support,
+            "option_power_cycle_v1": power_cycle_support,
+            "hpm_v1": hpm_jobs,
             "model": f"V{version.major}" if version and version.major in (2, 3, 4) else None,
             "version": str(version) if version else None,
             "available": root is not None,
@@ -876,6 +1076,35 @@ def create_offline_download_router(
             "flm_dir": str(root / "FLM") if root else None,
             **choices,
         }
+
+    @router.post("/inspect-flm")
+    async def inspect_flm(source_path: Optional[str] = Form(None), file: Optional[UploadFile] = File(None)):
+        from mklink.flm_compiler import flash_device_geometry
+
+        try:
+            if bool(source_path) == bool(file):
+                raise ValueError('Choose one FLM file')
+            path = Path(source_path or file.filename or '')
+            if path.suffix.lower() != '.flm':
+                raise ValueError('Expected a .FLM file')
+            def geometry():
+                if file is None and not path.is_file():
+                    raise ValueError('Local FLM file is unavailable')
+                if file is None:
+                    with path.open('rb') as stream:
+                        raw = stream.read(_MAX_UPLOAD_SIZE + 1)
+                else:
+                    raw = file.file.read(_MAX_UPLOAD_SIZE + 1)
+                if len(raw) > _MAX_UPLOAD_SIZE:
+                    raise ValueError('offline upload size limit exceeded')
+                start, size, *_ = flash_device_geometry(raw)
+                return {'flash_base': start, 'flash_size': size, 'content_sha256': hashlib.sha256(raw).hexdigest()}
+            return await asyncio.to_thread(geometry)
+        except (OSError, ValueError) as error:
+            raise HTTPException(422, str(error)) from error
+        finally:
+            if file is not None:
+                await file.close()
 
     @router.get("/algorithms")
     async def algorithms(part_number: str) -> object:
@@ -897,26 +1126,236 @@ def create_offline_download_router(
             raise HTTPException(status_code=400, detail=str(error))
 
     @router.get("/security")
-    async def security(model: str, part_number: str) -> object:
-        return offline_security_capability(model, part_number)
+    async def security(model: str, part_number: str, task_format: str = "script") -> object:
+        return offline_security_capability(model, part_number, task_format)
+
+    def native_operation(runtime, callback):
+        from mklink.mkp_transport import supports_mkp
+        from mklink.probes import select_probe
+        from mklink.transport_factory import create_bridge
+        if runtime is None:
+            raise HTTPException(409, 'Select an identity-bound shared backend for MKP operations')
+        selected = select_probe(runtime.info['probe_id'])
+        if selected.get('identity_stable') is not True:
+            raise HTTPException(409, 'MKP operation requires a stable USB identity')
+        if (runtime.app.state.mklink_state.get('connection_recovery') or {}).get('state') not in (None, 'idle'):
+            raise HTTPException(409, 'Wait for the selected probe to recover')
+        owner = 'user:offline-download:package:' + uuid.uuid4().hex
+        from mklink.remote.resource_manager import ResourceError
+        try:
+            resource_manager.acquire_many(_resources(), owner, preempt=False)
+        except ResourceError as error:
+            raise HTTPException(409, str(error)) from error
+        bridge = None
+        owned = False
+        try:
+            runtime.require_identity()
+            bridge = _connected_bridge(selected['port'])
+            if bridge is None:
+                if callable(device_provider) and getattr(device_provider(), 'connected', False):
+                    raise HTTPException(409, 'Selected probe changed; reconnect before continuing')
+                bridge = create_bridge(selected['port'])
+                owned = True
+                if not bridge.connect(recover_stream=False):
+                    raise HTTPException(409, 'Selected command port is busy or unavailable')
+            return callback(bridge, selected['probe_id'], supports_mkp(bridge))
+        finally:
+            try:
+                if owned:
+                    bridge.close()
+            finally:
+                resource_manager.release(owner)
+
+    @router.post("/package-capability")
+    async def package_capability(request: Request, payload: dict = Body(...)):
+        runtime = getattr(request.app.state, 'shared_runtime', None)
+        if runtime is None or not payload.get('probe_id') or payload.get('probe_id') != runtime.info.get('probe_id'):
+            raise HTTPException(409, 'Select the matching shared probe before checking its package capability')
+        try:
+            from mklink import job_counter
+            from mklink.native_hpm import enabled
+            from mklink.stm32h743_options import supported as supports_register_options
+            from mklink.probe_info import OPTION_CONTROL, OPTION_DIRECT_WORD, OPTION_FLASH_REGIONS, OPTION_PAIR_RELOAD, OPTION_POWER_CYCLE, live_feature
+            def capabilities(bridge, probe_id, supported):
+                need_pairs = payload.get('option_pair_rdp') is True and live_feature(bridge, OPTION_PAIR_RELOAD)
+                need_user = payload.get('option_user_word') is True and live_feature(bridge, OPTION_DIRECT_WORD)
+                need_directory = (payload.get('directory_jobs') is True and (supported or enabled(bridge))
+                                  and bridge._native_product_id in (2, 3))
+                page1 = bridge.read_feature_page1() if need_pairs or need_user or need_directory else 0
+                return {
+                    'probe_id': probe_id, 'mkp_v1': supported, 'hpm_v1': enabled(bridge),
+                    'counter_v1': job_counter.supported(bridge),
+                    **({'option_feature_page1': page1} if payload.get('option_user_word') is True or need_directory else {}),
+                    'option_register_v1': supports_register_options(bridge),
+                    'option_flash_regions_v1': live_feature(bridge, OPTION_FLASH_REGIONS),
+                    'option_pair_reload_v1': live_feature(bridge, OPTION_PAIR_RELOAD),
+                    'option_pair_rdp_v1': bool(need_pairs and page1 & 1) if payload.get('option_pair_rdp') is True else None,
+                    'option_direct_word_v1': live_feature(bridge, OPTION_DIRECT_WORD),
+                    'option_control_v1': live_feature(bridge, OPTION_CONTROL),
+                    'option_power_cycle_v1': live_feature(bridge, OPTION_POWER_CYCLE),
+                }
+
+            return await asyncio.to_thread(native_operation, runtime, capabilities)
+        except (ValueError, RuntimeError, OSError) as error:
+            raise HTTPException(409, str(error)) from error
+
+    async def counter_operation(request, payload, *, listing):
+        from mklink import job_counter
+        from mklink.mkp_transport import bound_disk, bound_hpm_disk
+        runtime = getattr(request.app.state, 'shared_runtime', None)
+        if runtime is None or not payload.get('probe_id') or payload['probe_id'] != runtime.info.get('probe_id'):
+            raise HTTPException(409, 'Select the matching shared probe before reading package counters')
+        try:
+            path = None if listing else job_counter.counter_path(payload.get('path'))
+        except ValueError as error:
+            raise HTTPException(422, str(error)) from error
+
+        def read(bridge, probe_id, supported):
+            from mklink.probe_info import HPM_MKP_FILENAME
+            arm = supported and job_counter.supported(bridge)
+            check_hpm = listing or not arm
+            hpm_jtag = check_hpm and job_counter.hpm_supported(bridge, isp=False)
+            hpm_isp = check_hpm and job_counter.hpm_supported(bridge, isp=True)
+            hpm = hpm_jtag or hpm_isp
+            unified_hpm = hpm and bool(bridge.read_feature_page1() & HPM_MKP_FILENAME)
+            if not (arm or unified_hpm):
+                raise HTTPException(409, '当前下载器固件不支持此任务的烧录计数。')
+            if listing:
+                get_volume = bound_disk if arm else bound_hpm_disk
+                _, root = get_volume(bridge, probe_id)
+                paths = job_counter.deployed_packages(root, fixed_slot_only=bridge._native_product_id == 1,
+                                                      include_hpm=hpm_jtag, include_isp=hpm_isp, include_mkp=arm,
+                                                      unified_hpm=unified_hpm)
+                if get_volume(bridge, probe_id)[1] != root:
+                    raise ValueError('Probe volume changed during package enumeration')
+                return {'probe_id': probe_id, 'paths': paths}
+            return {'probe_id': probe_id, 'path': path, **bridge.read_offline_job_counter(path)}
+        try:
+            return await asyncio.to_thread(native_operation, runtime, read)
+        except (RuntimeError, ValueError, OSError) as error:
+            raise HTTPException(409, str(error)) from error
+
+    @router.post("/counter-packages")
+    async def counter_packages(request: Request, payload: dict = Body(...)):
+        return await counter_operation(request, payload, listing=True)
+
+    @router.post("/counter")
+    async def package_counter(request: Request, payload: dict = Body(...)):
+        return await counter_operation(request, payload, listing=False)
+
+    def compile_mkp(payload, config, firmware_sources, algorithm_sources, *, for_use=True):
+        from mklink.cmsis_dap.errors import FlashError
+        try:
+            missing = [a.file_name for a in config.algorithms if a.id not in algorithm_sources]
+            if missing:
+                raise OfflineDownloadError('Select the original FLM file: ' + ', '.join(missing))
+            return compile_project(payload, config, firmware_sources, algorithm_sources, online_services, for_use=for_use)
+        except (ValueError, FlashError, OSError) as error:
+            raise HTTPException(422, str(error)) from error
+
+    async def package_preview(request, payload, firmware_files=(), flm_files=(), *, download=False):
+        from mklink.mkp import inspect_package, package_crc
+        if not is_package_project(payload):
+            raise OfflineDownloadError('Select MKP v1 package format')
+        config = parse_offline_config(payload)
+        disk_root = None
+        if any(a.source_kind in ('existing', 'profile') for a in config.algorithms):
+            from mklink.probe_volumes import resolve_volume
+            runtime = getattr(request.app.state, 'shared_runtime', None)
+            if runtime is not None and runtime.info.get('probe_id') not in (None, 'lobby'):
+                disk_root = Path((await asyncio.to_thread(resolve_volume, runtime.info['probe_id']))['root'])
+        with tempfile.TemporaryDirectory(prefix='mklink-mkp-') as raw_temp:
+            sources = await asyncio.to_thread(_resolve_sources, config, firmware_files, flm_files,
+                                              Path(raw_temp), disk_root, online_services.paths, package=True)
+            package = await asyncio.to_thread(compile_mkp, payload, config, *sources, for_use=download)
+        if download:
+            return Response(package, media_type='application/octet-stream',
+                            headers={'Content-Disposition': f'attachment; filename="{config.package_name}"'})
+        manifest = inspect_package(package)
+        return {'model': config.model, 'task_format': 'mkp_v1', 'script_name': config.job_path(config.package_name),
+                'package_crc': package_crc(package), 'manifest': manifest,
+                'script': json.dumps(manifest, indent=2, ensure_ascii=False)}
+
+    @router.post("/package")
+    async def package_file(request: Request, config_json: str = Form(...), download: bool = False,
+                           firmware_files: List[UploadFile] = File(default=[]),
+                           flm_files: List[UploadFile] = File(default=[])):
+        try:
+            payload = json.loads(config_json)
+            if not isinstance(payload, dict):
+                raise OfflineDownloadError('Offline project must be an object')
+            return await package_preview(request, payload, firmware_files, flm_files, download=download)
+        except (ValueError, OSError, RuntimeError) as error:
+            raise HTTPException(422, str(error)) from error
+        finally:
+            for upload in [*firmware_files, *flm_files]:
+                await upload.close()
+
+    @router.post("/preview-images")
+    async def preview_images(config_json: str = Form(...), firmware_files: List[UploadFile] = File(default=[]),
+                             flm_files: List[UploadFile] = File(default=[])):
+        try:
+            config = parse_offline_config(json.loads(config_json))
+            multi = any(image.algorithm_ids for image in config.firmwares)
+            if not config.is_hpm and not multi:
+                raise OfflineDownloadError("This preview requires an HPM project")
+            with tempfile.TemporaryDirectory(prefix="mklink-hpm-preview-") as temp:
+                sources, loaders = await asyncio.to_thread(_resolve_sources, config, firmware_files, flm_files, Path(temp),
+                                                     None, online_services.paths)
+                if multi:
+                    config, sources = await asyncio.to_thread(expand_script_hex, config, sources, loaders, temp)
+                return await asyncio.to_thread(script_preview, config, sources)
+        except (ValueError, OSError, RuntimeError) as error:
+            raise HTTPException(422, str(error)) from error
+        finally:
+            for upload in [*firmware_files, *flm_files]:
+                await upload.close()
+
+    def expand_script_hex(config, sources, loaders, temp):
+        from mklink.cmsis_dap.algorithm_catalog import discover_flash_algorithms
+        from mklink.offline_hex import expand_hex
+        catalog = discover_flash_algorithms(config.target_part, paths=online_services.paths) if (
+            config.target_part and any(a.source_kind == 'pack' for a in config.algorithms)) else ()
+        return expand_hex(config, sources, loaders, temp, catalog)
+
+    def script_preview(config, sources=None):
+        return {
+            "model": config.model,
+            "task_format": "hpm_v1" if config.native_hpm_job else "script",
+            "script_name": config.job_path(config.script_name),
+            "script": generate_offline_script(config, firmware_sources=sources),
+            "required_capabilities": required_verify_capabilities(config),
+        }
 
     @router.post("/preview")
-    async def preview(payload: dict = Body(...)) -> object:
+    @router.post("/preview-host-package")
+    async def preview(payload: dict = Body(...), request: Request = None) -> object:
         try:
+            if request is not None and request.url.path.endswith('/preview-host-package') and not is_host_package_preview(payload):
+                raise OfflineDownloadError('A host-only MKP preview requires local firmware files and local FLM or Pack sources')
+            if payload.get('model') in ('V3', 'V4') and 'task_format' not in payload:
+                from mklink.mkp_transport import supports_mkp
+                from mklink.hpm_config import is_hpm_target
+                from mklink.native_hpm import enabled
+                current = _connected_bridge(None)
+                if is_hpm_target(payload.get('target_part')):
+                    if enabled(current):
+                        payload = {**payload, 'task_format': 'hpm_v1'}
+                elif supports_mkp(current):
+                    payload = {**payload, 'task_format': 'mkp_v1'}
+            if is_package_project(payload):
+                return await package_preview(request, payload)
             config = parse_offline_config(payload)
-            await asyncio.to_thread(
-                _validate_bin_firmware_ranges,
-                config,
-                online_services,
-            )
-            return {
-                "model": config.model,
-                "script_name": config.script_name,
-                "script": generate_offline_script(config),
-                "required_capabilities": required_verify_capabilities(config),
-            }
-        except OfflineDownloadError as error:
-            raise HTTPException(status_code=422, detail=str(error))
+            if any(image.algorithm_ids for image in config.firmwares):
+                with tempfile.TemporaryDirectory(prefix='mklink-hex-') as temp:
+                    sources, loaders = await asyncio.to_thread(_resolve_sources, config, (), (), Path(temp), None, online_services.paths)
+                    config, sources = await asyncio.to_thread(expand_script_hex, config, sources, loaders, temp)
+                    return await asyncio.to_thread(script_preview, config, sources)
+            if not config.is_hpm:
+                await asyncio.to_thread(_validate_bin_firmware_ranges, config, online_services)
+            return await asyncio.to_thread(script_preview, config, {})
+        except (OfflineDownloadError, RuntimeError, ValueError, OSError) as error:
+            raise HTTPException(status_code=422, detail=str(error)) from error
 
     @router.post("/deploy")
     async def deploy(
@@ -935,84 +1374,67 @@ def create_offline_download_router(
             payload = json.loads(config_json)
             if not isinstance(payload, Mapping):
                 raise OfflineDownloadError("offline config must be an object")
+            native = is_package_project(payload)
             config = parse_offline_config(payload)
-            disk = await asyncio.to_thread(find_microkeen_disk)
+            runtime = getattr(request.app.state, 'shared_runtime', None)
+            if (native or config.native_hpm_job) and runtime is None:
+                raise HTTPException(409, 'Deploy MKP files through an identity-bound shared backend')
+            if native or config.native_hpm_job:
+                from mklink.probe_volumes import resolve_volume
+                disk = (await asyncio.to_thread(resolve_volume, runtime.info['probe_id']))['root']
+            else:
+                disk = await asyncio.to_thread(find_microkeen_disk)
             if not disk:
                 raise OfflineDownloadError("MICROKEEN disk is unavailable")
             disk_root = Path(disk)
-            isp_capability = await _check_isp_capability(otp=config.hpm_isp_otp is not None) if config.hpm_isp is not None else None
-            total = [0]
+            isp_capability = await _check_isp_capability(otp=config.hpm_isp_otp is not None) if config.hpm_isp is not None and not config.native_hpm_job else None
             with tempfile.TemporaryDirectory(prefix="mklink-offline-") as raw_temp:
                 temp = Path(raw_temp)
-                uploaded_firmwares = []
-                for index, upload in enumerate(firmware_files):
-                    uploaded_firmwares.append(
-                        await asyncio.to_thread(
-                            _copy_upload, upload, temp / f"firmware-{index}", total
-                        )
-                    )
-                firmware_sources: Dict[str, Path] = {}
-                for firmware in config.firmwares:
-                    if firmware.source_path:
-                        source = Path(firmware.source_path).expanduser().resolve()
-                        if source.suffix.casefold() != f".{firmware.format}" or not source.is_file():
-                            raise OfflineDownloadError(
-                                f"local firmware source is unavailable: {firmware.file_name}"
-                            )
-                        if source.stat().st_size <= 0 or source.stat().st_size > _MAX_UPLOAD_SIZE:
-                            raise OfflineDownloadError(
-                                f"local firmware source has an invalid size: {firmware.file_name}"
-                            )
-                        firmware_sources[firmware.id] = source
-                    elif firmware.upload_index is not None and firmware.upload_index < len(uploaded_firmwares):
-                        firmware_sources[firmware.id] = uploaded_firmwares[firmware.upload_index]
-                    else:
-                        raise OfflineDownloadError(
-                            f"missing firmware source: {firmware.file_name}"
-                        )
-                uploaded_flms = []
-                for index, upload in enumerate(flm_files):
-                    uploaded_flms.append(
-                        await asyncio.to_thread(
-                            _copy_upload, upload, temp / f"flm-{index}", total
-                        )
-                    )
-                algorithm_sources: Dict[str, Path] = {}
-                for algorithm in config.algorithms:
-                    if algorithm.source_kind == "upload":
-                        if algorithm.source_path:
-                            source = Path(algorithm.source_path).expanduser().resolve()
-                            if source.suffix.casefold() != ".flm" or not source.is_file():
-                                raise OfflineDownloadError(
-                                    f"local FLM source is unavailable: {algorithm.file_name}"
-                                )
-                            size = source.stat().st_size
-                            if size <= 0 or size > _MAX_UPLOAD_SIZE:
-                                raise OfflineDownloadError(
-                                    f"local FLM source has an invalid size: {algorithm.file_name}"
-                                )
-                            algorithm_sources[algorithm.id] = source
-                        elif (
-                            algorithm.upload_index is None
-                            or algorithm.upload_index >= len(uploaded_flms)
-                        ):
-                            raise OfflineDownloadError("missing uploaded FLM source")
-                        else:
-                            algorithm_sources[algorithm.id] = uploaded_flms[algorithm.upload_index]
-                    elif algorithm.source_kind == "profile":
-                        algorithm_sources[algorithm.id] = await asyncio.to_thread(
-                            _profile_source, algorithm.source_token or "", disk_root
-                        )
-                    elif algorithm.source_kind == "pack":
-                        algorithm_sources[algorithm.id] = await asyncio.to_thread(
-                            _pack_source,
-                            online_services.paths,
-                            algorithm.source_token or "",
-                            temp / f"pack-{algorithm.id}.flm",
-                        )
+                firmware_sources, algorithm_sources = await asyncio.to_thread(
+                    _resolve_sources, config, firmware_files, flm_files, temp, disk_root, getattr(online_services, 'paths', None), package=native)
                 async def perform(recovery=None):
+                    if config.native_hpm_job:
+                        from mklink.native_hpm import enabled
+                        from mklink.mkp_transport import bound_hpm_disk
+                        loop = asyncio.get_running_loop()
+                        def record(directory):
+                            asyncio.run_coroutine_threadsafe(recovery(directory), loop).result()
+                        def install_hpm(bridge, probe_id, supported):
+                            if not enabled(bridge) or bound_hpm_disk(bridge, probe_id)[1].resolve() != disk_root.resolve():
+                                raise HTTPException(409, 'HPMJOB1 requires the selected native V4 and its application volume')
+                            from mklink.mkp_transport import require_unified_hpm
+                            require_unified_hpm(bridge)
+                            reply = None
+                            if config.hpm_isp is not None and config.max_success_count is None:
+                                reply = bridge.send_command(CAPABILITY_COMMAND)
+                                if config.hpm_isp_otp:
+                                    from mklink.hpm_isp import OTP_JOB_CAPABILITY_COMMAND
+                                    reply += '\n' + bridge.send_command(OTP_JOB_CAPABILITY_COMMAND)
+                            if config.max_success_count is not None:
+                                from mklink.hpm_job_counter import HpmJobConflict
+                                try:
+                                    return deploy_offline_bundle(config, disk_root, firmware_sources=firmware_sources,
+                                        algorithm_sources=algorithm_sources, hpm_bridge=bridge)
+                                except HpmJobConflict as error:
+                                    raise HTTPException(409, str(error)) from error
+                            with bridge.idle_probe_console('HPM job deployment'):
+                                bridge._leave_multiplex()
+                                return deploy_offline_bundle(config, disk_root, firmware_sources=firmware_sources,
+                                    algorithm_sources=algorithm_sources, recovery_callback=record if recovery else None,
+                                    isp_capability_response=reply, hpm_bridge=bridge)
+                        return await asyncio.to_thread(native_operation, runtime, install_hpm)
+                    if native:
+                        from mklink.mkp_transport import deploy_job
+                        def install(bridge, probe_id, supported):
+                            if not supported:
+                                raise HTTPException(409, 'Selected probe does not advertise MKP support')
+                            options = {'directory': config.package_directory, 'filename': config.package_name} if config.package_directory else {}
+                            receipt = deploy_job(bridge, package, slot=1, probe_id=probe_id, **options)
+                            return {**receipt, 'model': config.model, 'task_format': 'mkp_v1', 'status': 'deployed',
+                                    'script_name': receipt['filename'], 'files': [receipt['filename']]}
+                        return await asyncio.to_thread(native_operation, runtime, install)
                     try:
-                        firmware_capability = await _check_verify_capability(config, runtime, disk_root)
+                        firmware_capability = await _check_script_capability(config, runtime, disk_root)
                     except OfflineDownloadError as error:
                         # No destination has been written: retain a failed receipt,
                         # not an unknown write that would prevent correcting settings.
@@ -1025,11 +1447,20 @@ def create_offline_download_router(
                                                      bridge=_connected_bridge(None))
                 runtime = getattr(request.app.state, 'shared_runtime', None)
                 if runtime is None:
+                    if any(image.algorithm_ids for image in config.firmwares):
+                        config, firmware_sources = await asyncio.to_thread(expand_script_hex, config, firmware_sources, algorithm_sources, temp)
                     await asyncio.to_thread(_validate_bin_firmware_ranges, config, online_services, firmware_sources)
                     return await perform()
                 fingerprint = await asyncio.to_thread(
                     _deployment_inputs, payload, firmware_sources, algorithm_sources, temp,
                 )
+                if native:
+                    package = await asyncio.to_thread(compile_mkp, payload, config, firmware_sources, algorithm_sources)
+                    # The same package in two directories has two independent production counters.
+                    identity = (config.package_directory.encode('ascii') + b'\0' if config.package_directory else b'') + package
+                    fingerprint = hashlib.sha256(identity).hexdigest()
+                elif any(image.algorithm_ids for image in config.firmwares):
+                    config, firmware_sources = await asyncio.to_thread(expand_script_hex, config, firmware_sources, algorithm_sources, temp)
                 # Validate the frozen bytes, not a source file that can change while preparing.
                 await asyncio.to_thread(_validate_bin_firmware_ranges, config, online_services, firmware_sources)
                 job = await runtime.jobs.record_deployment(request_id, fingerprint, perform)
@@ -1060,6 +1491,8 @@ def create_offline_download_router(
             raise HTTPException(422, "Unsupported offline programming protocol")
         if protocol == "hpm_rom_isp_uart" and str(values.get("model", "")).upper() != "V4":
             raise HTTPException(422, "USART ISP requires HPMLINK V4")
+        if str(values.get('script_name', '')).lower().endswith('.hpm'):
+            raise HTTPException(422, '请选择 .MKP 烧录包。')
         raw_port = values.get("port")
         port = str(raw_port) if raw_port else None
         runtime = getattr(request.app.state, 'shared_runtime', None)
@@ -1069,6 +1502,41 @@ def create_offline_download_router(
             if port and port.casefold() != selected['port'].casefold():
                 raise HTTPException(409, 'Trigger port does not match the bound probe')
             port = selected['port']
+        try:
+            native = is_package_project(values) or values.get('task_format') == 'hpm_v1'
+            if native:
+                from mklink.offline_download import deployed_native_path
+                name = deployed_native_path(values)
+            elif values.get('package_directory') or '/' in str(values.get('script_name', '')):
+                raise OfflineDownloadError('Named jobs require the deployed native task format and CRC')
+        except OfflineDownloadError as error:
+            raise HTTPException(422, str(error)) from error
+        if native:
+            from mklink.mux import MuxTargetError
+            from mklink.mkp_transport import DeployedJobChanged, JobNotStarted, run_deployed_job
+            expected = values.get('package_crc')
+            if type(expected) is not int or not 0 <= expected <= 0xffffffff:
+                raise HTTPException(422, 'MKP execution requires the CRC from the deployment receipt')
+            def execute_native(bridge, probe_id, supported):
+                if not supported:
+                    raise HTTPException(409, 'Selected probe does not advertise MKP support')
+                options = {'job_path': name, 'expected_hpm': values.get('task_format') == 'hpm_v1'} if '/' in name or values.get('task_format') == 'hpm_v1' else {}
+                return run_deployed_job(bridge, expected, slot=1, probe_id=probe_id, **options)
+            try:
+                receipt = await asyncio.to_thread(native_operation, runtime, execute_native)
+            except MuxTargetError as error:
+                raise HTTPException(409 if error.status == 6 else 422, str(error)) from error
+            except JobNotStarted as error:
+                raise HTTPException(409 if isinstance(error, DeployedJobChanged) else 422,
+                                    detail={'message': str(error), 'not_started': True},
+                                    headers={'X-MKLink-Submission': 'not-started'}) from error
+            except ValueError as error:
+                raise HTTPException(422, str(error)) from error
+            except (ConnectionError, RuntimeError, OSError) as error:
+                raise HTTPException(503, str(error)) from error
+            return {**receipt, 'lines': [str(receipt)], 'status': 'completed'}
+        active_bridge = _connected_bridge(port)
+        require_script_bridge(active_bridge)
         try:
             if values:
                 model = str(values.get("model") or "").upper()
@@ -1081,7 +1549,6 @@ def create_offline_download_router(
         except OfflineDownloadError as error:
             raise HTTPException(status_code=422, detail=str(error))
 
-        active_bridge = _connected_bridge(port)
         resolved_port = port or (
             None if active_bridge is not None else await asyncio.to_thread(find_mklink_cdc_port)
         )
@@ -1130,6 +1597,8 @@ def create_offline_download_router(
                 active_bridge,
                 resolved_port,
             )
+        except HTTPException:
+            raise
         except Exception as error:
             from mklink.remote.resource_manager import ResourceError
             unknown = request.url.path.endswith('/trigger-job') and not isinstance(error, ResourceError)

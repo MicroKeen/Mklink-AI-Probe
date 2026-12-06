@@ -1,5 +1,6 @@
 """Bounded connection evidence; no target data, credentials or hardware access."""
 from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import datetime
 import io
 import json
@@ -16,6 +17,23 @@ import zipfile
 _sink = None
 MAX_BYTES = 512 * 1024
 BACKUPS = 3
+_phase_listener = ContextVar('connection_phase_listener', default=None)
+
+
+@contextmanager
+def observe_connection(listener):
+    token = _phase_listener.set(listener)
+    try:
+        yield
+    finally:
+        _phase_listener.reset(token)
+
+
+def connection_phase(phase, port):
+    event('connection.' + phase, port=port)
+    listener = _phase_listener.get()
+    if listener is not None:
+        listener(phase, port)
 
 
 def clean(value):

@@ -1,6 +1,27 @@
 import type { TargetRecord } from './onlineFlash'
 
+export interface PackageCounter {
+  probe_id: string
+  path: string
+  state: number
+  package_crc: number
+  used: number
+  maximum: number
+  pending: number
+}
+
 export interface OfflineDiskStatus {
+  counter_v1?: boolean | null
+  option_register_v1?: boolean | null
+  option_flash_regions_v1?: boolean | null
+  option_pair_reload_v1?: boolean | null
+  option_pair_rdp_v1?: boolean | null
+  option_feature_page1?: number | null
+  option_direct_word_v1?: boolean | null
+  option_control_v1?: boolean | null
+  option_power_cycle_v1?: boolean | null
+  mkp_v1?: boolean | null
+  hpm_v1?: boolean | null
   flash_clocks_hz?: import('../lib/flashClocks').FlashClocks
   probe_id?: string
   probes?: Array<{ probe_id: string; port: string; alias?: string; description?: string }>
@@ -14,6 +35,10 @@ export interface OfflineDiskStatus {
 }
 
 export interface OfflineAlgorithmCandidate {
+  ram_size?: number
+  processor?: string | null
+  catalog_source?: string | null
+  content_sha256?: string | null
   flash_size?: number
   default?: boolean
   id: string
@@ -39,11 +64,13 @@ export interface OfflineAlgorithmConfig {
 }
 
 export interface OfflineFirmwareConfig {
+  original_name?: string
   id: string
   file_name: string
   format: 'bin' | 'hex'
   base_address: string | null
   algorithm_id: string
+  algorithm_ids?: string[]
   upload_index?: number | null
   source_path?: string | null
 }
@@ -81,6 +108,12 @@ export interface HpmIspOfflineOtp {
 }
 
 export interface OfflineConfigPayload {
+  package_directory?: string
+  connect_under_reset?: boolean
+  confirm_restore_voltage_mv?: number
+  expected_package_sha256?: string
+  max_success_count?: number
+  task_format?: 'mkp_v1' | 'hpm_v1' | 'script'
   programming_protocol?: 'debug' | 'hpm_rom_isp_uart'
   hpm_isp?: HpmIspConfig
   hpm_isp_otp?: HpmIspOfflineOtp
@@ -93,9 +126,11 @@ export interface OfflineConfigPayload {
   model: 'V2' | 'V3' | 'V4'
   port?: string | null
   script_name: string
+  automatic_programming?: boolean
   auto_download_count: number
-  wait_idcode_timeout_ms: number
-  swd_clock_hz: number
+  wait_idcode_timeout_ms?: number
+  jtag_clock_hz?: number
+  swd_clock_hz?: number
   target_part?: string | null
   board?: string | null
   hpm_flash_cfg?: [string, string, string, string] | null
@@ -110,7 +145,11 @@ export interface OfflineConfigPayload {
 }
 
 export interface OfflineSecurityCapability {
-  apply_method?: 'ctrl-ap'
+  requires_flash_regions?: boolean
+  standalone_unlock?: boolean
+  required_capability?: string
+  apply_method?: 'ctrl-ap' | 'register-v2' | 'register-v3' | 'direct-word' | 'option-pairs' | 'user-word'
+  field_page1?: number
   model: string
   part_number: string
   supported: boolean
@@ -125,6 +164,13 @@ export interface OfflineSecurityCapability {
 }
 
 export interface OfflinePreview {
+  task_format?: 'mkp_v1' | 'hpm_v1'
+  package_crc?: number
+  manifest?: {
+    size: number; sha256: string; record_count: number; program_bytes: number; erase_bytes: number; verify: boolean
+    algorithms: Array<{ sha256: string; has_verify: boolean }>
+    records: Array<{ kind: string; address: number; length: number; sha256?: string; action?: number }>
+  }
   required_capabilities?: string[]
   model: 'V2' | 'V3' | 'V4'
   script_name: string
@@ -132,6 +178,8 @@ export interface OfflinePreview {
 }
 
 export interface OfflineDeployResult {
+  package_crc?: number
+  task_format?: 'mkp_v1' | 'hpm_v1'
   acquisition?: { errors: string[] }
   status: 'deployed'
   model: 'V2' | 'V3' | 'V4'
@@ -142,6 +190,7 @@ export interface OfflineDeployResult {
 }
 
 export interface OfflineTriggerResult {
+  receipt?: { detail: number }
   acquisition?: { errors: string[] }
   status: 'completed' | 'failed' | 'unknown'
   lines: string[]

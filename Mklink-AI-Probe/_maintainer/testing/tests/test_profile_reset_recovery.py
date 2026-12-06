@@ -35,7 +35,10 @@ def attached(tmp_path, monkeypatch):
         elif op == 4:
             answer += data
         elif op == 0x19:
-            answer += struct.pack('<II', 0x6BA02477, model['target'])
+            if model.get('identity_error'):
+                answer = bytes([model['identity_error']])
+            else:
+                answer += struct.pack('<II', 0x6BA02477, model['target'])
         elif op == 0x18:
             kind, ap, _, addr, mask, expected = struct.unpack_from('<BBHIII', data, len(data) - 16)
             assert (ap, addr, mask) == (4, 0x40290004, 0xffff0000)
@@ -122,4 +125,44 @@ def test_gui_reset_uses_confirmed_model_once_then_rebinds(attached, monkeypatch,
         assert response.status_code == 409 and not device.connected and device.probe_connected
         device.verify_capture_target()
         assert device.connected and backend.reset_run.call_count == int(result == 'unknown')
+    assert 0x15 not in ops and 0x13 not in ops
+
+
+@pytest.mark.parametrize('case', ['same', 'busy', 'target_fault', 'absent', 'port_changed', 'bad_reply',
+                                  'other_dp', 'other_target', 'other_part', 'still_no_interface', 'capture', 'legacy'])
+def test_s32k344_explicit_start_after_target_power_cycle(attached, monkeypatch, case):
+    from mklink.probe_info import PIKA_FREE
+    device, model, ops, client = attached
+    bridge = device._bridge
+    bridge._running = bridge._serial.is_open = bridge._port_lock._locked = True
+    original_token = bridge.live_connection_token
+    if case != 'legacy':
+        bridge._native_control_tokens[PIKA_FREE] = original_token if case != 'port_changed' else ('old', 0, '')
+    model['identity_error'] = {'busy': 6, 'target_fault': 5}.get(case, 1)
+    bridge._mux.invalidate_target_binding()
+    bridge._mux.watch_running = case == 'capture'
+    def presence(command):
+        assert command == 'probe presence' and bridge._mux is None and not device.connected
+        if case != 'still_no_interface':
+            model['identity_error'] = 0
+        if case == 'other_part':
+            model['midr'] = 0x2d380000
+        if case == 'other_target':
+            model['target'] ^= 1
+        if case == 'bad_reply':
+            return 'Error: probe busy'
+        dpidr = {'absent': 0, 'other_dp': 0x1ba01477}.get(case, 0x6ba02477)
+        return f'PROBE_PRESENCE rc=0 idcode=0x{dpidr:08x}'
+    text = Mock(side_effect=presence)
+    monkeypatch.setattr(bridge, 'send_command', text)
+    ops.clear()
+    if case == 'same':
+        device.verify_capture_target()
+        assert device.connected and device._attach_profile.mem_ap == 4
+    else:
+        response = client.post('/api/dash/superwatch/start', json={})
+        assert response.status_code == 409 and not device.connected
+    assert device.probe_connected
+    assert text.call_count == int(case not in ('busy', 'target_fault', 'capture', 'legacy', 'port_changed'))
+    assert ops.count(0x18) == int(case in ('same', 'other_part'))
     assert 0x15 not in ops and 0x13 not in ops

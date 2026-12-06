@@ -340,15 +340,17 @@ def remember_device_connection(
     device,
     *,
     mcu: str | None = None,
+    axf_status: dict | None = None,
 ) -> dict[str, Any] | None:
     """Remember the successful inputs used by an explicit quick reconnect."""
     if device is None or not getattr(device, "connected", False):
         return None
 
-    try:
-        axf_status = dict(getattr(device, "axf_status", {}) or {})
-    except Exception:
-        axf_status = {}
+    if axf_status is None:
+        try:
+            axf_status = dict(getattr(device, "axf_status", {}) or {})
+        except Exception:
+            axf_status = {}
     device_state = getattr(device, "__dict__", {})
     details = {
         "port": getattr(device, "port", None),
@@ -991,7 +993,9 @@ def create_app(
     app.state.watch_profile = watch_profile
 
     async def activate_watch_profile(device):
-        path = (getattr(device, 'axf_status', {}) or {}).get('axf_path') or getattr(device, '_axf', None)
+        from mklink.device import Device
+        path = (device.axf_path if isinstance(device, Device) else
+                (getattr(device, 'axf_status', {}) or {}).get('axf_path') or getattr(device, '_axf', None))
         await run_in_threadpool(watch_profile.activate, path, get_managers()['superwatch'])
         if path and watch_profile.path:
             from mklink.symbol_sources import remember_source
@@ -1006,6 +1010,7 @@ def create_app(
         *,
         error_status: int = 500,
         automatic: bool = False,
+        prepared=None,
     ) -> dict:
         runtime = getattr(app.state, 'shared_runtime', None)
         if runtime is not None and not automatic:
@@ -1022,7 +1027,9 @@ def create_app(
                 manager._runtime is not None
                 and getattr(device, "symbol_catalog", None) is not None
             ):
-                if elf_backend is None:
+                if prepared is not None:
+                    summary = await run_in_threadpool(manager.reparse_symbols, axf, elf_backend, device=device, prepared=prepared)
+                elif elf_backend is None:
                     args = () if axf is None else (axf,)
                     summary = await run_in_threadpool(
                         manager.reparse_symbols, *args, device=device
@@ -1069,15 +1076,18 @@ def create_app(
 
     def active_symbol_status(device):
         status = device.axf_status if device else {"loaded": False}
+        restore = _state.get('restoring_symbols')
+        if restore and restore['device'] is device and not status.get('loaded'):
+            status = {**status, 'loading': True}
         path, name = symbol_display_source
         if name and status.get("loaded") and _same_file_source_path(path, status.get("axf_path")):
             return {**status, "display_name": name}
         return status
 
-    async def _load_symbol_file(axf=None, elf_backend=None, *, error_status=500, preserve_capture=False, display_name=None, expected_axf=None):
+    async def _load_symbol_file(axf=None, elf_backend=None, *, error_status=500, preserve_capture=False, display_name=None, expected_axf=None, same_source=False, staged=None):
         nonlocal symbol_display_source
-        # Explicit file loading owns admission and drains capture workers before
-        # rebinding addresses. It never resumes acquisition on the new layout.
+        # Opening another program and refreshing the selected program have
+        # different acquisition lifetimes.
         runtime = getattr(app.state, 'shared_runtime', None)
         if runtime is not None:
             if runtime.attach_lock.locked():
@@ -1086,6 +1096,10 @@ def create_app(
         async with _dashboard_start_lock(_state):
             async with _async_target_lock():
                 active = _state.get("device") or _state.get("symbol_device")
+                if staged and (active is not staged['device'] or active.symbol_catalog is not staged['original_catalog']
+                               or get_managers()['superwatch']._generation is not staged['generation']
+                               or not get_managers()['superwatch'].running):
+                    raise HTTPException(409, 'Capture or symbol source changed during parsing; retry with the current selection')
                 if expected_axf and not _same_file_source_path(expected_axf, getattr(active, '_axf', None)):
                     raise HTTPException(409, 'The active symbol source changed; select it again before reloading')
                 from mklink.remote.dashboards import BRIDGE_DASHBOARD_TYPES
@@ -1096,13 +1110,14 @@ def create_app(
                         raise HTTPException(409, '正在采集 ' + ', '.join(sorted(active))
                                             + '。请先停止对应采集，再打开 AXF / ELF。'
                                             ' Stop the listed captures before opening another symbol file.')
-                for name in BRIDGE_DASHBOARD_TYPES:
+                for name in (() if same_source else BRIDGE_DASHBOARD_TYPES):
                     manager = managers[name]
                     if _dashboard_worker_alive(manager):
                         await run_in_threadpool(stop_dashboard_manager, _state, name, manager)
                         if _dashboard_worker_alive(manager):
                             raise DashboardStopPending(name)
-                result = await _reparse_active_symbols(axf, elf_backend, error_status=error_status)
+                _state.pop('restoring_symbols', None)
+                result = await _reparse_active_symbols(axf, elf_backend, error_status=error_status, prepared=staged['prepared'] if staged else None)
                 path = result.get("axf_path")
                 if display_name and path:
                     name = display_name.replace("\\", "/").rsplit("/", 1)[-1]
@@ -1110,6 +1125,40 @@ def create_app(
                 elif not _same_file_source_path(path, symbol_display_source[0]):
                     symbol_display_source = (None, None)
                 return result
+
+    async def restore_connection_symbols(restore):
+        from mklink.connection_diagnostics import event
+        device = restore['device']
+        event('connection.symbols_loading', port=device.port)
+
+        def still_current():
+            return (_state.get('restoring_symbols') is restore and _state.get('device') is device
+                    and device.symbol_catalog is None and device.connected)
+        try:
+            # Parsing may take seconds. It reads host files and holds no target,
+            # dashboard or runtime operation lock.
+            prepared = await run_in_threadpool(device.prepare_symbol_source, restore['path'])
+            if not still_current():
+                return
+            async with _dashboard_start_lock(_state):
+                async with _async_target_lock():
+                    if not still_current():
+                        return
+                    from mklink.remote.dashboards import BRIDGE_DASHBOARD_TYPES
+                    managers = get_managers()
+                    if any(_dashboard_worker_alive(managers[name]) for name in BRIDGE_DASHBOARD_TYPES):
+                        raise ValueError('采集已开始，请停止采集后重新加载符号。 Capture is active; reload symbols after stopping.')
+                    await run_in_threadpool(device.activate_symbol_source, prepared, check_fresh=True)
+                    await run_in_threadpool(managers['superwatch'].prepare, device)
+                    await activate_watch_profile(device)
+                    event('connection.symbols_ready', port=device.port)
+        except Exception as exc:
+            if _state.get('restoring_symbols') is restore and _state.get('device') is device:
+                device._axf_error = str(exc)
+                event('connection.symbols_failed', port=device.port, reason=type(exc).__name__)
+        finally:
+            if _state.get('restoring_symbols') is restore:
+                _state.pop('restoring_symbols', None)
 
     online_flash = online_flash_api.create_default_online_flash_services(
         _state["resource_manager"],
@@ -1160,7 +1209,6 @@ def create_app(
     from mklink.source_monitor import SourceMonitor
     source_monitor = SourceMonitor()
     source_monitor_task = None
-    reload_captures = {}
     attempted_sources = {}
     _state["file_source_change"] = None
 
@@ -1188,7 +1236,6 @@ def create_app(
                 raise HTTPException(400, 'A valid AXF, ELF or OUT file is required')
         if source_monitor.device is not device:
             _state["file_source_change"] = None
-            reload_captures.clear()
             attempted_sources.clear()
         project = load_project_info(_state["project_root"]) or {}
         await run_in_threadpool(source_monitor.changed, device, project)
@@ -1214,11 +1261,6 @@ def create_app(
         if not apply:
             # Compilation does not mean the target runs the new firmware. Only
             # announce the change; even identical layouts require user action.
-            for name in ('rtt', 'superwatch'):
-                capture = get_managers()[name]
-                if capture.running and name not in reload_captures:
-                    paused = capture.paused if name == 'rtt' else not capture._collecting.is_set()
-                    reload_captures[name] = (getattr(capture, '_explicit_stop_version', 0), paused)
             event['state'] = 'awaiting-reload'
             if new_content or previous.get('state') != event['state']:
                 event['sequence'] = time.time_ns()
@@ -1236,11 +1278,10 @@ def create_app(
                 raise HTTPException(409, 'The active symbol source changed')
             event['state'] = 'reloading'
             name = active_symbol_status(device).get("display_name") if expected_axf else None
-            result = await _load_symbol_file(source_path, display_name=name)
+            result = await _load_symbol_file(source_path, display_name=name, expected_axf=expected_axf, same_source=True)
             event.update(axf_path=result.get('axf_path'), rebind=result.get('rebind', {}),
                          symbols_reloaded=True, rtt_restarted=False, pending=False, state='applied')
             source_monitor.acknowledge(device, pending)
-            reload_captures.clear()
 
         try:
             runtime = getattr(app.state, 'shared_runtime', None)
@@ -1265,20 +1306,56 @@ def create_app(
         _state['file_source_change'] = event
 
     app.state.check_file_sources = check_file_sources
+    live_parse_lock = asyncio.Lock()
+
+    async def prepare_live_symbol_reload(query):
+        device = _state.get('device')
+        manager = get_managers()['superwatch']
+        if (query.get('scope', 'symbols') != 'symbols' or not manager.running or device is None
+                or not getattr(device, 'symbol_catalog', None) or manager._device is not device):
+            return None
+        path = query.get('source_path')
+        if path and not _same_file_source_path(query.get('expected_axf'), getattr(device, '_axf', None)):
+            raise HTTPException(409, 'The active symbol source changed')
+        if live_parse_lock.locked():
+            raise HTTPException(409, 'A symbol reload is in progress')
+        async with live_parse_lock:
+            original = device.symbol_catalog
+            generation = manager._generation
+            try:
+                prepared = await run_in_threadpool(device.prepare_symbol_source, path, None)
+            except Exception as exc:
+                raise HTTPException(422, str(exc)) from exc
+            return {'device': device, 'original_catalog': original, 'prepared': prepared, 'generation': generation}
+
+    app.state.prepare_live_symbol_reload = prepare_live_symbol_reload
 
     @app.post('/api/symbols/reload-sources')
-    async def reload_file_sources(source_path: str | None = None, expected_axf: str | None = None):
+    async def reload_file_sources(request: Request, source_path: str | None = None, expected_axf: str | None = None, scope: str = 'symbols'):
         device = _state.get('device') or _state.get('symbol_device')
         if source_path and not _same_file_source_path(expected_axf, getattr(device, '_axf', None)):
             raise HTTPException(409, 'The active symbol source changed; select it again before reloading')
+        if scope == 'rtt':
+            from mklink.rtt_addr import diagnose_rtt_addr
+            path = source_path or getattr(device, '_axf', None)
+            if not path:
+                raise HTTPException(409, 'No AXF selected')
+            address = (await run_in_threadpool(diagnose_rtt_addr, path)).addr
+            if not address:
+                raise HTTPException(422, '文件中未找到 RTT 控制块 / No RTT control block in this file')
+            current = get_managers()['rtt'].get_status().get('control_block_addr')
+            return {'state': 'applied', 'symbols_reloaded': False, 'rtt_restarted': False,
+                    'rtt_addr': address, 'address_changed': bool(current and int(str(current), 0) != int(address, 0))}
+        if scope != 'symbols':
+            raise HTTPException(422, 'Unknown symbol reload scope')
         name = active_symbol_status(device).get("display_name") if source_path and device else None
-        result = await _load_symbol_file(source_path, display_name=name, expected_axf=expected_axf)
+        result = await _load_symbol_file(source_path, display_name=name, expected_axf=expected_axf, same_source=True,
+                                         staged=request.scope.get("mklink_prepared_symbols"))
         active_path = result.get('axf_path')
         from mklink.rtt_addr import diagnose_rtt_addr
         rtt_addr = (await run_in_threadpool(diagnose_rtt_addr, active_path)).addr if active_path else None
         device = _state.get('device') or _state.get('symbol_device')
         source_monitor.acknowledge(device, dict(source_monitor.pending))
-        reload_captures.clear()
         event = {'sequence': time.time_ns(), 'state': 'applied', 'pending': False,
                  'symbols_reloaded': True, 'axf_path': active_path, 'rtt_addr': rtt_addr,
                  'rebind': result.get('rebind', {}), 'rtt_restarted': False}
@@ -1402,6 +1479,38 @@ def create_app(
     async def get_project_root():
         return {"project_root": _state["project_root"]}
 
+    recording_picker_lock = asyncio.Lock()
+
+    @app.post('/api/recording/choose-directory')
+    async def recording_choose_directory(request: Request, directory: str = Body('', max_length=4096),
+                                         language: str = Body('zh', max_length=8)):
+        # A local browser and its backend share a desktop. A remote window
+        # keeps browsing directories on its recording host inside the page.
+        from ipaddress import ip_address
+        from mklink.recording_directory import choose_directory
+        try:
+            local_peer = request.client is not None and ip_address(request.client.host).is_loopback
+        except ValueError:
+            local_peer = False
+        origin = request.headers.get('origin')
+        if (not local_peer or request.url.hostname not in {'127.0.0.1', 'localhost', '::1'}
+                or origin != f'{request.url.scheme}://{request.url.netloc}'
+                or any(key in request.headers for key in ('forwarded', 'x-forwarded-for', 'x-forwarded-host'))):
+            return {'status': 'unavailable'}
+        if recording_picker_lock.locked():
+            raise HTTPException(409, '日志目录选择窗口已打开 / A log folder picker is already open')
+        async def wait_for_disconnect():
+            # FastAPI has consumed the request body. Await the remaining ASGI
+            # event so a closed tab can dismiss its chooser through middleware.
+            while (await request.receive())['type'] != 'http.disconnect':
+                continue
+
+        async with recording_picker_lock:
+            try:
+                return await choose_directory(directory, language, wait_for_disconnect)
+            except ValueError as exc:
+                raise HTTPException(422, str(exc)) from exc
+
     @app.get("/api/project-root/browse")
     async def browse_project_root(path: str = "", recording: str = ""):
         import os
@@ -1480,13 +1589,19 @@ def create_app(
     ):
         config = load_config(_state["project_root"]) or {}
         if clock_interface is not None or clock_hz is not None:
-            from mklink.capture_clock import configuration_clock_options, save_interface_clock
+            from mklink.capture_clock import configuration_clock_options, save_interface_clock, supports_native_swd_clock
             if clock_interface not in ('SWD', 'JTAG') or swd_clock is not None or debug_speed is not None:
                 raise HTTPException(422, 'Provide SWD or JTAG with clock_hz; do not mix legacy clock fields')
             device = _state.get('device')
             bridge = getattr(device, '_bridge', None) if device and device.connected else None
             if clock_hz is not None and clock_hz not in configuration_clock_options(bridge, interface=clock_interface)['clocks_hz']:
-                raise HTTPException(422, 'Unsupported clock for the selected interface')
+                if clock_interface != 'SWD' or not supports_native_swd_clock(bridge):
+                    raise HTTPException(422, 'Unsupported clock for the selected interface')
+                from mklink.debug_speed import validate_clock_hz
+                try:
+                    validate_clock_hz(clock_hz)
+                except ValueError as error:
+                    raise HTTPException(422, str(error)) from error
             # This path edits an interface's saved configuration only. Applying
             # to hardware uses debug-speed with an explicit, matching interface.
             save_interface_clock(config, clock_interface, clock_hz)
@@ -1888,10 +2003,11 @@ def create_app(
                 result = None
                 if 'connect' in body:
                     options = {k: v for k, v in body['connect'].items()
-                               if k in {'axf', 'mcu', 'elf_backend', 'restore_last'}}
+                               if k in {'axf', 'mcu', 'elf_backend', 'restore_last', 'defer_symbols'}}
                     result = await connect_device(port=selected['port'], axf=options.get('axf'),
                         mcu=options.get('mcu'), elf_backend=options.get('elf_backend'),
-                        restore_last=options.get('restore_last', False), reuse_connected=False)
+                        restore_last=options.get('restore_last', False), reuse_connected=False,
+                        defer_symbols=options.get('defer_symbols') is True)
                 return {'same_runtime': True, 'switched': True, 'connection': result,
                         'probe_id': selected['probe_id'], 'device_generation': _state['device_generation']}
             return await runtime.run_lifecycle('/api/runtime/select', switch, session_id=body.get('session_id'))
@@ -2024,6 +2140,7 @@ def create_app(
                 if device:
                     remember_device_connection(_state, device)
                     await run_in_threadpool(device.close)
+                    _state.pop('restoring_symbols', None)
                     _state['symbol_device'] = device
                     _state["device"] = None
                     _state["dispatcher"] = None
@@ -2080,6 +2197,10 @@ def create_app(
                 raise HTTPException(409, {"code": "target_binding_unavailable",
                     "message": f"目标未确认，请检查目标供电后重新开始采集。{error}"}) from error
 
+    # A GUI can wait for the physical handshake independently of the POST
+    # that owns target preparation. The event belongs to this backend only.
+    probe_handshake = asyncio.Event()
+
     @app.post("/api/device/connect")
     async def connect_device(
         port: str | None = Body(default=None),
@@ -2088,6 +2209,7 @@ def create_app(
         elf_backend: str | None = Body(default=None),
         restore_last: bool = Body(default=False),
         reuse_connected: bool = Body(default=False),
+        defer_symbols: bool = Body(default=False),
     ):
         from mklink.device import target_attach_status
         runtime = getattr(app.state, "shared_runtime", None)
@@ -2165,15 +2287,16 @@ def create_app(
             elif manager._device is not dev:
                 await run_in_threadpool(manager.prepare, dev)
                 await activate_watch_profile(dev)
-            remember_device_connection(_state, dev, mcu=mcu)
+            axf_details = dev.axf_status
+            remember_device_connection(_state, dev, mcu=mcu, axf_status=axf_details)
             return {
                 "status": "already_connected",
                 "mcu": dev.mcu_name,
                 "idcode": hex(dev.idcode) if dev.idcode else "0x0",
                 "port": dev.port,
                 "axf_loaded": bool(getattr(dev, "_dwarf_info", None)),
-                "elf_backend": dev.axf_status.get("elf_backend"),
-                "axf": dev.axf_status,
+                "elf_backend": axf_details.get("elf_backend"),
+                "axf": axf_details,
                 "target_attach": target_attach_status(dev),
             }
 
@@ -2183,21 +2306,35 @@ def create_app(
         # profile must complete before this connection is shared with clients.
         loop = asyncio.get_event_loop()
 
+        progress = {"phase": "opening", "port": port}
+
         def _connect():
-            return mklink.connect(
-                port=port,
-                preferred_port=preferred_port,
-                axf=axf,
-                mcu=mcu,
-                project_root=_state["project_root"],
-                elf_backend=elf_backend,
-                initialize_target_now=False,
-            )
+            from mklink.connection_diagnostics import observe_connection
+
+            def phase_changed(phase, actual_port):
+                progress.update(phase=phase, port=actual_port)
+                if phase == 'probe_ready':
+                    loop.call_soon_threadsafe(probe_handshake.set)
+
+            with observe_connection(phase_changed):
+                return mklink.connect(
+                    port=port,
+                    preferred_port=preferred_port,
+                    axf=None if defer_symbols is True else axf,
+                    mcu=mcu,
+                    project_root=_state["project_root"],
+                    elf_backend=elf_backend,
+                    initialize_target_now=False,
+                )
 
         async with async_target_debug_lease(_state, "connect"):
             device = None
+            probe_handshake.clear()
+            _state["connecting"] = progress
             try:
                 device = await loop.run_in_executor(None, _connect)
+                from mklink.connection_diagnostics import event
+                event('connection.transport_configured', port=device.port)
                 await run_in_threadpool(get_managers()["superwatch"].prepare, device)
                 await activate_watch_profile(device)
                 if getattr(device, "_attach_profile", None) and not device.connected:
@@ -2230,11 +2367,20 @@ def create_app(
                     status_code=status_code,
                     detail=detail,
                 ) from exc
-            # Publish only a fully prepared command session. A catalog/symbol
-            # failure must not leave an apparently connected 0x0 probe behind.
+            finally:
+                _state.pop("connecting", None)
+                probe_handshake.set()
+            # Publish target operations only after clock/profile preparation.
+            # The GUI can use this session before its local symbols finish.
             _state["device"] = device
             _state["dispatcher"] = dispatcher
-            remember_device_connection(_state, device, mcu=mcu)
+            if defer_symbols is True and axf:
+                device._axf = axf
+                restore = {'device': device, 'path': axf}
+                _state['restoring_symbols'] = restore
+                restore['task'] = asyncio.create_task(restore_connection_symbols(restore))
+            axf_details = device.axf_status
+            remember_device_connection(_state, device, mcu=mcu, axf_status=axf_details)
             target_attach = target_attach_status(device)
 
         async def _initialize_target_later():
@@ -2265,7 +2411,7 @@ def create_app(
             "idcode": hex(device.idcode) if device.idcode else "0x0",
             "port": device.port,
             "axf_loaded": bool(getattr(device, "_dwarf_info", None)),
-            "elf_backend": device.axf_status.get("elf_backend"),
+            "elf_backend": axf_details.get("elf_backend"),
             "target_initializing": target_attach is None,
             "target_attach": target_attach,
             "clock_warning": getattr(device, "clock_warning", None),
@@ -2296,10 +2442,27 @@ def create_app(
         return {**result, 'device_generation': _state['device_generation']}
 
     @app.get("/api/device/status")
-    async def device_status():
+    async def device_status(wait_probe: bool = False):
+        if wait_probe and not _state["device"]:
+            progress = _state.get("connecting")
+            if not progress or progress["phase"] == "opening":
+                if not progress:
+                    probe_handshake.clear()
+                try:
+                    await asyncio.wait_for(probe_handshake.wait(), timeout=1)
+                except asyncio.TimeoutError:
+                    pass
         from mklink.device import probe_session_connected, target_attach_status
         from mklink.firmware_compatibility import compatibility_snapshot
         if not _state["device"]:
+            progress = _state.get('connecting')
+            if progress is not None:
+                # Avoid hashing the previous AXF on every progress update.
+                return {"connected": False, "probe_connected": progress["phase"] != "opening",
+                        "state": "connecting", "connecting": dict(progress),
+                        "probe_id": _state.get('shared_probe_id'), "axf": {"loaded": False},
+                        "disconnect_generation": _state.get('disconnect_generation', 0),
+                        "device_generation": _state.get('device_generation', 0)}
             symbols = _state.get('symbol_device')
             return {"connected": False, "probe_product": "MKLink", "state": "disconnected", "axf": active_symbol_status(symbols),
                     "probe_id": _state.get('shared_probe_id'),
@@ -2622,9 +2785,15 @@ def create_app(
         if not _state["device"] or not _state["device"].connected:
             raise HTTPException(status_code=400, detail="Device not connected")
         from mklink.remote.dashboards import BRIDGE_DASHBOARD_TYPES, stop_bridge_dashboards
+        from mklink.power import supports_native_power
 
         async with _dashboard_start_lock(_state):
-            if (_state.get("shared_runtime") and operation != 'reboot-probe') or operation in ('debug-speed', 'config-clock', 'sleep-debug'):
+            from mklink.probe_info import pika_free
+            command_bridge = getattr(_state["device"], '_bridge', None)
+            native_power = operation == 'set-power' and supports_native_power(command_bridge)
+            native_reboot = operation == 'reboot-probe' and pika_free(command_bridge)
+            if (native_power or native_reboot or (_state.get("shared_runtime") and operation != 'reboot-probe')
+                    or operation in ('debug-speed', 'config-clock', 'sleep-debug')):
                 active = [name for name in BRIDGE_DASHBOARD_TYPES
                           if _dashboard_worker_alive(get_managers().get(name))]
                 if active:
@@ -2652,6 +2821,7 @@ def create_app(
         voltage_mv: int = Body(...),
         confirm_5v: bool = Body(default=False),
     ):
+        from mklink.mux import MuxTargetError
         try:
             async with _exclusive_probe_control("set-power") as (device, stopped):
                 await run_in_threadpool(
@@ -2659,7 +2829,9 @@ def create_app(
                     voltage_mv,
                     confirm_5v=confirm_5v,
                 )
-        except ValueError as error:
+        except MuxTargetError as error:
+            raise HTTPException(409 if error.status in (3, 4, 6) else 400, str(error)) from error
+        except (ValueError, ConnectionError, TimeoutError) as error:
             raise HTTPException(status_code=400, detail=str(error)) from error
         return {
             "status": "ok",
@@ -2670,12 +2842,17 @@ def create_app(
 
     @app.post("/api/device/reboot")
     async def reboot_probe():
+        from mklink.probe_commands import ProbeDiagnosticBusy
         device = None
         stopped: list[str] = []
         try:
             async with _exclusive_probe_control("reboot-probe") as (device, stopped):
                 remember_device_connection(_state, device)
                 await run_in_threadpool(device.reboot)
+        except ProbeDiagnosticBusy as error:
+            raise HTTPException(409, str(error)) from error
+        except ConnectionError as error:
+            raise HTTPException(503, str(error)) from error
         finally:
             if device is not None and not device.connected:
                 _state['symbol_device'] = device
@@ -3439,7 +3616,7 @@ def create_app(
     @app.get("/api/dash/superwatch/peripherals/targets")
     async def peripheral_targets(q: str = "", refresh: bool = False):
         nonlocal _svd_revision
-        from mklink.peripheral_watch import discover_svd_targets, svd_index_revision
+        from mklink.peripheral_watch import discover_svd_targets, matching_svd_targets, svd_index_revision
         async with _svd_target_lock:
             revision = await run_in_threadpool(svd_index_revision, _state["project_root"])
             if refresh or _svd_revision != revision:
@@ -3447,8 +3624,7 @@ def create_app(
                 _svd_targets.clear()
                 _svd_targets.update({target.key: target for target in targets})
                 _svd_revision = revision
-        matches = [target.public() for target in _svd_targets.values()
-                   if target.matches_query(q)]
+        matches = [target.public() for target in matching_svd_targets(_svd_targets.values(), q)]
         return {"targets": matches[:200], "total": len(matches)}
 
     @app.post("/api/dash/superwatch/peripherals/select")
@@ -4320,17 +4496,17 @@ def create_app(
                 raise HTTPException(status_code=500, detail=str(e))
 
     @app.get("/api/device/configuration")
-    async def configuration_description(part_number: str, model: str = "V4"):
+    async def configuration_description(part_number: str, model: str = "V4", task_format: str | None = None):
         from mklink.device_configuration import describe_configuration
 
         try:
-            return await run_in_threadpool(describe_configuration, part_number, model)
+            return await run_in_threadpool(describe_configuration, part_number, model, task_format)
         except ValueError as error:
             raise HTTPException(status_code=422, detail=str(error)) from error
 
     @app.post("/api/device/configuration/read")
     async def configuration_read(part_number: str = Body(...), model: str = Body("V4"),
-                                 otp_words: bool = Body(False, strict=True)):
+                                 otp_words: bool = Body(False, strict=True), task_format: str | None = Body(None)):
         from mklink.device import DeviceError
         from mklink.device_configuration import read_configuration
 
@@ -4341,7 +4517,7 @@ def create_app(
         async with async_target_debug_lease(_state, "configuration-read"):
             try:
                 return await run_in_threadpool(
-                    read_configuration, _state["device"], part_number, model, otp_words
+                    read_configuration, _state["device"], part_number, model, otp_words, task_format
                 )
             except (ValueError, RuntimeError, OSError, DeviceError) as error:
                 raise HTTPException(status_code=422, detail=str(error)) from error
@@ -4550,8 +4726,8 @@ def create_app(
         }
 
     @app.post("/api/symbols/reparse")
-    async def symbols_reparse():
-        result = await _load_symbol_file(error_status=422)
+    async def symbols_reparse(request: Request):
+        result = await _load_symbol_file(error_status=422, same_source=True, staged=request.scope.get("mklink_prepared_symbols"))
         return result.get("rebind", result)
 
     @app.post("/api/symbols/c-layout")

@@ -5,6 +5,9 @@ import sys
 def dispatch_internal_process(arguments):
     """Return an exit code for an internal command, otherwise None."""
     values = list(arguments)
+    if len(values) == 2 and values[0] == '--internal-desktop-overwrite':
+        from mklink.unix_desktop_install import prepare_overwrite
+        return prepare_overwrite(values[1])
     if values == ['--internal-install-history-maintenance']:
         from mklink.job_history import installer_main
         return installer_main()

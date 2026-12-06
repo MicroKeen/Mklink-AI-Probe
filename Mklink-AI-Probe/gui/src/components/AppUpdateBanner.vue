@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ConfirmationDialog from './ConfirmationDialog.vue'
 import { CircleArrowUp, Download, RefreshCw, TriangleAlert } from '@lucide/vue'
 import type { AppUpdateState } from '../composables/useAppUpdater'
 import { tr } from '../composables/useLanguage'
@@ -13,7 +14,7 @@ defineProps<{
   firmwarePending?: boolean
 }>()
 
-defineEmits<{
+const emit = defineEmits<{
   install: []
   retry: []
   dismiss: []
@@ -22,8 +23,17 @@ defineEmits<{
 </script>
 
 <template>
+  <ConfirmationDialog
+    v-if="state === 'available'"
+    :title="tr(`发现新版本 v${version}`, `New version v${version} available`)"
+    :message="tr('立即升级将下载新客户端，结束当前用户的 MKLink 后台、采集和调试，然后覆盖安装并重启。', 'Upgrade now to download the new client, stop this user’s MKLink backends, capture and debugging, then replace the installation and restart.')"
+    :accept-label="tr('立即升级', 'Upgrade Now')"
+    :cancel-label="tr('稍后升级', 'Upgrade Later')"
+    :danger="false"
+    @answer="accepted => accepted ? emit('install') : emit('dismiss')"
+  />
   <div
-    v-if="['available', 'downloading', 'ready', 'waiting', 'installing', 'restart-required', 'unavailable', 'error'].includes(state)"
+    v-else-if="['downloading', 'ready', 'waiting', 'installing', 'restart-required', 'unavailable', 'error'].includes(state)"
     class="update-banner"
     :class="{ 'update-error': state === 'error' }"
     data-testid="update-banner"
@@ -34,8 +44,7 @@ defineEmits<{
     <RefreshCw v-else-if="state === 'installing'" :size="15" class="spin" aria-hidden="true" />
     <CircleArrowUp v-else :size="15" aria-hidden="true" />
 
-    <span v-if="state === 'available'">{{ tr('发现新版本', 'New version available') }} v{{ version }}。{{ tr('下载完成后将自动安装并重启上位机，采集和调试可能中断。', 'Downloading will install the update and restart the app, which may interrupt capture and debugging.') }}</span>
-    <span v-else-if="state === 'downloading'">{{ tr('正在下载', 'Downloading') }} v{{ version }}</span>
+    <span v-if="state === 'downloading'">{{ tr('正在下载', 'Downloading') }} v{{ version }}</span>
     <span v-else-if="state === 'ready'">{{ tr(`v${version} 已下载完成。立即安装会重启上位机，正在进行的采集和调试可能中断。`, `v${version} is ready. Installing now restarts the app and may interrupt acquisition and debugging.`) }}</span>
     <span v-else-if="state === 'installing'">{{ tr('正在安装更新并重新启动', 'Installing update and restarting') }}</span>
     <span v-else-if="state === 'waiting'">{{ tr('已安排安装。下载器固件升级或其他安装结束后将自动继续。', 'Installation is queued. It will continue automatically when the firmware update or other installation finishes.') }}</span>
@@ -52,7 +61,7 @@ defineEmits<{
       max="1"
       :aria-label="tr('软件更新下载进度', 'Software update download progress')"
     />
-    <div v-if="['available', 'ready', 'restart-required'].includes(state)" class="update-actions">
+    <div v-if="['ready', 'restart-required'].includes(state)" class="update-actions">
       <button
         class="btn btn-sm btn-primary"
         data-testid="install-update"
@@ -60,10 +69,10 @@ defineEmits<{
         @click="$emit('install')"
       >
         <CircleArrowUp :size="13" aria-hidden="true" />
-        {{ state === 'restart-required' ? tr('重新启动', 'Restart App') : state === 'available' ? tr('下载更新', 'Download Update') : tr('立即安装', 'Install Now') }}
+        {{ state === 'restart-required' ? tr('重新启动', 'Restart App') : tr('立即安装', 'Install Now') }}
       </button>
       <button
-        v-if="['available', 'ready'].includes(state)"
+        v-if="state === 'ready'"
         class="btn btn-sm"
         data-testid="later-update"
         type="button"

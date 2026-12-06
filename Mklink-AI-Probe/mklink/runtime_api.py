@@ -18,6 +18,7 @@ from starlette.routing import Mount
 
 from mklink.device import probe_session_connected
 from mklink.runtime import PROTOCOL, VERSION
+from mklink.offline_mkp import is_host_package_preview
 from mklink.runtime_capabilities import CAPABILITIES, STREAMS, LIFECYCLE_CAPABILITIES, UART_CAPABILITIES, is_uart_path, validate_arguments
 from mklink.remote.stream_api import STREAM_TYPES
 
@@ -32,10 +33,14 @@ UART_EXCLUSIVE_PATHS = RESOURCE_RELEASE_PATHS | {'/api/probe/firmware-upgrade'}
 LOCAL_IMAGE_INSPECTION_PATHS = frozenset({
     '/api/online-flash/images/inspect',
     '/api/online-flash/images/inspect-path',
+    '/api/offline-download/preview-host-package',
+    '/api/offline-download/preview-images',
+    '/api/offline-download/inspect-flm',
 })
-# Closed recording conversion only reads host files. It must not reserve or
-# stop a probe when the next acquisition is already running.
-LOCAL_RECORDING_EXPORT_PATHS = frozenset({
+# The folder chooser and closed recording exports operate on the host.
+# Waiting for a human must leave shared hardware admission available.
+LOCAL_RECORDING_PATHS = frozenset({
+    '/api/recording/choose-directory',
     '/api/dash/superwatch/recording/export',
     '/api/dash/rtt/traffic-recording/export',
 })
@@ -214,11 +219,13 @@ class RuntimeControl:
             self._memory_identity_cache = None
         return {'status': status, 'probe': selected, 'probes': probes}
 
-    def _memory_identity_key(self):
+    def _connection_identity_key(self, *, require_target=True):
         state = self.app.state.mklink_state
         device = state.get('device')
         recovery = state.get('connection_recovery') or {}
-        if device is None or not device.connected or recovery.get('state') not in (None, 'idle'):
+        if device is None or recovery.get('state') not in (None, 'idle'):
+            return None
+        if not (device.connected if require_target else probe_session_connected(device)):
             return None
         bridge = getattr(device, '_bridge', None)
         token = getattr(bridge, 'live_connection_token', None)
@@ -229,7 +236,7 @@ class RuntimeControl:
     def require_identity(self, *, reconnect=False, memory_snapshot=False, probes=None, observed_at=None):
         if not self.info.get('probe_id'):  # isolated API fixtures
             return
-        key = self._memory_identity_key() if memory_snapshot and not reconnect else None
+        key = self._connection_identity_key() if memory_snapshot and not reconnect else None
         cached = getattr(self, '_memory_identity_cache', None)
         if probes is None and key is not None and cached and cached[0] == key and time.monotonic() < cached[1]:
             return
@@ -237,7 +244,7 @@ class RuntimeControl:
         presence = self.presence() if probes is None else self._record_presence(probes)
         if presence['status'] != 'present' and not (reconnect and presence['status'] == 'port_changed'):
             raise HTTPException(409, {'reason': presence['status'], 'message': 'Bound probe unavailable or port changed; release the old connection and reconnect this same identity explicitly'})
-        if key is not None and key == self._memory_identity_key():
+        if key is not None and key == self._connection_identity_key():
             # A short cache is scoped to the unchanged, continuously owned CDC
             # handle. Lifecycle/probe operations always perform full discovery.
             self._memory_identity_cache = (key, (time.monotonic() if observed_at is None else observed_at) + 0.25)
@@ -248,13 +255,13 @@ class RuntimeControl:
         device = state.get('device')
         return (self.info.get('probe_id'), state.get('device_generation', 0), id(device),
                 getattr(device, 'port', None), getattr(device, 'connected', False),
-                self._memory_identity_key())
+                self._connection_identity_key(require_target=False))
 
     async def require_identity_async(self, *, reconnect=False, memory_snapshot=False):
         """Keep OS enumeration off the event loop; recheck the connection on return."""
         if not self.info.get('probe_id'):
             return
-        key = self._memory_identity_key() if memory_snapshot and not reconnect else None
+        key = self._connection_identity_key() if memory_snapshot and not reconnect else None
         cached = getattr(self, '_memory_identity_cache', None)
         if key is not None and cached and cached[0] == key and time.monotonic() < cached[1]:
             return
@@ -340,14 +347,14 @@ class RuntimeControl:
             return None
         return (catalog.generation, catalog.fingerprint.sha256)
 
-    def validate_session(self, session_id, *, target=True):
+    def validate_session(self, session_id, *, target=True, uses_symbols=True):
         session = self.session(session_id)
         if target and session.scope != 'target':
             raise HTTPException(409, 'UART-only session cannot access the target; detach and attach a target session explicitly')
         state = self.app.state.mklink_state
         if not same_path(session.project_root, state['project_root']):
             raise HTTPException(409, 'Project changed; reconnect explicitly')
-        if not target:
+        if not target or not uses_symbols:
             return session
         # Admission needs the active source and catalog generation, not the
         # status page's filesystem/toolchain discovery on every memory call.
@@ -502,8 +509,13 @@ class RuntimeControl:
         capability = body.get('capability')
         if not isinstance(capability, str) or capability not in CAPABILITIES:
             raise HTTPException(422, 'Unsupported shared capability; no direct CDC fallback')
-        self.validate_session(session_id, target=capability not in UART_CAPABILITIES)
-        return session_id, capability, self.prepare_arguments(capability, body.get('arguments', {}))
+        arguments = body.get('arguments', {})
+        target = capability not in UART_CAPABILITIES
+        if capability == 'offline_preview':
+            target = not is_host_package_preview(arguments)
+        self.validate_session(session_id, target=target,
+                              uses_symbols=capability not in {'superwatch_values', 'rtt_read_channel'})
+        return session_id, capability, self.prepare_arguments(capability, arguments)
 
     def prepare_arguments(self, capability, arguments):
         if not isinstance(capability, str) or capability not in CAPABILITIES:
@@ -641,7 +653,7 @@ class RuntimeGate:
             or path in {"/api/device/core-registers", "/api/device/hardfault", "/api/device/hardfault-detail",
                         "/api/dash/superwatch/inspect", "/api/probe/firmware-check"}
         ) and not path.startswith(("/api/browser-session/", "/api/runtime/"))
-        if not hardware or (method == 'POST' and path in LOCAL_IMAGE_INSPECTION_PATHS | LOCAL_RECORDING_EXPORT_PATHS):
+        if not hardware or (method == 'POST' and path in LOCAL_IMAGE_INSPECTION_PATHS | LOCAL_RECORDING_PATHS):
             stream = GUI_STREAM_PATHS.get(path)
             if stream and (origin or headers.get(b'cookie') or headers.get(b'x-mklink-view-owner')):
                 window = QueryParams(scope.get('query_string', b'')).get('view', '')
@@ -667,6 +679,22 @@ class RuntimeGate:
             check_connection()
         except HTTPException as exc:
             return await reject(exc.status_code, exc.detail)
+        if (path == '/api/probe/version' and method == 'POST'
+                and not c.lifecycle_pending and not c.job_busy() and not c.operation_lock.locked()):
+            from mklink.runtime_probe import cached_connected_version_response
+            response = cached_connected_version_response(c.app.state.mklink_state)
+            if response is not None:
+                try:
+                    await c.require_identity_async(memory_snapshot=True)
+                    check_connection()
+                    if session_id:
+                        c.validate_session(session_id)
+                    if (c.stopping or c.lifecycle_pending or c.job_busy()
+                            or response != cached_connected_version_response(c.app.state.mklink_state)):
+                        raise HTTPException(409, 'Probe connection changed while reading its identity')
+                except HTTPException as exc:
+                    return await reject(exc.status_code, exc.detail)
+                return await JSONResponse({'raw': response})(scope, receive, send)
         if path in {'/api/device/disconnect', '/api/device/reboot'}:
             async def disconnect():
                 check_connection()
@@ -773,7 +801,7 @@ class RuntimeGate:
                     "/api/probe/firmware-upgrade"} and (c.target_sessions or c.attach_lock.locked()):
             return await reject(409, {
                 'reason': 'shared_clients_attached',
-                'message': 'Other runtime clients are attached; open Backend Management to end their sessions before releasing the shared device',
+                'message': 'Other runtime clients are attached; open Probe Settings > Runtime to end their sessions before releasing the shared device',
                 'clients': [{'id': s.public_id, 'name': s.name, 'kind': s.kind} for s in c.target_sessions.values()],
             })
         if path in UART_EXCLUSIVE_PATHS and (c.sessions or c.attach_lock.locked() or c.uart_operations):
@@ -823,6 +851,12 @@ class RuntimeGate:
                 return await download_response(self.app, scope, receive, observe, c.app.state.mklink_state, c)
             return await self.app(scope, receive, observe)
         try:
+            if path in {'/api/symbols/reparse', '/api/symbols/reload-sources'}:
+                # Build the replacement catalog on the host. Other clients may use
+                # the current target and watch layout until the short commit below.
+                prepare = getattr(c.app.state, 'prepare_live_symbol_reload', None)
+                if prepare:
+                    scope['mklink_prepared_symbols'] = await prepare(QueryParams(scope.get('query_string', b'')))
             await c.run_operation(path, operation, session_id=session_id,
                                   configuration=path in {'/api/device/parse-axf', '/api/symbols/reparse', '/api/symbols/reload-sources', '/api/symbols/c-layout'},
                                   online_stop=online_stop)
@@ -1062,6 +1096,8 @@ fetch('/_runtime/login', {method:'POST', headers:{'Content-Type':'application/js
         if action in ('pause', 'resume'):
             control.require_acquisition_control(stream, session_id)
         method, path = CAPABILITIES[capability]
+        if capability == 'offline_preview' and is_host_package_preview(arguments):
+            path = '/api/offline-download/preview-host-package'
         return await settle(asyncio.create_task(control.invoke(method, path, arguments, session_id=session_id)))
 
     @api.post("/stop")

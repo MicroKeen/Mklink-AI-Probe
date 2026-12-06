@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "mklink"
-version = "0.5.2"
+version = "0.5.3"
 description = "Mklink AI Probe - Embedded Debug Toolkit"
 requires-python = ">=3.9"
 dependencies = [
@@ -33,6 +33,7 @@ remote = [
     "python-multipart>=0.0.9",
 ]
 gui = [
+    "psutil>=6,<8; sys_platform != 'win32'",
     "httpx>=0.27,<1",
     "fastapi>=0.100",
     "starlette>=0.40,<0.47",
@@ -69,4 +70,4 @@ include = ["mklink*"]
 "" = "."
 
 [tool.setuptools.package-data]
-"mklink" = ["*.json", "*.ps1", "modbus/*.html", "modbus/profiles/*.json", "modbus/prompts/*.md", "hpm_svd/*.xml", "hpm_svd/*.json", "hpm_svd/*.txt"]
+"mklink" = ["*.json", "*.ps1", "modbus/*.html", "modbus/profiles/*.json", "modbus/prompts/*.md", "hpm_svd/*.xml", "hpm_svd/*.json", "hpm_svd/*.txt", "c40_flm/*.json", "c40_flm/*.FLM"]

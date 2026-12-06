@@ -252,15 +252,15 @@ def build_sidecar(force=False):
             bundle_dir = require_builtin_pack_bundle()
         pack_assets = load_builtin_pack_assets()
         pack_manifest = pack_assets.validate_bundle(bundle_dir)
-        if IS_WINDOWS:
-            compact_dir = Path(temporary) / "windows_packs"
-            pack_assets.stage_windows_packs(bundle_dir, compact_dir, pack_manifest)
-            bundle_dir = compact_dir
+        flm_dir = builtin_flm_root()
+        flm_manifest = validate_builtin_flm_bundle(flm_dir) if (flm_dir / "manifest.json").is_file() else None
+        compact_dir = Path(temporary) / "builtin_packs_compact"
+        pack_assets.stage_desktop_packs(bundle_dir, compact_dir, pack_manifest,
+                                       flm_manifest["blobs"] if flm_manifest else ())
+        bundle_dir = compact_dir
         builtin_args = ["--add-data", "{}{}mklink/builtin_packs".format(bundle_dir, os.pathsep)]
         print("[OK] Verified built-in peripherals: {} targets".format(pack_manifest["svd_target_count"]))
-        flm_dir = builtin_flm_root()
-        if (flm_dir / "manifest.json").is_file():
-            flm_manifest = validate_builtin_flm_bundle(flm_dir)
+        if flm_manifest:
             print(
                 "[OK] Collected built-in algorithm assets: {} targets, {} blobs; {}".format(
                     flm_manifest["target_count"],

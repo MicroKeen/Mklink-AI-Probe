@@ -294,10 +294,7 @@ def compile_frame_decoder(
 
 def _read_block_via_bridge(bridge, address: int, size: int, *, timeout: float = 10.0) -> tuple[bytes, str]:
     """Read a memory block using an existing bridge connection."""
-    addr_s = f"0x{address:08X}"
-    cmd = f"cmd.read_ram({addr_s}, {size})"
-    raw = bridge.send_command(cmd, timeout=timeout)
-    return parse_read_ram_response(raw), raw
+    return read_memory(None, address, size, bridge=bridge, timeout=timeout)
 
 
 def sample_blocks(
@@ -316,6 +313,8 @@ def sample_blocks(
         else:
             _data, raw = read_func(port, block.address, block.size)
         parsed = parse_timestamped_read_ram_response(raw)
+        if not raw and _data:
+            parsed = TimestampedRead(timestamp_us=parsed.timestamp_us, data=_data, raw=raw)
         if current_origin is None:
             current_origin = parsed.timestamp_us
         point: dict = {
@@ -916,6 +915,10 @@ class SuperWatchRuntime:
         try:
             cmd = f"cmd.write_ram(0x{addr:08X}, 0x{value:0{width*2}X}, {width})"
             with self.read_lock:
+                from mklink.probe_info import pika_free
+                if pika_free(bridge):
+                    bridge.enable_multiplex().write_memory(addr, value.to_bytes(width, 'little'))
+                    return {"status": "ok"}
                 response = bridge.send_command(cmd, timeout=5.0)
             if "error" in response.lower() or "fail" in response.lower():
                 return {"error": response.strip()}

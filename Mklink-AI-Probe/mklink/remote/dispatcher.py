@@ -265,11 +265,29 @@ def dispatch_capability(
     if operation == "offline.preview":
         from mklink.offline_download import generate_offline_script, parse_offline_config
 
-        config = parse_offline_config(_remote_offline_config(params.get("config")))
+        from mklink.offline_mkp import is_package_project
+        raw = _remote_offline_config(params.get("config"))
+        if is_package_project(raw):
+            if upload_manager is None:
+                raise CapabilityUnavailableError(data={'reason': 'uploads-required'})
+            from mklink.remote.shared_offline import uploaded_project
+            from mklink.remote.offline_download_api import local_package
+            from mklink.mkp import inspect_package
+            project = uploaded_project(params, upload_manager)
+            package = local_package(project, for_use=False)
+            config = parse_offline_config(project)
+            return {'model': raw['model'], 'task_format': 'mkp_v1', 'script_name': config.job_path(config.package_name),
+                    'manifest': inspect_package(package)}
+        config = parse_offline_config(raw)
+        if config.is_hpm and params.get("firmware_files"):
+            if upload_manager is None:
+                raise CapabilityUnavailableError(data={"reason": "uploads-required"})
+            from mklink.remote.shared_offline import uploaded_project
+            config = parse_offline_config(uploaded_project(params, upload_manager))
         return {
             "model": config.model,
-            "script_name": config.script_name,
-            "script": generate_offline_script(config),
+            "script_name": config.job_path(config.script_name),
+            "script": generate_offline_script(config, firmware_sources={}),
         }
 
     if operation.startswith("serial."):

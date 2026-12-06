@@ -1,19 +1,19 @@
 import { computed, onMounted, onUnmounted, reactive, ref, type Ref } from 'vue'
 import { DESKTOP_SETTINGS_STORAGE_KEY } from '../lib/desktopSettings'
 
-type Section = 'signals' | 'pinned' | 'all'
-type ResizableSection = 'signals' | 'pinned'
+type Section = 'signals' | 'all'
+type ResizableSection = 'signals'
 export type SectionFolds = Record<Section, boolean>
-const defaults = { signals: 180, pinned: 150 }
-const minimum = { signals: 80, pinned: 76, all: 180 }
-const keys: Section[] = ['signals', 'pinned', 'all']
+const defaults = { signals: 180 }
+const minimum = { signals: 80, all: 180 }
+const keys: Section[] = ['signals', 'all']
 const storageKey = DESKTOP_SETTINGS_STORAGE_KEY + '.superwatch-section-sizes'
 
 export function fitWatchSections(height: number, folded: SectionFolds, preferred: Record<ResizableSection, number>, scrollable = false) {
   const open = keys.filter(key => !folded[key])
   const last = open.at(-1)
   const resizable = open.filter(key => key !== last) as ResizableSection[]
-  const sizes = { signals: folded.signals ? 34 : 80, pinned: folded.pinned ? 34 : 76, all: folded.all ? 34 : 180 }
+  const sizes = { signals: folded.signals ? 34 : 80, all: folded.all ? 34 : 180 }
   const budget = Math.max(0, height - resizable.length * 6 - keys.reduce((sum, key) => sum + sizes[key], 0))
   const extra = (key: ResizableSection) => Math.max(0, preferred[key] - minimum[key])
   const requested = resizable.reduce((sum, key) => sum + extra(key), 0)
@@ -30,9 +30,7 @@ export function useWatchSectionSizes(region: Ref<HTMLElement | null>, folded: Se
   const height = ref(600)
   try {
     const saved = JSON.parse(localStorage.getItem(instanceStorageKey) || '{}')
-    for (const key of ['signals', 'pinned'] as const) {
-      if (Number.isFinite(saved?.[key])) preferred[key] = Math.max(minimum[key], Math.min(4000, saved[key]))
-    }
+    if (Number.isFinite(saved?.signals)) preferred.signals = Math.max(minimum.signals, Math.min(4000, saved.signals))
   } catch { /* Client preferences must not block shared data. */ }
   const layout = computed(() => fitWatchSections(height.value, folded, preferred, scrollable))
   const style = (key: Section) => ({ flex: `0 0 ${layout.value.sizes[key]}px` })
@@ -92,7 +90,7 @@ export function useWatchSectionSizes(region: Ref<HTMLElement | null>, folded: Se
   function reset() { Object.assign(preferred, defaults); save() }
   function resize(key: ResizableSection, size: number) { setSize(key, size); save() }
   function restore(sizes: Partial<Record<ResizableSection, number>>) {
-    for (const key of ['signals', 'pinned'] as const) if (Number.isFinite(sizes[key])) preferred[key] = Math.max(minimum[key], Math.min(4000, sizes[key]!))
+    if (Number.isFinite(sizes.signals)) preferred.signals = Math.max(minimum.signals, Math.min(4000, sizes.signals!))
   }
   let observer: ResizeObserver | undefined
   onMounted(() => {

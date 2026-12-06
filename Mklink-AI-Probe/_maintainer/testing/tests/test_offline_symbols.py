@@ -93,8 +93,7 @@ def test_dashboard_picker_preserves_capture_and_current_symbols(offline, monkeyp
     parser.assert_not_called()
 
 
-@pytest.mark.parametrize('route', ['/api/device/parse-axf', '/api/symbols/reparse', '/api/symbols/reload-sources'])
-def test_explicit_reload_stops_both_captures_before_parsing_and_does_not_restart(offline, monkeypatch, route):
+def test_explicit_open_stops_both_captures_before_parsing_and_does_not_restart(offline, monkeypatch):
     app, client, axf, _ = offline
     assert client.post('/api/device/parse-axf', json={'axf': str(axf)}).status_code == 200
     managers = dashboards.get_managers()
@@ -113,9 +112,37 @@ def test_explicit_reload_stops_both_captures_before_parsing_and_does_not_restart
         assert order == ['rtt', 'superwatch']
         return original(*a, **kw)
     monkeypatch.setattr(device, 'reparse_axf_atomically', parse)
-    result = client.post(route, json={'axf': str(axf)})
+    result = client.post('/api/device/parse-axf', json={'axf': str(axf)})
     assert result.status_code == 200, result.text
     assert not managers['rtt'].running and not managers['superwatch'].running
+
+
+@pytest.mark.parametrize('route', ['/api/symbols/reparse', '/api/symbols/reload-sources'])
+def test_reloading_current_symbols_keeps_capture_and_buffered_samples(offline, monkeypatch, route):
+    _, client, axf, _ = offline
+    initial = client.post('/api/device/parse-axf', json={'axf': str(axf)})
+    assert initial.status_code == 200
+    assert client.post('/api/dash/superwatch/add', json={'name': 'gain'}).status_code == 200
+    managers = dashboards.get_managers()
+    for name in ('rtt', 'superwatch'):
+        manager = managers[name]
+        monkeypatch.setattr(manager, '_running', True)
+        for operation in ('start', 'stop'):
+            monkeypatch.setattr(manager, operation, Mock(side_effect=AssertionError(f'{name}.{operation} called')))
+    watch = managers['superwatch']
+    monkeypatch.setattr(watch, '_stream_hub', Mock())
+    assert watch.publish_sample_points([{'_t': 1.0, 'gain': 123}])
+    result = client.post(route)
+    assert result.status_code == 200, result.text
+    status = client.get('/api/device/status').json()['axf']
+    assert status['catalog_generation'] > initial.json()['catalog_generation']
+    assert managers['rtt'].running and watch.running
+    before = watch.get_latest_sample()['sample']
+    assert before['values'] == [123] and before['sample_time_ms'] == 1000
+    assert watch.publish_sample_points([{'_t': 1.025, 'gain': 124}])
+    assert watch._flush_binary_batch()
+    after = watch.get_latest_sample()['sample']
+    assert after['values'] == [124] and after['sequence'] == before['sequence'] + 1
 
 
 def test_disconnect_keeps_catalog_and_selection_but_clears_samples(offline):

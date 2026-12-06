@@ -21,6 +21,36 @@ def firmware_lines(bridge):
     return lines if isinstance(lines, (set, frozenset)) else frozenset()
 
 
+def supports_native_swd_clock(bridge):
+    """Only a validated native INFO can set this per-connection token."""
+    return isinstance(getattr(bridge, '_native_swd_clock_token', None), tuple)
+
+
+def supports_native_jtag_clock(bridge):
+    from mklink.probe_info import NATIVE_JTAG_CLOCK, native_control_token
+    return native_control_token(bridge, NATIVE_JTAG_CLOCK) is not None
+
+
+def uses_v3_native_identity(bridge):
+    from mklink.probe_info import pika_free
+    return ((pika_free(bridge) or supports_native_swd_clock(bridge))
+            and any(re.fullmatch(r'V3\.\d+\.\d+', line) for line in firmware_lines(bridge)))
+
+
+def uses_native_target_identity(bridge):
+    from mklink.probe_info import pika_free
+    return pika_free(bridge) or uses_v3_native_identity(bridge)
+
+
+def resolve_clock_interface(bridge):
+    """Resolve an unknown V4 mode for an explicit write, never for status polling."""
+    if ((supports_native_swd_clock(bridge) or supports_native_jtag_clock(bridge))
+            and not uses_v3_native_identity(bridge)
+            and getattr(bridge._ctx, 'clock_interface', None) not in ('SWD', 'JTAG')):
+        return bridge.read_native_clock_interface()
+    return active_clock_interface(bridge)
+
+
 def prepare_clock_capabilities(bridge):
     """Negotiate once on the command bridge before a first clock write.
 
@@ -59,6 +89,8 @@ def active_clock_interface(bridge):
         return 'JTAG'
     if type(identity) is int and identity & 0xFFF == 0x477:
         return 'SWD'
+    if uses_v3_native_identity(bridge):
+        return 'SWD'
     return 'unknown'
 
 
@@ -78,9 +110,19 @@ def clock_options(bridge, *, hpm=False, interface=None):
     mode = 'JTAG' if hpm else 'SWD'
     if (modern_jtag or modern) and f'{mode}_CLOCKS_EXTRA=4000000' in lines:
         choices = CONFIGURATION_CLOCKS
+    native_swd = not hpm and supports_native_swd_clock(bridge)
+    if native_swd:
+        choices = CONFIGURATION_CLOCKS
+    if hpm:
+        source = 'jtag-advertised' if modern_jtag else 'hpm-profiles'
+    elif v3 or (native_swd and uses_v3_native_identity(bridge)):
+        source = 'v3-advertised'
+    else:
+        source = 'swd-advertised' if modern or native_swd else 'legacy'
     return {'interface': 'JTAG' if hpm else 'SWD',
             'clocks_hz': list(choices),
-            'clock_source': 'jtag-advertised' if modern_jtag else 'v3-advertised' if v3 else 'swd-advertised' if modern else 'hpm-profiles' if hpm else 'legacy',
+            **({'custom_range_hz': [1, 10_000_000]} if native_swd else {}),
+            'clock_source': source,
             'live_change_supported': False}
 
 
@@ -140,19 +182,22 @@ def _clock_reply(response):
             state.group(2) if state else None)
 
 
-def acknowledge_clock(bridge, hz, response):
+def acknowledge_clock(bridge, hz, response, *, native_interface=None):
     """Confirm interface-specific state only when its firmware contract exists.
 
     SWD_CLOCK_ACK describes SWD support globally, including on JTAG-capable
     probes. Legacy JTAG profiles have no state and may defer to an IDE.
     """
     setting, profile, reported_state = _clock_reply(response)
+    if native_interface and (setting != hz or reported_state is None or profile and profile[0] != native_interface
+                       or (native_interface == 'JTAG' and not profile)
+                       or re.search(r'(?im)^\s*-\d+\s*$|\b(?:busy|rejected)\b', response)):
+        raise ValueError(f'Probe did not acknowledge the requested native {native_interface} clock and state')
     context = bridge._ctx
-    expected = ('JTAG' if getattr(bridge, 'idcode', None) == 0x1000563D
-                else getattr(context, 'clock_interface', 'unknown'))
-    interface = profile[0] if profile else expected
-    modern_swd = 'SWD_CLOCK_ACK=1' in firmware_lines(bridge)
-    modern_jtag = 'JTAG_CLOCK_ACK=1' in firmware_lines(bridge)
+    expected = native_interface or active_clock_interface(bridge)
+    interface = profile[0] if profile else (native_interface or expected)
+    modern_swd = native_interface == 'SWD' or 'SWD_CLOCK_ACK=1' in firmware_lines(bridge)
+    modern_jtag = native_interface == 'JTAG' or 'JTAG_CLOCK_ACK=1' in firmware_lines(bridge)
     if (setting is not None and setting != hz) or (profile and profile[1] != hz):
         raise ValueError('Probe did not acknowledge the requested clock setting')
     if expected in ('SWD', 'JTAG') and profile and profile[0] != expected:

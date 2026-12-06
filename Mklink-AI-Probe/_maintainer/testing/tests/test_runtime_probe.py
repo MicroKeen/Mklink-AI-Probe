@@ -18,7 +18,7 @@ from test_power_telemetry import Bridge, wire
 def probe(monkeypatch, tmp_path):
     app = create_app(auth_token=None, project_root=str(tmp_path))
     state = app.state.mklink_state
-    selected = {'probe_id': 'test-probe', 'port': 'COM9'}
+    selected = {'probe_id': 'test-probe', 'port': 'COM9', 'identity_stable': True}
     monkeypatch.setattr('mklink.probes.inventory', lambda: [selected])
     monkeypatch.setattr('mklink.probes.select_probe', lambda selector: selected)
     managers = {'rtt': SimpleNamespace(running=False)}
@@ -66,7 +66,7 @@ def test_shared_firmware_upgrade_routes_bound_volumes_and_manual_fallback(probe,
     result = client.post('/api/probe/firmware-upgrade', json=True)
     assert result.status_code == 200, result.text
     assert result.json()['status'] == ('updated' if supported else 'manual_required')
-    assert calls == ['snapshot', ('open', 'COM9'), ('connect', {'recover_stream': False}), 'enter']
+    assert calls == [('open', 'COM9'), ('connect', {'recover_stream': False}), 'snapshot', 'enter']
     assert bridge.closed and not control.sessions and not state['resource_manager'].get_status()
 
 
@@ -102,13 +102,18 @@ def test_uart_operations_cannot_start_during_probe_upgrade(probe):
         control.current_operation = None
 
 
-@pytest.mark.parametrize('existing', [False, True])
+@pytest.mark.parametrize('transport', ['cold', 'borrowed', 'cached'])
 @pytest.mark.parametrize('disk_version', [False, True])
-def test_firmware_recheck_reuses_probe_query_only_when_disk_version_is_unavailable(probe, monkeypatch, tmp_path, existing, disk_version):
+def test_firmware_recheck_reuses_probe_query_only_when_disk_version_is_unavailable(probe, monkeypatch, tmp_path, transport, disk_version):
     from mklink import firmware_check as fc
     client, control, state, bridge, calls, _, selected = probe
+    existing = transport != 'cold'
     if existing:
         state['device'] = SimpleNamespace(connected=True, port='COM9', _bridge=bridge)
+    if transport == 'cached':
+        bridge._firmware_version_response = 'V4.5.3\nHistory:\nV4.5.2'
+        bridge.live_connection_token = ('connection', 42, 'com9')
+        bridge.transport_healthy = True
     bridge.response = 'V4.5.2\n>>> '
     (tmp_path/'MicroLink_V4.5.2.uf2').write_bytes(b'test-index-entry')
     disk = tmp_path/'disk'
@@ -123,9 +128,12 @@ def test_firmware_recheck_reuses_probe_query_only_when_disk_version_is_unavailab
         raise AssertionError('Firmware recheck attempted an independent CDC connection')
     monkeypatch.setattr(fc, 'read_device_version', forbidden)
     response = client.get('/api/probe/firmware-check')
-    assert response.status_code == 200 and response.json()['status'] == 'revision_unknown', response.text
-    assert response.json()['current_version'] == 'V4.5.2'
-    assert bridge.commands == ([] if disk_version else ['cmd.get_version()'])
+    assert response.status_code == 200, response.text
+    cached = transport == 'cached'
+    assert response.json()['current_version'] == ('V4.5.3' if cached and not disk_version else 'V4.5.2')
+    if disk_version or not cached:
+        assert response.json()['status'] == 'ok'
+    assert bridge.commands == ([] if disk_version or cached else ['cmd.get_version()'])
     assert not control.sessions and not state['resource_manager'].get_status()
     if disk_version:
         assert not calls and not bridge.closed
@@ -214,6 +222,101 @@ def test_failure_closes_temporary_bridge_without_retry_or_target_session(probe, 
     assert bridge.commands == (['cmd.get_power()'] if failure in {'old_firmware', 'timeout'} else [])
     assert bridge.closed and state['device'] is None
     assert not control.sessions and not state['resource_manager'].get_status()
+
+
+@pytest.mark.parametrize('condition,expected', [
+    ('live', 200), ('unauthenticated', 401), ('different_probe', 409), ('generation', 409),
+    ('expired_session', 409), ('lost_handle', 409), ('new_port', 409), ('fault', 409),
+    ('reconnecting', 409), ('missing', 409), ('job', 409),
+])
+def test_ordered_handshake_snapshot_borrows_no_transport_during_capture(probe, monkeypatch, condition, expected):
+    client, control, state, bridge, calls, managers, selected = probe
+    managers['rtt'].running = True
+    raw = 'V3.7.2\nPROBE_PRODUCT=MKLINK\nMUX_TARGET=1\nV3.7.1'
+    bridge._firmware_version_response = raw
+    bridge.live_connection_token = ('connection', 42, 'com9')
+    bridge.transport_healthy = True
+    state['device'] = SimpleNamespace(connected=True, port='COM9', _bridge=bridge)
+    state['device_generation'] = 3
+    headers = {'X-MKLink-Probe': selected['probe_id'], 'X-MKLink-Device-Generation': '3'}
+    if condition == 'unauthenticated':
+        headers['X-Auth-Token'] = 'invalid'
+    elif condition == 'different_probe':
+        headers['X-MKLink-Probe'] = 'other'
+    elif condition == 'generation':
+        headers['X-MKLink-Device-Generation'] = '2'
+    elif condition == 'expired_session':
+        headers['X-MKLink-Session'] = 'expired'
+    elif condition == 'lost_handle':
+        bridge.live_connection_token = None
+    elif condition == 'new_port':
+        selected['port'] = 'COM7'
+    elif condition == 'fault':
+        bridge.transport_healthy = False
+    elif condition == 'reconnecting':
+        state['connection_recovery'] = {'state': 'waiting'}
+    elif condition == 'missing':
+        monkeypatch.setattr('mklink.probes.inventory', lambda: [])
+    elif condition == 'job':
+        monkeypatch.setattr(control, 'job_busy', lambda: True)
+    reply = client.post('/api/probe/version', headers=headers)
+    assert reply.status_code == expected, reply.text
+    if expected == 200:
+        assert reply.json() == {'raw': raw}
+        assert state['resource_manager'].get_status() == {}
+    assert not calls and not bridge.commands and managers['rtt'].running
+
+
+def test_cold_identity_uses_bridge_query_without_target_or_stream_recovery(probe):
+    client, _, state, bridge, calls, _, _ = probe
+    bridge.read_probe_version_response = lambda: 'V3.7.2\nPROBE_PRODUCT=MKLINK'
+    response = client.post('/api/probe/version')
+    assert response.json() == {'raw': 'V3.7.2\nPROBE_PRODUCT=MKLINK'}
+    assert calls == [('open', 'COM9'), ('connect', {'recover_stream': False})]
+    assert not bridge.commands and bridge.closed and state['device'] is None
+
+
+@pytest.mark.parametrize('body_id,header_id,generation', [
+    ('other', 'test-probe', '2'), ('test-probe', 'other', '2'),
+    ('test-probe', 'test-probe', '1'), (None, 'test-probe', '2'),
+    ('test-probe', 'test-probe', ''), ('test-probe', '', '2'),
+])
+def test_stale_settings_write_cannot_reach_probe(probe, body_id, header_id, generation):
+    client, _, state, bridge, calls, _, _ = probe
+    state['device_generation'] = 2
+    response = client.post('/api/probe/set-power-off', json={'confirm_user': True, 'expected_probe_id': body_id},
+                           headers={'X-MKLink-Probe': header_id, 'X-MKLink-Device-Generation': generation})
+    assert response.status_code == 409, response.text
+    assert not calls and not bridge.commands
+
+
+@pytest.mark.parametrize('cached,version,status', [
+    (True, 'V3.7.2', 200), (False, 'V3.7.2', 200), (True, 'V2.9.3', 409),
+    (False, 'unrecognized', 409), (True, 'V3.4.9', 409),
+])
+def test_bound_power_write_needs_confirmed_model_and_same_handle(probe, cached, version, status):
+    client, _, state, bridge, calls, _, _ = probe
+    bridge.live_connection_token = ('session', 12, 'com9')
+    bridge.transport_healthy = True
+    query_calls = []
+    def negotiate():
+        query_calls.append('identity')
+        bridge._firmware_capabilities = frozenset({version, 'PROBE_PRODUCT=MKLINK'})
+        bridge._firmware_version_response = version + '\nPROBE_PRODUCT=MKLINK'
+        return bridge._firmware_version_response
+    bridge.read_probe_version_response = negotiate
+    if cached:
+        negotiate()
+        query_calls.clear()
+        state['device'] = SimpleNamespace(connected=True, port='COM9', _bridge=bridge)
+    bridge.response = 'MKLINK_HOST_RESULT 0'
+    reply = client.post('/api/probe/set-power-off',
+                        json={'expected_probe_id': 'test-probe', 'confirm_user': True},
+                        headers={'X-MKLink-Probe': 'test-probe', 'X-MKLink-Device-Generation': '0'})
+    assert reply.status_code == status, reply.text
+    assert query_calls == ([] if cached else ['identity'])
+    assert bridge.commands == (['print("MKLINK_HOST_RESULT", cmd.set_power_off())'] if status == 200 else [])
+    assert calls == ([] if cached else [('open', 'COM9'), ('connect', {'recover_stream': False})])
 
 
 def test_client_query_does_not_attach_or_retry(monkeypatch):
@@ -420,3 +523,35 @@ def test_mcu_api_rejects_removed_write_options(probe, field):
     response = client.post('/api/mcu-detect', json={'device': 'HPM6E80', field: True})
     assert response.status_code == 422
     assert not calls and not bridge.commands
+
+
+def test_bound_power_change_rejects_ambiguous_usb_identity_before_open(probe):
+    client, _, state, _, calls, _, selected = probe
+    selected['identity_stable'] = False
+    key = selected['probe_id']
+    result = client.post('/api/probe/set-power-off', json={'confirm_user': True, 'expected_probe_id': key},
+                         headers={'X-MKLink-Probe': key, 'X-MKLink-Device-Generation': str(state.get('device_generation', 0))})
+    assert result.status_code == 409 and 'unique USB' in result.json()['detail']
+    assert not calls
+
+
+@pytest.mark.parametrize('action', ['read', 'boot-record'])
+def test_cli_startup_read_pins_the_requested_probe_and_generation(action, monkeypatch, capsys):
+    import json
+    import sys
+    from mklink import cli
+    info = {'probe_id': 'mock-physical'}
+    expected = ({'source': 'factory_default', 'vout_mv': 3300, 'auto_scan': False}
+                if action == 'boot-record' else
+                {'source': 'missing', 'vout_mv': None, 'auto_scan': None, 'revision': None})
+
+    def read(backend, method, path, body, *, device_generation):
+        assert backend is info and method == 'POST' and body == {}
+        assert path == '/api/runtime/control/startup-config/' + action and device_generation == 7
+        return expected
+
+    monkeypatch.setattr('mklink.runtime.selected_runtime', lambda key: info if key == info['probe_id'] else None)
+    monkeypatch.setattr('mklink.runtime.request', read)
+    monkeypatch.setattr(sys, 'argv', ['mklink', 'runtime', 'startup-config', action, '--probe', 'mock-physical', '--generation', '7'])
+    cli.main()
+    assert json.loads(capsys.readouterr().out) == expected

@@ -27,8 +27,9 @@ def recovery(capture, monkeypatch):
         calls.append(('close', device))
         device.connected = False
         device._bridge = None
-    def connect(*, load_symbols):
+    def connect(*, load_symbols, apply_configured_clock):
         assert load_symbols is False  # Never reparse new on-disk firmware.
+        assert apply_configured_clock is False  # Only restore the last acknowledged clock.
         calls.append(('connect', device._port))
         device.connected = True
         device._bridge = SimpleNamespace(_transport_error=None)
@@ -46,6 +47,24 @@ async def lose(r, state):
     await r.tick()
     state['device'].connected = False
     state['device']._bridge._transport_error = OSError('CDC failed')
+
+
+def test_failed_native_clock_restore_is_not_repeated(recovery, monkeypatch):
+    r, state, _, _ = recovery
+    device = state['device']
+    connect = device._connect
+    def reopen(**kwargs):
+        connect(**kwargs)
+        device._bridge._native_swd_clock_token = ('original', 1, 'com12')
+    monkeypatch.setattr(device, '_connect', reopen)
+    device._flash.set_swd_clock.side_effect = TimeoutError('clock response lost')
+    async def run():
+        await lose(r, state)
+        await r.tick()
+        assert r.status['state'] == 'failed' and not device.connected
+        await r.tick()
+    asyncio.run(run())
+    device._flash.set_swd_clock.assert_called_once_with(4_000_000)
 
 
 def test_restores_same_identity_new_port_catalog_and_paused_stream(recovery):

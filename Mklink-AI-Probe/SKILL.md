@@ -9,7 +9,7 @@ description: 使用 MKLink/MicroLink 调试目标 MCU，通过实板信号和事
 
 - 首次加载先读[安装与更新](references/install.md)，发起
   `ping(force_update_check=True, background_update_check=True)`，本会话一次。
-  **主动提醒 Skill 和固件更新**；先更新客户端、重载 MCP/空闲后台，再重连查固件。
+  **仅当云端版本高于当前版本时提醒更新**。Skill、桌面和固件分别比较版本号。
   检查不阻塞任务，离线继续；不为查版本额外连接，不自动安装或中断设备任务。
 - **下载后端**：除 HPM ROM 或用户指定方式外，依次选 IDE、pyOCD、脱机。
   先读[下载优先级](references/firmware-download-priority.md)，复用 Keil 配置；工程初始化可选。
@@ -18,7 +18,7 @@ description: 使用 MKLink/MicroLink 调试目标 MCU，通过实板信号和事
   **GUI 共用连接**：`connect(probe=...)` 复用工程/符号；`gui_call` 调用共享能力。
   RTT 已运行时无参数 `rtt_start()` 订阅，用 `rtt_read_channel` 读取。
   不发送旧 `RTTView.start/stop`，不另开串口；缺能力不退回独占。
-- **边展示边分析**：对任何调试问题，判断实时波形或日志能否帮助回答、区分原因或验证结论。有帮助就主动复用或打开可见 GUI，同时分析同一采集流，无需用户点名。多项对照用[灵活面板](references/agent-ui.md)。源码已足以回答时直接说明，后台分析或静态导出按用户要求。见[实时展示](references/gui-control.md#边展示边分析)。
+- **边展示边分析**：波形或日志有助于诊断时，优先复用同一后台的可见 Web GUI，或打开其浏览器窗口，同步分析同一采集流。用户指定桌面或需要原生窗口时使用桌面 GUI。多项对照用[灵活面板](references/agent-ui.md)。源码足够时直接回答，按需后台分析或静态导出。见[实时展示](references/gui-control.md#边展示边分析)。
 - **占用先查后台**：`runtime_status(probe=...)` 无需连接，查询会话、采集和任务。
   GUI 关闭不等于后台退出，AI 任务完成须 `detach`。占用/失败时读
   [控制权与恢复](references/runtime-recovery.md)。
@@ -38,7 +38,7 @@ description: 使用 MKLink/MicroLink 调试目标 MCU，通过实板信号和事
   128 B 分片；MUX 大块采集最多 4096 B，须协商能力。兼容 DMPM 须显式选择、
   固件支持且连接空闲，命令最多 **511 UTF-8 字节**；不自动回退。
   见[内存与符号](references/commands-memory.md)。
-- **内存通道**：读写优先 MUX；失败不改道重发。缺固件能力须提示升级。
+- **内存通道**：读写优先 MUX；失败不改道重发。缺少能力时说明受限的操作。
 - **flush**：单批总数据最多 **12 KiB**、最多 **8 个地址项**。超额时按批串行，
   每批等待提示符；不得与 dump、VOFA、RTT 或 SystemView 并发。
 - **RTT/SystemView**：地址只允许省略或传目标已知可写 RAM 内的 4 字节对齐地址，

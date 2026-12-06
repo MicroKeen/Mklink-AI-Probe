@@ -64,7 +64,7 @@ def test_read_sends_only_capability_and_fixed_read(monkeypatch):
 @pytest.mark.parametrize('response', ['', '1', 'MKLINK_HPM_ISP_OTP_API 0', 'print("MKLINK_HPM_ISP_OTP_API 1")'])
 def test_old_firmware_is_not_given_read_command(response):
     bridge = SimpleNamespace(send_command=Mock(return_value=response))
-    with pytest.raises(ValueError, match='Upgrade'): otp.read_snapshot(bridge, 'HPM5301')
+    with pytest.raises(ValueError, match='UART OTP read API v1'): otp.read_snapshot(bridge, 'HPM5301')
     assert bridge.send_command.call_count == 1
 
 
@@ -389,7 +389,7 @@ def test_capability_change_before_commit_never_sends_program(monkeypatch, capabi
     monkeypatch.setattr(otp.uuid, 'uuid4', lambda: SimpleNamespace(hex='test'))
     bridge = Mock()
     bridge.send_command.side_effect = ['MKLINK_HPM_ISP_OTP_USER_API 2', change_line(qualified_record()), capability]
-    with pytest.raises(ValueError, match='Upgrade'):
+    with pytest.raises(ValueError, match='UART OTP programming API v2'):
         otp.program_change(bridge, 'HPM5301', **CHANGE)
     assert bridge.send_command.call_count == 3
     assert bridge.send_command.call_args.args[0] == otp.USER_CAPABILITY_COMMAND

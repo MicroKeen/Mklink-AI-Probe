@@ -8,12 +8,14 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import Enum
+import re
 
 
 # ---------------------------------------------------------------------------
 # 常量
 # ---------------------------------------------------------------------------
 PROMPT = ">>>"
+PROBE_VERSION_LINE = re.compile(r"^[ \t]*(?:MicroLink[ \t]+)?(V\d+\.\d+\.\d+)[ \t]*\r?$", re.MULTILINE)
 KNOWN_MKLINK_VID_PIDS: list[tuple[int, int]] = []  # 已知 VID/PID
 SYNC_RETRIES = 3
 IDCODE_RETRY_INTERVAL_MS = 500

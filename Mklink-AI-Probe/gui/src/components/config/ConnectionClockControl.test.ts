@@ -44,17 +44,36 @@ afterEach(() => {
 })
 
 describe('shared connection clock', () => {
+  it('accepts a custom native SWD rate only on explicit submission', async () => {
+    Object.assign(data, { custom_range_hz: [1, 10_000_000] })
+    const wrapper = await setup()
+    const input = wrapper.get('input[data-testid="swd-clock"]')
+    const writes = () => requests.mock.calls.filter(([, init]) => init?.method === 'POST')
+    await input.setValue('10000001')
+    await input.trigger('keydown.enter')
+    expect(writes()).toHaveLength(0)
+    expect(wrapper.get('[data-testid="apply-connection-clock"]').attributes('disabled')).toBeDefined()
+    await input.setValue('1234567')
+    expect(writes()).toHaveLength(0)
+    await wrapper.get('[data-testid="apply-connection-clock"]').trigger('click')
+    await flushPromises()
+    expect(writes()).toHaveLength(1)
+    expect(JSON.parse(writes()[0][1].body).clock_hz).toBe(1234567)
+    expect(wrapper.get('[data-testid="connection-clock-state"]').text()).toContain('1.234567 MHz')
+  })
+
   it('keeps sleep access off the local connection page', async () => {
     Object.assign(data, { sleep_access_supported: true })
     expect((await setup()).find('[data-testid="sleep-access"]').exists()).toBe(false)
   })
-  it.each([['SWD', 'legacy'], ['JTAG', 'hpm-profiles']])('prompts to update connected legacy %s firmware without starting an upgrade', async (mode, source) => {
+  it.each([['SWD', 'legacy'], ['JTAG', 'hpm-profiles']])('explains the compatible clock range on a connected %s probe', async (mode, source) => {
     Object.assign(data, { interface: mode, active_interface: mode, clock_source: source,
       clocks_hz: [4000000,10000000,20000000,30000000] })
     const wrapper = await setup()
-    expect(wrapper.get('[data-testid="clock-firmware-update"]').text()).toContain('请更新下载器固件')
-    await wrapper.get('[data-testid="clock-firmware-update"] button').trigger('click')
-    expect(wrapper.emitted('firmwareUpdate')).toEqual([[]])
+    const limits = wrapper.get('[data-testid="clock-range-limited"]')
+    expect(limits.text()).toContain('兼容档位')
+    expect(limits.find('button, a').exists()).toBe(false)
+    expect(limits.text()).not.toContain('升级')
     expect(requests.mock.calls.every(([, init]) => !init?.method)).toBe(true)
   })
 
@@ -64,7 +83,7 @@ describe('shared connection clock', () => {
     const wrapper = mount(ConnectionClockControl, { props: { deviceConnected: state !== 'offline' } })
     wrappers.push(wrapper)
     await flushPromises()
-    expect(wrapper.find('[data-testid="clock-firmware-update"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="clock-range-limited"]').exists()).toBe(false)
   })
 
   it('uses all advertised V3 clocks, including kHz, without a manual frequency field', async () => {

@@ -17,7 +17,7 @@ def test_both_capture_orders_reuse_negotiated_capabilities(first, hpm_write):
     bridge = MKLinkSerialBridge('TEST_CAPABILITIES')
     def version(*args, **kwargs):
         bridge._leave_multiplex()  # Production guard rejects this during capture.
-        return 'MUX_TARGET=1\nDUMP_WRITE=1\n' + ('DUMP_WRITE_HPM=1\n' if hpm_write else '')
+        return 'V4.7.5\nMUX_TARGET=1\nDUMP_WRITE=1\n' + ('DUMP_WRITE_HPM=1\n' if hpm_write else '')
     bridge.send_command = Mock(side_effect=version)
     if first == 'watch':
         assert bridge.supports_hpm_dump_write()
@@ -51,7 +51,7 @@ def test_both_capture_orders_reuse_negotiated_capabilities(first, hpm_write):
 
 def test_reconnect_discards_all_firmware_capabilities():
     bridge = MKLinkSerialBridge('TEST_CAPABILITIES')
-    bridge.send_command = Mock(return_value='MUX_TARGET=1\nDUMP_WRITE=1\nDUMP_WRITE_HPM=1')
+    bridge.send_command = Mock(return_value='V4.7.5\nMUX_TARGET=1\nDUMP_WRITE=1\nDUMP_WRITE_HPM=1')
     assert bridge.supports_multiplex() and bridge.supports_hpm_dump_write()
     bridge._sleep_debug_previous_clock = 10_000_000
     bridge._sleep_debug_atomic = True
@@ -62,7 +62,7 @@ def test_reconnect_discards_all_firmware_capabilities():
     assert not bridge.connect()
     assert bridge._sleep_debug_previous_clock is None and not bridge._sleep_debug_atomic
     assert bridge._mux_capabilities is None
-    bridge.send_command.return_value = 'old firmware\nDUMP_WRITE=1'
+    bridge.send_command.return_value = 'V3.6.0\nDUMP_WRITE=1'
     assert not bridge.supports_multiplex()
     assert not bridge.supports_hpm_dump_write()
     assert not bridge.supports_dump_write()
@@ -71,7 +71,7 @@ def test_reconnect_discards_all_firmware_capabilities():
 
 def test_failed_query_does_not_cache_missing_features():
     bridge = MKLinkSerialBridge('TEST_CAPABILITIES')
-    bridge.send_command = Mock(side_effect=[TimeoutError('query failed'), 'MUX_TARGET=1\nDUMP_WRITE_HPM=1'])
+    bridge.send_command = Mock(side_effect=[TimeoutError('query failed'), 'V4.7.5\nMUX_TARGET=1\nDUMP_WRITE_HPM=1'])
     with pytest.raises(TimeoutError):
         bridge.supports_multiplex()
     assert bridge.supports_multiplex()

@@ -51,7 +51,7 @@ describe('DeviceConfigurationPanel', () => {
       hasFirmware: false, changes: { DATA0: '0x5A' } } })
     await flushPromises()
     expect(wrapper.text()).toContain('0x5A')
-    expect(wrapper.get('[data-testid="configuration-plan"]').text()).toContain('写入选项字节')
+    expect(wrapper.get('[data-testid="configuration-plan"]').text()).toBe('执行顺序 · 写入选项字节')
     expect(wrapper.get('[data-testid="configuration-plan"]').text()).not.toContain('烧录固件')
     expect(wrapper.find('[aria-label="RDP"]').exists()).toBe(false)
     await wrapper.get('[aria-label="WDG_SW"]').setValue('1')
@@ -109,6 +109,31 @@ describe('DeviceConfigurationPanel', () => {
     expect(wrapper.get('[role="alert"]').text()).toContain('Device not connected')
     expect(wrapper.find('[data-testid="configuration-timestamp"]').exists()).toBe(false)
     expect(wrapper.text()).not.toContain('未保护')
+    wrapper.unmount()
+  })
+  it('requests the selected native profile and emits a numeric H743 STOP value', async () => {
+    const fetcher = vi.fn(async (_url: RequestInfo | URL) => new Response(JSON.stringify({
+      kind: 'option_bytes', read_supported: true, register_options: true, shadow_supported: true,
+      reason: '', fields: [{ id: 'FZ_IWDG_STOP', current: 1, shadow: 1, bit_width: 1, writable: true }],
+    })))
+    vi.stubGlobal('fetch', fetcher)
+    const wrapper = mount(DeviceConfigurationPanel, { props: { ...props, partNumber: 'STM32H743IITx', taskFormat: 'mkp_v1' } })
+    await flushPromises()
+    expect(String(fetcher.mock.calls[0]?.[0])).toContain('task_format=mkp_v1')
+    await wrapper.get('select[aria-label="FZ_IWDG_STOP"]').setValue('0')
+    expect(wrapper.emitted('update:changes')?.at(-1)).toEqual([{ FZ_IWDG_STOP: 0 }])
+    wrapper.unmount()
+  })
+  it('emits numeric STOP choices for a power-reloaded V4 option job', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => response({
+      kind: 'option_bytes', read_supported: true, control_options: true, reason: '',
+      fields: [{ id: 'nRST_STOP', bit_width: 1, writable: true, current: null }],
+    })))
+    const wrapper = mount(DeviceConfigurationPanel, { props: { ...props, partNumber: 'STM32F407VGTx', taskFormat: 'mkp_v1' } })
+    await flushPromises()
+    expect(wrapper.text()).toContain('恢复目标供电')
+    await wrapper.get('[aria-label="nRST_STOP"]').setValue('1')
+    expect(wrapper.emitted('update:changes')?.at(-1)).toEqual([{ nRST_STOP: 1 }])
     wrapper.unmount()
   })
 })

@@ -40,10 +40,10 @@ class SystemViewSession:
         if self._info is None:
             raise RuntimeError('SystemView requires validated RTT descriptors; use Device.systemview_start')
         if self._bridge.supports_multiplex() is not True:
-            raise RuntimeError('SystemView requires shared MUX firmware; update the probe firmware')
+            raise RuntimeError('SystemView requires shared MUX firmware')
         transport = self._bridge.enable_multiplex()
         if not transport.capabilities & MuxTransport.RTT_UPDATE_CAPABILITY:
-            raise RuntimeError('SystemView requires incremental RTT firmware support; update the probe firmware')
+            raise RuntimeError('SystemView requires incremental RTT firmware support')
         session = MuxRTTSession(transport, self._info, self._channel)
         self._session = session
         result = session.start(addr)

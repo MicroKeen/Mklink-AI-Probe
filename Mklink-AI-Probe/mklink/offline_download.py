@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 import shutil
 import tempfile
+import zlib
 from typing import Callable, Mapping, Optional, Sequence, Union
 
 from mklink.file_content import copy_verified
@@ -64,6 +65,7 @@ class OfflineFirmware:
     algorithm_id: str
     upload_index: Optional[int]
     source_path: Optional[str]
+    algorithm_ids: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -92,8 +94,23 @@ class OfflineDownloadConfig:
     reset_mode: Optional[str] = None
     reset_voltage_mv: Optional[int] = None
 
+    automatic_programming: bool = False
+    native_hpm_job: bool = False
+    jtag_clock_hz: Optional[int] = None
+    max_success_count: Optional[int] = None
+    package_directory: str = ""
+
+    def job_path(self, filename: str) -> str:
+        return f"{self.package_directory}/{filename}" if self.package_directory else filename
+
+    @property
+    def package_name(self) -> str:
+        return self.requested_script_name if self.package_directory or self.native_hpm_job else "MKLINK.MKP"
+
     @property
     def script_name(self) -> str:
+        if self.native_hpm_job:
+            return self.requested_script_name
         return script_filename(self.model, self.requested_script_name)
 
     @property
@@ -145,6 +162,60 @@ def _file_name(value: object, label: str, suffixes: tuple[str, ...]) -> str:
     return text
 
 
+def native_job_path(directory: str, filename: str) -> str:
+    """Return one screen-selectable FAT path, counted in the firmware's UTF-8 bytes."""
+    if directory and (not isinstance(directory, str) or not re.fullmatch(r"[A-Za-z0-9_., %&()=\[\]{}-]+", directory)
+                      or directory.startswith((".", " "))):
+        raise OfflineDownloadError("请输入下载器屏幕可显示的英文 U 盘目录名")
+    for component in (directory, filename) if directory else (filename,):
+        if (not isinstance(component, str) or not component or component.endswith((".", " "))
+                or any(ord(char) < 32 or char in '<>:"/\\|?*' for char in component)
+                or re.fullmatch(r"(?i:CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³])", component.split(".")[0].rstrip())):
+            raise OfflineDownloadError("Invalid FAT job directory or filename")
+    relative = f"{directory}/{filename}" if directory else filename
+    if len(("/" + relative).encode("utf-8")) > 63:
+        raise OfflineDownloadError("The probe screen path exceeds 63 UTF-8 bytes including the leading slash")
+    return relative
+
+
+def screen_package_name(filename: str) -> str:
+    if (not isinstance(filename, str) or not re.fullmatch(r'[A-Za-z0-9_., %&()=\[\]{}-]+\.MKP', filename, re.I)
+            or filename.startswith(('.', ' '))):
+        raise OfflineDownloadError('请重命名第一个 BIN 或 HEX 文件，使用下载器屏幕可显示的英文文件名。')
+    native_job_path('', filename)
+    return filename
+
+
+def deployed_native_path(values: Mapping[str, object]) -> str:
+    """Validate the addressed file before a caller can dispatch any native trigger."""
+    hpm = values.get('task_format') == 'hpm_v1'
+    raw = values.get('script_name', '' if hpm else 'MKLINK.MKP')
+    if not isinstance(raw, str) or not raw.isascii() or not raw:
+        raise OfflineDownloadError('Expected the deployed ASCII job path')
+    parts = raw.removeprefix('/').split('/')
+    if len(parts) not in (1, 2) or not all(parts) or not parts[-1].lower().endswith('.mkp'):
+        raise OfflineDownloadError('Expected the deployed job path and matching task format')
+    folder = parts[0] if len(parts) == 2 else ''
+    name = parts[-1]
+    if values.get('package_directory', folder) != folder:
+        raise OfflineDownloadError('Job path does not match the deployment directory')
+    if hpm and not folder:
+        raise OfflineDownloadError('HPM .MKP jobs require a named directory')
+    if folder or hpm:
+        if values.get('model') != 'V4':
+            raise OfflineDownloadError('Named offline jobs require V4')
+    elif name.upper() != 'MKLINK.MKP':
+        raise OfflineDownloadError('The fixed offline slot is MKLINK.MKP')
+    return native_job_path(folder, name)
+
+
+def checked_job_folder(root: Path, directory: str) -> Path:
+    folder = root / directory
+    if folder.resolve() != root.resolve() / directory or folder.is_symlink() or (folder.exists() and not folder.is_dir()):
+        raise OfflineDownloadError("Job directory does not identify a directory on the selected volume")
+    return folder
+
+
 def script_filename(model: str, requested_name: str) -> str:
     normalized = str(model).upper()
     if normalized not in _MODELS:
@@ -172,12 +243,17 @@ def parse_offline_config(
     if model == "AUTO" or model not in _MODELS:
         raise OfflineDownloadError("probe model could not be detected")
 
+    automatic = _strict_bool(payload.get("automatic_programming", False), "automatic programming")
+    if automatic and (model != 'V4' or payload.get('task_format') not in ('mkp_v1', 'hpm_v1')):
+        raise OfflineDownloadError('Automatic board replacement requires a native V4 job')
     count = _positive_int(
         payload.get("auto_download_count", 1),
         "automatic download count",
         1,
         9999,
     )
+    if automatic and count != 1:
+        raise OfflineDownloadError('Continuous automatic programming cannot have a finite board count')
     if model == "V2" and count != 1:
         raise OfflineDownloadError("V2 automatic download count must be 1")
     timeout = _positive_int(
@@ -200,11 +276,35 @@ def parse_offline_config(
     except ValueError as error:
         raise OfflineDownloadError("SWD " + str(error)) from error
     target_part = str(payload.get("target_part") or "").strip() or None
+    from mklink import stm32h743_options as h7
+    from mklink import stm32h7_field_options as h7fields, stm32_stop_options as stops
+    native_arm = model in ('V3', 'V4') and payload.get('task_format') == 'mkp_v1'
+    register_job = native_arm and h7.matches(target_part)
+    recovery_only = False
+    if (native_arm and not payload.get('firmwares')
+            and payload.get('unlock_before_download') is True and not payload.get('lock_after_download')
+            and not payload.get('option_bytes') and not payload.get('erase_all_before_download')):
+        from mklink.offline_security import offline_security_capability
+        capability = offline_security_capability(model, target_part, 'mkp_v1')
+        recovery_only = capability.get('standalone_unlock', False)
+        if recovery_only and capability['voltage_options_mv'] and type(payload.get('security_voltage_mv')) is not int:
+            raise OfflineDownloadError('Select the power restore voltage for standalone erase-and-unlock')
     try:
         hpm_user_otp = resolve_hpm_otp(payload.get("hpm_user_otp"), target_part or '', model)
-        option_bytes = resolve_option_plan(
-            target_part or "", model, payload.get("option_bytes", {})
-        )
+        changes = payload.get("option_bytes", {})
+        from mklink import stm32_option_control as control, stm32_pair_options as pairs
+        if changes and native_arm and stops.resolve(target_part):
+            option_bytes = stops.field_plan(target_part, changes, payload.get('security_voltage_mv'))
+        elif changes and native_arm and h7fields.resolve(target_part):
+            option_bytes = h7fields.field_plan(target_part, changes)
+        elif register_job and changes:
+            option_bytes = h7.field_plan(target_part, changes)
+        elif changes and native_arm and pairs.resolve(target_part):
+            option_bytes = pairs.field_plan(target_part, changes, payload.get('security_voltage_mv'))
+        elif changes and native_arm and control.resolve(target_part):
+            option_bytes = control.field_plan(target_part, changes, payload.get('security_voltage_mv'))
+        else:
+            option_bytes = resolve_option_plan(target_part or '', model, changes)
     except (ValueError, OSError) as error:
         raise OfflineDownloadError(str(error)) from error
     from mklink.hpm_config import is_hpm_target, normalize_hpm_configuration
@@ -214,7 +314,7 @@ def parse_offline_config(
     duration = payload.get("beep_duration_ms", 1000)
     if isinstance(duration, bool) or not isinstance(duration, (int, str)):
         raise OfflineDownloadError("Beep duration (ms) must be an integer")
-    beep_duration_ms = _positive_int(duration, "Beep duration (ms)", 1, 10000)
+    beep_duration_ms = _positive_int(duration, "Beep duration (ms)", 0 if model == "V3" else 1, 10000)
     reset_after_download = _strict_bool(payload.get("reset_after_download", True), "completion reset")
     verify_after_download = _strict_bool(payload.get("verify_after_download", True), "verify after download")
     if hpm_target and not verify_after_download:
@@ -251,12 +351,12 @@ def parse_offline_config(
             raise OfflineDownloadError("USART ISP requires an HPM target and HPMLINK V4 firmware")
         if hpm_user_otp or option_bytes:
             raise OfflineDownloadError("USART ISP requires its own OTP recipe; JTAG OTP and ARM option bytes are not supported")
-        if payload.get("board") or payload.get("hpm_flash_cfg"):
+        if payload.get("hpm_flash_cfg"):
             raise OfflineDownloadError("USART ISP requires separate NOR options, not JTAG board/flash configuration")
         try:
             from mklink.hpm_isp import integer
             integer(payload.get("auto_download_count", 1), "ISP automatic download count", 1, 9999)
-            isp = parse_hpm_isp_config(payload.get("hpm_isp"))
+            isp = parse_hpm_isp_config(payload.get("hpm_isp"), target_part=target_part, board=payload.get("board"))
         except ValueError as error:
             raise OfflineDownloadError(str(error)) from error
     elif payload.get("hpm_isp") is not None:
@@ -275,7 +375,7 @@ def parse_offline_config(
     raw_hpm_flash_cfg = payload.get("hpm_flash_cfg")
     if not hpm_target and (raw_board or raw_hpm_flash_cfg not in (None, "")):
         raise OfflineDownloadError("HPM board and flash config are only valid for HPM targets")
-    board = None
+    board = raw_board.casefold() or None
     hpm_flash_cfg = None
     if hpm_target and isp is None:
         try:
@@ -341,7 +441,7 @@ def parse_offline_config(
         )
     if hpm_target and algorithms:
         raise OfflineDownloadError("HPM targets do not use FLM algorithms")
-    if not hpm_target and not algorithms and option_bytes is None:
+    if not hpm_target and not algorithms and option_bytes is None and not recovery_only:
         raise OfflineDownloadError("at least one FLM algorithm is required")
     if option_bytes and any(item.file_name.casefold() == 'stm32f10x_opt.flm' for item in algorithms):
         raise OfflineDownloadError('The option algorithm is managed internally; do not replace it with a firmware algorithm')
@@ -359,7 +459,12 @@ def parse_offline_config(
         if firmware_id.casefold() in seen_firmware_ids:
             raise OfflineDownloadError("firmware ids must be unique")
         seen_firmware_ids.add(firmware_id.casefold())
-        file_name = _file_name(raw.get("file_name"), "firmware file name", (".bin", ".hex"))
+        name = raw.get("file_name")
+        if (payload.get("task_format") in ("mkp_v1", "hpm_v1") and isinstance(name, str)
+                and not _SAFE_FILE_NAME.fullmatch(name) and Path(name).name == name and "/" not in name and "\\" not in name
+                and all(ord(c) >= 32 and c not in '<>:"|?*' for c in name)):
+            name = f"image-{index + 1}{Path(name).suffix.lower()}"
+        file_name = _file_name(name, "firmware file name", (".bin", ".hex"))
         if isp is not None and len(file_name) > 240:
             raise OfflineDownloadError("ISP BIN file names must be at most 240 ASCII characters")
         if file_name.casefold() in seen_firmware_names:
@@ -371,7 +476,16 @@ def parse_offline_config(
         if isp is not None and image_format != "bin":
             raise OfflineDownloadError("USART ISP requires BIN files with explicit addresses")
         algorithm_id = str(raw.get("algorithm_id") or "").strip()
-        if not hpm_target and algorithm_id.casefold() not in seen_algorithm_ids:
+        multi = raw.get("algorithm_ids", [])
+        if not isinstance(multi, list) or any(not isinstance(key, str) for key in multi):
+            raise OfflineDownloadError("algorithm_ids must be a list of FLM identifiers")
+        if multi:
+            keys = [key.casefold() for key in multi]
+            if hpm_target or image_format != "hex" or algorithm_id or len(set(keys)) != len(keys):
+                raise OfflineDownloadError("Choose either one FLM or a set of distinct FLMs for an ARM HEX image")
+            if not set(keys) <= seen_algorithm_ids:
+                raise OfflineDownloadError("firmware references an unknown FLM algorithm")
+        elif not hpm_target and algorithm_id.casefold() not in seen_algorithm_ids:
             raise OfflineDownloadError("firmware references an unknown FLM algorithm")
         base_address = None
         if image_format == "bin":
@@ -400,11 +514,12 @@ def parse_offline_config(
                 format=image_format,
                 base_address=base_address,
                 algorithm_id=algorithm_id,
+                algorithm_ids=tuple(multi),
                 upload_index=upload_index,
                 source_path=source_path,
             )
         )
-    if not firmwares and option_bytes is None:
+    if not firmwares and option_bytes is None and not recovery_only:
         raise OfflineDownloadError("at least one firmware file is required")
     if isp is not None and len(firmwares) > 8:
         raise OfflineDownloadError("USART ISP supports at most 8 BIN files")
@@ -417,12 +532,60 @@ def parse_offline_config(
         )
     except ValueError as error:
         raise OfflineDownloadError(str(error)) from error
-    if not firmwares and (security or erase_all_before_download):
+    if not firmwares and (security or erase_all_before_download) and not recovery_only:
         raise OfflineDownloadError('Configuration-only scripts cannot erase firmware or change read protection')
 
+    native_hpm = payload.get('task_format') == 'hpm_v1'
+    jtag_clock = payload.get('jtag_clock_hz')
+    if jtag_clock is not None:
+        from mklink.native_hpm import valid_job_clock
+        if not (native_hpm and hpm_target and isp is None and valid_job_clock(jtag_clock)):
+            raise OfflineDownloadError('Select a supported clock for a native HPM JTAG job')
+    maximum = payload.get('max_success_count')
+    if 'max_success_count' in payload:
+        if type(maximum) is not int or not 0 <= maximum <= 999999:
+            raise OfflineDownloadError('累计成功上限须为 0 到 999999 的整数。')
+        if not ((native_arm and not hpm_target) or (native_hpm and hpm_target and not isp_otp and not hpm_user_otp)):
+            raise OfflineDownloadError('成功次数跟踪需要 ARM 原生 MKP 或无 OTP 的 HPM 原生编程任务。')
+    if native_hpm and (model != 'V4' or not hpm_target or hpm_user_otp or not firmwares):
+        raise OfflineDownloadError('HPMJOB1 requires a V4 HPM target and firmware images. JTAG OTP is unavailable in this file format.')
+    if native_hpm and any(key in payload for key in ('swd_clock_hz', 'wait_idcode_timeout_ms', 'beep_on_completion', 'beep_duration_ms')):
+        raise OfflineDownloadError('HPMJOB1 inherits the probe clock and screen policy; set ISP completion inside hpm_isp')
+    if isp is not None and maximum is not None and count != 1:
+        raise OfflineDownloadError('计数任务每次只允许烧录一块板。')
+    from mklink.hpm_config import isp_uuid_supported
+    if automatic and isp is not None and (maximum is None or not isp_uuid_supported(target_part)):
+        raise OfflineDownloadError('UART ISP 自动换板需要计数及支持出厂 UUID 的目标型号。')
+    if native_hpm and isp is None and count != 1:
+        raise OfflineDownloadError('Native HPM JTAG jobs support one board per screen selection')
+    directory = payload.get('package_directory', '')
+    if not isinstance(directory, str) or directory and (model != 'V4' or not (native_hpm or native_arm)):
+        raise OfflineDownloadError('Named job directories require a native V4 screen job')
+    requested = payload.get('script_name')
+    if isinstance(requested, str) and requested.lower().endswith('.hpm'):
+        raise OfflineDownloadError('请选择与第一个 BIN 或 HEX 同名的 .MKP 烧录包。')
+    if native_hpm or directory:
+        if not directory:
+            raise OfflineDownloadError('请为同名 .MKP 任务填写一级 U 盘目录。')
+        first = raw_firmwares[0] if raw_firmwares else {}
+        original = first.get('original_name') or first.get('file_name', 'MKLINK.bin')
+        if not isinstance(original, str) or Path(original).suffix.lower() not in ('.bin', '.hex'):
+            raise OfflineDownloadError('Expected the original BIN or HEX filename')
+        job_name = screen_package_name(original.rsplit('.', 1)[0] + '.MKP')
+        if native_hpm and requested is not None and requested != job_name:
+            raise OfflineDownloadError('HPM 烧录包必须与第一个镜像同名，并使用 .MKP 扩展名。')
+        native_job_path(directory, job_name)
+    else:
+        job_name = str(requested or 'offline_download.py')
+    if native_hpm:
+        for image in firmwares:
+            if directory and maximum is None:
+                native_job_path(directory, image.file_name)
+            if isp is not None and not image.file_name.endswith(('.bin', '.BIN')):
+                raise OfflineDownloadError('Native ISP image filenames must end in .bin or .BIN')
     return OfflineDownloadConfig(
-        model=model,
-        requested_script_name=str(payload.get("script_name") or "offline_download.py"),
+        automatic_programming=automatic, native_hpm_job=native_hpm, jtag_clock_hz=jtag_clock, model=model, package_directory=directory,
+        max_success_count=maximum, requested_script_name=job_name,
         auto_download_count=count,
         wait_idcode_timeout_ms=timeout,
         swd_clock_hz=swd_clock,
@@ -438,8 +601,8 @@ def parse_offline_config(
         programming_protocol=protocol,
         hpm_isp=isp,
         hpm_isp_otp=isp_otp,
-        beep_on_completion=beep_on_completion,
-        beep_duration_ms=beep_duration_ms,
+        beep_on_completion=beep_on_completion and model != "V3",
+        beep_duration_ms=0 if model == "V3" else beep_duration_ms,
         reset_mode=reset_mode,
         reset_voltage_mv=reset_voltage_mv,
         reset_after_download=reset_after_download,
@@ -571,7 +734,7 @@ def _reset_preflight_lines(config: OfflineDownloadConfig) -> list[str]:
         return []
     return [
         "    if cmd.reset_target(0) != -1:",
-        '        print("Upgrade downloader firmware: completion reset support required")',
+        '        print("Completion reset unsupported")',
         "        abort = True",
         "        break",
     ]
@@ -628,7 +791,7 @@ def _generate_v2_script(config: OfflineDownloadConfig) -> str:
         "abort = False",
         "for i in range(1):",
         f"    if cmd.set_swd_clock({config.swd_clock_hz}) != 0:",
-        '        print("debug clock rejected; upgrade downloader firmware")',
+        '        print("debug clock rejected")',
         "        abort = True",
         "        break",
     ]
@@ -648,10 +811,92 @@ def _generate_v2_script(config: OfflineDownloadConfig) -> str:
     return "\n".join(lines)
 
 
-def generate_offline_script(config: OfflineDownloadConfig) -> str:
+def validate_hpm_firmwares(config, sources):
+    from mklink.cmsis_dap.errors import FlashError
+    from mklink.hpm_config import hpm_flash_region
+    from mklink.hpm_image import file_erase_ranges
+
+    region = hpm_flash_region(config.target_part, config.board)
+    if config.hpm_isp is not None:
+        from mklink.hpm_isp import validate_images
+        paths = {}
+        for image in config.firmwares:
+            path = sources.get(image.id) or image.source_path
+            if not path:
+                raise OfflineDownloadError(f"Supply {image.file_name} to check the ISP Flash range")
+            paths[image.id] = Path(path)
+        try:
+            validate_images(config, paths)
+        except (OSError, ValueError) as error:
+            raise OfflineDownloadError(str(error)) from error
+        return
+    if not region.sector_size:
+        return
+    sectors = []
+    try:
+        for fw in config.firmwares:
+            path = sources.get(fw.id) or fw.source_path
+            if not path:
+                raise OfflineDownloadError(f"Supply {fw.file_name} to check the image and erase sectors for {region.name}")
+            for start, end in file_erase_ranges(region, Path(path), fw.format, fw.base_address):
+                sectors.append((start, end, fw.file_name))
+    except (FlashError, OSError, ValueError) as error:
+        raise OfflineDownloadError(str(error)) from error
+    sectors.sort()
+    for first, second in zip(sectors, sectors[1:]):
+        if second[0] < first[1]:
+            raise OfflineDownloadError(f"{first[2]} and {second[2]} share an erase sector at 0x{second[0]:08X}")
+
+
+def _require_script_options(config):
+    from mklink import stm32h743_options as h7
+    from mklink import stm32_option_control as control, stm32_pair_options as pairs
+    from mklink import stm32_stop_options as stops
+    family = config.security.family if config.security else None
+    register_families = ('stm32h743-rdp1', 'stm32-control-rdp1', 'stm32l010-direct-rdp1', 'stm32-pair-rdp1')
+    if (isinstance(config.option_bytes, (h7.FieldPlan, control.FieldPlan, pairs.FieldPlan, stops.FieldPlan))
+            or family in register_families or (config.model == 'V4' and family == 'stm32g474-rdp1')):
+        raise OfflineDownloadError('This option job requires the native MKP format')
+
+
+def generate_offline_script(config: OfflineDownloadConfig, *, firmware_sources=None, algorithm_sources=None) -> str:
+    _require_script_options(config)
+    if any(row.algorithm_ids for row in config.firmwares):
+        from .offline_hex import expand_hex
+        with tempfile.TemporaryDirectory(prefix='mklink-hex-preview-') as temp:
+            files = _script_sources(config.firmwares, firmware_sources, 'firmware')
+            loaders = _script_sources(config.algorithms, algorithm_sources, 'FLM')
+            config, firmware_sources = expand_hex(config, files, loaders, temp)
+    # The legacy ISP SDK can render a template before the BIN files are selected.
+    # HTTP previews and concrete bundles always pass sources and validate their bytes.
+    isp_template = (config.hpm_isp is not None and not config.native_hpm_job
+                    and firmware_sources is None and not any(fw.source_path for fw in config.firmwares))
+    if config.native_hpm_job and config.max_success_count is not None:
+        from mklink.hpm_job_counter import prepared_job
+        with prepared_job(config, firmware_sources) as (recipe_bytes, _images):
+            return recipe_bytes.decode('ascii')
+    if config.is_hpm and not isp_template:
+        validate_hpm_firmwares(config, firmware_sources or {})
+    return _render_offline_script(config)
+
+
+def _render_offline_script(config: OfflineDownloadConfig) -> str:
     if config.hpm_isp is not None:
         from mklink.hpm_isp import generate_script
-        return generate_script(config)
+        return generate_script(config, native=True) if config.native_hpm_job else generate_script(config)
+    if config.native_hpm_job:
+        from mklink.native_hpm import recipe
+        setup = ("hpm.flash_cfg(" + ",".join(word.rstrip("uU") for word in config.hpm_flash_cfg) + ")"
+                 if config.hpm_flash_cfg else f'hpm.board("{config.board}")')
+        calls = [setup]
+        for firmware in config.firmwares:
+            image = ("/" if config.package_directory else "") + config.job_path(firmware.file_name)
+            if firmware.format == 'hex':
+                calls.append(f'hpm.program_hex("{image}")')
+            else:
+                calls.append(f'hpm.program_verified("{image}",0x{firmware.base_address:08X})')
+        return recipe(calls, automatic=config.automatic_programming, max_success_count=config.max_success_count,
+                      jtag_clock_hz=config.jtag_clock_hz)
     if config.model == "V2":
         return _generate_v2_script(config)
     read_idcode = ("hpm.read_idcode()" if config.is_hpm else
@@ -674,7 +919,7 @@ def generate_offline_script(config: OfflineDownloadConfig) -> str:
         "    if abort:",
         "        break",
         f"    if cmd.set_swd_clock({config.swd_clock_hz}) != 0:",
-        '        print("debug clock rejected; upgrade downloader firmware")',
+        '        print("debug clock rejected")',
         "        abort = True",
         "        break",
         '    print("=== Auto Download Round:", i + 1, "===")',
@@ -706,7 +951,7 @@ def generate_offline_script(config: OfflineDownloadConfig) -> str:
         insert_at = lines.index("    elapsed = 0")
         lines[insert_at:insert_at] = [
             '    if hpm.jtag_presence_supported() != 1:',
-            '        print("Upgrade HPMLink: live JTAG connection detection required")',
+            '        print("Live JTAG connection detection required")',
             '        abort = True',
             '        break',
         ]
@@ -714,7 +959,7 @@ def generate_offline_script(config: OfflineDownloadConfig) -> str:
         insert_at = lines.index("    elapsed = 0")
         lines[insert_at:insert_at] = [
             '    if hpm.program_hex() != -1:',
-            '        print("Upgrade downloader firmware: HPM HEX support required")',
+            '        print("HPM HEX support required")',
             '        abort = True',
             '        break',
         ]
@@ -729,7 +974,7 @@ def generate_offline_script(config: OfflineDownloadConfig) -> str:
         lines.extend([
             '    # Capability probe: no file/target access, signed failure required.',
             '    if hpm.program_verified() != -1:',
-            '        print("Upgrade HPMLink: verified offline programming required for OTP")',
+            '        print("Verified offline programming required for OTP")',
             '        abort = True',
             '        break',
         ])
@@ -874,7 +1119,7 @@ def _transactional_copy(
     disk_root: Path,
     files: Sequence[tuple[Path, Optional[Path], Optional[bytes]]],
     recovery_callback: Optional[Callable[[Optional[Path]], None]] = None,
-    *, hpm_hex_files: frozenset[str] = frozenset(),
+    *, hpm_hex_files: frozenset[str] = frozenset(), hpm_config=None,
 ) -> list[str]:
     stage = Path(tempfile.mkdtemp(prefix="mklink-offline-staging-"))
     backup_root = stage / "backup"
@@ -897,11 +1142,17 @@ def _transactional_copy(
                 else:
                     staged.write_bytes(content or b"")
 
+            if hpm_config is not None:
+                validate_hpm_firmwares(hpm_config, {fw.id: staged_root / hpm_config.job_path(fw.file_name) for fw in hpm_config.firmwares})
             if recovery_callback is not None:
                 recovery_callback(stage)
             for relative, _source, _content in files:
                 relative = _relative_destination(relative)
                 destination = disk_root / relative
+                if hpm_config and hpm_config.package_directory:
+                    checked_job_folder(disk_root, hpm_config.package_directory)
+                    if destination.is_symlink() or destination.resolve() != disk_root / relative:
+                        raise OfflineDownloadError("Invalid file in job directory")
                 staged = staged_root / relative
                 destination.parent.mkdir(parents=True, exist_ok=True)
                 if destination.exists():
@@ -987,8 +1238,18 @@ def require_verify_capabilities(config: OfflineDownloadConfig, response: str) ->
     missing = [capability for capability in required_verify_capabilities(config) if capability not in lines]
     if missing:
         raise OfflineDownloadError(
-            "请升级下载器固件以支持所选脱机烧录配置 / Upgrade downloader firmware: " + ", ".join(missing)
+            "下载器未声明所选脱机配置要求的能力 / Required probe capabilities: " + ", ".join(missing)
         )
+
+
+def _script_sources(rows, supplied, description):
+    sources = {}
+    for row in rows:
+        if row.source_path and not supplied:
+            sources[row.id] = Path(row.source_path)
+        else:
+            sources[row.id] = _source_for(supplied or {}, item_id=row.id, upload_index=row.upload_index, description=description)
+    return sources
 
 
 def deploy_offline_bundle(
@@ -1000,9 +1261,38 @@ def deploy_offline_bundle(
     recovery_callback: Optional[Callable[[Optional[Path]], None]] = None,
     isp_capability_response: Optional[str] = None,
     firmware_capability_response: Optional[str] = None,
+    hpm_bridge=None,
 ) -> dict:
-    require_verify_capabilities(config, firmware_capability_response or "")
-    if config.hpm_isp is not None:
+    _require_script_options(config)
+    if any(row.algorithm_ids for row in config.firmwares):
+        from .offline_hex import expand_hex
+        with tempfile.TemporaryDirectory(prefix='mklink-hex-deploy-') as temp:
+            files = _script_sources(config.firmwares, firmware_sources, 'firmware')
+            loaders = _script_sources(config.algorithms, algorithm_sources, 'FLM')
+            prepared, files = expand_hex(config, files, loaders, temp)
+            return deploy_offline_bundle(prepared, disk_root, firmware_sources=files, algorithm_sources=loaders,
+                                         recovery_callback=recovery_callback, isp_capability_response=isp_capability_response,
+                                         firmware_capability_response=firmware_capability_response, hpm_bridge=hpm_bridge)
+    if config.native_hpm_job:
+        from mklink.mkp_transport import bound_hpm_disk
+        if hpm_bridge is None or bound_hpm_disk(hpm_bridge)[1].resolve() != Path(disk_root).resolve():
+            raise OfflineDownloadError('HPMJOB1 requires the application volume of the selected native V4')
+        from mklink.mkp_transport import require_unified_hpm
+        if not config.package_directory or not config.script_name.lower().endswith('.mkp'):
+            raise OfflineDownloadError('HPM .MKP 任务需要放在用户指定的目录内。')
+        require_unified_hpm(hpm_bridge)
+        if config.jtag_clock_hz is not None:
+            from mklink.probe_info import HPM_JOB_JTAG_CLOCK
+            if not hpm_bridge.read_feature_page1() & HPM_JOB_JTAG_CLOCK:
+                raise OfflineDownloadError('当前下载器固件不支持指定脱机 JTAG 时钟。')
+        if config.automatic_programming:
+            from mklink.probe_info import AUTOMATIC_BOARD_CHANGE, HPM_ISP_PACKAGE_COUNTER
+            feature = HPM_ISP_PACKAGE_COUNTER if config.hpm_isp is not None else AUTOMATIC_BOARD_CHANGE
+            if not hpm_bridge.read_feature_page1() & feature:
+                raise OfflineDownloadError('当前下载器固件不支持按键启动后自动换板。')
+    else:
+        require_verify_capabilities(config, firmware_capability_response or "")
+    if config.hpm_isp is not None and not (config.native_hpm_job and config.max_success_count is not None):
         from mklink.hpm_isp import require_capability, require_otp_job_capability
         try:
             require_capability(isp_capability_response or "")
@@ -1014,10 +1304,18 @@ def deploy_offline_bundle(
     if not disk.is_dir():
         raise OfflineDownloadError("MICROKEEN disk is unavailable")
 
+    if config.package_directory:
+        checked_job_folder(disk, config.package_directory)
+    if config.native_hpm_job:
+        from mklink.hpm_job_counter import deploy_tracked, protect_existing
+        if config.max_success_count is not None:
+            return deploy_tracked(config, disk, firmware_sources, hpm_bridge)
+        protect_existing(disk, config)
+
     plan = []
     seen_destinations = set()
     for firmware in config.firmwares:
-        relative = Path(firmware.file_name)
+        relative = Path(config.job_path(firmware.file_name))
         source = _source_for(
             firmware_sources,
             item_id=firmware.id,
@@ -1101,7 +1399,7 @@ def deploy_offline_bundle(
         ).encode("utf-8")
         plan.append((Path("CFG") / options.config_dir / "options.json", None, manifest))
 
-    script_relative = Path("python") / config.script_name
+    script_relative = Path(config.job_path(config.script_name)) if config.native_hpm_job else Path("python") / config.script_name
     if config.hpm_isp is not None:
         from mklink.hpm_isp import validate_images
         try:
@@ -1109,17 +1407,18 @@ def deploy_offline_bundle(
                 upload_index=f.upload_index, description="firmware") for f in config.firmwares})
         except ValueError as error:
             raise OfflineDownloadError(str(error)) from error
-    plan.append(
-        (script_relative, None, generate_offline_script(config).encode("utf-8"))
-    )
-    if config.is_hpm and any(f.format == "hex" for f in config.firmwares):
+    script_bytes = _render_offline_script(config).encode("utf-8")
+    plan.append((script_relative, None, script_bytes))
+    if config.is_hpm:
         deployed = _transactional_copy(disk, plan, recovery_callback,
-            hpm_hex_files=frozenset(f.file_name.casefold() for f in config.firmwares if f.format == "hex"))
+            hpm_hex_files=frozenset(config.job_path(f.file_name).casefold() for f in config.firmwares if f.format == "hex"),
+            hpm_config=config)
     else:
         deployed = _transactional_copy(disk, plan, recovery_callback)
     return {
         "status": "deployed",
+        **({"task_format": "hpm_v1", "package_crc": zlib.crc32(script_bytes)} if config.native_hpm_job else {}),
         "model": config.model,
-        "script_name": config.script_name,
+        "script_name": script_relative.as_posix() if config.native_hpm_job else config.script_name,
         "files": deployed,
     }

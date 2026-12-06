@@ -20,7 +20,7 @@ python -B -m mklink read-ram --probe $probe --addr 0xE000ED00 --size 4
 
 `axf` 可选，提供 ELF、AXF 或 IAR OUT 的符号。加载或更换符号沿用当前硬件连接。用 `mklink image-target <文件>` 查看文件标注的器件及工程依据。要限定实物型号可传 `mcu="s32k312"`；在线烧录另外校验所选目标及算法。
 
-硬件识别要求 HELLO 能力位 0x2000 和 0x4000。显式要求 S32K3 且固件缺能力时会提示升级。新会话若读不到已知系列 TARGETID，默认连接继续普通路径。芯片报错保留 `step`、`reason`、`actual`；失效的绑定需显式重连。
+硬件识别要求 HELLO 能力位 0x2000 和 0x4000。显式要求 S32K3 且缺少能力时，连接会报告缺少的能力并停止。新会话若读不到已知系列 TARGETID，默认连接继续普通路径。芯片报错保留 `step`、`reason`、`actual`；失效的绑定需显式重连。
 
 Skill 首次加载以 `ping(force_update_check=True, background_update_check=True)` 发起客户端
 版本检查，继续任务，后续用 `ping(background_update_check=True)` 取结果。发现 Skill 新版
@@ -30,9 +30,9 @@ Skill 首次加载以 `ping(force_update_check=True, background_update_check=Tru
 
 连接结果和 `gui_call('device_status')` 共用 `firmware_compatibility`：`checked` 表示已读取
 可识别型号的文本能力，`warnings` 列出已确认缺少的能力；未进行 HELLO 的能力不据此判缺失。
-Web GUI 显示同一清单，AI/CLI 客户端应转述升级提醒。操作返回 `firmware_warning` 或
-`firmware_upgrade_required` 时同样提示用户升级匹配型号的下载器固件并重新连接；提示不授权
-自动升级。采集中写入只走已协商 MUX，缺能力时保持采集，停止后仍可显式写入。
+Web GUI 显示同一清单，AI/CLI 客户端应告知用户哪些功能受限。操作返回 `firmware_warning`
+或历史错误码 `firmware_upgrade_required` 时，转述缺少的能力及受限操作。
+采集中写入只走已协商 MUX，缺能力时保持采集，停止后仍可显式写入。
 普通 RAM 地址限制、调试器占用、超时及未确认的写入结果不归因于旧固件，也不自动重放。
 
 `device_status.firmware_update` 复用连接握手缓存，在首次状态读取后延迟 3 秒后台查询云端，
@@ -42,8 +42,8 @@ Web GUI 显示同一清单，AI/CLI 客户端应转述升级提醒。操作返�
 不要等待检查再开始工作，也不要密集轮询。检查成功缓存 6 小时，断网后 15 分钟再试；
 版本相同/更新或云端不可达时不弹窗，也不把本地索引冒充云端结果。
 缺产品标识时默认 MicroLink，明确 `PROBE_PRODUCT=HPMLINK` 时使用 HPMLink 通道；
-已连接但版本无法解析（含未知或冲突标识）时返回 `status=unrecognized`，直接提醒
-升级并进入同一固件页面；不猜版本或自动选固件文件。当前版本取握手原文中的第一个
+已连接但版本无法解析（含未知或冲突标识）时返回 `status=unrecognized`，此时只能报告固件身份未确认。
+当前版本取握手原文中的第一个
 版本行，历史版本不参与判断；重连清除旧缓存，不增加串口查询。
 能力协商仍决定实际功能，升级提示不授权刷写；采集须由用户停止后再显式确认升级。
 
@@ -80,7 +80,7 @@ python -m mklink runtime call device_status --probe "电机板"
 
 设备 ID 来自 VID、PID 和 USB 序列号，COM 编号变化不影响身份。多个下载器同时
 插入时必须明确选择，GUI 在配置页选择设备后连接。
-配置页底部的后台管理支持本机别名，MCP 支持 `discover_probes`、`set_probe_alias`。
+后台设置的“运行环境”支持本机别名，MCP 支持 `discover_probes`、`set_probe_alias`。
 别名不区分大小写地检查重名；空字符串清除别名。缺少或重复序列号时只提供临时
 位置身份，拒绝持久别名。不得用某个临时身份假定设备换口后仍是同一台。
 
@@ -221,6 +221,7 @@ HPM V4 的 JTAG 完整读视图使用 `otp_words=True`，CLI 对应
 SWD/JTAG 分别保存，默认 10 MHz；选择接口只保存配置，不切换物理调试模式。
 先读 `gui_call("debug_speed")` 的 `active_interface`、`interfaces`、`clocks_hz` 和 `apply_state`，
 再传 `set_debug_speed(clock_hz=...)` 或兼容 `profile="medium"`，两者只能选一个。
+V3 的原生 INFO 声明 `NATIVE_SWD_CLOCK_V1=1` 时，SWD 的 `custom_range_hz` 为 1 至 10,000,000 Hz，此外可选 20 或 30 MHz。连接设置中可直接输入整数 Hz 后点“应用”。无目标时也可配置下载器的应用时钟；IDE 占用时以 `configured` 回执显示待应用。此命令只在命令口空闲时执行一次。
 明确声明能力的 SWD/JTAG 都有 14 档：1/5/10/20/50/100/200/500 kHz、1/2/5/10/20/30 MHz。
 以每个接口的能力为准，不凭 V2/V3/V4 名称推断。现代 SWD 的旧 4 MHz 配置需显式改选；
 JTAG 保留 4 MHz 兼容入口，旧固件只有四档。需要新增档位时更新匹配型号的固件。
@@ -255,8 +256,7 @@ AI 客户端进程仍在运行时可能一直续约，回答结束不等于退�
 和 `runtime_control` 无需先连接设备，可查询并按用户意图结束指定旧会话。
 浏览器将页面暂存到往返缓存后，返回页面会重新登记窗口存在性；这不会重连下载器或
 重新启动采集。窗口完全关闭后停止登记，后台与其他客户端继续运行。
-配置页的“后台管理”显示绑定设备、当前端口、工程、GUI/AI/CLI/SDK 客户端、采集订阅
-和当前操作。四种操作分开执行：
+后台设置的“运行环境”显示绑定设备、端口、工程和当前操作。“会话与采集”显示 GUI/AI/CLI/SDK 客户端和采集订阅。四种操作分开执行：
 
 - 结束会话：只撤销所选 AI/CLI/SDK 会话，保留设备与采集。
 - 停止采集：仍有 AI/CLI/SDK 订阅者时拒绝；先结束对应会话。
@@ -464,7 +464,7 @@ MCP 使用 `gui_call('capture_dump', {...})`，SDK 使用 `call('capture_dump', 
 `start_job(action, request_id=..., confirm=True, arguments=...)` 提交独占任务后立即
 返回记录，使用 `job_status(job_id)` 查询。SDK close 后仍可查询该后台的任务结果，
 但普通硬件调用需要重新显式 connect；close 不释放整个设备，也不取消任务。
-SDK 会话在后台管理页标记为 `sdk`，适用相同的会话续期、订阅与结束会话规则。
+SDK 会话在后台设置的“会话与采集”标记为 `sdk`，适用相同的会话续期、订阅与结束会话规则。
 此阶段后台协议为 7，使用新源码前需要显式退出旧开发后台。
 
 ## 变量快照
@@ -531,11 +531,11 @@ CLI 与管理页遵守同一退出规则：先结束客户端会话、关闭其�
 释放 CDC 或访问 MCU 不要求停止独立 UART/Modbus；退出整个后台仍要求先停止它们。
 共享窗口仅登记自身存在性，不再启动旧浏览器的“最后窗口关闭即释放设备”租约。
 
-后台管理中释放下载器后，页面会立即刷新连接状态。再次快捷连接时按原 USB 身份
+“后台设置 → 运行环境”中释放下载器后，页面会立即刷新连接状态。再次快捷连接时按原 USB 身份
 选择当前命令端口，并恢复该后台上次的 AXF、芯片和 ELF 后端；不会用旧 COM 号
 覆盖身份选择。已连接的后台保留当前符号，AI 显式要求不同符号时仍会拒绝。
 
-RTT 页面停止被其他订阅者拒绝时，显示和本地暂停状态继续保留。可到后台管理结束
+RTT 页面停止被其他订阅者拒绝时，显示和本地暂停状态继续保留。可到“后台设置 → 会话与采集”结束
 指定会话后再显式停止采集；关闭一个窗口不会替其他窗口或 AI 停止采集。
 
 MCP 服务正常结束时主动解除自己的会话，即使没有调用 detach，也不会替 GUI

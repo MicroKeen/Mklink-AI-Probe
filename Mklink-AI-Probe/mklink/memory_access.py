@@ -106,7 +106,7 @@ def read_memory(
     bridge: "MKLinkSerialBridge | None" = None,
     project_root: str = ".",
 ) -> tuple[bytes, str]:
-    """Read target memory via MKLink ``cmd.read_ram``.
+    """Read target memory on the selected probe.
 
     Returns ``(parsed_bytes, raw_response)``. The parsed bytes may be empty if
     the device firmware returned a format this parser does not understand.
@@ -119,36 +119,30 @@ def read_memory(
         project_root: Used only when opening a fresh bridge, for MCU profile
             matching during SWD DP init.
     """
+    from contextlib import ExitStack
     from mklink.bridge import MKLinkSerialBridge
-
+    from mklink.probe_info import pika_free
     addr_s = f"0x{address:08X}" if isinstance(address, int) else address
 
-    if bridge is not None:
+    with ExitStack() as stack:
+        if bridge is None:
+            from mklink.cli import _resolve_port
+            from mklink.device import initialize_target
+            from mklink.flash import MKLinkFlash
+            bridge = MKLinkSerialBridge(_resolve_port(port))
+            if not bridge.connect():
+                raise ConnectionError("MKLink connection failed")
+            stack.callback(bridge.close)
+            if pika_free(bridge):
+                bridge.identify_swd_target()
+            initialize_target(bridge, MKLinkFlash(bridge), project_root=project_root)
+        if pika_free(bridge):
+            if save:
+                raise ValueError('Device-side RAM dump files require the legacy interpreter. Save the returned bytes on the host.')
+            return bridge.enable_multiplex().read_memory(int(addr_s, 0), size), ''
         if save:
             cmd = f'cmd.read_ram({addr_s}, {size}, "{save}")'
         else:
             cmd = f"cmd.read_ram({addr_s}, {size})"
         raw = bridge.send_command(cmd, timeout=timeout)
         return parse_read_ram_response(raw), raw
-
-    from mklink.cli import _resolve_port
-    port = _resolve_port(port)
-    bridge = MKLinkSerialBridge(port)
-    if not bridge.connect():
-        raise ConnectionError("MKLink connection failed")
-    # SWD DP init + IDCODE for this fresh per-op session. Previously this
-    # path relied entirely on the probe firmware re-running cmd.get_idcode()
-    # when the serial port reopened; make it explicit and set _ctx.idcode so
-    # callers that read it get a real value. Tolerant (no target → idcode 0).
-    from mklink.flash import MKLinkFlash
-    from mklink.device import initialize_target
-    initialize_target(bridge, MKLinkFlash(bridge), project_root=project_root)
-    try:
-        if save:
-            cmd = f'cmd.read_ram({addr_s}, {size}, "{save}")'
-        else:
-            cmd = f"cmd.read_ram({addr_s}, {size})"
-        raw = bridge.send_command(cmd, timeout=timeout)
-        return parse_read_ram_response(raw), raw
-    finally:
-        bridge.close()

@@ -27,9 +27,12 @@ def run(args):
     if args.command == 'peripherals' and args.action == 'targets':
         from mklink.peripheral_cli import run_offline_targets
         return run_offline_targets(args)
-    if args.command == 'configuration' and args.action != 'read':
-        from mklink.device_configuration import run_offline_cli
-        return run_offline_cli(args)
+    if args.command == 'configuration':
+        if args.action != 'generate' and (getattr(args, 'output', None) or getattr(args, 'restore_voltage_mv', None)):
+            raise SystemExit('--output and --restore-voltage-mv apply to configuration generate')
+        if args.action != 'read':
+            from mklink.device_configuration import run_offline_cli
+            return run_offline_cli(args)
     if args.command in {'power-read', 'version'}:
         from mklink.runtime import query_probe
         from mklink.cli import _print_power_read, _print_probe_version
@@ -246,6 +249,8 @@ def run(args):
             result = client.call('breakpoints', debug_arguments)
         elif args.command == 'configuration':
             arguments = {'part_number': args.chip, 'model': args.model}
+            if getattr(args, 'task_format', None):
+                arguments['task_format'] = args.task_format
             if args.otp_words:
                 arguments['otp_words'] = True
             result = client.call('read_configuration', arguments)

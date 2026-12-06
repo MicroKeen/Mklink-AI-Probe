@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 from mklink.bridge import MKLinkSerialBridge
 from mklink.memory_access import parse_read_ram_response
 from mklink.profiles import MuxAttachProfile
+from mklink.probe_info import pika_free
 
 
 # --- Cortex-M Debug Registers (PPB) ---
@@ -21,6 +22,7 @@ DHCSR_KEY = 0xA05F0000
 DHCSR_C_DEBUGEN = 1 << 0
 DHCSR_C_HALT = 1 << 1
 DHCSR_C_STEP = 1 << 2
+DHCSR_C_MASKINTS = 1 << 3
 DHCSR_S_REGRDY = 1 << 16  # Register read/write transfer complete
 DHCSR_S_HALT = 1 << 17
 DHCSR_S_LOCKUP = 1 << 19
@@ -54,7 +56,7 @@ class DebugState:
 
 
 def _read_u32(bridge: MKLinkSerialBridge, addr: int) -> int:
-    if isinstance(getattr(bridge, "attach_profile", None), MuxAttachProfile):
+    if pika_free(bridge) or isinstance(getattr(bridge, "attach_profile", None), MuxAttachProfile):
         data = bridge.enable_multiplex().read_memory(addr, 4)
     else:
         resp = bridge.send_command(f"cmd.read_ram(0x{addr:08X}, 4)", timeout=5.0)
@@ -66,7 +68,7 @@ def _read_u32(bridge: MKLinkSerialBridge, addr: int) -> int:
 
 def _write_u32(bridge: MKLinkSerialBridge, addr: int, value: int) -> None:
     b = struct.pack("<I", value)
-    if isinstance(getattr(bridge, "attach_profile", None), MuxAttachProfile):
+    if pika_free(bridge) or isinstance(getattr(bridge, "attach_profile", None), MuxAttachProfile):
         bridge.enable_multiplex().write_memory(addr, b)
         return
     cmd = f"cmd.write_ram(0x{addr:08X}, 0x{b[0]:02X}, 0x{b[1]:02X}, 0x{b[2]:02X}, 0x{b[3]:02X})"
@@ -161,16 +163,32 @@ def resume_cpu(bridge: MKLinkSerialBridge) -> DebugState:
     state = read_debug_state(bridge)
     if state.halted and state.breakpoints:
         # Step past the breakpoint instruction before resuming
-        _write_u32(bridge, DHCSR, DHCSR_KEY | DHCSR_C_DEBUGEN | DHCSR_C_HALT | DHCSR_C_STEP)
-        import time
-        time.sleep(0.001)
+        if pika_free(bridge):
+            _native_step(bridge, state.dhcsr_raw)
+        else:
+            _write_u32(bridge, DHCSR, DHCSR_KEY | DHCSR_C_DEBUGEN | DHCSR_C_HALT | DHCSR_C_STEP)
+            time.sleep(0.001)
     _write_u32(bridge, DHCSR, DHCSR_KEY | DHCSR_C_DEBUGEN)
     return read_debug_state(bridge)
 
 
+def _native_step(bridge, dhcsr):
+    if not dhcsr & DHCSR_S_HALT:
+        raise RuntimeError("Halt the core before single-stepping")
+    # C_STEP takes effect on release of C_HALT. Preserve the interrupt mask.
+    _write_u32(bridge, DHCSR, DHCSR_KEY | DHCSR_C_DEBUGEN | DHCSR_C_STEP | (dhcsr & DHCSR_C_MASKINTS))
+    deadline = time.monotonic() + 0.5
+    while not _read_u32(bridge, DHCSR) & DHCSR_S_HALT:
+        if time.monotonic() >= deadline:
+            raise TimeoutError("Core did not return to halt after a single step")
+
+
 def step_cpu(bridge: MKLinkSerialBridge) -> DebugState:
     """Single-step the CPU (execute one instruction)."""
-    _write_u32(bridge, DHCSR, DHCSR_KEY | DHCSR_C_DEBUGEN | DHCSR_C_HALT | DHCSR_C_STEP)
+    if pika_free(bridge):
+        _native_step(bridge, _read_u32(bridge, DHCSR))
+    else:
+        _write_u32(bridge, DHCSR, DHCSR_KEY | DHCSR_C_DEBUGEN | DHCSR_C_HALT | DHCSR_C_STEP)
     return read_debug_state(bridge)
 
 

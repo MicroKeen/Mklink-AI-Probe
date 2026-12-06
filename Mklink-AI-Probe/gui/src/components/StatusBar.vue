@@ -24,7 +24,11 @@
     </span>
     <span class="status-divider"></span>
     <!-- Device connection status -->
-    <span :class="['badge', deviceStatus.connected ? 'badge-ok' : 'badge-err']">
+    <span v-if="deviceStatus.connecting" class="badge" :class="deviceStatus.probe_connected ? 'badge-ok' : 'badge-info'" role="status">
+      {{ deviceStatus.probe_connected ? tr('已连接', 'Connected') : tr('正在连接下载器', 'Connecting to probe') }}
+      {{ deviceStatus.connecting.port }}
+    </span>
+    <span v-else :class="['badge', deviceStatus.connected ? 'badge-ok' : 'badge-err']">
       {{ recoveryLabel || (deviceStatus.connected ? tr('已连接', 'Connected') : tr('未连接', 'Disconnected')) }}
     </span>
     <span v-if="deviceStatus.target_binding_lost" class="badge badge-err">{{ tr('目标待确认', 'Target unconfirmed') }}</span>

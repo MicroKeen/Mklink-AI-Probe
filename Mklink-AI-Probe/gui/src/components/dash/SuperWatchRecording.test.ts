@@ -121,6 +121,33 @@ it('cancels without starting or browsing and allows retry after a native picker 
   } finally { wrapper.unmount() }
 })
 
+it.each(['selected','cancelled','unavailable','busy','old'])('handles a local Web system folder selection (%s)', async outcome => {
+  environment.native = false
+  window.history.replaceState(null, '', '/')
+  const request = vi.fn(async (url: string, options?: RequestInit) => {
+    if (url.endsWith('/choose-directory')) return {
+      ok: outcome !== 'busy' && outcome !== 'old', status: outcome === 'old' ? 404 : outcome === 'busy' ? 409 : 200,
+      json: async () => ({ status: outcome, path: 'F:/日志', detail: 'Picker already open' }),
+    }
+    return { ok: true, json: async () => url.includes('/browse') ? {current:'F:/logs',dirs:[],drives:[]} : {active:false,state:'idle'} }
+  })
+  vi.stubGlobal('fetch',request)
+  const wrapper = mount(SuperWatchRecording)
+  try {
+    await flushPromises()
+    await wrapper.get('[data-testid=sw-record-toggle]').trigger('click')
+    await flushPromises()
+    const starts = request.mock.calls.filter(([url]) => url.endsWith('/start'))
+    expect(request.mock.calls.filter(([url]) => url.endsWith('/choose-directory'))).toHaveLength(1)
+    expect(starts).toHaveLength(outcome === 'selected' ? 1 : 0)
+    if (outcome === 'selected') expect(JSON.parse(String(starts[0][1]?.body))).toEqual({directory:'F:/日志'})
+    if (outcome === 'unavailable' || outcome === 'old') expect(HTMLDialogElement.prototype.showModal).toHaveBeenCalledOnce()
+    else expect(HTMLDialogElement.prototype.showModal).not.toHaveBeenCalled()
+    if (outcome === 'busy') expect(wrapper.text()).toContain('Picker already open')
+    expect(environment.pickDirectory).not.toHaveBeenCalled()
+  } finally { wrapper.unmount() }
+})
+
 it('shows a structured admission error and allows recording to be retried', async () => {
   environment.pickDirectory.mockResolvedValue('F:/logs')
   vi.stubGlobal('fetch', vi.fn(async (url: string) => ({
@@ -140,7 +167,7 @@ it('shows a structured admission error and allows recording to be retried', asyn
   } finally { wrapper.unmount() }
 })
 
-it.each([{ native: false, remote: false }, { native: true, remote: true }])('keeps backend directory browsing for $native/$remote windows', async options => {
+it.each([{ native: false, remote: true }, { native: true, remote: true }])('keeps backend directory browsing for $native/$remote windows', async options => {
   Object.assign(environment, options)
   vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, json: async () => ({ active: false, state: 'idle', current: 'F:/logs', parent: 'F:/', dirs: [], drives: [] }) })))
   const wrapper = mount(SuperWatchRecording)

@@ -81,6 +81,106 @@ def test_connect_and_configure_without_target_through_shared_backend(tmp_path, m
         app.state.mklink_state['device'].close()
 
 
+@pytest.mark.parametrize('fail_handshake', [False, True])
+def test_handshake_is_visible_before_background_symbols_and_clock(tmp_path, monkeypatch, fail_handshake):
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    opening, release_open, parsing, finish_symbols, clock = [threading.Event() for _ in range(5)]
+
+    def handshake():
+        opening.set()
+        assert release_open.wait(5)
+        return not fail_handshake
+
+    def load_symbols(device, path):
+        parsing.set()
+        assert finish_symbols.wait(5)
+        raise ValueError("bad symbols")
+
+    bridge = SimpleNamespace(state=DeviceState.READY, idcode=0, current_mcu='', _transport_error=None,
+                             _ctx=SimpleNamespace(swd_clock_hz=0), connect=handshake, close=Mock())
+    monkeypatch.setattr('mklink.transport_factory.create_bridge', lambda _: bridge)
+    monkeypatch.setattr(Device, '_hold_hil_lock', lambda *args: None)
+    monkeypatch.setattr(Device, 'prepare_symbol_source', load_symbols)
+    monkeypatch.setattr(Device, 'set_debug_clock', lambda *args: clock.wait(5))
+    monkeypatch.setattr('mklink.device.initialize_target', lambda *args, **kw: 0)
+    app = create_app(auth_token=None, project_root=str(tmp_path))
+    with TestClient(app) as client, ThreadPoolExecutor() as workers:
+        request = workers.submit(client.post, '/api/device/connect', json={'port': 'TEST', 'axf': 'file.axf', 'defer_symbols': True})
+        try:
+            assert opening.wait(5)
+            initial = client.get('/api/device/status').json()
+            assert initial['probe_connected'] is False and initial['connecting']['phase'] == 'opening'
+            assert not parsing.is_set()
+            notification = workers.submit(client.get, '/api/device/status?wait_probe=true')
+            release_open.set()
+            if fail_handshake:
+                assert request.result(5).status_code >= 400
+                assert not notification.result(5).json().get('probe_connected')
+                assert not parsing.is_set()
+                return
+            confirmed = notification.result(5).json()
+            assert confirmed['probe_connected'] and confirmed['connecting']['port'] == 'TEST'
+            assert not confirmed['connected'] and not request.done()
+            assert app.state.mklink_state['device'] is None and not parsing.is_set()
+            clock.set()
+            assert request.result(5).status_code == 200
+            assert parsing.wait(5)
+            usable = client.get('/api/device/status').json()
+            assert usable['connected'] and usable['axf']['loading'] and not usable['axf']['loaded']
+        finally:
+            release_open.set()
+            clock.set()
+            finish_symbols.set()
+        assert request.result(5).status_code == 200
+        import time
+        for _ in range(100):
+            status = client.get('/api/device/status').json()
+            if not status['axf'].get('loading'):
+                break
+            time.sleep(0.01)
+        assert status['connected'] and status['axf']['error'] == 'bad symbols'
+        app.state.mklink_state['device'].close()
+
+
+def test_disconnected_background_symbols_never_activate_on_another_probe(tmp_path, monkeypatch):
+    import threading
+
+    parsing, release, finished = (threading.Event() for _ in range(3))
+    def prepare(self, path):
+        parsing.set()
+        try:
+            assert release.wait(5)
+        finally:
+            finished.set()
+        return object()
+
+    activated = Mock()
+    monkeypatch.setattr(Device, 'prepare_symbol_source', prepare)
+    monkeypatch.setattr(Device, 'activate_symbol_source', activated)
+    monkeypatch.setattr(Device, '_hold_hil_lock', lambda *args: None)
+    monkeypatch.setattr(Device, 'set_debug_clock', lambda *args: None)
+    monkeypatch.setattr('mklink.device.initialize_target', lambda *args, **kw: 0)
+    monkeypatch.setattr('mklink.transport_factory.create_bridge', lambda _: SimpleNamespace(
+        state=DeviceState.READY, idcode=0, current_mcu='', _transport_error=None,
+        _ctx=SimpleNamespace(swd_clock_hz=0), connect=lambda: True, close=Mock()))
+    app = create_app(auth_token=None, project_root=str(tmp_path))
+    with TestClient(app) as client:
+        try:
+            assert client.post('/api/device/connect', json={'port': 'A', 'axf': 'A.axf', 'defer_symbols': True}).is_success
+            assert parsing.wait(5)
+            assert client.post('/api/device/disconnect').is_success
+            assert client.post('/api/device/connect', json={'port': 'B', 'axf': '', 'defer_symbols': True}).is_success
+        finally:
+            release.set()
+        assert finished.wait(5)
+        status = client.get('/api/device/status').json()
+        assert status['port'] == 'B' and not status['axf'].get('loading')
+        assert client.post('/api/device/disconnect').is_success
+    activated.assert_not_called()
+
+
 def test_deferred_connect_restores_profile_and_keeps_usb_when_clock_rejected(tmp_path, monkeypatch):
     from mklink.flash import FlashError
     save_config(str(tmp_path), {'swd_clock': '10000000'})

@@ -47,6 +47,8 @@ def test_http_deploy_checks_joint_capability_before_copy(tmp_path, monkeypatch, 
     from fastapi.testclient import TestClient
     from mklink.remote.api import create_app
     from mklink.hpm_isp import CAPABILITY_COMMAND, OTP_JOB_CAPABILITY_COMMAND
+    from test_offline_download import _legacy_probe_disk
+    _legacy_probe_disk(monkeypatch, tmp_path)
     monkeypatch.setattr('mklink.discovery.find_microkeen_disk', lambda: str(tmp_path))
     app = create_app(auth_token=None, project_root=str(tmp_path))
     commands = []

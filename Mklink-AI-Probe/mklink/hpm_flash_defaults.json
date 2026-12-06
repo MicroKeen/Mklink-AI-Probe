@@ -1,4 +1,10 @@
 {
+  "isp_uuid_targets": [
+    "HPM5301", "HPM5301IEG", "HPM5301XEGX", "HPM5361", "HPM5361ICB", "HPM5361ICF", "HPM5361IEG",
+    "HPM5E31", "HPM5E31IGN", "HPM5E31IPB", "HPM5E31IVK", "HPM6360", "HPM6360IEP", "HPM6360IPA",
+    "HPM6750", "HPM6750IAN", "HPM6750IVM", "HPM6880", "HPM6880IBD", "HPM6E80", "HPM6E80IGN",
+    "HPM6E80IVM", "HPM6P81", "HPM6P81IRT"
+  ],
   "boards": {
     "hpm5e00evk": [
       "0xfcf90002U",
@@ -60,6 +66,9 @@
       "0x00000000U",
       "0xf3000000U"
     ]
+  },
+  "flash_geometry": {
+    "hpm5301evklite": {"base": 2147483648, "size": 1048576, "sector": 4096}
   },
   "targets": [
     [

@@ -37,6 +37,33 @@ it('follows the shared AXF and guards checkbox edits with its current catalog', 
   } finally { wrapper.unmount() }
 })
 
+it('pins registers without sampling and restores favorites from the shared workspace', async () => {
+  const rows = [{name:'GPIO.A'}, {name:'GPIO.B'}]
+  const selection = {target:'chip', svd:'chip.svd', pack:'fixture'}
+  let workspace: any = {version:2, groups:[{id:'main',name:'main'}], panes:[{id:'main',name:'main'}], signals:{}}
+  const request = vi.fn(async (url:string, init?:RequestInit) => {
+    if (url.endsWith('/workspace') && init?.method === 'PUT') workspace = JSON.parse(String(init.body)).workspace
+    const payload = url.endsWith('/workspace') ? {workspace,revision:'r'} : url.endsWith('/peripherals') ? {selection,items:rows} : {items:rows}
+    return {ok:true,json:async () => payload}
+  })
+  vi.stubGlobal('fetch',request)
+  const props = {deviceConnected:true,latestValues:{}}
+  let wrapper = mount(PeripheralWatchPanel,{props})
+  try {
+    await flushPromises()
+    await wrapper.get('[aria-label="加入常用外设 GPIO.B"]').trigger('click')
+    await flushPromises()
+    expect(request.mock.calls.some(([url]) => /\/(add|remove|sampling)$/.test(url))).toBe(false)
+    wrapper.unmount()
+    wrapper = mount(PeripheralWatchPanel,{props})
+    await flushPromises()
+    await wrapper.get('[data-testid=peripheral-favorites]').setValue(true)
+    expect(wrapper.find('[data-testid="peripheral-GPIO.B"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="peripheral-GPIO.A"]').exists()).toBe(false)
+    expect(wrapper.find('[data-watch-group=main]').exists()).toBe(true)
+  } finally { wrapper.unmount() }
+})
+
 it('adopts the online chip while disconnected and preserves a manual choice after Pack refresh', async () => {
   const values = new Map<string, string>()
   vi.stubGlobal('localStorage', { getItem: (key: string) => values.get(key) ?? null,
@@ -78,7 +105,7 @@ it.each([['desktop', 'svd'], ['browser', 'svd'], ['desktop', 'xml'], ['browser',
     await flushPromises()
     await wrapper.get('[data-testid="peripheral-load-svd"]').trigger('click')
     await flushPromises()
-    expect(wrapper.get('[data-testid="peripheral-source"]').text()).toContain('MANUAL')
+    expect(wrapper.get('[data-testid="peripheral-load"]').attributes('title')).toContain('MANUAL')
     expect(wrapper.find('[data-testid="peripheral-GPIOB.12"]').exists()).toBe(true)
     if (mode === 'browser') expect(files.upload).toHaveBeenCalledWith('svd', file)
     else expect(files.upload).not.toHaveBeenCalled()
@@ -105,12 +132,12 @@ it('selects the HPM series for a concrete part and explains the shared catalog',
     expect((wrapper.get('[data-testid="peripheral-svd"]').element as HTMLSelectElement).value).toBe(family.id)
     expect(wrapper.get('[data-testid="peripheral-svd"]').text()).toContain('HPM5300')
     await wrapper.get('[data-testid="peripheral-load"]').trigger('click'); await flushPromises()
-    expect(wrapper.get('[data-testid="peripheral-series-note"]').exists()).toBe(true)
-    expect(wrapper.get('[data-testid="peripheral-source"]').text()).toContain('HPM5301_svd.xml')
+    expect(wrapper.find('[data-testid="peripheral-series-note"]').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="peripheral-load"]').attributes('title')).toContain('HPM5301_svd.xml')
     await input.setValue('HPM9901')
     await vi.advanceTimersByTimeAsync(160); await flushPromises()
     expect(wrapper.get('[data-testid="peripheral-load"]').attributes('disabled')).toBeDefined()
-    expect(wrapper.get('[data-testid="peripheral-source"]').text()).toContain('HPM5300')
+    expect(wrapper.get('[data-testid="peripheral-load"]').attributes('title')).toContain('HPM5300')
   } finally { wrapper.unmount() }
 })
 
@@ -127,8 +154,8 @@ it('preserves the catalog when SVD selection fails and ignores cancellation', as
     await wrapper.get('[data-testid="peripheral-load-svd"]').trigger('click'); await flushPromises()
     expect(fetchMock.mock.calls.some(([url]) => url.endsWith('/select'))).toBe(false)
     await wrapper.get('[data-testid="peripheral-load-svd"]').trigger('click'); await flushPromises()
-    expect(wrapper.get('[role="alert"]').text()).toContain('Stop SuperWatch first')
-    expect(wrapper.get('[data-testid="peripheral-source"]').text()).toContain('PREVIOUS')
+    expect(wrapper.get('[data-testid="peripheral-error"]').text()).toContain('Stop SuperWatch first')
+    expect(wrapper.get('[data-testid="peripheral-load"]').attributes('title')).toContain('PREVIOUS')
   } finally { wrapper.unmount() }
 })
 
@@ -188,7 +215,7 @@ it('shows an unavailable saved selection without blocking chip selection and cle
     await wrapper.get('[data-testid="peripheral-load"]').trigger('click')
     await flushPromises()
     expect(wrapper.find('[data-testid="peripheral-restore-warning"]').exists()).toBe(false)
-    expect(wrapper.get('[data-testid="peripheral-source"]').text()).toContain('STM32F103RE')
+    expect(wrapper.get('[data-testid="peripheral-load"]').attributes('title')).toContain('STM32F103RE')
   } finally { wrapper.unmount() }
 })
 
@@ -218,7 +245,7 @@ it('loads a selected Pack chip, samples a GPIO bit without AXF, and keeps failed
   expect(wrapper.get('[data-testid="peripheral-svd"]').text()).toContain('F103.svd')
   await wrapper.get('[data-testid="peripheral-load"]').trigger('click')
   await flushPromises()
-  expect(wrapper.get('[data-testid="peripheral-source"]').text()).toContain('STM32F103RE')
+  expect(wrapper.get('[data-testid="peripheral-load"]').attributes('title')).toContain('STM32F103RE')
   expect(wrapper.get('output').text()).toBe('1')
   await wrapper.get('[data-testid="peripheral-GPIOB.12"]').setValue(true)
   await flushPromises()
@@ -228,7 +255,7 @@ it('loads a selected Pack chip, samples a GPIO bit without AXF, and keeps failed
   fail = true
   await wrapper.get('[data-testid="peripheral-GPIOB.12"]').setValue(true)
   await flushPromises()
-  expect(wrapper.get('[role="alert"]').text()).toContain('Cannot sample')
+  expect(wrapper.get('[data-testid="peripheral-error"]').text()).toContain('Cannot sample')
   expect((wrapper.get('[data-testid="peripheral-GPIOB.12"]').element as HTMLInputElement).checked).toBe(false)
   await wrapper.setProps({ deviceConnected: false })
   expect(wrapper.find('[data-testid="peripheral-GPIOB.12"]').exists()).toBe(false)
@@ -266,11 +293,11 @@ it('offers SVDs directly after typing a different chip without choosing a sugges
   const select = wrapper.get('[data-testid="peripheral-svd"]')
   expect(select.findAll('option')).toHaveLength(3)
   expect(select.text()).toContain('STM32F103xx.svd')
-  expect(wrapper.get('[data-testid="peripheral-source"]').text()).toContain('APM32F072VB')
+  expect(wrapper.get('[data-testid="peripheral-load"]').attributes('title')).toContain('APM32F072VB')
   await select.setValue('alternate')
   await wrapper.get('[data-testid="peripheral-load"]').trigger('click')
   await flushPromises()
-  expect(wrapper.get('[data-testid="peripheral-source"]').text()).toContain('STM32F103C8')
+  expect(wrapper.get('[data-testid="peripheral-load"]').attributes('title')).toContain('STM32F103C8')
   await input.setValue('missing')
   await vi.advanceTimersByTimeAsync(160)
   await flushPromises()

@@ -1,43 +1,43 @@
 <template>
   <aside class="symbol-panel" :class="{ 'standalone-variable-panel': standaloneVariables }">
-    <div v-if="sourcePending" class="source-reload-banner" role="status">
-      <span>{{ tr('固件文件已更新', 'Firmware file updated') }}</span>
-      <button type="button" class="btn btn-secondary" data-testid="reparse-symbols" :disabled="reloadingSources || catalog.reparsing.value" @click="reloadSources">
-        <RefreshCw :size="16" />{{ tr('重新加载变量', 'Reload variables') }}
-      </button>
-    </div>
-    <SymbolReloadDialog v-if="reloadPromptOpen && sourcePending" :busy="reloadingSources"
-      @later="reloadPromptOpen = false" @confirm="reloadSources()" />
+    <template v-if="!peripheralCatalog">
+      <div v-if="sourcePending" class="source-reload-banner" role="status">
+        <span>{{ tr('固件文件已更新', 'Firmware file updated') }}</span>
+        <button type="button" class="btn btn-secondary" data-testid="reparse-symbols" :disabled="reloadingSources || catalog.reparsing.value" @click="reloadSources">
+          <RefreshCw :size="16" />{{ tr('重新解析', 'Reparse') }}
+        </button>
+      </div>
 
-    <div v-if="pinsError" class="stale-banner" role="alert">{{ pinsError }}</div>
+      <div v-if="pinsError" class="stale-banner" role="alert">{{ pinsError }}</div>
 
-    <SetupHint
-      v-if="!deviceConnected"
-      kind="device"
-      :message="tr('SuperWatch 读取变量前需要连接 MKLink 设备。', 'Connect the MKLink device before reading variables with SuperWatch.')"
-      :primary-label="tr('连接设备', 'Connect Device')"
-      :busy="connecting"
-      @primary="quickConnect"
-    />
-    <SetupHint
-      v-if="symbolError || catalog.error.value"
-      kind="error"
-      :message="tr('符号文件解析失败：', 'Symbol parsing failed: ') + (symbolError || catalog.error.value)"
-      :primary-label="filePickerInToolbar ? '' : tr('重新选择', 'Choose Another File')"
-      :secondary-label="hasSymbolSource ? tr('重试解析', 'Retry Parsing') : ''"
-      :busy="loadingSymbols"
-      @primary="loadSymbolFile"
-      @secondary="parseSelectedSymbols"
-    />
-    <SetupHint
-      v-else-if="!symbolLoaded"
-      kind="symbols"
-      :message="hasSymbolSource ? tr('已选择 AXF / ELF，解析后即可浏览变量。', 'An AXF / ELF file is selected. Parse it to browse variables.') : tr('打开板上程序对应的 AXF / ELF，即可选择要观测的变量。', 'Open the AXF / ELF for the running firmware to choose variables to watch.')"
-      :primary-label="hasSymbolSource ? tr('解析已选文件', 'Parse Selected File') : filePickerInToolbar ? '' : tr('加载 AXF / ELF', 'Load AXF / ELF')"
-      :busy="loadingSymbols"
-      @primary="hasSymbolSource ? parseSelectedSymbols() : loadSymbolFile()"
-    />
-    <div v-else-if="catalog.loading.value" class="empty-state">{{ tr('正在加载符号...', 'Loading symbols...') }}</div>
+      <SetupHint
+        v-if="!deviceConnected"
+        kind="device"
+        :message="tr('SuperWatch 读取变量前需要连接 MKLink 设备。', 'Connect the MKLink device before reading variables with SuperWatch.')"
+        :primary-label="tr('连接设备', 'Connect Device')"
+        :busy="connecting"
+        @primary="quickConnect"
+      />
+      <SetupHint
+        v-if="symbolError || catalog.error.value"
+        kind="error"
+        :message="tr('符号文件解析失败：', 'Symbol parsing failed: ') + (symbolError || catalog.error.value)"
+        :primary-label="filePickerInToolbar ? '' : tr('重新选择', 'Choose Another File')"
+        :secondary-label="hasSymbolSource ? tr('重试解析', 'Retry Parsing') : ''"
+        :busy="loadingSymbols"
+        @primary="loadSymbolFile"
+        @secondary="parseSelectedSymbols"
+      />
+      <SetupHint
+        v-else-if="!symbolLoaded"
+        kind="symbols"
+        :message="hasSymbolSource ? tr('已选择 AXF / ELF，解析后即可浏览变量。', 'An AXF / ELF file is selected. Parse it to browse variables.') : tr('打开板上程序对应的 AXF / ELF，即可选择要观测的变量。', 'Open the AXF / ELF for the running firmware to choose variables to watch.')"
+        :primary-label="hasSymbolSource ? tr('解析已选文件', 'Parse Selected File') : filePickerInToolbar ? '' : tr('加载 AXF / ELF', 'Load AXF / ELF')"
+        :busy="loadingSymbols"
+        @primary="hasSymbolSource ? parseSelectedSymbols() : loadSymbolFile()"
+      />
+      <div v-else-if="catalog.loading.value" class="empty-state">{{ tr('正在加载符号...', 'Loading symbols...') }}</div>
+    </template>
     <div ref="sectionRegion" class="sections-layout">
     <section class="signal-section variable-section" :class="{ collapsed: collapsed.signals }" :style="sectionSizes.style('signals')">
       <button type="button" class="section-heading" data-testid="toggle-signals-section"
@@ -52,7 +52,7 @@
         <template #actions="{ path }">
           <SymbolRowActions :path="path" selected-list removable
             :write-disabled="!canWrite(selectedDescriptors.get(path)) || writing.has(path)" :write-title="writeTitle(selectedDescriptors.get(path))"
-            :remove-disabled="catalog.stale.value || selectionBusy.has(path)" @write="beginEdit(selectedDescriptors.get(path), 'selected')" @remove="changeSelection(path, null)" />
+            :remove-disabled="(catalog.stale.value && !peripheralPaths.has(path)) || selectionBusy.has(path)" @write="beginEdit(selectedDescriptors.get(path), 'selected')" @remove="changeSelection(path, null)" />
           <SymbolWriteEditor v-if="editing?.section === 'selected' && editing.symbol.path === path"
             v-model="draft" :symbol="editing.symbol" :busy="writing.has(path)" :disabled="!canWrite(selectedDescriptors.get(path))"
             @write="writeValue" @cancel="editing = null" />
@@ -67,16 +67,13 @@
       :aria-valuenow="sectionSizes.layout.value.sizes.signals" :aria-valuemin="sectionSizes.minimum.signals" :aria-valuemax="sectionSizes.maxSize('signals')"
       :title="tr('上下拖动调整高度；双击恢复默认', 'Drag vertically to resize; double-click to reset')"
       @pointerdown.prevent="sectionSizes.start($event, 'signals')" @keydown="sectionSizes.keyboard($event, 'signals')" @dblclick="sectionSizes.reset()"></div>
-    <template v-for="group in variableGroups" :key="group.key">
-      <section class="variable-section" :style="sectionSizes.style(group.key)"
-        :class="{ 'pinned-section': group.key === 'pinned', collapsed: collapsed[group.key] }" :data-testid="`${group.key}-variables`">
-      <button type="button" class="section-heading" :data-testid="`toggle-${group.key}-section`"
-        :aria-expanded="!collapsed[group.key]" @click="collapsed[group.key] = !collapsed[group.key]">
-        <ChevronRight v-if="collapsed[group.key]" :size="14" /><ChevronDown v-else :size="14" />
-        <span>{{ group.title }}</span>
+    <div v-if="$slots.peripherals" v-show="peripheralCatalog" class="peripheral-catalog"><slot name="peripherals" /></div>
+    <section v-if="!peripheralCatalog" class="variable-section" :style="sectionSizes.style('all')" :class="{ collapsed: collapsed.all }" data-testid="all-variables">
+      <button type="button" class="section-heading" data-testid="toggle-all-section" :aria-expanded="!collapsed.all" @click="collapsed.all = !collapsed.all">
+        <ChevronRight v-if="collapsed.all" :size="14" /><ChevronDown v-else :size="14" />
+        <span>{{ tr('搜索变量', 'Find variables') }}</span>
       </button>
-      <div v-show="!collapsed[group.key]" class="section-content">
-      <template v-if="group.key === 'all'">
+      <div v-show="!collapsed.all" class="section-content">
     <div class="panel-toolbar">
       <input
         v-model="query"
@@ -98,37 +95,24 @@
       </button>
     </div>
 
-    <div class="panel-filters">
-      <label>
-        <input v-model="selectedOnly" type="checkbox" data-testid="selected-only" />
-        {{ tr('仅已选', 'Selected Only') }}
-      </label>
-      <span>{{ tr(`已选 ${selected.size}`, `${selected.size} selected`) }}</span>
+    <WatchCatalogFilters v-model:selected="selectedOnly" v-model:favorites="favoritesOnly" :count="pins.length">
       <span class="path-alignment" :aria-label="tr('变量名称对齐', 'Variable name alignment')">
         <button type="button" class="edit-button" data-testid="align-paths-left" @click="alignPaths('left')"
           :title="tr('一键查看所有变量名称开头', 'Show the beginning of all variable names')">{{ tr('左对齐', 'Align left') }}</button>
         <button type="button" class="edit-button" data-testid="align-paths-right" @click="alignPaths('right')"
           :title="tr('一键查看所有变量名称末尾', 'Show the end of all variable names')">{{ tr('右对齐', 'Align right') }}</button>
       </span>
-      <button type="button" class="edit-button" data-testid="pin-selected"
-        :disabled="pinsBusy || !pinsReady || selected.size === 0" @click="pinSelected">
-        {{ tr('置顶已选', 'Pin selected') }}
-      </button>
-    </div>
-      </template>
-      <div class="variable-section-rows" tabindex="0" :aria-label="group.title">
+    </WatchCatalogFilters>
+      <div class="variable-section-rows" tabindex="0" :aria-label="tr('搜索变量', 'Find variables')">
       <template v-if="symbolLoaded && !symbolError && !catalog.error.value && !catalog.loading.value">
-      <div v-if="group.key === 'pinned' && !pins.length" class="pin-help">
-        {{ tr('点击图钉，或置顶已选变量；取消采样不影响置顶。', 'Pin a variable or pin the selected set. Unchecking sampling keeps favorites here.') }}
-      </div>
-      <template v-for="row in group.rows" :key="row.node.key">
-        <div v-if="group.key === 'pinned' && !row.node.descriptor" class="missing-pin" :data-testid="`missing-pin-${row.node.key}`">
+      <template v-for="row in rows" :key="row.node.key">
+        <div v-if="favoritesOnly && !row.node.descriptor" class="missing-pin" :data-testid="`missing-pin-${row.node.key}`">
+          <WatchFavoriteStar :active="pinnedPaths.has(row.node.key)" :disabled="pinsBusy || !pinsReady" :data-testid="`pin-${row.node.key}`"
+              :label="(pinnedPaths.has(row.node.key) ? tr('移出常用变量 ', 'Remove from favorites: ') : tr('加入常用变量 ', 'Add to favorites: ')) + row.node.key"
+              @click.stop="togglePin(row.node.key)" />
           <input type="checkbox" disabled :aria-label="row.node.key" />
           <span :title="row.node.key">{{ row.node.key }}</span>
           <small>{{ tr('当前符号不可用', 'Symbol unavailable') }}</small>
-          <button class="pin-button" type="button" :disabled="pinsBusy"
-            :aria-label="tr(`取消置顶 ${row.node.key}`, `Unpin ${row.node.key}`)"
-            @click="togglePin(row.node.key)"><PinOff :size="14" /></button>
         </div>
         <div
           v-else-if="row.node.kind === 'branch' || row.node.kind === 'range'"
@@ -202,6 +186,9 @@
           :data-testid="`leaf-${row.node.descriptor.path}`"
         >
           <div class="variable-main" :style="{ paddingLeft: rowIndent(row.depth) }">
+            <WatchFavoriteStar :active="pinnedPaths.has(row.node.key)" :disabled="pinsBusy || !pinsReady" :data-testid="`pin-${row.node.key}`"
+              :label="(pinnedPaths.has(row.node.key) ? tr('移出常用变量 ', 'Remove from favorites: ') : tr('加入常用变量 ', 'Add to favorites: ')) + row.node.key"
+              @click.stop="togglePin(row.node.key)" />
             <input
               type="checkbox"
               :checked="selected.has(row.node.descriptor.path)"
@@ -226,39 +213,22 @@
               </button>
             </span>
             <VariablePath class="variable-name" :path="displayPrefs.style(row.node.descriptor.path).alias || row.node.descriptor.path"
-              :alignment="pathAlignment" :expanded="actionsOpen(group.key, row.node.descriptor.path)" @actions="toggleActions(group.key, row.node.descriptor.path)" />
+              :alignment="pathAlignment" :expanded="actionsOpen('all', row.node.descriptor.path)" @actions="toggleActions('all', row.node.descriptor.path)" />
             <span class="variable-type">{{ row.node.descriptor.type_name }}</span>
             <span :data-testid="`latest-${row.node.descriptor.path}`" class="variable-value" :title="formatValue(latestValues[row.node.descriptor.path])">
               {{ formatValue(latestValues[row.node.descriptor.path]) }}
             </span>
-            <span class="pin-controls">
-              <button v-if="group.key === 'pinned'" type="button" class="pin-button"
-                :disabled="pinsBusy || pins[0] === row.node.key"
-                :aria-label="tr(`上移 ${row.node.key}`, `Move up ${row.node.key}`)"
-                @click="movePin(row.node.key, -1)"><ArrowUp :size="13" /></button>
-              <button v-if="group.key === 'pinned'" type="button" class="pin-button"
-                :disabled="pinsBusy || pins[pins.length - 1] === row.node.key"
-                :aria-label="tr(`下移 ${row.node.key}`, `Move down ${row.node.key}`)"
-                @click="movePin(row.node.key, 1)"><ArrowDown :size="13" /></button>
-              <button type="button" class="pin-button" :disabled="pinsBusy || !pinsReady"
-                :data-testid="`pin-${row.node.key}`"
-                :aria-label="pinnedPaths.has(row.node.key) ? tr(`取消置顶 ${row.node.key}`, `Unpin ${row.node.key}`) : tr(`置顶 ${row.node.key}`, `Pin ${row.node.key}`)"
-                :title="pinnedPaths.has(row.node.key) ? tr('取消置顶', 'Unpin') : tr('置顶', 'Pin')"
-                @click="togglePin(row.node.key)">
-                <PinOff v-if="pinnedPaths.has(row.node.key)" :size="14" /><Pin v-else :size="14" />
-              </button>
-            </span>
           </div>
 
-          <SymbolRowActions v-if="actionsOpen(group.key, row.node.descriptor.path)" :path="row.node.descriptor.path"
+          <SymbolRowActions v-if="actionsOpen('all', row.node.descriptor.path)" :path="row.node.descriptor.path"
             :write-disabled="!canWrite(row.node.descriptor) || writing.has(row.node.descriptor.path)" :write-title="writeTitle(row.node.descriptor)"
             :removable="selected.has(row.node.descriptor.path)" :remove-disabled="catalog.stale.value || selectionBusy.has(row.node.descriptor.path)"
-            @write="beginEdit(row.node.descriptor, group.key)" @remove="changeSelection(row.node.descriptor.path, null)" />
-          <SymbolWriteEditor v-if="editing?.section === group.key && editing.symbol.path === row.node.descriptor.path"
+            @write="beginEdit(row.node.descriptor, 'all')" @remove="changeSelection(row.node.descriptor.path, null)" />
+          <SymbolWriteEditor v-if="editing?.section === 'all' && editing.symbol.path === row.node.descriptor.path"
             v-model="draft" :symbol="row.node.descriptor" :busy="writing.has(row.node.descriptor.path)" :disabled="!canWrite(row.node.descriptor)"
             @write="writeValue" @cancel="editing = null" />
           <div
-            v-if="actionsOpen(group.key, row.node.descriptor.path) && writeSuccess[row.node.descriptor.path] !== undefined"
+            v-if="actionsOpen('all', row.node.descriptor.path) && writeSuccess[row.node.descriptor.path] !== undefined"
             class="write-success"
             :data-testid="`write-ok-${row.node.descriptor.path}`"
           >
@@ -266,17 +236,11 @@
           </div>
         </div>
       </template>
-      <div v-if="group.key === 'all' && group.rows.length === 0" class="empty-state">{{ tr('无匹配变量', 'No matching variables') }}</div>
+      <div v-if="rows.length === 0" class="empty-state">{{ tr('无匹配变量', 'No matching variables') }}</div>
       </template>
       </div>
       </div>
       </section>
-      <div v-if="group.key === 'pinned' && sectionSizes.canResize('pinned')" class="section-resizer" role="separator" tabindex="0" aria-orientation="horizontal"
-        data-testid="resize-pinned-section" :aria-label="tr('调整常用变量高度', 'Resize favorite variables')"
-        :aria-valuenow="sectionSizes.layout.value.sizes.pinned" :aria-valuemin="sectionSizes.minimum.pinned" :aria-valuemax="sectionSizes.maxSize('pinned')"
-        :title="tr('上下拖动调整高度；双击恢复默认', 'Drag vertically to resize; double-click to reset')"
-        @pointerdown.prevent="sectionSizes.start($event, 'pinned')" @keydown="sectionSizes.keyboard($event, 'pinned')" @dblclick="sectionSizes.reset()"></div>
-    </template>
     </div>
 
     <div v-if="cLayoutOpen" class="modal-overlay" data-testid="c-layout-modal" @click.self="closeCLayout">
@@ -370,18 +334,20 @@ import type { SemanticExecutionContext } from '../../lib/frontendControl'
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, shallowRef, watch } from 'vue'
 import { trackedSymbolPending, reloadTrackedSymbolSource } from '../../lib/trackedSymbolSource'
 import { flushWatchProfile, useWatchProfile } from '../../composables/useWatchProfile'
-import { Activity, ArrowDown, ArrowUp, ChevronDown, ChevronRight, Code2, Eye, EyeOff, LoaderCircle, Pin, PinOff, RefreshCw, X } from '@lucide/vue'
+import { Activity, ChevronDown, ChevronRight, Code2, Eye, EyeOff, LoaderCircle, RefreshCw, X } from '@lucide/vue'
 import { useSymbolCatalog } from '../../composables/useSymbolCatalog'
 import { useToast } from '../../composables/useToast'
 import { useDashboardSetup } from '../../composables/useDashboardSetup'
 import { buildBrowseTree, buildSymbolTree, collectBranchKeys, visibleSymbolRows } from '../../lib/symbolTree'
 import type { SymbolDescriptor } from '../../types/mklink'
 import type { SymbolTreeNode, VisibleSymbolRow } from '../../lib/symbolTree'
-import SymbolReloadDialog from './SymbolReloadDialog.vue'
 import { tr } from '../../composables/useLanguage'
 import SetupHint from './SetupHint.vue'
 import VariablePath from './VariablePath.vue'
 import SelectedSignals from './SelectedSignals.vue'
+import WatchFavoriteStar from './WatchFavoriteStar.vue'
+import WatchCatalogFilters from './WatchCatalogFilters.vue'
+import { matchesSignal } from '../../lib/signalSearch'
 import SymbolWriteEditor from './SymbolWriteEditor.vue'
 import SymbolRowActions from './SymbolRowActions.vue'
 import { useWatchWorkspace } from '../../composables/useWatchWorkspace'
@@ -394,6 +360,7 @@ import { useBinaryStream } from '../../composables/useBinaryStream'
 const props = withDefaults(defineProps<{
   deviceConnected: boolean
   filePickerInToolbar?: boolean
+  peripheralCatalog?: boolean
   symbolLoaded?: boolean
   symbolError?: string
   latestValues: Record<string, number | boolean>
@@ -449,12 +416,12 @@ const {
 } = useDashboardSetup()
 // Local layout preferences must not alter shared sampling or waveform groups.
 const sectionStorageKey = DESKTOP_SETTINGS_STORAGE_KEY + '.superwatch-sections' + (props.panelId ? '.' + props.panelId : '')
-const collapsed = reactive({ signals: false, pinned: false, all: false })
+const collapsed = reactive({ signals: false, all: false })
 const sectionRegion = ref<HTMLElement | null>(null)
 const sectionSizes = useWatchSectionSizes(sectionRegion, collapsed, props.panelId, Boolean(props.panelId) && props.hiddenChannels === undefined)
 try {
   const saved = JSON.parse(localStorage.getItem(sectionStorageKey) || '{}')
-  for (const key of ['signals', 'pinned', 'all'] as const) {
+  for (const key of ['signals', 'all'] as const) {
     if (typeof saved?.[key] === 'boolean') collapsed[key] = saved[key]
   }
 } catch { /* A damaged or unavailable store must not block the catalog. */ }
@@ -471,6 +438,7 @@ const cLayoutVariable = ref('')
 const cLayoutDefinition = ref('')
 const cLayoutPack = ref('')
 const selectedOnly = ref(false)
+const favoritesOnly = ref(false)
 const selected = shallowRef(new Set<string>())
 const localHidden = shallowRef(new Set<string>())
 const disabledSampling = shallowRef(new Set<string>())
@@ -483,7 +451,7 @@ const selectedPaths = computed(() => [...selected.value].filter(path => !localVi
 const selectedSignals = ref<InstanceType<typeof SelectedSignals>>()
 const selectionBusy = shallowRef(new Set<string>())
 const writing = shallowRef(new Set<string>())
-type WriteSection = 'selected' | 'pinned' | 'all'
+type WriteSection = 'selected' | 'all'
 const actions = shallowRef<{ section: WriteSection; path: string } | null>(null)
 function actionsOpen(section: WriteSection, path: string) {
   return actions.value?.section === section && actions.value.path === path
@@ -529,7 +497,7 @@ const tree = computed(() => {
   }
   return buildBrowseTree(catalog.browseRoots.value, catalog.browseChildren.value)
 })
-const rows = computed(() => visibleSymbolRows(tree.value, {
+const catalogRows = computed(() => visibleSymbolRows(tree.value, {
   expanded: expanded.value,
   collapsed: query.value.trim() || selectedOnly.value ? filteredCollapsed.value : undefined,
   selected: selected.value,
@@ -537,18 +505,17 @@ const rows = computed(() => visibleSymbolRows(tree.value, {
   alias: path => displayPrefs.style(path).alias,
   selectedOnly: selectedOnly.value,
 }))
-const variableGroups = computed(() => [
-  {
-    key: 'pinned' as const, title: tr(`常用变量 · ${pins.value.length}`, `Pinned variables · ${pins.value.length}`),
-    rows: pins.value.filter(path => !localViewPaths.value || localViewPaths.value.includes(path)).map(path => ({
+const rows = computed<VisibleSymbolRow[]>(() => {
+  if (!favoritesOnly.value) return catalogRows.value
+  return pins.value.filter(path => (!localViewPaths.value || localViewPaths.value.includes(path))
+    && (!selectedOnly.value || selected.value.has(path))
+    && matchesSignal(query.value, path, pinnedDescriptors.value.get(path)?.type_name || '', displayPrefs.style(path).alias))
+    .map(path => ({
       node: { key: path, label: path, kind: 'leaf', descriptor: pinnedDescriptors.value.get(path) ?? null,
         container: null, browse: null, children: [], leafCount: 1, childCount: null },
       depth: 0, expanded: false, selectedLeafCount: Number(selected.value.has(path)),
-    } as VisibleSymbolRow)),
-  },
-  { key: 'all' as const, title: tr('搜索变量', 'Find variables'),
-    rows: rows.value.filter(row => query.value.trim() || selectedOnly.value || collapsed.pinned || !pinnedPaths.value.has(row.node.key)) },
-])
+    }))
+})
 
 function applyPins(payload: any): void {
   pins.value = Array.isArray(payload.pins) ? payload.pins : []
@@ -587,7 +554,7 @@ async function savePins(next: string[], strict = false, context?: SemanticExecut
     pinsError.value = ''
   } catch (cause) {
     pinsRefreshPending = true
-    pinsError.value = tr('置顶未保存：', 'Pinned variables were not saved: ') + String(cause)
+    pinsError.value = tr('常用变量未保存：', 'Favorite variables were not saved: ') + String(cause)
     if (strict) throw cause
   } finally {
     pinsBusy.value = false
@@ -603,18 +570,6 @@ async function savePins(next: string[], strict = false, context?: SemanticExecut
 function togglePin(path: string): void {
   void savePins(pinnedPaths.value.has(path) ? pins.value.filter(item => item !== path) : [...pins.value, path])
 }
-function pinSelected(): void {
-  void savePins([...new Set([...pins.value, ...selected.value])])
-}
-function movePin(path: string, direction: number): void {
-  const next = [...pins.value]
-  const index = next.indexOf(path)
-  const destination = index + direction
-  if (index < 0 || destination < 0 || destination >= next.length) return
-  ;[next[index], next[destination]] = [next[destination]!, next[index]!]
-  void savePins(next)
-}
-
 async function request(path: string, options?: RequestInit, context?: SemanticExecutionContext): Promise<any> {
   const profilePath = useWatchProfile().profile.value?.path
   if (profilePath && options?.method === 'POST' && path.startsWith('/api/dash/superwatch/array-snapshot/')) {
@@ -633,8 +588,8 @@ async function request(path: string, options?: RequestInit, context?: SemanticEx
 }
 
 async function loadWorkspace(): Promise<void> {
-  if (!props.symbolLoaded) return
   try {
+    if (!props.symbolLoaded) { if (props.deviceConnected) await refreshSelection(); return }
     await catalog.ensureLoaded()
     await refreshSelection(true)
     await loadPins()
@@ -758,14 +713,14 @@ async function toggleSelection(symbol: SymbolDescriptor, event: Event): Promise<
 }
 
 async function changeSelection(path: string, symbol: SymbolDescriptor | null, strict = false, context?: SemanticExecutionContext): Promise<void> {
-  if (selectionBusy.value.has(path) || catalog.stale.value) { if (strict) throw new Error('Selection busy or symbols stale'); return }
+  if (selectionBusy.value.has(path) || (catalog.stale.value && !peripheralPaths.value.has(path))) { if (strict) throw new Error('Selection busy or symbols stale'); return }
   const checked = symbol !== null
   selectionBusy.value = withSet(selectionBusy.value, path, true)
   try {
     const action = checked ? 'add' : 'remove'
     const result = await request(`/api/dash/superwatch/${action}`, {
       method: 'POST',
-      body: JSON.stringify({ name: path, ...(useWatchProfile().profile.value?.path ? {profile: useWatchProfile().profile.value!.path} : {}) }),
+      body: JSON.stringify({ name: path, ...(!checked && peripheralPaths.value.has(path) && peripheralRevision !== undefined ? { peripheral_revision: peripheralRevision } : {}), ...(useWatchProfile().profile.value?.path ? {profile: useWatchProfile().profile.value!.path} : {}) }),
     }, context)
     if (result?.error || result?.item?.error) throw new Error(result.error || result.item.error)
     selected.value = withSet(selected.value, path, checked)
@@ -792,7 +747,9 @@ function selectionRemoved(path: string): void {
   emit('selection-removed', path)
 }
 
-type ConfiguredWatch = { name: string; sampling_enabled?: boolean }
+const peripheralPaths = ref(new Set<string>())
+let peripheralRevision: number | undefined
+type ConfiguredWatch = { name: string; source?: string; sampling_enabled?: boolean }
 function syncSampling(items: ConfiguredWatch[]) {
   const disabled = items.filter(item => item.sampling_enabled === false).map(item => item.name)
   if (disabled.length !== disabledSampling.value.size || disabled.some(path => !disabledSampling.value.has(path))) {
@@ -820,6 +777,8 @@ async function refreshSelection(resolveAll = false): Promise<void> {
   const revision = selectionRevision
   const list = await request('/api/dash/superwatch/items')
   if (disposed || revision !== selectionRevision || selectionBusy.value.size || samplingBusy.value || !Array.isArray(list.items)) return
+  peripheralRevision = list.peripheral_revision
+  peripheralPaths.value = new Set(list.items.filter((item: ConfiguredWatch) => item.source === 'peripheral').map((item: ConfiguredWatch) => item.name))
   syncSampling(list.items)
   const next = new Set<string>(list.items.map((item: { name: string }) => item.name))
   if (!resolveAll && next.size === selected.value.size && [...next].every(path => selected.value.has(path))) return
@@ -842,10 +801,11 @@ function applyRebindSummary(summary: { removed: string[] }): void {
 }
 
 async function refreshSelectedDescriptors(): Promise<void> {
+  if (!props.symbolLoaded) return
   const revision = selectionRevision
   const generation = catalog.generation.value
   const selection = selected.value
-  const paths = [...selected.value]
+  const paths = [...selected.value].filter(path => !peripheralPaths.value.has(path))
   const resolved = await Promise.all(paths.map(async path => {
     return catalog.resolveSymbol(path).catch(() => undefined)
   }))
@@ -955,13 +915,9 @@ async function writeValue(strict: unknown = false, context?: SemanticExecutionCo
 
 const backendSourcePending = ref(false)
 const sourcePending = computed(() => backendSourcePending.value || trackedSymbolPending.value > 0)
-const reloadPromptOpen = ref(false)
-watch(trackedSymbolPending, revision => { if (revision) reloadPromptOpen.value = true }, { immediate: true })
-let promptedSourceSequence: number | undefined
 const reloadingSources = ref(false)
 async function reloadSources(strict: unknown = false, context?: SemanticExecutionContext): Promise<void> {
   reloadingSources.value = true
-  reloadPromptOpen.value = false
   try {
     await flushWatchProfile()
     if (!await reloadTrackedSymbolSource(context)) await request('/api/symbols/reload-sources', { method: 'POST' }, context)
@@ -975,6 +931,7 @@ async function reloadSources(strict: unknown = false, context?: SemanticExecutio
 }
 
 async function reparseSymbols(strict: unknown = false, context?: SemanticExecutionContext): Promise<void> {
+  if (sourcePending.value) return reloadSources(strict, context)
   try {
     const summary = await catalog.reparse(context)
     applyRebindSummary(summary)
@@ -999,20 +956,15 @@ let statusBusy = false
 let disposed = false
 let lastSourceError = 0
 async function refreshSourceStatus(): Promise<void> {
-  if (disposed || statusBusy || !props.symbolLoaded) return
+  if (disposed || statusBusy || (!props.deviceConnected && !props.symbolLoaded)) return
   statusBusy = true
   try {
+    if (!props.symbolLoaded) { await refreshSelection(); return }
     const previousGeneration = catalog.generation.value
     const status = await catalog.refreshStatus()
     if (disposed) return
     const change = status?.file_source_change
     backendSourcePending.value = change?.state === 'awaiting-reload' || change?.state === 'failed'
-    if (change?.state === 'awaiting-reload' && change.sequence !== promptedSourceSequence) {
-      promptedSourceSequence = change.sequence
-      reloadPromptOpen.value = true
-    } else if (!sourcePending.value) {
-      reloadPromptOpen.value = false
-    }
     if (change?.error && change.sequence !== lastSourceError) {
       lastSourceError = change.sequence
       toast.error(tr('符号重载失败：', 'Symbol reload failed: ') + change.error)
@@ -1049,7 +1001,7 @@ onUnmounted(() => {
 })
 watch(() => props.deviceConnected, connected => {
   if (!connected) editing.value = null
-  if (connected && props.symbolLoaded) void loadWorkspace()
+  if (connected) void loadWorkspace()
 })
 watch(() => props.symbolLoaded, loaded => {
   if (loaded) void loadWorkspace()
@@ -1092,7 +1044,7 @@ watch(tree, roots => {
 })
 function semanticCatalog() {
   return [
-    domainAction('symbols.search', 'Search symbols and show matching tree rows', { query: { type: 'string', maxLength: 512 }, selectedOnly: boolArg }, ['query']),
+    domainAction('symbols.search', 'Search symbols and show matching tree rows', { query: { type: 'string', maxLength: 512 }, selectedOnly: boolArg, favoritesOnly: boolArg }, ['query']),
     domainAction('symbols.inspect', 'Read a page of selection, pins and current symbol rows on demand', { offset: { type: 'integer', minimum: 0 }, limit: { type: 'integer', minimum: 1, maximum: 200 } }),
     domainAction('symbols.expand', 'Expand or collapse a symbol tree branch', { path: pathArg, expanded: boolArg }, ['path', 'expanded']),
     domainAction('symbols.describe', 'Resolve a symbol type, address and write permissions', { path: pathArg }, ['path']),
@@ -1107,9 +1059,9 @@ function semanticCatalog() {
     domainAction('symbols.connection.connect', 'Use the dashboard quick-connect operation with its existing device ownership checks', {}, [], 'device'),
     domainAction('symbols.reparse', 'Reparse the current symbol source and rebind selected items', {}, [], 'file'),
     domainAction('symbols.c-layout.apply', 'Apply a C layout to an existing variable', { path: pathArg, definition: { type: 'string', maxLength: 65536 }, pack: { type: 'integer', enum: [1, 2, 4, 8, 16] } }, ['path', 'definition'], 'file'),
-    domainAction('symbols.view.set', 'Set this panel display subset, alignment and sections without changing sampling', { paths: pathsArg, allSignals: boolArg, alignment: { type: 'string', enum: ['left', 'right'] }, signalsCollapsed: boolArg, pinnedCollapsed: boolArg, allCollapsed: boolArg }),
+    domainAction('symbols.view.set', 'Set this panel display subset, alignment and sections without changing sampling', { paths: pathsArg, allSignals: boolArg, alignment: { type: 'string', enum: ['left', 'right'] }, signalsCollapsed: boolArg, allCollapsed: boolArg }),
     domainAction('symbols.visibility.set', standaloneVariables.value ? 'Show or hide a row only in this variable panel; does not change other waveform panels or sampling' : 'Show or hide a curve in the associated SuperWatch view', { path: pathArg, visible: boolArg }, ['path', 'visible']),
-    domainAction('symbols.sections.resize', 'Adjust a catalog section height in this panel', { section: { type: 'string', enum: ['signals', 'pinned'] }, height: { type: 'number', minimum: 76, maximum: 4000 } }, ['section', 'height']),
+    domainAction('symbols.sections.resize', 'Adjust a catalog section height in this panel', { section: { type: 'string', enum: ['signals'] }, height: { type: 'number', minimum: 76, maximum: 4000 } }, ['section', 'height']),
     domainAction('symbols.sections.reset', 'Restore the default catalog section heights'),
     ...(selectedSignals.value?.catalog?.() || []),
   ]
@@ -1121,7 +1073,7 @@ function read() {
   return {
     view: { viewPaths, hidden: standaloneVariables.value ? [...localHidden.value] : undefined, alignment: pathAlignment.value.edge, sections: { ...collapsed }, sectionSizes: { ...sectionSizes.preferred } },
     generation: catalog.generation.value, stale: catalog.stale.value, loading: catalog.loading.value,
-    query: query.value, selectedOnly: selectedOnly.value, selectedCount: selected.value.size, selected: [...selected.value].slice(0, 64),
+    query: query.value, selectedOnly: selectedOnly.value, favoritesOnly: favoritesOnly.value, selectedCount: selected.value.size, selected: [...selected.value].slice(0, 64),
     visibleSelectedCount: selectedPaths.value.filter(path => !standaloneVariables.value || !localHidden.value.has(path)).length, visibleSelected: selectedPaths.value.filter(path => !standaloneVariables.value || !localHidden.value.has(path)).slice(0, 64), hidden: [...hiddenChannels.value].slice(0, 64),
     pinCount: pins.value.length, pins: pins.value.slice(0, 64), snapshotPath: props.snapshotPath, sourcePending: sourcePending.value,
     alignment: pathAlignment.value.edge, sections: { ...collapsed }, expanded: [...expanded.value].slice(0, 64), rowCount: rows.value.length,
@@ -1143,6 +1095,7 @@ async function execute(action: string, args: DomainArgs = {}, context?: Semantic
   if (action === 'symbols.search') {
     query.value = args.query
     if (args.selectedOnly !== undefined) selectedOnly.value = args.selectedOnly
+    if (args.favoritesOnly !== undefined) favoritesOnly.value = args.favoritesOnly
     await nextTick()
     if (query.value.trim()) searchItems.value = await catalog.searchSymbols(query.value.trim())
   } else if (action === 'symbols.expand') {
@@ -1203,7 +1156,7 @@ async function execute(action: string, args: DomainArgs = {}, context?: Semantic
     if (args.allSignals) localViewPaths.value = null
     else if (args.paths !== undefined) localViewPaths.value = [...args.paths]
     if (args.alignment) alignPaths(args.alignment)
-    for (const key of ['signals', 'pinned', 'all'] as const) if (typeof args[key + 'Collapsed'] === 'boolean') collapsed[key] = args[key + 'Collapsed']
+    for (const key of ['signals', 'all'] as const) if (typeof args[key + 'Collapsed'] === 'boolean') collapsed[key] = args[key + 'Collapsed']
   } else throw new Error(`Unknown symbol action: ${action}`)
   await nextTick()
   return read()
@@ -1213,10 +1166,10 @@ function restore(view: DomainArgs) {
   if (Array.isArray(view.viewPaths)) localViewPaths.value = view.viewPaths.filter((path: unknown) => typeof path === 'string').slice(0, 500)
   else if (view.viewPaths === null) localViewPaths.value = null
   if (view.alignment === 'left' || view.alignment === 'right') alignPaths(view.alignment)
-  for (const key of ['signals', 'pinned', 'all'] as const) if (typeof view.sections?.[key] === 'boolean') collapsed[key] = view.sections[key]
+  for (const key of ['signals', 'all'] as const) if (typeof view.sections?.[key] === 'boolean') collapsed[key] = view.sections[key]
   if (view.sectionSizes) sectionSizes.restore(view.sectionSizes)
 }
-defineExpose({ catalog: semanticCatalog, read, execute, restore, hasSignal: (path: string) => selected.value.has(path) })
+defineExpose({ refreshSelection: () => refreshSelection().catch(cause => toast.error(String(cause))), catalog: semanticCatalog, read, execute, restore, hasSignal: (path: string) => selected.value.has(path) })
 </script>
 
 <style scoped>
@@ -1236,10 +1189,10 @@ defineExpose({ catalog: semanticCatalog, read, execute, restore, hasSignal: (pat
 .icon-button:disabled { color: var(--muted); cursor: default; }
 .source-reload-banner { display: flex; flex: 0 0 auto; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; padding: 7px 10px; border-bottom: 1px solid var(--border); background: var(--bg); font-size: 12px; }
 .source-reload-banner .btn { flex-shrink: 0; padding: 4px 8px; font-size: 12px; color: var(--accent); }
-.panel-filters { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; justify-content: space-between; padding: 7px 10px; color: var(--muted); font-size: 12px; border-bottom: 1px solid var(--border); }
+.catalog-filters { padding-inline: 10px; border-bottom: 1px solid var(--border); }
 .path-alignment { display: flex; gap: 4px; }
-.panel-filters label { display: flex; align-items: center; gap: 5px; }
 .stale-banner { padding: 7px 10px; color: var(--warn); background: color-mix(in srgb, var(--warn) 10%, transparent); font-size: 12px; }
+.peripheral-catalog { flex: 1; min-height: 0; overflow: auto; }
 .sections-layout { display: flex; flex: 1; flex-direction: column; min-height: 0; overflow: auto; }
 .section-resizer { position: relative; flex: 0 0 6px; background: var(--bg); cursor: row-resize; touch-action: none; user-select: none; }
 .section-resizer::after { content: ''; position: absolute; width: 36px; height: 2px; top: 2px; left: calc(50% - 18px); border-radius: 2px; background: var(--muted); }
@@ -1253,14 +1206,9 @@ defineExpose({ catalog: semanticCatalog, read, execute, restore, hasSignal: (pat
 .variable-section-rows { flex: 1; overflow: auto; min-height: 0; overscroll-behavior: contain; }
 .signal-section :deep(.selected-workspace) { flex: 1 1 auto; min-height: 0; max-height: none; overscroll-behavior: contain; }
 .standalone-variable-panel .variable-section-rows, .standalone-variable-panel .signal-section :deep(.selected-workspace) { overscroll-behavior:auto; }
-.pinned-section .section-heading { color: var(--accent); }
 /* Notices retain their intrinsic height; a shrinking hint used to cover groups. */
 .symbol-panel > .setup-hint, .symbol-panel > .stale-banner, .symbol-panel > .empty-state { flex: 0 0 auto; }
 .variable-section.collapsed { max-height: 34px; }
-.pin-help { padding: 8px 10px; color: var(--muted); font-size: 11px; }
-.pin-controls { display: flex; }
-.pin-button { display: grid; place-items: center; width: 22px; height: 24px; padding: 0; border: 0; background: transparent; color: var(--accent); cursor: pointer; }
-.pin-button:disabled { color: var(--muted); opacity: .5; cursor: default; }
 .missing-pin { display: flex; align-items: center; gap: 6px; min-height: 36px; padding: 4px 8px; color: var(--muted); }
 .missing-pin span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; font: 12px Consolas, monospace; }
 .missing-pin small { white-space: nowrap; }
@@ -1335,7 +1283,7 @@ defineExpose({ catalog: semanticCatalog, read, execute, restore, hasSignal: (pat
 .branch-count { color: var(--muted); font: 11px Consolas, monospace; }
 .variable-row { border-bottom: 1px solid var(--border); }
 .variable-row.selected { background: color-mix(in srgb, var(--accent) 7%, transparent); }
-.variable-main { display: grid; grid-template-columns: 18px 24px minmax(100px, 1fr) 64px 66px auto; align-items: center; gap: 5px; min-height: 36px; padding: 4px 8px; }
+.variable-main { display: grid; grid-template-columns: 24px 18px 24px minmax(70px, 1fr) 64px 66px; align-items: center; gap: 5px; min-height: 36px; padding: 4px 8px; }
 .visibility-slot { display: grid; place-items: center; width: 24px; height: 24px; }
 .visibility-button { display: grid; place-items: center; width: 24px; height: 24px; padding: 0; border: 0; background: transparent; color: var(--accent); cursor: pointer; }
 .visibility-button:hover { background: color-mix(in srgb, var(--accent) 10%, transparent); }
@@ -1345,17 +1293,17 @@ defineExpose({ catalog: semanticCatalog, read, execute, restore, hasSignal: (pat
 .variable-type, .variable-value { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font: 11px Consolas, monospace; }
 .variable-value { color: var(--info); text-align: right; white-space: normal; overflow-wrap: anywhere; }
 @container (max-width: 720px) {
-  .variable-main { grid-template-columns: 18px 24px minmax(0, 1fr) auto; row-gap: 0; }
-  .variable-main > input { grid-column: 1; grid-row: 1 / 3; }
-  .visibility-slot { grid-column: 2; grid-row: 1 / 3; }
-  .variable-name { grid-column: 3 / -1; grid-row: 1; }
+  .variable-main { grid-template-columns: 24px 18px 24px minmax(0, 1fr); row-gap: 0; }
+  .variable-main > input { grid-column: 2; grid-row: 1 / 3; }
+  .favorite-star { grid-column: 1; grid-row: 1 / 3; }
+  .visibility-slot { grid-column: 3; grid-row: 1 / 3; }
+  .variable-name { grid-column: 4 / -1; grid-row: 1; }
   .variable-type { display: none; }
-  .variable-value { grid-column: 3; grid-row: 2; text-align: left; }
-  .pin-controls { grid-column: 4; grid-row: 2; }
+  .variable-value { grid-column: 4; grid-row: 2; text-align: left; }
 }
 @container (min-width: 440px) and (max-width: 720px) {
-  .variable-main { grid-template-columns: 18px 24px minmax(0, 1fr) 76px auto; }
-  .variable-main > input, .visibility-slot, .variable-name, .variable-value, .pin-controls { grid-column: auto; grid-row: 1; }
+  .variable-main { grid-template-columns: 24px 18px 24px minmax(0, 1fr) 76px; }
+  .variable-main > input, .visibility-slot, .variable-name, .variable-value, .favorite-star { grid-column: auto; grid-row: 1; }
   .variable-value { text-align: right; white-space: nowrap; }
 }
 .edit-button { border: 0; background: transparent; color: var(--accent); cursor: pointer; font-size: 11px; white-space: nowrap; }

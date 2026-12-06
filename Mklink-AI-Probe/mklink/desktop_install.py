@@ -40,6 +40,16 @@ def _lock_shared(file):
     raise ctypes.WinError(error)
 
 
+def runtime_start_allowed():
+    # This process already exists: an installer acquiring the lock after this
+    # check will see it in its process scan. A later spawn must not reacquire USB.
+    try:
+        with (Path.home() / '.mklink' / 'desktop-install.lock').open('rb') as lock:
+            return _lock_shared(lock)
+    except FileNotFoundError:
+        return True
+
+
 @contextmanager
 def probe_firmware_transfer():
     path = Path.home() / '.mklink' / 'desktop-install.lock'

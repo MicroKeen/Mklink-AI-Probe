@@ -24,6 +24,11 @@ TARGET_ID_PARTS = frozenset({
 })
 
 
+def permits_flash_prepare_reset(part, actions, mode):
+    return (part in MODELS and mode in ("default", "software", "system", "hardware")
+            and ("erase" in actions or (part == "S32K344" and "program" in actions)))
+
+
 def is_family_target_id(target_id):
     return (target_id & 0x0fffffff) in TARGET_ID_PARTS
 

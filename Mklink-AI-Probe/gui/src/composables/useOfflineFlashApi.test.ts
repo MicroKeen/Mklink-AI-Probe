@@ -9,6 +9,18 @@ describe('useOfflineFlashApi', () => {
     await useOfflineFlashApi().getStatus('probe a', true)
     expect(fetch).toHaveBeenLastCalledWith('/api/offline-download/status?probe=probe+a&refresh=true', expect.anything())
   })
+  it('uploads the actual HPM image bytes and selected board for preview', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response('{}'))
+    vi.stubGlobal('fetch', fetchMock)
+    const file = new File(['xy'], 'edge.bin')
+    const config = { model: 'V4', task_format: 'hpm_v1', board: 'hpm5301evklite' }
+    await useOfflineFlashApi().preview(config as never, [file])
+    const [route, request] = fetchMock.mock.calls[0]
+    expect(route).toBe('/api/offline-download/preview-images')
+    expect(JSON.parse(request.body.get('config_json'))).toEqual(config)
+    expect(await request.body.get('firmware_files').text()).toBe('xy')
+  })
+
   afterEach(() => {
     vi.unstubAllGlobals()
   })
@@ -57,6 +69,13 @@ describe('useOfflineFlashApi', () => {
     expect(error.message).toContain('request_id=receipt')
     const options = vi.mocked(fetch).mock.calls[0][1]!
     expect(new Headers(options.headers).get('X-MKLink-Request-Id')).toBe('receipt')
+  })
+
+  it.each(['hpm_v1', 'mkp_v1'] as const)('submits a named .MKP with its deployment type %s', async format => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({ status: 'completed', lines: [] }))))
+    await useOfflineFlashApi().trigger('V4', 'Line A/Demo.MKP', undefined, undefined, {}, undefined, 123, format)
+    const options = vi.mocked(fetch).mock.calls[0][1]!
+    expect(JSON.parse(String(options.body))).toMatchObject({ script_name: 'Line A/Demo.MKP', package_crc: 123, task_format: format })
   })
 
   it('delivers offline trigger lines before resolving the final result', async () => {

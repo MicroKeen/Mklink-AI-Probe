@@ -312,6 +312,34 @@ def test_offline_algorithm_list_keeps_lower_priority_explicit_choices(
     ]
 
 
+@pytest.mark.parametrize("reverse", [False, True])
+def test_offline_pack_versions_share_only_equivalent_ram_layouts(tmp_path, monkeypatch, reverse):
+    from dataclasses import replace
+    from mklink.cmsis_dap.algorithm_catalog import FlashAlgorithm
+    from mklink.remote.offline_download_api import discover_algorithms
+
+    old = FlashAlgorithm(
+        "old", "H743", "Board.FLM", 0x90000000, 0x1000000, 0x20000000, 65524,
+        True, "installed-pack", "Keil.DFP@4.0.0", "old", payload_sha256="a" * 64,
+    )
+    new = replace(old, algorithm_id="new", source_token="new", source_name="Keil.DFP@4.1.3",
+                  ram_size=65520, default=False)
+    versions = [new, old] if reverse else [old, new]
+    different = {
+        "larger": {"ram_size": 65528}, "axi": {"ram_start": 0x24000000},
+        "other-code": {"payload_sha256": "b" * 64}, "other-core": {"processor": "CM4"},
+        "other-flash": {"flash_start": 0x60000000},
+    }
+    records = versions + [replace(old, source_token=key, algorithm_id=key, **diff)
+                          for key, diff in different.items()]
+    monkeypatch.setattr("mklink.cmsis_dap.algorithm_catalog.discover_flash_algorithms",
+                        lambda *args, **kwargs: records)
+    rows = discover_algorithms(PackPaths(tmp_path), "H743", None)
+    assert {row["source_token"] for row in rows} == {"new", *different}
+    selected = next(row for row in rows if row["source_token"] == "new")
+    assert selected["ram_size"] == 65520 and selected["default"]
+
+
 def test_offline_algorithm_list_exposes_nrf54_profile_flm_on_probe_disk(
     tmp_path: Path,
     monkeypatch,

@@ -34,7 +34,7 @@ def test_uart_and_rs485_capabilities_never_cross_interfaces():
     old = uart_baud.baud_options(['V4.7.3', *lines()], kind='mklink_rs485')
     assert old['source'] == 'common' and old['profile'] is None
     assert 'RS485_BAUD_PROFILE=1' in old['firmware_warning']
-    assert '升级' in old['firmware_warning']
+    assert '升级' not in old['firmware_warning']
 
 
 @pytest.mark.parametrize('response', [[], ['V4.7.2'], ['UART_BAUD_PROFILE=1'],
@@ -46,7 +46,7 @@ def test_missing_or_invalid_profile_never_claims_old_high_rates(response):
     warning = result.pop('firmware_warning', None)
     assert bool(warning) == (response == ['V4.7.2'])
     if warning:
-        assert 'upgrade' in warning and '升级' in warning
+        assert 'UART_BAUD_PROFILE=1' in warning and 'upgrade' not in warning
     assert result == {
         'profile': None, 'rates': list(uart_baud.COMMON_RATES), 'source': 'common'}
 

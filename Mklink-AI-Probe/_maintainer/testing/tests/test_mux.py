@@ -662,7 +662,7 @@ def test_watch_requires_matching_firmware_without_legacy_fallback(capabilities):
     transport.handshake()
     transport.capabilities = capabilities
     count = len(calls)
-    with pytest.raises(RuntimeError, match='update the probe firmware and host together'):
+    with pytest.raises(RuntimeError, match='MUX sampling capabilities 0x618'):
         MuxWatchSession(transport, [(0x20000000, 4)], 1e-6).start()
     assert len(calls) == count
 

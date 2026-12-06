@@ -547,7 +547,10 @@ def _wait_for_bootloader_drive(previous: str | None, timeout: float, finder=None
     deadline = time.monotonic() + timeout
     disappeared = False
     while time.monotonic() < deadline:
-        current = (finder or _find_bootloader_disk)()
+        try:
+            current = (finder or _find_bootloader_disk)()
+        except (OSError, RuntimeError):
+            current = None  # A volume can disappear between USB and mount inventory.
         if finder is not None and current and Path(current).is_dir():
             # The shared finder has already checked the dedicated UF2 label,
             # mount and candidate uniqueness. Legacy CHERRYUF2 may omit markers.
@@ -581,6 +584,16 @@ def upgrade_probe_firmware(
 
 def _upgrade_confirmed(device, firmware_root, bootloader_timeout, verify_timeout,
                        disk_reader, bootloader_finder):
+    from mklink.probe_info import NATIVE_BOOTLOADER, native_control_token
+    bridge = getattr(device, '_bridge', device)
+    native_volumes = None
+    if native_control_token(bridge, NATIVE_BOOTLOADER) is not None:
+        try:
+            native_volumes = bridge.native_bootloader_volumes()
+        except (RuntimeError, OSError) as error:
+            return {'status': 'manual_required', 'message': str(error)}
+        disk_reader = native_volumes.find
+        bootloader_finder = lambda: native_volumes.find(bootloader=True)
     disk_reader = disk_reader or _probe_disk
     try:
         disk = disk_reader()
@@ -645,11 +658,14 @@ def _upgrade_confirmed(device, firmware_root, bootloader_timeout, verify_timeout
         }
     try:
         try:
-            enter()
-        except Exception:
-            return {'status': 'manual_required', 'message': '此下载器暂不能自动进入升级模式，请下载固件后按键进入 Bootloader。', **manual_details}
+            boot_disk = (enter(volumes=native_volumes, timeout=bootloader_timeout)
+                         if native_volumes is not None else enter())
+        except Exception as error:
+            return {'status': 'manual_required', 'message': f'自动进入升级模式未确认，请检查所选下载器的升级盘：{error}',
+                    **manual_details}
         try:
-            boot_disk = _wait_for_bootloader_drive(disk, bootloader_timeout, bootloader_finder)
+            if not isinstance(boot_disk, str) or bootloader_finder is None:
+                boot_disk = _wait_for_bootloader_drive(disk, bootloader_timeout, bootloader_finder)
         except (OSError, RuntimeError):
             boot_disk = None
         if not boot_disk:
@@ -809,10 +825,34 @@ def _resolve_firmware_root() -> Path:
 _PACKAGE_PARENT_OVERRIDE: Path | None = None
 
 
+def cached_bridge_version_response(bridge: object) -> str | None:
+    """Return an ordered snapshot only while its original healthy handle is live."""
+    token = getattr(bridge, 'live_connection_token', None)
+    if not isinstance(token, tuple) or len(token) != 3 or getattr(bridge, 'transport_healthy', False) is not True:
+        return None
+    response = getattr(bridge, '_firmware_version_response', None)
+    if isinstance(response, str) and response.strip() and token == bridge.live_connection_token:
+        return response
+    return None
+
+
+def read_bridge_version_response(bridge: object, *, timeout: float = DEFAULT_VERSION_TIMEOUT) -> str:
+    """Reuse negotiated identity, including native product and capability lines."""
+    cached = cached_bridge_version_response(bridge)
+    if cached is not None:
+        return cached
+    if hasattr(bridge, 'live_connection_token') and (not bridge.live_connection_token or not bridge.transport_healthy):
+        raise ConnectionError('A live probe connection is required to read its identity')
+    query = getattr(bridge, 'read_probe_version_response', None)
+    if callable(query):
+        return query()
+    # Compatibility for command-only adapters, which own their command admission.
+    return bridge.send_command("cmd.get_version()", timeout=timeout)
+
+
 def read_bridge_version(bridge: object, *, timeout: float = DEFAULT_VERSION_TIMEOUT) -> Version | None:
     """Read and parse the probe version from an already connected bridge."""
-    resp = bridge.send_command("cmd.get_version()", timeout=timeout)
-    return parse_probe_version(resp)
+    return parse_probe_version(read_bridge_version_response(bridge, timeout=timeout))
 
 
 def parse_probe_version(resp: str) -> Version | None:
@@ -836,6 +876,9 @@ def parse_probe_version(resp: str) -> Version | None:
 def cached_probe_version(bridge) -> Version | None:
     """Read the ordered handshake response, without issuing another command."""
     from mklink.capture_clock import firmware_lines
+    if hasattr(bridge, 'live_connection_token'):
+        response = cached_bridge_version_response(bridge)
+        return parse_probe_version(response) if response else None
     response = getattr(bridge, '_firmware_version_response', None)
     if isinstance(response, str):
         return parse_probe_version(response)
@@ -852,13 +895,18 @@ def read_device_version(port: str, *, timeout: float = DEFAULT_VERSION_TIMEOUT) 
     Raises (TimeoutError, ConnectionError, etc.) on serial errors — caller
     decides how to recover.
     """
+    return parse_probe_version(read_device_version_response(port, timeout=timeout))
+
+
+def read_device_version_response(port: str, *, timeout: float = DEFAULT_VERSION_TIMEOUT) -> str:
+    """Read only the command port, without attaching a target or stopping a stream."""
     from mklink.bridge import MKLinkSerialBridge
 
     bridge = MKLinkSerialBridge(port)
     try:
-        if not bridge.connect():
+        if not bridge.connect(recover_stream=False):
             raise ConnectionError("Unable to connect to MKLink CDC port")
-        return read_bridge_version(bridge, timeout=timeout)
+        return read_bridge_version_response(bridge, timeout=timeout)
     finally:
         bridge.close()
 
@@ -895,7 +943,7 @@ class CheckResult:
             "instructions": self.instructions,
             "current_build_id": self.current_build_id,
             "installed_newer": bool(self.current_version and self.recommended_uf2 and
-                                    _installed_is_newer(self.current_version, self.current_build_id, self.recommended_uf2)),
+                                    self.current_version > self.recommended_uf2.version),
         }
 
 
@@ -1096,16 +1144,15 @@ def check_probe_firmware(
     # Step 3: compare against the newest firmware for the exact hardware model.
     recommended = find_recommended_uf2(firmwares, current)
     required = recommended.version if recommended is not None else min_version
-    requires_upgrade = (current is None) or (
-        recommended is not None and current < recommended.version
-    )
-    status = "upgrade_required" if requires_upgrade else "ok"
+    if current is None:
+        status = "skipped"
+    elif recommended is None:
+        status = "no_firmware"
+    elif current < recommended.version:
+        status = "upgrade_required"
+    else:
+        status = "ok"
     current_build = read_microkeen_build_id(disk) if disk else None
-    if recommended is not None and current == recommended.version:
-        if not current_build or not recommended.build_id:
-            status = "revision_unknown"
-        elif current_build < recommended.build_id:
-            status = "upgrade_required"
 
     result = CheckResult(
         status=status,
@@ -1119,6 +1166,4 @@ def check_probe_firmware(
     )
     if status == "upgrade_required":
         result.instructions = build_instructions(result)
-    elif status == "revision_unknown":
-        result.instructions = "版本号相同，但无法确认已安装的修订；可以重新安装该版本的最新修复包。"
     return result

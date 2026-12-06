@@ -1,0 +1,399 @@
+{
+  "pyocd_version": "0.44.1",
+  "matching_packs": [
+    "Keil.STM32F1xx_DFP@2.4.1"
+  ],
+  "members": {
+    "AIR001.svd": [
+      "AIR001"
+    ],
+    "AIR32F103xx.svd": [
+      "AIR32F103XB",
+      "AIR32F103XC",
+      "AIR32F103XE",
+      "AIR32F103XG",
+      "AIR32F103XP"
+    ],
+    "HC32F003.svd": [
+      "HC32F003"
+    ],
+    "HC32F005.svd": [
+      "HC32F005"
+    ],
+    "HC32F030.svd": [
+      "HC32F030"
+    ],
+    "HC32F115.svd": [
+      "HC32F115",
+      "HC32F115X8"
+    ],
+    "HC32F120.svd": [
+      "HC32F120",
+      "HC32F120X6",
+      "HC32F120X8"
+    ],
+    "HC32F155.svd": [
+      "HC32F155",
+      "HC32F155XA",
+      "HC32F155XC"
+    ],
+    "HC32F160.svd": [
+      "HC32F160",
+      "HC32F160XA",
+      "HC32F160XC"
+    ],
+    "HC32F334.svd": [
+      "HC32F334",
+      "HC32F334X8",
+      "HC32F334XA"
+    ],
+    "HC32F448.svd": [
+      "HC32A448",
+      "HC32A448XA",
+      "HC32A448XC",
+      "HC32F448",
+      "HC32F448XA",
+      "HC32F448XC"
+    ],
+    "HC32F460.svd": [
+      "HC32A460",
+      "HC32A460XE",
+      "HC32F451",
+      "HC32F451XC",
+      "HC32F451XE",
+      "HC32F452",
+      "HC32F452XC",
+      "HC32F452XE",
+      "HC32F460",
+      "HC32F460XC",
+      "HC32F460XE"
+    ],
+    "HC32F467.svd": [
+      "HC32F467",
+      "HC32F467XG"
+    ],
+    "HC32F472.svd": [
+      "HC32F472",
+      "HC32F472XC",
+      "HC32F472XE"
+    ],
+    "HC32F4A0.svd": [
+      "HC32A4A0",
+      "HC32A4A0XI",
+      "HC32F4A0",
+      "HC32F4A0XG",
+      "HC32F4A0XI",
+      "HC32F4A2",
+      "HC32F4A2XI"
+    ],
+    "HC32L07x.svd": [
+      "HC32F072",
+      "HC32L072",
+      "HC32L073"
+    ],
+    "HC32L110.svd": [
+      "HC32L110"
+    ],
+    "HC32L130.svd": [
+      "HC32L130"
+    ],
+    "HC32L136.svd": [
+      "HC32L136"
+    ],
+    "HC32L19x.svd": [
+      "HC32F190",
+      "HC32F196",
+      "HC32L190",
+      "HC32L196"
+    ],
+    "HC32M120.svd": [
+      "HC32M120",
+      "HC32M120X6"
+    ],
+    "HC32M423.svd": [
+      "HC32M423XA"
+    ],
+    "K32L2B31A.xml": [
+      "K32L2B3"
+    ],
+    "K32W042S1M2_M4.xml": [
+      "K32W042S"
+    ],
+    "LPC11Uxx_v7.svd": [
+      "LPC11U24"
+    ],
+    "LPC176x5x_v0.2.svd": [
+      "LPC1768"
+    ],
+    "LPC408x_7x_v0.7.svd": [
+      "LPC4088",
+      "LPC4088DM",
+      "LPC4088QSB"
+    ],
+    "LPC43xx_svd_v5.svd": [
+      "LPC4330"
+    ],
+    "LPC54114_cm4.xml": [
+      "LPC54114"
+    ],
+    "LPC54608.xml": [
+      "LPC54608"
+    ],
+    "LPC5526.xml": [
+      "LPC5526"
+    ],
+    "LPC55S16.xml": [
+      "LPC55S16"
+    ],
+    "LPC55S28.xml": [
+      "LPC55S28"
+    ],
+    "LPC55S36.xml": [
+      "LPC55S36"
+    ],
+    "LPC55S69_cm33_core0.xml": [
+      "LPC55S69"
+    ],
+    "LPC800_v0.3.svd": [
+      "LPC800"
+    ],
+    "LPC824.xml": [
+      "LPC824"
+    ],
+    "LPC845.xml": [
+      "LPC845"
+    ],
+    "M2354_v1.svd": [
+      "M2354KJFAE"
+    ],
+    "M251_v1.svd": [
+      "M252KG6AE"
+    ],
+    "M261_v1.svd": [
+      "M263KIAAE"
+    ],
+    "M460_v1.svd": [
+      "M467HJHAE"
+    ],
+    "M480_v1.svd": [
+      "M487JIDAE"
+    ],
+    "MIMXRT1011.xml": [
+      "MIMXRT1010"
+    ],
+    "MIMXRT1015.xml": [
+      "MIMXRT1015"
+    ],
+    "MIMXRT1021.xml": [
+      "MIMXRT1020"
+    ],
+    "MIMXRT1024.xml": [
+      "MIMXRT1024"
+    ],
+    "MIMXRT1052.xml": [
+      "MIMXRT1050",
+      "MIMXRT1050_HYPERFLASH",
+      "MIMXRT1050_QUADSPI"
+    ],
+    "MIMXRT1062.xml": [
+      "MIMXRT1060"
+    ],
+    "MIMXRT1064.xml": [
+      "MIMXRT1064"
+    ],
+    "MIMXRT1176_cm4.xml": [
+      "MIMXRT1170_CM4"
+    ],
+    "MIMXRT1176_cm7.xml": [
+      "MIMXRT1170_CM7"
+    ],
+    "MK20D5.svd": [
+      "K20D50M"
+    ],
+    "MK22F51212.svd": [
+      "K22F"
+    ],
+    "MK22FA12.svd": [
+      "K22FA12"
+    ],
+    "MK28FA15.xml": [
+      "K28F15"
+    ],
+    "MK64F12.svd": [
+      "K64F"
+    ],
+    "MK66F18.svd": [
+      "K66F18"
+    ],
+    "MK82F25615.svd": [
+      "K82F25615"
+    ],
+    "MKE15Z7.svd": [
+      "KE15Z7"
+    ],
+    "MKE17Z7.xml": [
+      "KE17Z7"
+    ],
+    "MKE18F16.svd": [
+      "KE18F16"
+    ],
+    "MKL02Z4.svd": [
+      "KL02Z"
+    ],
+    "MKL05Z4.svd": [
+      "KL05Z"
+    ],
+    "MKL25Z4.svd": [
+      "KL25Z"
+    ],
+    "MKL26Z4.svd": [
+      "KL26Z"
+    ],
+    "MKL27Z644.svd": [
+      "KL27Z4"
+    ],
+    "MKL28T7_CORE0.svd": [
+      "KL28Z"
+    ],
+    "MKL43Z4.svd": [
+      "KL43Z4"
+    ],
+    "MKL46Z4.svd": [
+      "KL46Z"
+    ],
+    "MKL82Z7.svd": [
+      "KL82Z7"
+    ],
+    "MKV10Z7.svd": [
+      "KV10Z7"
+    ],
+    "MKV11Z7.svd": [
+      "KV11Z7"
+    ],
+    "MKW01Z4.svd": [
+      "KW01Z4"
+    ],
+    "MKW24D5.svd": [
+      "KW24D5"
+    ],
+    "MKW36Z4.svd": [
+      "KW36Z4"
+    ],
+    "MKW40Z4.svd": [
+      "KW40Z4"
+    ],
+    "MKW41Z4.svd": [
+      "KW41Z4"
+    ],
+    "Musca.svd": [
+      "MUSCA_A1"
+    ],
+    "Musca_B1.svd": [
+      "MUSCA_B1"
+    ],
+    "Musca_S1.svd": [
+      "MUSCA_S1"
+    ],
+    "STM32F0xx.svd": [
+      "STM32F051"
+    ],
+    "STM32F103xx.svd": [
+      "STM32F103C4",
+      "STM32F103C6",
+      "STM32F103C8",
+      "STM32F103CB",
+      "STM32F103R4",
+      "STM32F103R6",
+      "STM32F103R8",
+      "STM32F103RB",
+      "STM32F103RC",
+      "STM32F103RD",
+      "STM32F103RE",
+      "STM32F103RF",
+      "STM32F103RG",
+      "STM32F103T4",
+      "STM32F103T6",
+      "STM32F103T8",
+      "STM32F103TB",
+      "STM32F103V8",
+      "STM32F103VB",
+      "STM32F103VC",
+      "STM32F103VD",
+      "STM32F103VE",
+      "STM32F103VF",
+      "STM32F103VG",
+      "STM32F103ZC",
+      "STM32F103ZD",
+      "STM32F103ZE",
+      "STM32F103ZF",
+      "STM32F103ZG"
+    ],
+    "STM32F41x.svd": [
+      "STM32F412XE",
+      "STM32F412XG"
+    ],
+    "STM32F429x.svd": [
+      "STM32F429XG",
+      "STM32F429XI"
+    ],
+    "STM32F439x.svd": [
+      "STM32F439XG",
+      "STM32F439XI"
+    ],
+    "STM32L0x1.svd": [
+      "STM32L031X6"
+    ],
+    "STM32L4x2.svd": [
+      "STM32L432KC"
+    ],
+    "STM32L4x5.svd": [
+      "STM32L475XC",
+      "STM32L475XE",
+      "STM32L475XG"
+    ],
+    "apollo3.svd": [
+      "AMA3B1KK_KBR"
+    ],
+    "max32620.svd": [
+      "MAX32620"
+    ],
+    "max32625.svd": [
+      "MAX32625"
+    ],
+    "max32630.svd": [
+      "MAX32630"
+    ],
+    "max32660.svd": [
+      "MAX32660"
+    ],
+    "max32665.svd": [
+      "MAX32666"
+    ],
+    "max32670.svd": [
+      "MAX32670"
+    ],
+    "nrf51.svd": [
+      "NRF51",
+      "NRF51822"
+    ],
+    "nrf52.svd": [
+      "NRF52",
+      "NRF52832"
+    ],
+    "nrf52833.svd": [
+      "NRF52833"
+    ],
+    "nrf52840.svd": [
+      "NRF52840"
+    ],
+    "nrf54l15.svd": [
+      "NRF54L"
+    ],
+    "nrf54lm20a.svd": [
+      "NRF54LM20A"
+    ],
+    "nrf9160.svd": [
+      "NRF91"
+    ]
+  }
+}

@@ -698,11 +698,11 @@ def _register_variable_tools(mcp: Any) -> None:
 
     @mcp.tool()
     @_exclusive_hardware_tool
-    def read_configuration(part_number: str, model: str = "V4", otp_words: bool = False) -> dict:
+    def read_configuration(part_number: str, model: str = "V4", otp_words: bool = False, task_format: str | None = None) -> dict:
         """Read configuration fields, or request HPM JTAG words 0..127 with otp_words=True."""
         from .device_configuration import read_configuration as read
 
-        return read(_connected_device(), part_number, model, otp_words)
+        return read(_connected_device(), part_number, model, otp_words, task_format)
 
     from mklink.mcp_peripheral import register_peripheral_offline_tools
     register_peripheral_offline_tools(mcp)
@@ -1645,9 +1645,8 @@ def build_server() -> Any:
         firmware. No target MCU is required to configure the probe. An exact
         setting ACK is sufficient; profile_confirmed separately reports the
         optional interface/profile ACK, not target or wiring stability.
-        Alternatively pass integer clock_hz instead of profile. New V3 SWD
-        uses advertised discrete clocks; its old low=4 MHz requires an explicit
-        2 MHz migration. configured means saved, pending application; applied
+        Alternatively pass integer clock_hz instead of profile. Use the advertised clock list or the native SWD custom_range_hz.
+        JTAG accepts its own advertised profiles. configured means saved, pending application; applied
         only acknowledges timing configuration, not electrical calibration.
         """
         if (profile is None) == (clock_hz is None):

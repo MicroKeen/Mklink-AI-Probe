@@ -8,7 +8,7 @@ const errors: Record<number, string> = {
 }
 const errorText = (code: number) => `ISP: ${errors[code] ?? 'Unknown ISP error'}`
 const reasons = new Set([...Object.values(errors), 'Unknown ISP error',
-  'Upgrade HPMLINK firmware for configurable beep duration'])
+  'Beep duration unsupported'])
 // Keep these labels aligned with firmware otp_error_text() on the LCD.
 const otpErrors: Record<string, string> = {
   identity_mismatch: 'Target ID mismatch', expected_mismatch: 'Value changed',
@@ -19,7 +19,7 @@ const otpErrors: Record<string, string> = {
 }
 const otpReasons = new Set([...Object.values(otpErrors), 'OTP failed'])
 
-export type IspConnection = 'idle' | 'waiting' | 'connected' | 'cycle_done'
+export type IspConnection = 'idle' | 'waiting' | 'connected'
 
 // Waiting for the next board starts while the previous board is still present.
 // Keep its connection until firmware confirms loss of ROM responses.
@@ -29,12 +29,9 @@ export function hpmIspConnection(previous: IspConnection, line: string): IspConn
     const event = JSON.parse(line.slice(8))
     if (!event || event.schema !== 1) return previous
     if (event.event === 'connected') return 'connected'
-    if (event.event === 'cycle_done') return previous === 'connected' ? 'cycle_done' : previous
     if (event.event === 'disconnected') return 'waiting'
-    if (event.event === 'waiting') {
-      if (event.stage === 'reconnect' && (previous === 'connected' || previous === 'cycle_done')) return previous
-      return 'waiting'
-    }
+    // Starting another wait is not evidence that the ROM went offline.
+    if (event.event === 'waiting' && previous === 'idle') return 'waiting'
     if (event.event === 'result') return 'idle'
   } catch { /* An invalid record never changes connection state. */ }
   return previous
@@ -45,6 +42,8 @@ export function hpmIspOutput(lines: string[]): string[] {
   let otpFailure = false
   for (const raw of lines) {
     const line = raw.trim()
+      .replace(/Upgrade HPMLINK firmware for configurable beep duration/i, 'Beep duration unsupported')
+      .replace(/^Upgrade HPMLINK firmware: USART ISP API v1 required$/i, 'USART ISP API v1 required')
     let text = ''
     if (line.startsWith('HPM_ISP ')) {
       try {
@@ -78,7 +77,8 @@ export function hpmIspOutput(lines: string[]): string[] {
       const reason = /^ISP(?: config)?: (.+)$/.exec(line)
       const scriptReason = /^USART ISP (config: )?(.+)$/.exec(line)
       const otpReason = /^ISP OTP: (.+)$/.exec(line)
-      if (otpReason && otpReasons.has(otpReason[1]!)) text = line
+      if (line === 'USART ISP API v1 required') text = line
+      else if (otpReason && otpReasons.has(otpReason[1]!)) text = line
       else if (line === 'Timeout' && output.at(-1)?.startsWith('ISP OTP: ')) text = line
       else if (legacy && !otpFailure) text = errorText(Number(legacy[1] ?? legacy[2]))
       else if (scriptReason && !otpFailure) {
@@ -90,8 +90,7 @@ export function hpmIspOutput(lines: string[]): string[] {
         || /^ISP (?:BIN [1-8](?:-[1-8])?\/[1-8]|next \d+\/\d+: reconnect|reset; wait ROM)$/.test(line)
         || /^ISP (?:wait|reconnect|prepare|baud|config|write|baud restore|reset|reset reconnect|UART) timeout$/.test(line)
         || line === 'Check BOOT/UART after reset'
-        || line === 'Reconnect target' || line === 'Check UART/BOOT/power'
-        || line === 'Upgrade HPMLINK firmware: USART ISP API v1 required') text = line
+        || line === 'Reconnect target' || line === 'Check UART/BOOT/power') text = line
     }
     if (text && output[output.length - 1] !== text) output.push(text)
   }

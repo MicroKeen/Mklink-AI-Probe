@@ -348,11 +348,11 @@ describe('RttViewTab binary migration', () => {
     expect(wrapper.find('[data-testid="rtt-source-notice"]').exists()).toBe(false)
     expect(wrapper.get('[data-testid=channel-pause]').text()).toContain('暂停')
     expect(mocks.terminalBinary.stop.mock.calls.length).toBe(stopped)
-    expect(wrapper.get('[data-testid="reload-sources"]').text()).toBe('重新加载')
+    expect(wrapper.get('[data-testid="reload-sources"]').text()).toBe('核对 RTT 地址')
     expect(vi.mocked(fetch).mock.calls.some(([url]) => String(url).endsWith('/reload-sources'))).toBe(false)
     await wrapper.get('[data-testid="reload-sources"]').trigger('click')
     await flushPromises()
-    expect(fetch).toHaveBeenCalledWith('/api/symbols/reload-sources', { method: 'POST' })
+    expect(fetch).toHaveBeenCalledWith('/api/symbols/reload-sources?scope=rtt', { method: 'POST' })
     mocks.status.running = false
     mocks.status.file_source_change = { sequence: 2, pending: false, state: 'applied', rtt_addr: '0x20000040', message: '请确认目标固件后重新启动' }
     await vi.advanceTimersByTimeAsync(1000)

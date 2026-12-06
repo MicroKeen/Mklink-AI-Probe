@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { ispUuidSupported } from '../lib/hpmFlashConfig'
 import { requestError } from '../lib/requestError'
 import { frontendFetch as fetch } from '../lib/frontendControl'
 
@@ -12,6 +13,7 @@ import { selectDownloadProbe } from '../lib/downloadProbe'
 import { hpmJtagOtpProfile, hpmOtpProfile } from '../lib/hpmOtpProfiles'
 import { hpmIspOutput, hpmIspConnection, type IspConnection } from '../lib/hpmIspOutput'
 import ConfirmationDialog from '../components/ConfirmationDialog.vue'
+import OfflinePackageCounter from '../components/OfflinePackageCounter.vue'
 import DeviceConfigurationPanel from '../components/DeviceConfigurationPanel.vue'
 import HpmOfflineOtpPanel from '../components/HpmOfflineOtpPanel.vue'
 import HpmIspSettings from '../components/HpmIspSettings.vue'
@@ -25,7 +27,7 @@ import { provideConfirmation } from '../composables/useConfirmation'
 import { OfflineFlashApiError, useOfflineFlashApi } from '../composables/useOfflineFlashApi'
 import { useOnlineFlashApi } from '../composables/useOnlineFlashApi'
 import { tr } from '../composables/useLanguage'
-import { listenForFirmwarePathDrops, pickFirmwareFiles, pickFlmFile } from '../lib/filePicker'
+import { listenForFirmwarePathDrops, pickFirmwareFiles, pickFlmFiles } from '../lib/filePicker'
 import type { TargetRecord } from '../types/onlineFlash'
 import type {
   OfflineAlgorithmCandidate,
@@ -33,11 +35,13 @@ import type {
   OfflineConfigPayload,
   OfflineDiskStatus,
   OfflineFirmwareConfig,
-  OfflinePreview,
   OfflineSecurityCapability,
 } from '../types/offlineFlash'
 
 interface AlgorithmRow extends Omit<OfflineAlgorithmCandidate, 'source_kind'> {
+  workspaces?: OfflineAlgorithmCandidate[]
+  excludeFromHex?: boolean
+  autoRam?: boolean
   source_kind: 'upload' | 'pack' | 'profile' | 'existing'
   file: File | null
   source_path: string | null
@@ -47,11 +51,13 @@ interface FirmwareRow {
   id: string
   file: File | null
   source_path: string | null
+  original_name?: string
   source_stamp: string
   file_name: string
   format: 'bin' | 'hex'
   base_address: string
   algorithm_id: string
+  matchedIds?: string[]
   manualSelection?: boolean
   manualBase?: boolean
 }
@@ -60,7 +66,7 @@ type ProbeModel = 'V2' | 'V3' | 'V4'
 defineOptions({ name: 'OfflineFlashView' })
 
 const OFFLINE_STORAGE_KEY = 'mklink.offlineFlash.settings'
-function savedSettings(): { model?: ProbeModel; scriptName?: string; idcodeTimeout?: number; swdClock?: number; ispBaudRate?: number; verifyAfterDownload?: boolean } {
+function savedSettings(): { model?: ProbeModel; scriptName?: string; packageDirectory?: string; idcodeTimeout?: number; swdClock?: number; jtagClock?: number; ispBaudRate?: number; verifyAfterDownload?: boolean } {
   try { return JSON.parse(localStorage.getItem(OFFLINE_STORAGE_KEY) || '{}') } catch { return {} }
 }
 const saved = savedSettings()
@@ -93,6 +99,7 @@ const scriptName = ref(saved.scriptName ?? 'factory-download.py')
 const automaticCount = ref(1)
 const idcodeTimeout = ref(saved.idcodeTimeout ?? 10000)
 const swdClock = ref(saved.swdClock ?? 10000000)
+const jtagClock = ref(saved.jtagClock ?? 0)
 const clockBus = computed(() => hpmMode.value ? 'JTAG' : 'SWD')
 const offlineClocks = computed(() => flashClocks(disk.value?.flash_clocks_hz, clockBus.value, true))
 
@@ -150,16 +157,14 @@ const errorDetail = ref('')
 const notice = ref('')
 const deploymentRequestId = ref('')
 const deploymentUncertain = ref(false)
-const preview = ref<OfflinePreview | null>(null)
 const triggerLines = ref<string[]>([])
-const showRunOutput = ref(false)
 const triggerLog = ref<HTMLElement>()
 let followOutput = true
 function trackOutputPosition() {
   const log = triggerLog.value
   if (log) followOutput = log.scrollHeight - log.clientHeight - log.scrollTop < 8
 }
-const displayedTriggerLines = computed(() => ispMode.value ? hpmIspOutput(triggerLines.value) : triggerLines.value)
+const displayedTriggerLines = computed(() => ispMode.value && !deployedFormat.value ? hpmIspOutput(triggerLines.value) : triggerLines.value)
 
 const triggerUncertain = ref(false)
 const deployedScriptName = ref('')
@@ -177,16 +182,123 @@ let sequence = 0
 const nextId = (prefix: string) => `${prefix}-${++sequence}`
 
 const effectiveModel = computed(() => model.value)
+const packageFilename = computed(() => {
+  const first = firmwares.value[0]
+  const name = first?.original_name || first?.file_name
+  return name ? name.replace(/\.(bin|hex)$/i, '.MKP') : 'MKLINK.MKP'
+})
+const folderOverride = ref(saved.packageDirectory ?? saved.scriptName?.replace(/\.py$/i, ''))
+const packageDirectory = computed({
+  get: () => folderOverride.value ?? (targetPart.value.replace(/[^A-Za-z0-9_-]/g, '') || 'MKLinkJob'),
+  set: (name: string) => { folderOverride.value = name },
+})
+const automaticProgramming = ref(false)
+const hpmMode = computed(() => isHpmPart(targetPart.value))
+const checkedCapability = ref<{ probe_id: string; mkp_v1: boolean; hpm_v1?: boolean; counter_v1?: boolean; option_register_v1?: boolean; option_flash_regions_v1?: boolean; option_pair_reload_v1?: boolean; option_pair_rdp_v1?: boolean | null; option_feature_page1?: number | null; option_direct_word_v1?: boolean; option_control_v1?: boolean; option_power_cycle_v1?: boolean } | null>(null)
+let probeSelectionRevision = 0
+const currentPackageSupport = computed(() => disk.value?.mkp_v1 ?? (
+  disk.value?.probe_id && checkedCapability.value?.probe_id === disk.value.probe_id ? checkedCapability.value.mkp_v1 : null
+))
+const hpmSupport = computed(() => disk.value?.hpm_v1 ?? (
+  disk.value?.probe_id && checkedCapability.value?.probe_id === disk.value.probe_id ? checkedCapability.value.hpm_v1 ?? null : null
+))
+const armCounterSupport = computed(() => disk.value?.counter_v1 ?? (
+  disk.value?.probe_id && checkedCapability.value?.probe_id === disk.value.probe_id ? checkedCapability.value.counter_v1 ?? null : null
+))
+const registerSupport = computed(() => disk.value?.option_register_v1 ?? (
+  disk.value?.probe_id && checkedCapability.value?.probe_id === disk.value.probe_id ? checkedCapability.value.option_register_v1 ?? null : null
+))
+const regionsSupport = computed(() => disk.value?.option_flash_regions_v1 ?? (
+  disk.value?.probe_id && checkedCapability.value?.probe_id === disk.value.probe_id ? checkedCapability.value.option_flash_regions_v1 ?? null : null
+))
+const pairSupport = computed(() => disk.value?.option_pair_reload_v1 ?? (
+  disk.value?.probe_id && checkedCapability.value?.probe_id === disk.value.probe_id ? checkedCapability.value.option_pair_reload_v1 ?? null : null
+))
+const pairRdpRequested = computed(() => securityCapability.value?.apply_method === 'option-pairs' && securityRequested.value)
+const pairRdpSupport = computed(() => disk.value?.option_pair_rdp_v1 ?? (
+  disk.value?.probe_id && checkedCapability.value?.probe_id === disk.value.probe_id ? checkedCapability.value.option_pair_rdp_v1 ?? null : null
+))
+const pairRequested = computed(() => pairRdpRequested.value || (securityCapability.value?.apply_method === 'option-pairs' && Object.keys(optionByteChanges.value).length > 0))
+const directSupport = computed(() => disk.value?.option_direct_word_v1 ?? (
+  disk.value?.probe_id && checkedCapability.value?.probe_id === disk.value.probe_id ? checkedCapability.value.option_direct_word_v1 ?? null : null
+))
+const userWordPage = computed(() => Object.keys(optionByteChanges.value).length ? securityCapability.value?.field_page1 ?? 0 : 0)
+const featurePage = computed(() => disk.value?.option_feature_page1 ?? (
+  disk.value?.probe_id && checkedCapability.value?.probe_id === disk.value.probe_id ? checkedCapability.value.option_feature_page1 : null
+))
+const ispCounterSupport = computed(() => featurePage.value == null ? null : !!(featurePage.value & 64))
+const nativeClockAvailable = computed(() => !disk.value?.available || !!(Number(featurePage.value) & 128))
+const autoAvailable = computed(() => {
+  if (!directoryJob.value) return false
+  if (ispMode.value) return !ispOfflineOtp.value && !ispOtpPending.value && ispUuidSupported(targetPart.value)
+    && (ispCounterSupport.value ?? !disk.value?.available)
+  return !hpmOfflineOtp.value && (featurePage.value == null ? !disk.value?.available : !!(featurePage.value & 16))
+})
+const userWordReady = computed(() => (Number(featurePage.value) & userWordPage.value) === userWordPage.value)
+const directRequested = computed(() => userWordPage.value > 0 || securityRequested.value && securityCapability.value?.apply_method === 'direct-word')
+const controlSupport = computed(() => disk.value?.option_control_v1 ?? (
+  disk.value?.probe_id && checkedCapability.value?.probe_id === disk.value.probe_id ? checkedCapability.value.option_control_v1 ?? null : null
+))
+const powerCycleSupport = computed(() => disk.value?.option_power_cycle_v1 ?? (
+  disk.value?.probe_id && checkedCapability.value?.probe_id === disk.value.probe_id ? checkedCapability.value.option_power_cycle_v1 ?? null : null
+))
+const trackOverride = ref<boolean | null>(null)
+const maxSuccessCount = ref<number | ''>(0)
+const currentFormatSupport = computed(() => hpmMode.value ? hpmSupport.value : currentPackageSupport.value)
+const packageModel = computed(() => effectiveModel.value === 'V3' || effectiveModel.value === 'V4')
+const taskFormat = computed(() => {
+  const supported = currentFormatSupport.value ?? (!disk.value?.available && packageModel.value)
+  if (!supported) return 'script'
+  if (!hpmMode.value) return 'mkp_v1'
+  return effectiveModel.value === 'V4' ? 'hpm_v1' : 'script'
+})
+const nativePackage = computed(() => packageModel.value && taskFormat.value === 'mkp_v1')
+const hpmCounterSupport = computed(() => featurePage.value == null ? null : !!(featurePage.value & 32))
+const counterSupport = computed(() => ispMode.value ? ispCounterSupport.value : hpmMode.value ? hpmCounterSupport.value : armCounterSupport.value)
+const counterEligible = computed(() => (nativePackage.value && !hpmMode.value)
+  || (nativeHpmJob.value && !hpmOfflineOtp.value && !ispOfflineOtp.value && !ispOtpPending.value
+    && (counterSupport.value ?? !disk.value?.available)))
+const effectiveAuto = computed(() => automaticProgramming.value && autoAvailable.value)
+const trackPackage = computed({
+  get() {
+    if (!counterEligible.value || counterSupport.value === false) return false
+    if (ispMode.value && effectiveAuto.value) return true
+    return trackOverride.value ?? true
+  },
+  set(enabled: boolean) { trackOverride.value = enabled },
+})
+const selectedJtagClock = computed(() => nativeHpmJob.value && !ispMode.value && nativeClockAvailable.value ? jtagClock.value : 0)
+const validCount = computed(() => !trackPackage.value || (typeof maxSuccessCount.value === 'number'
+  && Number.isInteger(maxSuccessCount.value) && maxSuccessCount.value >= 0 && maxSuccessCount.value <= 999999))
+const nativeHpmJob = computed(() => effectiveModel.value === 'V4' && taskFormat.value === 'hpm_v1')
+const directoryJob = computed(() => nativeHpmJob.value || (effectiveModel.value === 'V4' && nativePackage.value))
+const folderError = computed(() => {
+  if (!directoryJob.value) return ''
+  const name = packageDirectory.value
+  if (!/^[A-Za-z0-9_., %&()=\[\]{}-]+$/.test(name) || /^[. ]|[. ]$/.test(name) || /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9]) *(?:\.|$)/i.test(name)) {
+    return tr('请输入下载器屏幕可显示的英文目录名。首尾不能是空格或点。', 'Use a screen-compatible ASCII folder name without leading or trailing dots or spaces.')
+  }
+  const filename = packageFilename.value
+  if (!/^[A-Za-z0-9_., %&()=[\]{}-]+\.MKP$/.test(filename) || /^[. ]/.test(filename)
+      || /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9]) *(?:\.|$)/i.test(filename)) {
+    return tr('请重命名第一个 BIN 或 HEX 文件，使用下载器屏幕可显示的英文文件名。', 'Rename the first BIN or HEX file using a screen-compatible ASCII filename.')
+  }
+  const names = nativeHpmJob.value ? [packageFilename.value, ...firmwares.value.map(f =>
+    trackPackage.value ? 'I' + '0'.repeat(24) + '.' + f.format : f.file_name)] : [packageFilename.value]
+  return names.some(file => name.length + file.length + 2 > 63)
+    ? tr('目录和文件组成的完整路径最多为 63 字节。', 'The complete path is limited to 63 bytes.') : ''
+})
+const needsHpmFilenameUpdate = computed(() => nativeHpmJob.value && disk.value?.available && featurePage.value != null && !(featurePage.value & 256))
+const deployedFormat = ref<'mkp_v1' | 'hpm_v1'>()
+const deployedPackageCrc = ref<number>()
+const connectUnderReset = ref(false)
 const effectiveScriptName = computed(() => (
+  directoryJob.value ? packageDirectory.value + '/' + packageFilename.value :
+  nativePackage.value ? 'MKLINK.MKP' :
   effectiveModel.value === 'V2' || effectiveModel.value === 'V3'
     ? 'offline_download.py'
     : scriptName.value
 ))
-const scriptFieldName = computed({
-  get: () => effectiveScriptName.value,
-  set: value => { if (effectiveModel.value === 'V4') scriptName.value = value },
-})
-const hpmMode = computed(() => isHpmPart(targetPart.value))
 const ispMode = computed(() => hpmMode.value && programmingProtocol.value === 'hpm_rom_isp_uart')
 watch(() => [displayedTriggerLines.value.length, displayedTriggerLines.value.at(-1)], () => {
   if (!displayedTriggerLines.value.length) followOutput = true
@@ -198,6 +310,7 @@ watch([targetPart, model], () => {
 })
 watch(programmingProtocol, () => {
   hpmOfflineOtp.value = undefined
+  automaticProgramming.value = false
   if (ispMode.value) {
     automaticCount.value = 1
     eraseAllBeforeDownload.value = false
@@ -207,7 +320,7 @@ watch(programmingProtocol, () => {
   }
 })
 const selectedAlgorithmIds = computed(() => new Set(
-  firmwares.value.map(item => item.algorithm_id).filter(Boolean),
+  firmwares.value.flatMap(item => item.algorithm_id === '@address' ? item.matchedIds || [] : [item.algorithm_id]).filter(Boolean),
 ))
 const selectedAlgorithms = computed(() => algorithms.value.filter(item => selectedAlgorithmIds.value.has(item.id)))
 const unavailableSelectedAlgorithms = computed(() => selectedAlgorithms.value.filter(item => (
@@ -227,23 +340,35 @@ function setHpmOfflineOtp(value: HpmOfflineOtp | undefined, pending: boolean) {
 }
 watch([targetPart, model, diskProbe, programmingProtocol], () => setHpmOfflineOtp(undefined, false))
 const securityRequested = computed(() => unlockBeforeDownload.value || lockAfterDownload.value)
+const registerRecipe = computed(() => securityCapability.value?.apply_method === 'register-v2')
+const registerRequested = computed(() => registerRecipe.value && (securityRequested.value || Object.keys(optionByteChanges.value).length > 0))
+const controlRequested = computed(() => nativePackage.value && (
+  (securityRequested.value && securityCapability.value?.apply_method === 'register-v3')
+  || Object.keys(optionByteChanges.value).some(name => name === 'nRST_STOP' || name === 'nRST_STDBY')
+    && (securityCapability.value?.apply_method === 'register-v3' || securityCapability.value?.required_capability === 'OPTION_POWER_CYCLE_V1=1')
+))
+const needsPowerCycleFeature = computed(() => securityRequested.value && securityCapability.value?.required_capability === 'OPTION_POWER_CYCLE_V1=1')
 const securityReady = computed(() => (
   !securityRequested.value
   || (
     !!securityCapability.value?.supported
-    && (securityCapability.value.apply_method === 'ctrl-ap'
+    && (registerRecipe.value || securityCapability.value.apply_method === 'ctrl-ap'
       || securityCapability.value.voltage_options_mv.includes(securityVoltageMv.value))
   )
 ))
 const canBuild = computed(() => (
   !!effectiveModel.value
-  && (ispMode.value || offlineClocks.value.includes(swdClock.value))
-  && !!disk.value?.available
-  && securityReady.value
+  && (nativeHpmJob.value || ispMode.value || offlineClocks.value.includes(swdClock.value))
+  && (directoryJob.value || nativePackage.value || !!disk.value?.available)
+  && (!selectedJtagClock.value || offlineClocks.value.includes(selectedJtagClock.value))
+  && validCount.value && !folderError.value
+  && securityReady.value && (!lockAfterDownload.value || verifyAfterDownload.value)
   && (!ispMode.value || !ispOtpPending.value || !!ispOfflineOtp.value)
   && (ispMode.value || !hpmOtpPending.value || !!hpmOfflineOtp.value)
   && ((firmwares.value.length === 0 && Object.keys(optionByteChanges.value).length > 0
     && !securityRequested.value && !eraseAllBeforeDownload.value)
+  || (securityCapability.value?.standalone_unlock && unlockBeforeDownload.value && !lockAfterDownload.value && !eraseAllBeforeDownload.value
+    && firmwares.value.length === 0 && Object.keys(optionByteChanges.value).length === 0)
   || (firmwares.value.length > 0 && (hpmMode.value
     ? (ispMode.value ? effectiveModel.value === 'V4' && validIspBaud(ispConfig.value.baud_rate)
         && firmwares.value.length <= 8 && firmwares.value.every(item => item.format === 'bin')
@@ -252,7 +377,7 @@ const canBuild = computed(() => (
     : selectedAlgorithms.value.length > 0
       && unavailableSelectedAlgorithms.value.length === 0
       && firmwares.value.every(item => (item.file || item.source_path) && (item.format !== 'bin' || !!item.base_address)
-        && item.algorithm_id && algorithms.value.some(algorithm => algorithm.id === item.algorithm_id)))))
+        && (item.algorithm_id === '@address' ? !!item.matchedIds?.length : algorithms.value.some(algorithm => algorithm.id === item.algorithm_id))))))
 ))
 const canTrigger = computed(() => (
   !!disk.value?.available
@@ -260,35 +385,38 @@ const canTrigger = computed(() => (
   && !triggerUncertain.value
   && !!deployedScriptName.value
   && !!deployedModel.value
+  && (!(nativePackage.value || nativeHpmJob.value) || Number.isInteger(deployedPackageCrc.value))
+  && (!directoryJob.value || featurePage.value == null || (featurePage.value & 8) !== 0)
   && !operationBusy.value
 ))
 
 watch(
-  [model, scriptName, automaticCount, idcodeTimeout, swdClock, targetPart, hpmWords, algorithms, firmwares, eraseAllBeforeDownload, unlockBeforeDownload, lockAfterDownload, securityVoltageMv, optionByteChanges, hpmOfflineOtp, hpmOtpPending, programmingProtocol, ispConfig, beepOnCompletion, beepDurationMs, resetAfterDownload, resetMode, resetVoltageMv, verifyAfterDownload],
+  [model, taskFormat, trackPackage, maxSuccessCount, connectUnderReset, scriptName, packageDirectory, automaticProgramming, automaticCount, idcodeTimeout, swdClock, jtagClock, targetPart, hpmWords, algorithms, firmwares, eraseAllBeforeDownload, unlockBeforeDownload, lockAfterDownload, securityVoltageMv, optionByteChanges, hpmOfflineOtp, hpmOtpPending, programmingProtocol, ispConfig, beepOnCompletion, beepDurationMs, resetAfterDownload, resetMode, resetVoltageMv, verifyAfterDownload],
   () => {
-    preview.value = null
     deployedScriptName.value = ''
     deployedModel.value = ''
+    deployedPackageCrc.value = undefined
     triggerLines.value = []
   },
   { deep: true },
 )
 
-watch([model, scriptName, idcodeTimeout, swdClock, verifyAfterDownload, () => ispConfig.value.baud_rate], () => {
+watch([model, scriptName, packageDirectory, idcodeTimeout, swdClock, jtagClock, verifyAfterDownload, () => ispConfig.value.baud_rate], () => {
   if (validIspBaud(ispConfig.value.baud_rate)) savedIspBaud = ispConfig.value.baud_rate
   localStorage.setItem(OFFLINE_STORAGE_KEY, JSON.stringify({
     model: model.value || undefined,
     scriptName: scriptName.value,
+    packageDirectory: folderOverride.value,
     idcodeTimeout: idcodeTimeout.value,
-    swdClock: swdClock.value,
+    swdClock: swdClock.value, jtagClock: jtagClock.value,
     ispBaudRate: savedIspBaud,
     verifyAfterDownload: verifyAfterDownload.value,
   }))
 })
 
-watch([model, targetPart], () => { void refreshSecurityCapability() })
+watch([model, targetPart, taskFormat], () => { void refreshSecurityCapability() })
 watch([ispOfflineOtp, ispOtpPending], () => {
-  preview.value = null; deployedScriptName.value = ''; deployedModel.value = ''; triggerLines.value = []
+  deployedScriptName.value = ''; deployedModel.value = ''; triggerLines.value = []
 }, { deep: true })
 
 function message(value: unknown): string {
@@ -352,6 +480,7 @@ function clearError(): void {
 }
 
 function targetAction(target: TargetRecord): string {
+  if (target.source === 'option-profile') return tr('配置选项字节', 'Configure option bytes')
   if (isHpmPart(target.part_number)) return tr('使用 ROM API', 'Use ROM API')
   return target.installed ? tr('加入算法', 'Add Algorithm') : tr('下载 Pack', 'Download Pack')
 }
@@ -377,15 +506,32 @@ async function refreshDisk(quiet = false, force = false): Promise<void> {
     const previous = disk.value
     if (JSON.stringify(previous) !== JSON.stringify(status)) disk.value = status
     diskProbe.value = status.probe_id || ''
-    if (previous?.probe_id && previous.probe_id !== status.probe_id) {
-      preview.value = null
+    if (previous?.probe_id && (previous.probe_id !== status.probe_id || previous.version !== status.version || !status.available)) {
+      probeSelectionRevision++
+      checkedCapability.value = null
       deployedScriptName.value = ''
       deployedModel.value = ''
       notice.value = ''
     }
+    if (status.available && status.probe_id && typeof status.mkp_v1 === 'boolean') {
+      checkedCapability.value = { probe_id: status.probe_id, mkp_v1: status.mkp_v1, hpm_v1: status.hpm_v1 ?? undefined,
+        option_flash_regions_v1: status.option_flash_regions_v1 ?? (checkedCapability.value?.probe_id === status.probe_id ? checkedCapability.value.option_flash_regions_v1 : undefined),
+        option_pair_rdp_v1: status.option_pair_rdp_v1 ?? (checkedCapability.value?.probe_id === status.probe_id ? checkedCapability.value.option_pair_rdp_v1 : undefined),
+        option_pair_reload_v1: status.option_pair_reload_v1 ?? (checkedCapability.value?.probe_id === status.probe_id ? checkedCapability.value.option_pair_reload_v1 : undefined),
+        option_feature_page1: status.option_feature_page1 ?? (checkedCapability.value?.probe_id === status.probe_id ? checkedCapability.value.option_feature_page1 : undefined),
+        option_direct_word_v1: status.option_direct_word_v1 ?? (checkedCapability.value?.probe_id === status.probe_id ? checkedCapability.value.option_direct_word_v1 : undefined),
+        option_control_v1: status.option_control_v1 ?? (checkedCapability.value?.probe_id === status.probe_id ? checkedCapability.value.option_control_v1 : undefined),
+        option_power_cycle_v1: status.option_power_cycle_v1 ?? (checkedCapability.value?.probe_id === status.probe_id ? checkedCapability.value.option_power_cycle_v1 : undefined),
+        option_register_v1: status.option_register_v1 ?? (checkedCapability.value?.probe_id === status.probe_id ? checkedCapability.value.option_register_v1 : undefined),
+        counter_v1: status.counter_v1 ?? (checkedCapability.value?.probe_id === status.probe_id ? checkedCapability.value.counter_v1 : undefined) }
+    }
     const detected = status.available ? status.model : null
     if (detected && ['V2', 'V3', 'V4'].includes(detected)) {
       if (model.value !== detected) { model.value = detected; modelChanged() }
+      if ((force || (previous?.probe_id !== status.probe_id && currentFormatSupport.value === true)) && packageModel.value && (currentFormatSupport.value == null ||
+        currentFormatSupport.value && (effectiveModel.value === 'V4' || pairRdpRequested.value || userWordPage.value) && featurePage.value == null)) {
+        void checkPackageCapability()
+      }
     } else if (previous?.model) {
       model.value = ''
       modelChanged()
@@ -394,7 +540,8 @@ async function refreshDisk(quiet = false, force = false): Promise<void> {
   catch (value) {
     if (revision !== diskRequestRevision || operationBusy.value) return
     if (disk.value?.model) { model.value = ''; modelChanged() }
-    preview.value = null
+    probeSelectionRevision++
+    checkedCapability.value = null
     deployedScriptName.value = ''
     deployedModel.value = ''
     notice.value = ''
@@ -407,6 +554,28 @@ async function refreshDisk(quiet = false, force = false): Promise<void> {
       diskForceRefreshPending = false
       void refreshDisk(false, true)
     }
+  }
+}
+
+async function checkPackageCapability() {
+  const probeId = disk.value?.probe_id
+  if (!probeId || !disk.value?.available) return
+  const revision = probeSelectionRevision
+  const requestedMode = hpmMode.value
+  try {
+    const identityHeaders = await selectDownloadProbe(probeId)
+    const requestedPairRdp = pairRdpRequested.value
+    const result = effectiveModel.value === 'V4'
+      ? await offline.packageCapability(probeId, identityHeaders, requestedPairRdp, !!userWordPage.value, true)
+      : userWordPage.value ? await offline.packageCapability(probeId, identityHeaders, requestedPairRdp, true)
+      : requestedPairRdp
+      ? await offline.packageCapability(probeId, identityHeaders, true)
+      : await offline.packageCapability(probeId, identityHeaders)
+    if (revision === probeSelectionRevision && disk.value?.probe_id === probeId && result.probe_id === probeId) {
+      checkedCapability.value = { ...result, option_feature_page1: result.option_feature_page1 ?? featurePage.value, option_pair_rdp_v1: requestedPairRdp ? result.option_pair_rdp_v1 : pairRdpSupport.value }
+    }
+  } catch (value) {
+    if (revision === probeSelectionRevision && disk.value?.probe_id === probeId && hpmMode.value === requestedMode) setError(value)
   }
 }
 
@@ -437,7 +606,6 @@ function stopDiskPolling(): void {
 }
 
 function modelChanged(): void {
-  preview.value = null
   if (effectiveModel.value === 'V2') {
     automaticCount.value = 1
   }
@@ -454,7 +622,7 @@ async function refreshSecurityCapability(): Promise<void> {
   if (!model.value || !targetPart.value || hpmMode.value) return
   securityLoading.value = true
   try {
-    const capability = await offline.getSecurityStatus(model.value, targetPart.value)
+    const capability = await offline.getSecurityStatus(model.value, targetPart.value, taskFormat.value)
     if (requestSequence !== securityRequestSequence) return
     securityCapability.value = capability
     securityVoltageMv.value = capability.default_voltage_mv ?? 3300
@@ -474,6 +642,18 @@ async function toggleUnlock(event: Event): Promise<void> {
     return
   }
   if (!securityCapability.value?.unlock_supported) return
+  if (securityCapability.value.apply_method === 'direct-word') {
+    if (await confirmRisk(tr(
+      `解除 STM32L010 读保护将永久清除主 Flash、数据 EEPROM 和备份域。下载器将断电并恢复 ${securityVoltageMv.value} mV。确定继续？`,
+      `Unlocking the STM32L010 erases main Flash, data EEPROM and the backup domain. The probe will restore ${securityVoltageMv.value} mV. Continue?`,
+    ))) unlockBeforeDownload.value = true
+    return
+  }
+  if (registerRecipe.value) {
+    if (await confirmRisk(tr('解除读保护将擦除整片 Flash。确认已备份并启用擦除式解锁？',
+      'Removing read protection erases the entire Flash. Confirm the backup and enable destructive recovery?'))) unlockBeforeDownload.value = true
+    return
+  }
   if (securityCapability.value.apply_method === 'ctrl-ap') {
     if (await confirmRisk(tr(
       'CTRL-AP 恢复会永久擦除 nRF54L15 的程序及 UICR 配置。不会切换目标供电电压。确定启用“下载前解锁”？',
@@ -535,6 +715,11 @@ async function toggleLock(event: Event): Promise<void> {
     return
   }
   if (!securityCapability.value?.lock_supported) return
+  if (registerRecipe.value) {
+    if (await confirmRisk(tr('镜像校验通过后将启用一级读保护。后续解除保护将擦除整片 Flash。启用烧后加锁？',
+      'Enable level 1 read protection after image verification? Removing it later erases the entire Flash.'))) lockAfterDownload.value = true
+    return
+  }
   const voltage = `${(securityVoltageMv.value / 1000).toFixed(securityVoltageMv.value === 5000 ? 0 : 1)}V`
   const voltageWarning = securityVoltageMv.value === 5000
     ? tr('5V 可能损坏不耐受的目标板，必须确认供电路径和全部负载耐压。', '5V can damage an incompatible target; confirm the power path and voltage rating of every load. ')
@@ -559,7 +744,8 @@ async function searchTargets(openSuggestions = true): Promise<void> {
   targetBusy.value = true
   clearError()
   try {
-    const results = await online.searchTargets(query, { limit: 30 })
+    const options = nativePackage.value ? { limit: 30, includeOptionProfiles: true } : { limit: 30 }
+    const results = await online.searchTargets(query, options)
     if (revision !== targetSearchRevision) return
     targets.value = results
     activeTargetSuggestion.value = targets.value.length ? 0 : -1
@@ -625,13 +811,25 @@ async function matchFirmware(row: FirmwareRow) {
   if (row.manualSelection || hpmMode.value) return
   const part = targetPart.value
   const base = row.format === 'bin' ? row.base_address : null
-  const known = algorithms.value.filter(item => item.flash_size && item.available)
+  const available = algorithms.value.filter(item => item.flash_size && item.available && (row.format !== 'hex' || !item.excludeFromHex))
+  const known = available.filter(item => item.source_kind === 'upload' || !available.some(local =>
+    local.source_kind === 'upload' && Number(local.flash_base) === Number(item.flash_base) && local.flash_size === item.flash_size))
   row.algorithm_id = ''
-  if (!known.length) {
-    if (algorithms.value.length === 1) row.algorithm_id = algorithms.value[0].id
+  row.matchedIds = []
+  if (row.format === 'hex' && algorithms.value.length === 1 && algorithms.value[0].source_kind === 'upload') {
+    row.algorithm_id = algorithms.value[0].id
     return
   }
-  if (!part || (row.format === 'bin' && !base)) return
+  if (row.format === 'hex' && !part && known.length > 1) {
+    row.matchedIds = known.map(item => item.id)
+    row.algorithm_id = '@address'
+    return
+  }
+  if (!known.length) {
+    if (algorithms.value.length === 1 && !algorithms.value[0].excludeFromHex) row.algorithm_id = algorithms.value[0].id
+    return
+  }
+  if ((!part && !(row.file && row.format === 'bin')) || (row.format === 'bin' && !base)) return
   try {
     const segments = row.file && row.format === 'bin'
       ? [{ start: Number(base), end: Number(base) + row.file.size }]
@@ -640,13 +838,27 @@ async function matchFirmware(row: FirmwareRow) {
     if (inspections.get(row) !== revision || part !== targetPart.value || row.manualSelection) return
     const matching = known.filter(item => segments.length && segments.every(({ start, end }) =>
       start < end && start >= Number(item.flash_base) && end <= Number(item.flash_base) + item.flash_size!))
-    if (matching.length === 1 && algorithms.value.includes(matching[0])) row.algorithm_id = matching[0].id
+    const touched = known.filter(item => segments.some(({ start, end }) =>
+      start < Number(item.flash_base) + item.flash_size! && end > Number(item.flash_base)))
+    if (row.format === 'hex' && touched.length > 1) {
+      row.matchedIds = touched.map(item => item.id)
+      row.algorithm_id = '@address'
+    } else if (matching.length === 1 && algorithms.value.includes(matching[0])) row.algorithm_id = matching[0].id
+    else if (row.format === 'hex' && known.length) {
+      row.matchedIds = (touched.length ? touched : known).map(item => item.id)
+      row.algorithm_id = '@address'
+    }
   } catch (error) {
     if (inspections.get(row) === revision && part === targetPart.value) setError(error)
   }
 }
 
 function selectFirmwareAlgorithm(row: FirmwareRow): void {
+  if (row.algorithm_id === '@address') {
+    row.manualSelection = false
+    void matchFirmware(row)
+    return
+  }
   row.manualSelection = !!row.algorithm_id
   if (row.format === 'bin' && !row.manualBase) {
     row.base_address = algorithms.value.find(item => item.id === row.algorithm_id)?.flash_base || ''
@@ -654,16 +866,52 @@ function selectFirmwareAlgorithm(row: FirmwareRow): void {
 }
 
 function mergeAlgorithms(items: OfflineAlgorithmCandidate[]): void {
+  for (const local of algorithms.value.filter(row => row.source_kind === 'upload' && row.autoRam)) {
+    const workspace = items.find(item => item.content_sha256 && item.content_sha256 === local.content_sha256)
+      || items.find(item => Number(item.flash_base) === Number(local.flash_base))
+      || items.find(item => item.default) || items[0]
+    if (workspace) local.ram_base = workspace.ram_base
+  }
   for (const item of items) {
+    if (item.content_sha256 && algorithms.value.some(row => row.source_kind === 'upload'
+      && row.content_sha256 === item.content_sha256 && Number(row.flash_base) === Number(item.flash_base)
+      && row.flash_size === item.flash_size && Number(row.ram_base) === Number(item.ram_base))) continue
+    const equivalent = algorithms.value.find(existing =>
+      !!item.content_sha256 && existing.content_sha256 === item.content_sha256 && existing.file_name === item.file_name
+      && existing.flash_base === item.flash_base && existing.flash_size === item.flash_size
+      && existing.processor === item.processor && existing.source_kind === 'pack')
+    if (equivalent?.workspaces) {
+      if (!equivalent.workspaces.some(option => option.source_token === item.source_token)) {
+        const preferPack = item.catalog_source === 'installed-pack' && equivalent.workspaces.length === 1
+        equivalent.workspaces.push(item)
+        if (preferPack && item.source_token) chooseWorkspace(equivalent, item.source_token)
+      }
+      continue
+    }
     const duplicate = algorithms.value.some(existing => (
       existing.file_name.toLowerCase() === item.file_name.toLowerCase()
       && existing.flash_base === item.flash_base
       && existing.ram_base === item.ram_base
       && (existing.source_token || existing.id) === (item.source_token || item.id)
     ))
-    if (!duplicate) algorithms.value.push({ ...item, file: null, source_path: null })
+    if (!duplicate) algorithms.value.push({ ...item, workspaces: [item], file: null, source_path: null })
   }
   firmwares.value.forEach(row => { void matchFirmware(row) })
+}
+
+function chooseWorkspace(row: AlgorithmRow, token: string) {
+  const selected = row.workspaces?.find(item => item.source_token === token)
+  if (!selected) return
+  if (row.source_kind === 'upload') {
+    row.ram_base = selected.ram_base
+    row.source_token = selected.source_token
+    row.autoRam = false
+  } else Object.assign(row, selected, { id: row.id })
+  rematchFirmware()
+}
+
+function rematchFirmware(): void {
+  for (const row of firmwares.value) void matchFirmware(row)
 }
 
 async function addTargetAlgorithms(target: TargetRecord): Promise<void> {
@@ -686,17 +934,22 @@ async function addTargetAlgorithms(target: TargetRecord): Promise<void> {
       firmwares.value.forEach(item => { item.algorithm_id = ''; void matchFirmware(item) })
       return
     }
+    if (target.source === 'option-profile') {
+      workspaceTab.value = 'configuration'
+      return
+    }
     if (!target.installed) await online.installPack(target.part_number)
     const items = await offline.listAlgorithms(target.part_number)
     if (targetPart.value !== target.part_number) return
     if (!items.length) throw new Error(tr(`未找到 ${target.part_number} 的 FLM 算法`, `No FLM algorithm found for ${target.part_number}`))
     mergeAlgorithms(items)
-    notice.value = tr(`已加入 ${items.length} 个 ${target.part_number} 算法候选`, `Added ${items.length} algorithm candidates for ${target.part_number}`)
+    const count = algorithms.value.filter(item => item.source_kind !== 'upload').length
+    notice.value = tr(`已加入 ${count} 个 ${target.part_number} 算法候选`, `Added ${count} algorithm candidates for ${target.part_number}`)
   } catch (value) { if (targetPart.value === target.part_number) setError(value) }
   finally { if (targetPart.value === target.part_number) targetBusy.value = false }
 }
 
-function addManualFlmSource(source: string | File): void {
+async function addManualFlmSource(source: string | File): Promise<void> {
   const file = source instanceof File ? source : null
   const sourcePath = typeof source === 'string' ? source : null
   const name = file?.name || sourcePath?.split(/[\\/]/).pop() || ''
@@ -704,35 +957,49 @@ function addManualFlmSource(source: string | File): void {
     setError(new Error(tr('下载算法必须是 .FLM 文件', 'Flash algorithm must be an .FLM file')))
     return
   }
-  const id = nextId('flm')
+  const geometry = await offline.inspectFlm(source)
+  const existing = geometry.content_sha256 && algorithms.value.find(item =>
+    item.content_sha256 === geometry.content_sha256 && Number(item.flash_base) === geometry.flash_base
+    && item.flash_size === geometry.flash_size)
+  const ramBase = (existing || algorithms.value.find(item => Number(item.flash_base) === geometry.flash_base && item.available)
+    || algorithms.value.find(item => item.default && item.available)
+    || algorithms.value.find(item => item.available))?.ram_base || '0x20000000'
   const diskPath = disk.value?.disk_path?.replace(/[\\/]+$/, '').toLowerCase()
   const onProbe = !!(sourcePath && diskPath && sourcePath.toLowerCase().startsWith(`${diskPath}\\`))
-  algorithms.value.push({
-    id,
+  const row: AlgorithmRow = {
+    id: existing ? existing.id : nextId('flm'),
     file_name: name,
-    flash_base: '0x08000000',
-    ram_base: '0x20000000',
+    flash_base: '0x' + geometry.flash_base.toString(16).padStart(8, '0').toUpperCase(),
+    flash_size: geometry.flash_size,
+    content_sha256: geometry.content_sha256,
+    default: existing ? existing.default : undefined,
+    autoRam: existing ? existing.autoRam !== false : true,
+    workspaces: existing ? existing.workspaces : undefined,
+    ram_base: ramBase,
     source_kind: 'upload',
-    source_token: null,
+    source_token: existing ? existing.source_token : null,
     origin: onProbe ? tr('下载器 U 盘文件', 'Probe USB file') : tr('本地文件', 'Local file'),
     available: true,
     on_probe: onProbe,
     file,
     source_path: sourcePath,
-  })
-  if (algorithms.value.length === 1) {
-    firmwares.value.forEach(item => { void matchFirmware(item) })
   }
+  if (existing) algorithms.value.splice(algorithms.value.indexOf(existing), 1, row)
+  else algorithms.value.push(row)
   // A missing-catalog warning can be raised before the user supplies a local
   // FLM.  Once that replacement is present, the old warning must not keep
   // blocking the offline workflow or remain visible as if discovery failed.
   clearError()
-  preview.value = null
 }
 
 async function browseManualFlm(): Promise<void> {
-  const source = await pickFlmFile()
-  if (source) addManualFlmSource(source)
+  const errors: string[] = []
+  for (const source of await pickFlmFiles()) {
+    try { await addManualFlmSource(source) }
+    catch (error) { errors.push(String(error)) }
+  }
+  await Promise.all(firmwares.value.map(matchFirmware))
+  if (errors.length) setError(new Error(errors.join('\n')))
 }
 
 function chooseReplacement(id: string): void {
@@ -740,7 +1007,7 @@ function chooseReplacement(id: string): void {
   replacementFlmInput.value?.click()
 }
 
-function replaceAlgorithm(event: Event): void {
+async function replaceAlgorithm(event: Event): Promise<void> {
   const input = event.target as HTMLInputElement
   const file = input.files?.[0]
   input.value = ''
@@ -751,23 +1018,30 @@ function replaceAlgorithm(event: Event): void {
     setError(new Error(tr('下载算法必须是 .FLM 文件', 'Flash algorithm must be an .FLM file')))
     return
   }
+  try {
+    const geometry = await offline.inspectFlm(file)
+    algorithm.flash_base = '0x' + geometry.flash_base.toString(16).padStart(8, '0').toUpperCase()
+    algorithm.flash_size = geometry.flash_size
+    algorithm.content_sha256 = geometry.content_sha256
+  } catch (error) { setError(error); return }
   algorithm.source_kind = 'upload'
+  algorithm.workspaces = undefined
   algorithm.source_token = null
   algorithm.origin = tr('本地替换', 'Local replacement')
   algorithm.available = true
   algorithm.on_probe = false
   algorithm.file = file
   algorithm.source_path = null
+  await Promise.all(firmwares.value.map(matchFirmware))
   clearError()
-  preview.value = null
 }
 
 function removeAlgorithm(index: number): void {
   const [removed] = algorithms.value.splice(index, 1)
   firmwares.value.forEach(item => {
-    if (item.algorithm_id === removed.id) { item.manualSelection = false; void matchFirmware(item) }
+    if (item.algorithm_id === removed.id) item.manualSelection = false
+    void matchFirmware(item)
   })
-  preview.value = null
 }
 
 function addFirmwareSources(sources: Array<string | File>): void {
@@ -787,15 +1061,18 @@ function addFirmwareSources(sources: Array<string | File>): void {
     // SD destinations must be unique, including files selected from different
     // folders or the same image added at two addresses.
     const usedNames = new Set(firmwares.value.map(item => item.file_name.toLowerCase()))
-    let destinationName = name
+    const safeName = /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(name) && !/^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])\./i.test(name)
+      ? name : 'image-' + (firmwares.value.length + 1) + '.' + suffix
+    let destinationName = safeName
     for (let copy = 2; usedNames.has(destinationName.toLowerCase()); copy++) {
-      destinationName = `${name.slice(0, -(suffix.length + 1))}-${copy}.${suffix}`
+      destinationName = `${safeName.slice(0, -(suffix.length + 1))}-${copy}.${suffix}`
     }
     firmwares.value.push({
       id: nextId('firmware'),
       file,
       source_path: path || null,
       source_stamp: '',
+      original_name: name,
       file_name: destinationName,
       format: suffix,
       base_address: suffix === 'bin' ? defaultBinBase() : '',
@@ -803,7 +1080,6 @@ function addFirmwareSources(sources: Array<string | File>): void {
     })
     void matchFirmware(firmwares.value[firmwares.value.length - 1])
   }
-  preview.value = null
 }
 
 function addFirmware(event: Event): void {
@@ -842,7 +1118,6 @@ async function pollFirmwareSources(): Promise<void> {
       const status = await online.getImageSourceStatus(item.source_path)
       const stamp = `${status.size}:${status.mtime_ns}:${status.sha256 ?? ''}`
       if (item.source_stamp && stamp !== item.source_stamp) {
-        preview.value = null
         deployedScriptName.value = ''
         deployedModel.value = ''
         notice.value = tr(`已自动加载重新编译的 ${status.file_name}`, `Automatically loaded rebuilt ${status.file_name}`)
@@ -877,7 +1152,6 @@ function moveFirmware(index: number, delta: number): void {
   const rows = [...firmwares.value]
   ;[rows[index], rows[target]] = [rows[target], rows[index]]
   firmwares.value = rows
-  preview.value = null
 }
 
 function buildRequest(): {
@@ -885,21 +1159,27 @@ function buildRequest(): {
   firmwareFiles: File[]
   flmFiles: File[]
 } {
-  if (!ispMode.value && !offlineClocks.value.includes(swdClock.value)) {
+  if ((!ispMode.value && !nativeHpmJob.value && !offlineClocks.value.includes(swdClock.value))
+      || (selectedJtagClock.value && !offlineClocks.value.includes(selectedJtagClock.value))) {
     throw new Error(tr('请重新选择下载器支持的时钟档位。', 'Select a clock supported by the probe.'))
   }
   const flmFiles: File[] = []
+  const names = new Set<string>()
   const algorithmPayload: OfflineAlgorithmConfig[] = algorithms.value
-    .filter(item => selectedAlgorithmIds.value.has(item.id))
+    .filter(item => firmwares.value.length > 0 && selectedAlgorithmIds.value.has(item.id))
     .map(item => {
     let uploadIndex: number | null = null
     if (item.source_kind === 'upload') {
       if (item.file) uploadIndex = flmFiles.push(item.file) - 1
       else if (!item.source_path) throw new Error(tr(`请选择 ${item.file_name} 的 FLM 文件`, `Select the FLM file for ${item.file_name}`))
     }
+    const original = item.file_name
+    let fileName = original
+    for (let copy = 2; names.has(fileName.toLowerCase()); copy++) fileName = original.replace(/\.flm$/i, '') + '-' + copy + '.FLM'
+    names.add(fileName.toLowerCase())
     return {
       id: item.id,
-      file_name: item.file_name,
+      file_name: fileName,
       flash_base: item.flash_base,
       ram_base: item.ram_base,
       source_kind: item.source_kind,
@@ -914,9 +1194,11 @@ function buildRequest(): {
     return {
       id: item.id,
       file_name: item.file_name,
+      ...(directoryJob.value && item.original_name ? { original_name: item.original_name } : {}),
       format: item.format,
       base_address: item.format === 'bin' ? item.base_address : null,
-      algorithm_id: item.algorithm_id,
+      algorithm_id: item.algorithm_id === '@address' ? '' : item.algorithm_id,
+      ...(item.algorithm_id === '@address' ? { algorithm_ids: item.matchedIds } : {}),
       upload_index: uploadIndex,
       source_path: item.source_path,
     }
@@ -925,29 +1207,36 @@ function buildRequest(): {
   return {
     payload: {
       model: model.value,
+      task_format: taskFormat.value,
+      ...(nativePackage.value ? { connect_under_reset: connectUnderReset.value } : {}),
+      ...(trackPackage.value && typeof maxSuccessCount.value === "number" ? { max_success_count: maxSuccessCount.value } : {}),
       programming_protocol: programmingProtocol.value,
       verify_after_download: hpmMode.value ? true : verifyAfterDownload.value,
       ...(ispMode.value ? { hpm_isp: ispConfig.value, hpm_isp_otp: ispOfflineOtp.value } : {}),
-      ...(!ispMode.value ? {
-        beep_on_completion: beepOnCompletion.value,
+      ...(!ispMode.value && !nativeHpmJob.value ? {
+        beep_on_completion: effectiveModel.value !== 'V3' && beepOnCompletion.value,
         beep_duration_ms: Number(beepDurationMs.value),
-        reset_after_download: hpmMode.value ? true : resetAfterDownload.value,
+        reset_after_download: nativePackage.value && lockAfterDownload.value ? false : hpmMode.value || resetAfterDownload.value,
         ...(!hpmMode.value ? {
-          reset_mode: resetMode.value,
-          reset_voltage_mv: resetAfterDownload.value && resetMode.value === 'power_cycle' ? resetVoltageMv.value : null,
+          ...(nativePackage.value && lockAfterDownload.value ? {} : { reset_mode: resetMode.value }),
+          reset_voltage_mv: !(nativePackage.value && lockAfterDownload.value) && resetAfterDownload.value && resetMode.value === 'power_cycle' ? resetVoltageMv.value : null,
         } : {}),
       } : {}),
-      script_name: scriptName.value,
-      auto_download_count: Number(automaticCount.value),
-      wait_idcode_timeout_ms: Number(idcodeTimeout.value),
-      swd_clock_hz: Number(swdClock.value),
+      ...(directoryJob.value ? { package_directory: packageDirectory.value } : {}),
+      script_name: directoryJob.value ? packageFilename.value : scriptName.value,
+      auto_download_count: effectiveModel.value === 'V4' ? 1 : Number(automaticCount.value),
+      ...(effectiveAuto.value ? { automatic_programming: true } : {}),
+      ...(selectedJtagClock.value ? { jtag_clock_hz: selectedJtagClock.value } : {}),
+      ...(nativeHpmJob.value ? {} : {
+        wait_idcode_timeout_ms: Number(idcodeTimeout.value), swd_clock_hz: Number(swdClock.value),
+      }),
       target_part: targetPart.value || null,
-      board: null,
+      board: hpmMode.value ? hpmReferenceBoard.value || null : null,
       hpm_flash_cfg: hpmMode.value && !ispMode.value ? hpmFlashCfg.value : null,
       erase_all_before_download: eraseAllBeforeDownload.value,
       unlock_before_download: unlockBeforeDownload.value,
       lock_after_download: lockAfterDownload.value,
-      security_voltage_mv: securityRequested.value ? securityVoltageMv.value : null,
+      security_voltage_mv: (securityRequested.value || controlRequested.value || pairRequested.value || userWordPage.value > 0) && securityCapability.value?.voltage_options_mv.length ? securityVoltageMv.value : null,
       option_bytes: optionByteChanges.value,
       hpm_user_otp: hpmOfflineOtp.value,
       algorithms: algorithmPayload,
@@ -958,36 +1247,68 @@ function buildRequest(): {
   }
 }
 
-async function generatePreview(): Promise<void> {
-  operationBusy.value = true
-  clearError()
-  notice.value = ''
-  try {
-    preview.value = await offline.preview(buildRequest().payload)
-    notice.value = tr(`已生成 ${preview.value.script_name}`, `Generated ${preview.value.script_name}`)
-  } catch (value) { setError(value) }
-  finally { operationBusy.value = false }
+async function packageSourceHeaders(payload: OfflineConfigPayload): Promise<Record<string, string>> {
+  const probe = disk.value?.probe_id
+  return probe && payload.algorithms.some(a => a.source_kind === 'existing' || a.source_kind === 'profile')
+    ? selectDownloadProbe(probe) : {}
+}
+
+async function previewRequest(request: ReturnType<typeof buildRequest>) {
+  return nativePackage.value
+    ? offline.preview(request.payload, request.firmwareFiles, request.flmFiles, await packageSourceHeaders(request.payload))
+    : request.payload.firmwares.some(image => image.algorithm_ids?.length)
+      ? offline.preview(request.payload, request.firmwareFiles, request.flmFiles)
+    : hpmMode.value && request.firmwareFiles.length
+      ? offline.preview(request.payload, request.firmwareFiles)
+      : offline.preview(request.payload)
+}
+
+async function confirmPackageVoltage(payload: OfflineConfigPayload): Promise<boolean> {
+  if ((controlRequested.value || pairRequested.value || userWordPage.value > 0) && !await confirmRisk(tr(
+    `此选项任务会断开目标电源，再通过下载器恢复到 ${securityVoltageMv.value} mV。请确认目标板供电路径允许此电压。继续？`,
+    `This option job cycles target power through the probe at ${securityVoltageMv.value} mV. Does the board supply path support this voltage?`,
+  ))) return false
+  if (payload.task_format !== 'mkp_v1' || !payload.reset_after_download || payload.reset_mode !== 'power_cycle') return true
+  const mv = payload.reset_voltage_mv
+  if (!mv) return false
+  if (!await confirmRisk(tr(`每次执行此烧录包都会断电并恢复 ${mv} mV。确认目标板支持此电压？`,
+    `Each run of this package will cycle power and restore ${mv} mV. Confirm the target supports this voltage?`))) return false
+  payload.confirm_restore_voltage_mv = mv
+  return true
+}
+
+async function resolveJobFormat(): Promise<boolean> {
+  const probe = disk.value?.probe_id
+  if (probe && packageModel.value && currentFormatSupport.value == null) {
+    const revision = probeSelectionRevision
+    await checkPackageCapability()
+    return revision === probeSelectionRevision && disk.value?.probe_id === probe && currentFormatSupport.value != null && canBuild.value
+  }
+  return true
 }
 
 async function deploy(): Promise<void> {
-  if (deploymentUncertain.value) return
+  if (operationBusy.value || deploymentUncertain.value) return
   operationBusy.value = true
   clearError()
   notice.value = ''
   try {
+    if (!await resolveJobFormat()) return
     const identityHeaders = disk.value?.probe_id ? await selectDownloadProbe(disk.value.probe_id) : {}
     const request = buildRequest()
-    if (!preview.value) {
-      preview.value = await offline.preview(request.payload)
-    }
+    if (!await confirmPackageVoltage(request.payload)) return
+    const checked = await previewRequest(request)
+    if (nativePackage.value && checked?.manifest) request.payload.expected_package_sha256 = checked.manifest.sha256
     deploymentRequestId.value = crypto.randomUUID()
     deploymentUncertain.value = true
     deployedScriptName.value = ''
     deployedModel.value = ''
     const result = await offline.deploy(request.payload, request.firmwareFiles, request.flmFiles, deploymentRequestId.value, identityHeaders)
     deploymentUncertain.value = false
+    deployedFormat.value = result.task_format ?? (request.payload.task_format === 'script' ? undefined : request.payload.task_format)
     deployedScriptName.value = result.script_name
     triggerUncertain.value = false
+    deployedPackageCrc.value = result.package_crc
     deployedModel.value = result.model
     notice.value = tr('部署成功', 'Deployment succeeded')
     if (result.acquisition?.errors.length) setError(tr(`采集恢复失败：${result.acquisition.errors.join('; ')}`, `Capture restore failed: ${result.acquisition.errors.join('; ')}`))
@@ -1011,7 +1332,9 @@ async function queryDeployment(deploymentError?: unknown): Promise<void> {
     const job = await offline.deploymentStatus(deploymentRequestId.value)
     if (job.state === 'succeeded' && job.result?.status === 'deployed') {
       deploymentUncertain.value = false
+      deployedFormat.value = job.result.task_format
       deployedScriptName.value = job.result.script_name
+      deployedPackageCrc.value = job.result.package_crc
       deployedModel.value = job.result.model
       notice.value = tr('部署成功', 'Deployment succeeded')
     } else if (job.state === 'failed' && !job.recovery_directory) {
@@ -1042,10 +1365,9 @@ async function triggerOffline(): Promise<void> {
   followOutput = true
   triggerLines.value = []
   ispConnection.value = 'idle'
-  showRunOutput.value = true
   try {
     const identityHeaders = disk.value?.probe_id ? await selectDownloadProbe(disk.value.probe_id) : {}
-    triggerUncertain.value = ispMode.value
+    triggerUncertain.value = ispMode.value || nativePackage.value || nativeHpmJob.value
     const result = await offline.trigger(
       deployedModel.value as 'V2' | 'V3' | 'V4',
       deployedScriptName.value,
@@ -1055,8 +1377,11 @@ async function triggerOffline(): Promise<void> {
         if (ispMode.value) ispConnection.value = hpmIspConnection(ispConnection.value, line)
       },
       undefined, identityHeaders, ispMode.value ? 'hpm_rom_isp_uart' : undefined,
+      deployedPackageCrc.value, deployedFormat.value,
     )
-    if (result.lines.length) triggerLines.value = result.lines
+    if (deployedFormat.value && result.status === 'completed' && result.receipt?.detail === 0) {
+      triggerLines.value = [tr('下载器已确认完成', 'Probe confirmed completion') + ' · ' + deployedScriptName.value]
+    } else if (result.lines.length) triggerLines.value = result.lines
     triggerUncertain.value = result.status === 'unknown'
     ispConnection.value = 'idle'
     notice.value = result.status === 'completed' ? tr('脱机下载执行完成', 'Offline flashing completed')
@@ -1168,7 +1493,7 @@ onBeforeUnmount(() => {
     <header class="status-strip">
       <div><span class="status-label">{{ tr('下载器', 'Probe') }}</span><b>{{ effectiveModel || tr('未选择', 'Not selected') }}</b></div>
       <div><span class="status-label">{{ tr('U 盘', 'USB Drive') }}</span><b :class="disk?.available ? 'ok' : 'bad'">{{ disk?.available ? disk.disk_path : tr('未发现', 'Not found') }}</b></div>
-      <div><span class="status-label">{{ tr('脚本', 'Script') }}</span><b>{{ effectiveScriptName }}</b></div>
+      <div><span class="status-label">{{ (nativePackage || nativeHpmJob) ? tr('烧录包', 'Package') : tr('脚本', 'Script') }}</span><b>{{ effectiveScriptName }}</b></div>
       <div class="status-actions">
         <button class="btn" data-testid="offline-refresh-probe" :disabled="operationBusy || diskLoading" @click="refreshDisk(false, true)">{{ diskLoading ? tr('识别中…', 'Detecting…') : tr('刷新下载器', 'Refresh Probes') }}</button>
       </div>
@@ -1191,6 +1516,7 @@ onBeforeUnmount(() => {
         <p v-if="disk?.model && disk.available" class="muted" data-testid="offline-detected-model">{{ tr('已自动识别：', 'Detected: ') }}{{ disk.version || disk.model }}</p>
         <p v-else class="muted">{{ tr('插入下载器后自动识别；未识别时可手动选择型号。', 'Connect a probe to detect its model, or select a model manually when detection is unavailable.') }}</p>
         <p v-if="disk?.reason" class="muted" data-testid="offline-probe-reason">{{ disk.reason }}</p>
+        <label v-if="nativePackage" class="security-option"><input v-model="connectUnderReset" type="checkbox">{{ tr('复位期间建立 SWD 连接', 'Connect SWD under reset') }}</label>
         <div class="field-title">{{ tr('芯片型号', 'Chip model') }}</div>
         <div ref="targetSearchBox" class="target-combobox" @focusout="targetSearchFocusOut">
           <div class="target-search">
@@ -1206,31 +1532,57 @@ onBeforeUnmount(() => {
         </div>
         <p v-if="targetPart" class="selected-target"><span>{{ tr('已选器件', 'Selected target') }}</span><b>{{ targetPart }}</b></p>
         <HpmFlashConfigPanel v-if="hpmMode && !ispMode" :model-value="hpmWords" :target-part="targetPart" :reference-board="hpmReferenceBoard" :storage-error="hpmStorageError" :disabled="operationBusy || targetBusy" @update:model-value="setHpmWords" />
-        <label class="setting-row"><span>{{ tr('下载类型', 'Programming type') }}</span>
+        <label class="setting-row protocol-row"><span>{{ tr('下载类型', 'Programming type') }}</span>
           <select v-model="programmingProtocol" class="form-select" data-testid="offline-protocol">
             <option value="debug">{{ hpmMode ? 'JTAG · ROM API' : 'SWD' }}</option>
             <option v-if="hpmMode" value="hpm_rom_isp_uart" :disabled="model !== 'V4'">USART ISP</option>
           </select>
         </label>
-        <HpmIspSettings v-if="ispMode" v-model="ispConfig" />
-        <div v-else class="security-settings">
-          <label v-if="!hpmMode" class="security-option"><input v-model="verifyAfterDownload" data-testid="offline-verify" type="checkbox" />{{ tr('烧录后校验', 'Verify after programming') }}</label>
-          <p v-if="!hpmMode && !verifyAfterDownload" class="muted">{{ tr('仅跳过 Flash 内容校验；HEX 格式检查仍保留。部署时核对固件是否支持关闭校验，不支持时需升级。', 'Skips Flash verification only; HEX format checks remain active. Deployment checks firmware support and requires an upgrade if unavailable.') }}</p>
-          <label class="security-option"><input v-model="beepOnCompletion" type="checkbox" />{{ tr('下载完成响蜂鸣器', 'Beep on completion') }}</label>
-          <label class="setting-row"><span>{{ tr('蜂鸣时长（ms）', 'Beep duration (ms)') }}</span><input v-model.number="beepDurationMs" data-testid="offline-beep-duration" type="number" min="1" max="10000" step="1" class="form-input" :disabled="!beepOnCompletion" /></label>
-          <label class="security-option"><input v-model="resetAfterDownload" type="checkbox" :disabled="hpmMode" />{{ tr('下载完成复位', 'Reset on completion') }}</label>
-          <p v-if="hpmMode" class="security-reason">{{ tr('JTAG ROM API 内部自动复位，保持原有行为。', 'JTAG ROM API resets internally; existing behavior is preserved.') }}</p>
-          <template v-else-if="resetAfterDownload">
-            <label class="setting-row"><span>{{ tr('复位方式', 'Reset mode') }}</span><select v-model="resetMode" data-testid="offline-reset-mode" class="form-select"><option value="software">{{ tr('软件复位', 'Software reset') }}</option><option value="hardware">{{ tr('硬件复位', 'Hardware reset') }}</option><option value="power_cycle">{{ tr('断电复位', 'Power-cycle reset') }}</option></select></label>
-            <label v-if="resetMode === 'power_cycle'" class="setting-row"><span>{{ tr('VCC 恢复电压', 'VCC restore voltage') }}</span><select v-model.number="resetVoltageMv" data-testid="offline-reset-voltage" class="form-select"><option :value="1800">1.8V</option><option :value="3300">3.3V</option><option :value="5000">5V</option></select></label>
+        <label v-if="!ispMode && nativeHpmJob" class="setting-row clock-row">
+          <span>{{ tr('JTAG 时钟', 'JTAG clock') }}</span>
+          <select :value="selectedJtagClock" class="form-select" data-testid="offline-jtag-clock" :disabled="!nativeClockAvailable"
+            @change="jtagClock = Number(($event.target as HTMLSelectElement).value)">
+            <option :value="0">{{ tr('沿用下载器时钟', 'Use probe clock') }}</option>
+            <template v-if="nativeClockAvailable">
+              <option v-for="hz in offlineClocks" :key="hz" :value="hz">{{ formatFlashClock(hz) }}</option>
+            </template>
+          </select>
+        </label>
+        <label v-if="!ispMode && !nativeHpmJob" class="setting-row clock-row"><span>{{ hpmMode ? 'JTAG' : 'SWD' }} {{ tr('时钟', 'clock') }}</span><select :value="offlineClocks.includes(swdClock) ? swdClock : ''" class="form-select" data-testid="offline-clock" @change="swdClock = Number(($event.target as HTMLSelectElement).value)"><option v-if="!offlineClocks.includes(swdClock)" value="" disabled>{{ formatFlashClock(swdClock) }} — {{ tr('请重新选择', 'Choose again') }}</option><option v-for="hz in offlineClocks" :key="hz" :value="hz">{{ formatFlashClock(hz) }}</option></select></label>
+        <p v-if="!ispMode && !nativeHpmJob" class="muted">{{ tr('部署前会核验下载器是否支持所选时钟。', 'Deployment checks whether the probe supports the selected clock.') }}</p>
+        <p v-if="!ispMode && !nativeHpmJob && hpmMode && disk?.available && !disk.flash_clocks_hz?.JTAG" class="muted">{{ tr('配置候选；连接所选探针可核对支持的 JTAG 档位。', 'Configuration choices. Connect the selected probe to confirm supported JTAG rates.') }}</p>
+        <p v-if="effectiveModel === 'V2' && swdClock > 10000000" class="muted">{{ tr('V2 使用 20/30 MHz 需要固件支持高速时序。', 'V2 requires high-speed timing support for 20/30 MHz.') }}</p>
+        <div class="security-settings" data-testid="offline-program-settings">
+          <HpmIspSettings v-if="ispMode" v-model="ispConfig" />
+          <template v-else>
+            <label v-if="!hpmMode" class="security-option"><input v-model="verifyAfterDownload" data-testid="offline-verify" type="checkbox" />{{ tr('烧录后校验', 'Verify after programming') }}</label>
+            <p v-if="!hpmMode && !verifyAfterDownload" class="muted">{{ tr('仍会检查 HEX 格式。部署时将确认下载器是否支持跳过 Flash 内容校验。', 'HEX format checks remain active. Deployment checks whether the probe supports skipping Flash content verification.') }}</p>
+            <label v-if="!nativeHpmJob && effectiveModel !== 'V3'" class="security-option"><input v-model="beepOnCompletion" type="checkbox" />{{ tr('下载完成响蜂鸣器', 'Beep on completion') }}</label>
+            <label v-if="!nativeHpmJob && effectiveModel !== 'V3'" class="setting-row"><span>{{ tr('蜂鸣时长（ms）', 'Beep duration (ms)') }}</span><input v-model.number="beepDurationMs" data-testid="offline-beep-duration" type="number" min="1" max="10000" step="1" class="form-input" :disabled="!beepOnCompletion" /></label>
+            <label class="security-option"><input :checked="nativePackage && lockAfterDownload ? false : resetAfterDownload" type="checkbox" :disabled="hpmMode || (nativePackage && lockAfterDownload)" @change="resetAfterDownload = ($event.target as HTMLInputElement).checked" />{{ nativePackage && lockAfterDownload ? tr('由保护流程完成重载', 'Reload handled by protection') : tr('下载完成复位', 'Reset on completion') }}</label>
+            <p v-if="hpmMode" class="security-reason">{{ tr('JTAG ROM API 内部自动复位，保持原有行为。', 'JTAG ROM API resets internally; existing behavior is preserved.') }}</p>
+            <template v-else-if="resetAfterDownload && !(nativePackage && lockAfterDownload)">
+              <label class="setting-row"><span>{{ tr('复位方式', 'Reset mode') }}</span><select v-model="resetMode" data-testid="offline-reset-mode" class="form-select"><option value="software">{{ tr('软件复位', 'Software reset') }}</option><option value="hardware">{{ tr('硬件复位', 'Hardware reset') }}</option><option value="power_cycle">{{ tr('断电复位', 'Power-cycle reset') }}</option></select></label>
+              <label v-if="resetMode === 'power_cycle'" class="setting-row"><span>{{ tr('VCC 恢复电压', 'VCC restore voltage') }}</span><select v-model.number="resetVoltageMv" data-testid="offline-reset-voltage" class="form-select"><option :value="1800">1.8V</option><option :value="3300">3.3V</option><option :value="5000">5V</option></select></label>
+            </template>
           </template>
+          <label v-if="effectiveModel !== 'V4'" class="setting-row"><span>{{ tr('自动烧录次数', 'Automatic Flash Count') }}</span><input v-model.number="automaticCount" data-testid="offline-automatic-count" type="number" min="1" max="9999" class="form-input" :disabled="effectiveModel === 'V2'"></label>
+          <label v-if="effectiveModel !== 'V4' && automaticCount > 1" class="setting-row"><span>{{ tr('目标连接／换板等待时间（ms）', 'Connection / board replacement timeout (ms)') }}</span><input v-model.number="idcodeTimeout" data-testid="offline-connection-timeout" type="number" min="500" max="600000" step="500" class="form-input"></label>
+          <label v-if="effectiveModel === 'V4'" class="security-option"><input :checked="effectiveAuto" :disabled="!autoAvailable" @change="automaticProgramming = ($event.target as HTMLInputElement).checked" type="checkbox" data-testid="offline-auto-program">{{ tr('自动烧录（换板后继续）', 'Auto program each new board after the first button press') }}</label>
+          <p v-if="effectiveModel === 'V4' && !autoAvailable" class="warning">{{ ispMode && !ispUuidSupported(targetPart) ? tr('此型号尚未确认可用出厂 UUID 识别换板。', 'Board changes require a verified factory UUID for this target.') : tr('当前下载方式或固件不支持自动换板。', 'Automatic board changes are unavailable for this mode or firmware.') }}</p>
+          <template v-if="packageModel">
+            <label class="security-option count-toggle"><input v-model="trackPackage" :disabled="!counterEligible || counterSupport === false || (ispMode && effectiveAuto)" type="checkbox" data-testid="offline-count-track">{{ tr('限制成功次数', 'Limit successful runs') }}</label>
+            <p v-if="ispMode && effectiveAuto" class="security-reason" data-testid="isp-auto-rearm">
+            {{ tr('下载器持续监测 ROM，保持在线只烧一次。新版固件确认离线后，同一块板重新上线也可再烧；早期固件需要换另一块板。每次成功都计入上限。', 'The probe monitors the ROM and programs it once while it stays online. New firmware can program the same board after a confirmed disconnect and reconnect. Earlier firmware requires a different board. Each success counts toward the limit.') }}
+          </p>
+            <label class="setting-row"><span>{{ tr('累计成功上限（0 为不限）', 'Success limit (0 = unlimited)') }}</span>
+              <input v-model.number="maxSuccessCount" :disabled="!trackPackage" @input="trackOverride = true" class="form-input" type="number" min="0" max="999999" step="1" data-testid="offline-count-limit"></label>
+            <p v-if="!validCount" class="warning" role="alert">{{ tr('请输入 0 到 999999 的整数。', 'Enter a whole number from 0 to 999999.') }}</p>
+            <p v-if="!counterEligible || counterSupport === false" class="warning">{{ tr('当前下载方式或固件不支持累计计数。', 'Counting is unavailable for this programming mode or firmware.') }}</p>
+          </template>
+          <OfflinePackageCounter v-if="disk?.available && disk.probe_id && counterSupport"
+            :key="disk.probe_id" :probe-id="disk.probe_id" :preferred="deployedScriptName" />
         </div>
-        <label class="setting-row"><span>{{ tr('自动烧录次数', 'Automatic Flash Count') }}</span><input v-model.number="automaticCount" data-testid="offline-automatic-count" type="number" min="1" max="9999" class="form-input" :disabled="effectiveModel === 'V2'"></label>
-        <label v-if="!ispMode && automaticCount > 1" class="setting-row"><span>{{ tr('目标连接／换板等待时间（ms）', 'Connection / board replacement timeout (ms)') }}</span><input v-model.number="idcodeTimeout" data-testid="offline-connection-timeout" type="number" min="500" max="600000" step="500" class="form-input"></label>
-        <label v-if="!ispMode" class="setting-row"><span>{{ hpmMode ? 'JTAG' : 'SWD' }} {{ tr('时钟', 'clock') }}</span><select :value="offlineClocks.includes(swdClock) ? swdClock : ''" class="form-select" data-testid="offline-clock" @change="swdClock = Number(($event.target as HTMLSelectElement).value)"><option v-if="!offlineClocks.includes(swdClock)" value="" disabled>{{ formatFlashClock(swdClock) }} — {{ tr('请重新选择', 'Choose again') }}</option><option v-for="hz in offlineClocks" :key="hz" :value="hz">{{ formatFlashClock(hz) }}</option></select></label>
-        <p v-if="!ispMode" class="muted">{{ tr('部署前核验固件支持的档位；旧固件不支持时会提示更新。', 'Firmware clock support is checked before deployment; update older firmware when prompted.') }}</p>
-        <p v-if="!ispMode && hpmMode && disk?.available && !disk.flash_clocks_hz?.JTAG" class="muted">{{ tr('配置候选；连接所选探针可核对支持的 JTAG 档位。', 'Configuration choices. Connect the selected probe to confirm supported JTAG rates.') }}</p>
-        <p v-if="effectiveModel === 'V2' && swdClock > 10000000" class="muted">{{ tr('V2 的 20/30 MHz 需要支持高速时序的新版固件。', 'V2 20/30 MHz requires updated firmware with high-speed timing support.') }}</p>
         </fieldset>
       </aside>
       <main class="programming-workspace">
@@ -1238,36 +1590,29 @@ onBeforeUnmount(() => {
       <button :id="guiId('offline-image-tab')" role="tab" :aria-selected="workspaceTab === 'image'" :aria-controls="guiId('offline-image-panel')" :disabled="operationBusy" data-testid="offline-image-tab" @click="workspaceTab = 'image'; clearOtpPlan()">{{ tr('镜像烧写', 'Image programming') }}</button>
       <button :id="guiId('offline-configuration-tab')" role="tab" :aria-selected="workspaceTab === 'configuration'" :aria-controls="guiId('offline-configuration-panel')" :disabled="operationBusy" data-testid="offline-configuration-tab" @click="workspaceTab = 'configuration'">{{ hpmMode ? tr('OTP 操作', 'OTP operations') : tr('选项字配置', 'Option bytes') }}</button>
     </div>
-        <div v-show="workspaceTab === 'image'" :id="guiId('offline-image-panel')" role="tabpanel" :aria-labelledby="guiId('offline-image-tab')" class="image-workspace" :class="{ 'rom-workspace': hpmMode }">
-          <section v-if="!hpmMode" class="work-panel algorithm-panel">
-            <div class="panel-heading"><h2>{{ tr('下载算法', 'Flash algorithm') }}</h2><button v-if="!hpmMode" class="btn btn-sm" type="button" data-testid="offline-add-flm" :disabled="operationBusy" @click="browseManualFlm">{{ tr('添加本地 FLM', 'Add Local FLM') }}</button></div>
-        <div class="algorithm-list">
-          <div v-for="(item, index) in algorithms" :key="item.id" class="algorithm-row" :class="{ unavailable: !item.available && item.source_kind !== 'upload' }" data-testid="offline-algorithm-row">
-            <div class="row-title"><input v-model="item.file_name" class="compact-input mono"><span>{{ item.origin === '本地文件' ? tr('本地文件', 'Local file') : item.origin }}</span><button class="icon-command" :title="tr('移除算法', 'Remove algorithm')" @click="removeAlgorithm(index)">×</button></div>
-            <div v-if="!item.available && item.source_kind !== 'upload'" class="algorithm-warning" data-testid="offline-algorithm-unavailable">
-              <span>{{ tr('U 盘中不可用', 'Unavailable on USB drive') }}</span>
-              <button class="btn btn-sm" type="button" @click="chooseReplacement(item.id)">{{ tr('选择本地 FLM', 'Choose local FLM') }}</button>
-            </div>
-            <label>Flash<input v-model="item.flash_base" class="compact-input mono"></label>
-            <label>RAM<input v-model="item.ram_base" class="compact-input mono"></label>
-          </div>
-          <p v-if="!algorithms.length" class="empty-state">{{ tr('尚未配置 FLM', 'No FLM configured') }}</p>
-        </div>          </section>
+        <div v-show="workspaceTab === 'image'" :id="guiId('offline-image-panel')" role="tabpanel" :aria-labelledby="guiId('offline-image-tab')" class="image-workspace">
       <section class="work-panel firmware-panel" :class="{ dragging: firmwareDropActive }" data-testid="offline-firmware-drop-zone" @dragenter.prevent="firmwareDropActive = true" @dragover.prevent="firmwareDropActive = true" @dragleave.prevent="firmwareDropActive = false" @drop.prevent="dropFirmware">
-        <div class="panel-heading step-heading"><div class="step-title"><div><h2>{{ tr('固件镜像', 'Firmware images') }}</h2><small>{{ ispMode ? tr('按地址升序写入，相邻 BIN 合并烧录', 'Program in address order; adjacent BINs are combined') : tr('固件按从上到下顺序依次写入', 'Firmware is programmed from top to bottom') }}</small></div></div><button class="btn btn-sm" type="button" @click="browseFirmware">{{ tr('添加固件', 'Add Firmware') }}</button><input class="visually-hidden" data-testid="offline-firmware-input" type="file" multiple accept=".bin,.hex" @change="addFirmware"></div>
-        <p v-if="hpmMode && !ispMode" class="empty-state">{{ tr('HPM HEX 使用文件内的绝对地址，需要新版 V4 固件；BIN 需填写基地址。HEX 未覆盖的完整扇区保留，覆盖扇区内的空隙会擦除。', 'HPM HEX uses absolute file addresses and requires updated V4 firmware; BIN requires a base address. Untouched sectors are preserved; gaps within touched sectors are erased.') }}</p>
+        <div class="panel-heading step-heading"><div class="step-title"><h2>{{ tr('固件镜像', 'Firmware images') }}</h2></div>
+          <div class="image-actions">
+            <button v-if="!hpmMode" class="btn btn-sm" type="button" data-testid="offline-add-flm" :disabled="operationBusy" @click="browseManualFlm">{{ tr('添加本地 FLM', 'Add Local FLM') }}</button>
+            <button class="btn btn-sm" type="button" :disabled="operationBusy" @click="browseFirmware">{{ tr('添加固件', 'Add Firmware') }}</button>
+          </div><input class="visually-hidden" data-testid="offline-firmware-input" type="file" multiple accept=".bin,.hex" @change="addFirmware"></div>
+        <p v-if="hpmMode && !ispMode" class="empty-state">{{ tr('HPM HEX 需要 V4 支持按文件内的绝对地址烧录。BIN 需填写基地址。HEX 未覆盖的完整扇区保留，覆盖扇区内的空隙会擦除。', 'HPM HEX requires V4 support for programming absolute file addresses. BIN requires a base address. Untouched sectors are preserved. Gaps within touched sectors are erased.') }}</p>
         <div class="firmware-list">
           <div v-for="(item, index) in firmwares" :key="item.id" class="firmware-row" data-testid="offline-firmware-row">
             <div class="sequence-number">{{ ispMode ? 'BIN' : index + 1 }}</div>
             <div class="firmware-fields">
+              <small v-if="item.original_name && item.original_name !== item.file_name" class="file-name">{{ tr('源文件', 'Source file') }} · {{ item.original_name }}</small>
               <input v-model="item.file_name" class="compact-input mono file-name">
-              <select v-if="!hpmMode" v-model="item.algorithm_id" @change="selectFirmwareAlgorithm(item)" class="compact-input">
+              <select v-if="!hpmMode" v-model="item.algorithm_id" @change="selectFirmwareAlgorithm(item)" class="compact-input" :aria-label="tr('固件使用的 FLM', 'FLM for this image')">
+                <option v-if="item.format === 'hex' && algorithms.length > 1 || item.algorithm_id === '@address'" value="@address">{{ tr('按地址匹配 FLM', 'Match FLMs by address') }}</option>
                 <option value="" disabled>{{ tr('选择 FLM', 'Select FLM') }}</option>
                 <option v-for="algorithm in algorithms" :key="algorithm.id" :value="algorithm.id">{{ algorithm.file_name }}{{ !algorithm.available && algorithm.source_kind !== 'upload' ? ` · ${tr('不可用', 'unavailable')}` : '' }}</option>
               </select>
               <span v-else class="embedded-address">{{ ispMode ? 'USART ISP' : 'HPM ROM API' }}</span>
               <input v-if="item.format === 'bin'" v-model="item.base_address" @change="item.manualBase = true; item.manualSelection = false; matchFirmware(item)" class="compact-input mono" :placeholder="tr('BIN 基地址', 'BIN base address')">
               <span v-else class="embedded-address">{{ tr('HEX 文件内地址', 'Address embedded in HEX') }}</span>
+              <small v-if="item.algorithm_id === '@address'" class="file-name">{{ algorithms.filter(algorithm => item.matchedIds?.includes(algorithm.id)).map(algorithm => algorithm.file_name).join(' · ') }}</small>
             </div>
             <div class="row-actions">
               <button v-if="!ispMode" class="icon-command" :title="tr('上移', 'Move up')" :disabled="index === 0" @click="moveFirmware(index, -1)">↑</button>
@@ -1277,6 +1622,28 @@ onBeforeUnmount(() => {
           </div>
           <p v-if="!firmwares.length" class="empty-state">{{ ispMode ? tr('添加 1–8 个 BIN 文件，并逐个填写写入地址。', 'Add 1–8 BIN files and enter their write addresses.') : tr('拖拽 BIN / HEX 到此工作区，或点击“添加固件”。仅配置选项字节时无需添加固件。', 'Drop BIN / HEX here, or click Add Firmware. Option-only configuration needs no firmware file.') }}</p>
         </div>
+        <details v-if="!hpmMode && algorithms.length" class="image-loaders">
+          <summary>{{ tr('已加载的 FLM', 'Loaded FLMs') }} ({{ algorithms.length }})</summary>
+        <div class="algorithm-list">
+          <div v-for="(item, index) in algorithms" :key="item.id" class="algorithm-row" :class="{ unavailable: !item.available && item.source_kind !== 'upload' }" data-testid="offline-algorithm-row">
+            <div class="row-title"><input v-model="item.file_name" class="compact-input mono"><button class="icon-command" :title="tr('移除算法', 'Remove algorithm')" @click="removeAlgorithm(index)">×</button></div>
+            <div v-if="!item.available && item.source_kind !== 'upload'" class="algorithm-warning" data-testid="offline-algorithm-unavailable">
+              <span>{{ tr('U 盘中不可用', 'Unavailable on USB drive') }}</span>
+              <button class="btn btn-sm" type="button" @click="chooseReplacement(item.id)">{{ tr('选择本地 FLM', 'Choose local FLM') }}</button>
+            </div>
+            <details class="algorithm-settings" :open="item.source_kind === 'upload'">
+              <summary>{{ tr('算法设置', 'Algorithm settings') }}</summary>
+              <label v-if="algorithms.length > 1"><input type="checkbox" :checked="!item.excludeFromHex" @change="item.excludeFromHex = !($event.target as HTMLInputElement).checked; rematchFirmware()">{{ tr('参与 HEX 地址匹配', 'Use for HEX address matching') }}</label>
+              <span>{{ item.origin === '本地文件' ? tr('本地文件', 'Local file') : item.origin }}</span>
+              <label>Flash<input v-model="item.flash_base" class="compact-input mono" @change="rematchFirmware"></label>
+              <label v-if="item.workspaces && item.workspaces.length > 1">{{ tr('工作区', 'Workspace') }}<select class="compact-input" data-testid="offline-algorithm-workspace" :value="item.source_token ?? ''" @change="chooseWorkspace(item, ($event.target as HTMLSelectElement).value)">
+                <option v-for="choice in item.workspaces" :key="choice.id" :value="choice.source_token ?? ''">{{ choice.ram_base }} · {{ choice.ram_size }} B</option>
+              </select></label>
+              <label v-else>RAM<input v-model="item.ram_base" class="compact-input mono" @change="item.autoRam = false"></label>
+            </details>
+          </div>
+        </div>
+        </details>
       </section>
 
 
@@ -1289,18 +1656,20 @@ onBeforeUnmount(() => {
       <HpmOfflineOtpPanel v-else-if="model === 'V4' && hpmJtagOtpProfile(targetPart)"
         :key="`${model}:${targetPart}:${diskProbe}`" :active="workspaceTab === 'configuration'" :part-number="targetPart" :probe-id="diskProbe"
         :disabled="operationBusy || triggerUncertain" @change="setHpmOfflineOtp" />
-      <DeviceConfigurationPanel v-else-if="workspaceTab === 'configuration' && !ispMode" expanded v-model:changes="optionByteChanges" :has-firmware="firmwares.length > 0" :part-number="targetPart" :model="model" :unlock-before-download="unlockBeforeDownload" :lock-after-download="lockAfterDownload" />
+      <DeviceConfigurationPanel v-else-if="workspaceTab === 'configuration' && !ispMode" expanded v-model:changes="optionByteChanges" :has-firmware="firmwares.length > 0" :task-format="taskFormat" :part-number="targetPart" :model="model" :unlock-before-download="unlockBeforeDownload" :lock-after-download="lockAfterDownload" />
         </section>
           <section class="work-panel production-panel">
             <h2 class="section-title">{{ tr('烧录选项', 'Programming options') }}</h2>
             <fieldset :disabled="operationBusy" class="shared-controls">
-        <label class="setting-row script-name-row"><span>{{ tr('脚本文件名', 'Script File Name') }}</span><input v-model="scriptFieldName" class="form-input mono" data-testid="offline-script-name" :disabled="effectiveModel !== 'V4'"></label>
+        <label v-if="directoryJob" class="setting-row"><span>{{ tr('U 盘目录', 'USB folder') }}</span><input v-model="packageDirectory" class="form-input" data-testid="offline-job-folder"></label>
+        <small v-if="folderError" class="folder-hint bad" role="alert" data-testid="offline-folder-error">{{ folderError }}</small>
+        <label v-if="!nativePackage && !nativeHpmJob" class="setting-row script-name-row"><span>{{ tr('脚本文件名', 'Script File Name') }}</span><input :value="effectiveScriptName" @input="scriptName = ($event.target as HTMLInputElement).value" class="form-input mono" data-testid="offline-script-name" :disabled="effectiveModel !== 'V4'"></label>
         <div v-if="!ispMode">
-        <details class="security-settings">
-          <summary class="security-title">
+        <details class="erase-disclosure">
+          <summary class="erase-heading">
             <span>{{ tr('擦除与安全操作', 'Erase and Security Operations') }}</span>
             <em v-if="securityLoading">{{ tr('正在检查器件支持…', 'Checking target support…') }}</em>
-            <em v-else-if="securityCapability" :class="securityCapability.supported ? 'ok' : 'bad'">{{ securityCapability.supported ? (securityCapability.apply_method === 'ctrl-ap' ? tr('CTRL-AP 恢复', 'CTRL-AP recovery') : tr('加锁/解锁已验证', 'Lock/unlock validated')) : tr('加锁/解锁未支持', 'Lock/unlock unsupported') }}</em>
+            <em v-else-if="securityCapability" :class="securityCapability.supported ? 'ok' : 'bad'">{{ securityCapability.supported ? (securityCapability.apply_method === 'ctrl-ap' ? tr('CTRL-AP 恢复', 'CTRL-AP recovery') : tr('支持加锁/解锁', 'Lock/unlock supported')) : tr('加锁/解锁未支持', 'Lock/unlock unsupported') }}</em>
           </summary>
           <label class="security-option">
             <input data-testid="offline-erase-all" type="checkbox" :aria-describedby="guiId('offline-erase-all-hint')" :checked="eraseAllBeforeDownload" :disabled="hpmMode || !firmwares.length" @change="toggleEraseAll">
@@ -1315,11 +1684,18 @@ onBeforeUnmount(() => {
             <input data-testid="offline-lock" type="checkbox" :checked="lockAfterDownload" :disabled="!securityCapability?.lock_supported" @change="toggleLock">
             <span>{{ tr('下载成功后加锁', 'Lock after successful download') }}</span>
           </label>
-          <label v-if="securityCapability?.supported && securityCapability.voltage_options_mv.length" class="setting-row security-voltage"><span>{{ tr('断电恢复电压', 'Power Restore Voltage') }}</span><select :value="securityVoltageMv" class="form-select" data-testid="offline-security-voltage" @change="changeSecurityVoltage"><option v-for="voltage in securityCapability.voltage_options_mv" :key="voltage" :value="voltage">{{ (voltage / 1000).toFixed(voltage === 5000 ? 0 : 1) }} V</option></select></label>
+          <label v-if="securityCapability?.voltage_options_mv.length" class="setting-row security-voltage"><span>{{ tr('断电恢复电压', 'Power Restore Voltage') }}</span><select :value="securityVoltageMv" class="form-select" data-testid="offline-security-voltage" @change="changeSecurityVoltage"><option v-for="voltage in securityCapability.voltage_options_mv" :key="voltage" :value="voltage">{{ (voltage / 1000).toFixed(voltage === 5000 ? 0 : 1) }} V</option></select></label>
+          <p v-if="userWordPage && disk?.available && !userWordReady" class="security-reason">{{ tr('请检查下载器能力。此任务需要支持 USER 选项字及对应容量编码的固件。', 'Check probe capabilities. This job needs USER word and matching density support.') }}</p>
           <p v-if="securityLoading" class="security-reason">{{ tr('正在按下载器型号和已选器件加载安全操作白名单。', 'Loading the security-operation whitelist for the probe and selected target.') }}</p>
           <p v-else-if="securityCapability && !securityCapability.supported" class="security-reason">{{ securityCapability.reason }}</p>
+          <p v-else-if="securityCapability?.required_capability === 'OPTION_POWER_CYCLE_V1=1'" class="security-reason">{{ tr('G474 保护任务要求下载器支持受控断电重载。旧 V4 会在擦写前拒绝此包。', 'G474 protection requires verified power cycling. Older V4 firmware rejects this package before writing.') }}</p>
+          <p v-else-if="securityCapability?.apply_method === 'register-v3' && !securityCapability.unlock_supported" class="security-reason">{{ tr('RDP0 且安全扩展关闭时可修改 STOP 和 Standby 复位选项。', 'STOP and Standby reset options require RDP level 0 and security extensions disabled.') }}</p>
+          <p v-else-if="securityCapability?.apply_method === 'register-v3'" class="security-reason">{{ tr('固件需支持 OPTION_CONTROL_V1。任务按所选电压恢复供电；解除读保护会擦除整片 Flash。', 'Firmware must support OPTION_CONTROL_V1. The probe restores the selected supply voltage. Removing read protection erases the entire Flash.') }}</p>
+          <p v-else-if="pairRdpRequested && pairRdpSupport === false" class="security-reason">{{ tr('下载器固件缺少 F0/F3 读保护任务所需的扩展能力。', 'Probe firmware lacks the extended capability for F0/F3 read protection.') }}</p>
+          <p v-else-if="securityCapability?.apply_method === 'direct-word'" class="security-reason">{{ tr('STM32L010 解锁将清除主 Flash、数据 EEPROM 和备份域，部署需要 OPTION_DIRECT_WORD_V1。', 'STM32L010 recovery erases main Flash, data EEPROM and the backup domain. Deployment requires OPTION_DIRECT_WORD_V1.') }}</p>
+          <p v-else-if="registerRecipe" class="security-reason">{{ registerSupport === false ? tr('当前下载器固件未提供寄存器选项功能。', 'This probe firmware lacks register option support.') : tr('部署需要 OPTION_REGISTER_V1。解除读保护会擦除整片 Flash，加锁前必须校验镜像。', 'Deployment requires OPTION_REGISTER_V1. Unlock erases the entire Flash. Lock requires a verified image.') }}</p>
           <p v-else-if="securityCapability?.apply_method === 'ctrl-ap'" class="security-reason">{{ tr('需要支持 CTRL-AP 恢复命令的 V4 固件；恢复会擦除程序及 UICR，随后重新烧录。不支持下载后加锁。', 'Requires V4 firmware with CTRL-AP recovery. Recovery erases program memory and UICR before reprogramming. Lock after download is unsupported.') }}</p>
-          <p v-else-if="securityCapability?.supported" class="security-reason">{{ tr('加锁与解锁只对已真机验证的器件开放；配置、器件 ID、容量和 FLM 均会严格校验。', 'Lock and unlock are enabled only for hardware-validated targets; configuration, device ID, density, and FLM are strictly verified.') }}</p>
+          <p v-else-if="securityCapability?.supported" class="security-reason">{{ tr('解锁会检查器件身份和容量。加锁在镜像校验成功后执行。', 'Unlock checks the device identity and capacity. Lock runs after successful image verification.') }}</p>
         </details>
         </div>
             </fieldset>
@@ -1328,12 +1704,15 @@ onBeforeUnmount(() => {
         <p v-if="ispMode && ispOtpPending" data-testid="offline-otp-summary">{{ ispOfflineOtp ? tr(`镜像 + OTP（${ispOfflineOtp.words.length} 个字）将一起部署`, `Images + OTP (${ispOfflineOtp.words.length} words) will be deployed together`) : tr('OTP 配置尚未确认，请在 OTP 操作中检查并确认。', 'Review and confirm the OTP configuration in OTP operations.') }}</p>
         <p v-if="!ispMode && hpmOtpPending" data-testid="offline-jtag-otp-summary">{{ hpmOfflineOtp ? tr('镜像校验成功后执行已确认的用户 OTP 配置。', 'Apply the confirmed user OTP configuration after image verification succeeds.') : tr('OTP 配置尚未确认，请在 OTP 操作中检查并确认。', 'Review and confirm the OTP configuration in OTP operations.') }}</p>
         <div class="deploy-actions">
-          <button class="btn" data-testid="offline-preview" :disabled="operationBusy || !canBuild" @click="generatePreview">{{ tr('生成预览', 'Generate Preview') }}</button>
-          <button class="btn btn-primary" data-testid="offline-deploy" :disabled="operationBusy || !canBuild || deploymentUncertain" @click="deploy">{{ tr('部署到 U 盘', 'Deploy to USB Drive') }}</button>
+          <button class="btn btn-primary" data-testid="offline-deploy" :disabled="operationBusy || !canBuild || !disk?.available || deploymentUncertain || needsHpmFilenameUpdate || (trackPackage && counterSupport !== true) || (registerRequested && registerSupport !== true) || (needsPowerCycleFeature && powerCycleSupport !== true) || (controlRequested && controlSupport !== true) || (directRequested && (directSupport !== true || !userWordReady)) || (pairRequested && pairSupport !== true) || (pairRdpRequested && pairRdpSupport !== true) || (securityRequested && securityCapability?.requires_flash_regions && regionsSupport !== true)" @click="deploy">{{ tr('部署到 U 盘', 'Deploy to USB Drive') }}</button>
+          <span v-if="needsHpmFilenameUpdate" class="warning" data-testid="offline-hpm-filename-update">{{ tr('请升级下载器固件，以部署同名 .MKP 烧录包。', 'Update the probe firmware to deploy HPM jobs with the .MKP filename.') }}</span>
+          <span v-else-if="directoryJob && featurePage != null && !(featurePage & 8)" class="muted">{{ tr('当前固件需在下载器屏幕上启动此目录中的任务。', 'Start this folder’s job on the probe screen with this firmware.') }}</span>
+          <span v-if="directoryJob && deployedScriptName" class="muted">{{ deployedScriptName }}</span>
           <button class="btn" data-testid="offline-trigger" :disabled="!canTrigger" @click="triggerOffline">{{ tr('触发测试', 'Run Test') }}</button>
         </div>
-        <p v-if="ispMode && ispConnection !== 'idle'" role="status" :class="{ ok: ispConnection === 'connected' || ispConnection === 'cycle_done' }" data-testid="isp-connection">
-          {{ ispConnection === 'cycle_done' ? tr('● ISP 已连接 · 本轮烧录完成', '● ISP connected · Round complete') : ispConnection === 'connected' ? tr('● ISP 已连接 · 正在烧录', '● ISP connected · Programming') : tr('○ 等待 ISP 握手', '○ Waiting for ISP handshake') }}
+        <p v-if="ispMode && ispConnection !== 'idle'" role="status" data-testid="isp-connection" :class="ispConnection === 'waiting' ? 'bad' : 'ok'">
+          <span aria-hidden="true">{{ ispConnection === 'waiting' ? '○' : '●' }}</span>
+          {{ ispConnection === 'waiting' ? tr('等待 ISP 上线', 'Waiting for ISP to come online') : tr('ISP 在线', 'ISP online') }}
         </p>
         <p v-if="triggerUncertain && !operationBusy" role="alert">{{ tr('运行结果未确认，请查看下载器状态；已禁止再次触发。', 'Execution result is unconfirmed. Check the probe; triggering again is disabled.') }}</p>
         <div v-if="deploymentUncertain" class="deployment-query" role="status">
@@ -1342,13 +1721,9 @@ onBeforeUnmount(() => {
           <button v-if="deploymentUncertain" class="btn" :disabled="operationBusy" @click="deploymentUncertain = false; deploymentRequestId = ''">{{ tr('已核查磁盘，允许新部署', 'Disk inspected; allow a new deployment') }}</button>
         </div>
         </section>
-    <section class="run-workspace" :class="{ 'has-run-output': showRunOutput }" :aria-label="tr('预览与运行输出', 'Preview and run output')">
-        <div class="script-preview">
-          <div class="preview-title"><span>{{ preview?.script_name || effectiveScriptName }}</span><span>{{ preview?.model || effectiveModel }}</span></div>
-          <pre>{{ preview?.script || tr('等待生成配置', 'Waiting to generate configuration') }}</pre>
-        </div>
-        <div v-if="showRunOutput" class="trigger-output" data-testid="trigger-output">
-          <div class="preview-title">{{ tr('运行输出', 'Run output') }}</div>
+    <section class="run-workspace" :aria-label="tr('运行输出', 'Run output')">
+        <div class="trigger-output" data-testid="trigger-output">
+          <div class="output-title">{{ tr('运行输出', 'Run output') }}</div>
           <pre ref="triggerLog" class="trigger-log" @scroll="trackOutputPosition">{{ displayedTriggerLines.join('\n') || tr('等待触发测试', 'Waiting to run test') }}</pre>
         </div>
     </section>
@@ -1360,11 +1735,19 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+.erase-disclosure { margin: 8px 0 0; padding: 0; }
+.erase-heading { cursor: pointer; color: var(--fg); font-size: 12px; font-weight: 600; }
+.erase-heading::marker { color: var(--muted); }
+.erase-heading em { margin-inline-start: 8px; font-size: 10px; font-style: normal; font-weight: normal; }
+.algorithm-settings { grid-column: 1 / -1; color: var(--muted); font-size: 12px; }
+.algorithm-settings summary { cursor: pointer; }
+.algorithm-settings label { margin-top: 6px; }
+.folder-hint { display: block; margin: 0 0 10px; color: var(--muted); }
 .workspace-tabs{display:flex;gap:3px;border-bottom:1px solid var(--border)}.workspace-tabs button{padding:12px 22px;background:var(--surface);border:1px solid var(--border);border-bottom:0;border-radius:7px 7px 0 0;color:var(--muted);cursor:pointer;font-size:13px}.workspace-tabs button[aria-selected=true]{background:var(--bg);color:var(--accent);box-shadow:inset 0 -2px var(--accent)}.workspace-tabs button:disabled{opacity:.5;cursor:default}.configuration-workspace{min-width:0}
 
 .trigger-output{margin-top:8px;border:1px solid var(--border);border-radius:5px;overflow:hidden}.trigger-output .trigger-log{margin:0;border-radius:0;min-height:100px;white-space:pre-wrap}
 .firmware-panel{outline:2px solid transparent;outline-offset:-2px}.firmware-panel.dragging{outline-color:var(--accent);background:color-mix(in srgb,var(--accent) 8%,var(--surface))}.visually-hidden{position:absolute!important;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
-.deployment-query{display:flex;flex-wrap:wrap;gap:7px;margin:10px 0;padding:10px;border:1px solid var(--border);border-radius:5px}.deployment-query label{width:100%;font-size:11px;color:var(--muted)}.deployment-query input{margin-top:5px}.deployment-query p{margin:0;font-size:11px;line-height:1.5;color:var(--muted)}.offline-page{min-height:0;display:flex;flex-direction:column;gap:10px}.status-strip{display:flex;align-items:center;gap:28px;min-height:46px;padding:8px 14px;border:1px solid var(--border);border-radius:6px;background:var(--surface)}.status-strip>div{display:flex;align-items:baseline;gap:8px;min-width:0}.status-strip b{font-size:12px;font-family:var(--font-mono);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.status-label{font-size:11px;color:var(--muted)}.status-actions{margin-left:auto}.ok{color:var(--success)}.bad{color:var(--danger)}.error-detail{display:block;margin-top:4px}.technical-error{margin-top:6px;color:var(--muted);font-size:11px}.technical-error code{display:block;margin-top:4px;white-space:pre-wrap;word-break:break-word;font:11px/1.45 var(--font-mono)}.offline-workspace{display:grid;grid-template-columns:minmax(260px,.9fr) minmax(360px,1.25fr) minmax(300px,1fr);gap:10px;min-height:620px}.work-panel{min-width:0;min-height:0;padding:14px;border:1px solid var(--border);border-radius:6px;background:var(--surface);overflow:auto}.panel-heading{height:34px;display:flex;align-items:flex-start;justify-content:space-between;gap:10px;border-bottom:1px solid var(--border-subtle);margin-bottom:10px}.panel-heading h2{font-size:14px}.file-button{position:relative;overflow:hidden}.file-button input{position:absolute;inset:0;opacity:0;cursor:pointer}.target-search{display:grid;grid-template-columns:1fr auto;gap:6px}.target-results{display:grid;gap:5px;max-height:150px;overflow:auto;margin:8px 0 12px}.target-result{display:flex;align-items:center;justify-content:space-between;text-align:left;padding:7px 9px;border:1px solid var(--border);border-radius:5px;background: var(--input-bg, #fff);color:var(--fg);cursor:pointer}.target-result span{display:grid}.target-result small{font-size:10px;color:var(--muted)}.target-result em{font-style:normal;font-size:10px;color:var(--accent)}.hpm-mode{padding:12px;border:1px solid var(--border);border-radius:5px;background:var(--bg);color:var(--success);font-size:12px}.algorithm-list,.firmware-list{display:grid;gap:7px}.algorithm-row,.firmware-row{border:1px solid var(--border);border-radius:5px;background:var(--input-bg)}.algorithm-row{padding:8px}.algorithm-row.unavailable{border-color:var(--warn)}.algorithm-warning{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 8px;margin-bottom:5px;border-radius:4px;background:var(--warn-bg);color:var(--warn);font-size:11px}.row-title{display:grid;grid-template-columns:1fr auto auto;align-items:center;gap:7px;margin-bottom:7px}.row-title span{font-size:10px;color:var(--muted)}.algorithm-row>label{display:grid;grid-template-columns:42px 1fr;align-items:center;gap:6px;margin-top:5px;font-size:10px;color:var(--muted)}.compact-input{width:100%;height:27px;padding:0 7px;border:1px solid var(--border);border-radius:4px;background: var(--input-bg, #fff);color:var(--fg);min-width:0}.mono{font-family:var(--font-mono)}.icon-command{width:27px;height:27px;border:1px solid var(--border);border-radius:4px;background:transparent;color:var(--muted);cursor:pointer}.icon-command:hover{color:var(--accent);border-color:var(--accent)}.icon-command:disabled{opacity:.35;cursor:not-allowed}.firmware-row{display:grid;grid-template-columns:34px 1fr 28px;padding:8px;gap:7px}.sequence-number{display:grid;place-items:center;width:28px;height:28px;border-radius:4px;background:var(--bg);font-family:var(--font-mono);font-weight:600}.firmware-fields{display:grid;grid-template-columns:minmax(120px,1.2fr) minmax(110px,1fr);gap:6px}.firmware-fields .file-name{grid-column:1/-1}.embedded-address{align-self:center;font-size:11px;color:var(--muted)}.row-actions{display:grid;gap:4px}.setting-row{display:grid;grid-template-columns:108px 1fr auto;align-items:center;gap:8px;margin-bottom:9px}.setting-row>span{font-size:12px;color:var(--muted);text-align:right}.setting-row em{font-size:10px;color:var(--muted);font-style:normal}.security-settings{margin:12px 0;padding:10px;border:1px solid var(--border);border-radius:5px;background:var(--bg)}.security-title{display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;font-size:12px;font-weight:600}.security-title em{font-size:10px;font-style:normal}.security-option{display:flex;align-items:flex-start;gap:7px;margin:7px 0;font-size:11px;line-height:1.45}.security-option input{margin-top:2px}.security-voltage{margin:9px 0 4px}.security-reason{margin:7px 0 0;color:var(--muted);font-size:10px;line-height:1.5}.deploy-actions{display:flex;flex-wrap:wrap;gap:7px;margin:14px 0}.script-preview{border:1px solid var(--border);border-radius:5px;overflow:hidden}.preview-title{display:flex;justify-content:space-between;padding:6px 9px;background:var(--bg);font-size:10px;color:var(--muted)}.script-preview pre,.trigger-log{margin:0;padding:10px;max-height:310px;overflow:auto;background:#16191d;color:#d9dee5;font:11px/1.55 var(--font-mono);white-space:pre}.trigger-log{margin-top:8px;border-radius:5px}.empty-state{padding:20px 8px;text-align:center;color:var(--dim);font-size:12px}@media(max-width:1100px){.offline-workspace{grid-template-columns:1fr 1.25fr}.settings-panel{grid-column:1/-1}}@media(max-width:760px){.status-strip{align-items:flex-start;flex-wrap:wrap}.status-actions{margin-left:0}.offline-workspace{grid-template-columns:1fr}.settings-panel{grid-column:auto}.firmware-fields{grid-template-columns:1fr}.firmware-fields .file-name{grid-column:auto}}
+.deployment-query{display:flex;flex-wrap:wrap;gap:7px;margin:10px 0;padding:10px;border:1px solid var(--border);border-radius:5px}.deployment-query label{width:100%;font-size:11px;color:var(--muted)}.deployment-query input{margin-top:5px}.deployment-query p{margin:0;font-size:11px;line-height:1.5;color:var(--muted)}.offline-page{min-height:0;display:flex;flex-direction:column;gap:10px}.status-strip{display:flex;align-items:center;gap:28px;min-height:46px;padding:8px 14px;border:1px solid var(--border);border-radius:6px;background:var(--surface)}.status-strip>div{display:flex;align-items:baseline;gap:8px;min-width:0}.status-strip b{font-size:12px;font-family:var(--font-mono);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.status-label{font-size:11px;color:var(--muted)}.status-actions{margin-left:auto}.ok{color:var(--success)}.bad{color:var(--danger)}.error-detail{display:block;margin-top:4px}.technical-error{margin-top:6px;color:var(--muted);font-size:11px}.technical-error code{display:block;margin-top:4px;white-space:pre-wrap;word-break:break-word;font:11px/1.45 var(--font-mono)}.offline-workspace{display:grid;grid-template-columns:minmax(260px,.9fr) minmax(360px,1.25fr) minmax(300px,1fr);gap:10px;min-height:620px}.work-panel{min-width:0;min-height:0;padding:14px;border:1px solid var(--border);border-radius:6px;background:var(--surface);overflow:auto}.panel-heading{height:34px;display:flex;align-items:flex-start;justify-content:space-between;gap:10px;border-bottom:1px solid var(--border-subtle);margin-bottom:10px}.panel-heading h2{font-size:14px}.file-button{position:relative;overflow:hidden}.file-button input{position:absolute;inset:0;opacity:0;cursor:pointer}.target-search{display:grid;grid-template-columns:1fr auto;gap:6px}.target-results{display:grid;gap:5px;max-height:150px;overflow:auto;margin:8px 0 12px}.target-result{display:flex;align-items:center;justify-content:space-between;text-align:left;padding:7px 9px;border:1px solid var(--border);border-radius:5px;background: var(--input-bg, #fff);color:var(--fg);cursor:pointer}.target-result span{display:grid}.target-result small{font-size:10px;color:var(--muted)}.target-result em{font-style:normal;font-size:10px;color:var(--accent)}.hpm-mode{padding:12px;border:1px solid var(--border);border-radius:5px;background:var(--bg);color:var(--success);font-size:12px}.algorithm-list,.firmware-list{display:grid;gap:7px}.algorithm-row,.firmware-row{border:1px solid var(--border);border-radius:5px;background:var(--input-bg)}.algorithm-row{padding:8px}.algorithm-row.unavailable{border-color:var(--warn)}.algorithm-warning{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 8px;margin-bottom:5px;border-radius:4px;background:var(--warn-bg);color:var(--warn);font-size:11px}.row-title{display:grid;grid-template-columns:1fr auto auto;align-items:center;gap:7px;margin-bottom:7px}.row-title span{font-size:10px;color:var(--muted)}.algorithm-row>label{display:grid;grid-template-columns:42px 1fr;align-items:center;gap:6px;margin-top:5px;font-size:10px;color:var(--muted)}.compact-input{width:100%;height:27px;padding:0 7px;border:1px solid var(--border);border-radius:4px;background: var(--input-bg, #fff);color:var(--fg);min-width:0}.mono{font-family:var(--font-mono)}.icon-command{width:27px;height:27px;border:1px solid var(--border);border-radius:4px;background:transparent;color:var(--muted);cursor:pointer}.icon-command:hover{color:var(--accent);border-color:var(--accent)}.icon-command:disabled{opacity:.35;cursor:not-allowed}.firmware-row{display:grid;grid-template-columns:34px 1fr 28px;padding:8px;gap:7px}.sequence-number{display:grid;place-items:center;width:28px;height:28px;border-radius:4px;background:var(--bg);font-family:var(--font-mono);font-weight:600}.firmware-fields{display:grid;grid-template-columns:minmax(120px,1.2fr) minmax(110px,1fr);gap:6px}.firmware-fields .file-name{grid-column:1/-1}.embedded-address{align-self:center;font-size:11px;color:var(--muted)}.row-actions{display:grid;gap:4px}.setting-row{display:grid;grid-template-columns:108px 1fr auto;align-items:center;gap:8px;margin-bottom:9px}.setting-row>span{font-size:12px;color:var(--muted);text-align:right}.setting-row em{font-size:10px;color:var(--muted);font-style:normal}.security-settings{margin:12px 0;padding:10px;border:1px solid var(--border);border-radius:5px;background:var(--bg)}.security-option{display:flex;align-items:flex-start;gap:7px;margin:7px 0;font-size:11px;line-height:1.45}.security-option input{margin-top:2px}.security-voltage{margin:9px 0 4px}.security-reason{margin:7px 0 0;color:var(--muted);font-size:10px;line-height:1.5}.deploy-actions{display:flex;flex-wrap:wrap;gap:7px;margin:14px 0}.output-title{display:flex;justify-content:space-between;padding:6px 9px;background:var(--bg);font-size:10px;color:var(--muted)}.trigger-log{margin:0;padding:10px;max-height:310px;overflow:auto;background:#16191d;color:#d9dee5;font:11px/1.55 var(--font-mono);white-space:pre}.trigger-log{margin-top:8px;border-radius:5px}.empty-state{padding:20px 8px;text-align:center;color:var(--dim);font-size:12px}@media(max-width:1100px){.offline-workspace{grid-template-columns:1fr 1.25fr}.settings-panel{grid-column:1/-1}}@media(max-width:760px){.status-strip{align-items:flex-start;flex-wrap:wrap}.status-actions{margin-left:0}.offline-workspace{grid-template-columns:1fr}.settings-panel{grid-column:auto}.firmware-fields{grid-template-columns:1fr}.firmware-fields .file-name{grid-column:auto}}
 .step-heading{height:auto;min-height:44px;align-items:flex-start}.step-title{display:flex;gap:8px;min-width:0}.step-title>span{display:grid;place-items:center;flex:0 0 27px;height:27px;border-radius:5px;background:color-mix(in srgb,var(--accent) 13%,var(--bg));color:var(--accent);font:600 11px var(--font-mono)}.step-title h2{margin:0}.step-title small{display:block;margin-top:2px;color:var(--muted);font-size:9px;font-weight:400}.target-combobox{position:relative}.target-results{position:absolute;z-index:30;top:34px;left:0;right:0;max-height:260px;margin:4px 0;padding:4px;border:1px solid var(--accent);border-radius:5px;background:var(--surface);box-shadow:0 10px 24px rgba(0,0,0,.18)}.target-result.active{border-color:var(--accent);background:color-mix(in srgb,var(--accent) 8%,var(--surface))}.selected-target{display:flex;align-items:center;justify-content:space-between;margin:8px 0 10px;padding:7px 9px;border-radius:5px;background:var(--bg);font-size:10px;color:var(--muted)}.selected-target b{color:var(--success);font-family:var(--font-mono)}.action-guide{margin:-7px 0 12px;color:var(--muted);font-size:10px;line-height:1.5}
 .security-reason.erase-all-warning{padding:8px;border-left:3px solid var(--warn);background:color-mix(in srgb,var(--warn) 10%,var(--bg));color:var(--warn);font-size:11px}
 
@@ -1372,9 +1755,9 @@ onBeforeUnmount(() => {
 @media(min-width:1600px){.offline-layout{grid-template-columns:350px minmax(0,1fr)}}
 @media(max-width:900px){.offline-layout{grid-template-columns:260px minmax(0,1fr)}.production-panel .shared-controls{grid-template-columns:1fr}.firmware-fields{grid-template-columns:1fr}.firmware-fields .file-name{grid-column:auto}}
 @media(max-width:650px){.offline-layout{grid-template-columns:1fr}.shared-device-panel .shared-controls{display:grid;grid-template-columns:1fr 1fr;column-gap:14px}.shared-device-panel .target-combobox,.shared-device-panel .selected-target,.shared-device-panel :deep(.isp-settings),.shared-device-panel .security-settings,.shared-device-panel .field-title{grid-column:1/-1}.workspace-tabs button{flex:1;padding:12px}.production-panel .setting-row{grid-template-columns:100px 1fr auto}}
-.image-workspace.rom-workspace{grid-template-columns:minmax(0,1fr)}
-.run-workspace{margin-top:12px;min-width:0;grid-template-columns:minmax(0,1fr);align-items:stretch}.run-workspace.has-run-output{grid-template-columns:repeat(2,minmax(0,1fr))}.run-workspace .trigger-output{margin-top:0}.run-workspace .script-preview,.run-workspace .trigger-output{display:flex;flex-direction:column;min-width:0;min-height:0;background:#16191d}.run-workspace .preview-title{min-height:28px;box-sizing:border-box;align-items:center}.run-workspace pre{min-height:100px;box-sizing:border-box}
-@media(max-width:650px){.run-workspace.has-run-output{grid-template-columns:minmax(0,1fr)}}
+.image-workspace{grid-template-columns:minmax(0,1fr)}
+.image-actions{display:flex;gap:6px;flex-wrap:wrap}.firmware-panel .panel-heading{height:auto;min-height:34px;flex-wrap:wrap}.image-loaders{margin-top:12px;border-top:1px solid var(--border-subtle);padding-top:8px}.image-loaders>summary{cursor:pointer;color:var(--muted);font-size:12px}
+.run-workspace{margin-top:12px;min-width:0;grid-template-columns:minmax(0,1fr);align-items:stretch}.run-workspace .trigger-output{margin-top:0}.run-workspace .trigger-output{display:flex;flex-direction:column;min-width:0;min-height:0;background:#16191d}.run-workspace .output-title{min-height:28px;box-sizing:border-box;align-items:center}.run-workspace pre{min-height:100px;box-sizing:border-box}
 .shared-device-panel>.section-title{display:flex;align-items:center;min-height:46px;margin:-16px -16px 16px;padding:0 16px;border-bottom:1px solid var(--border)}
 .workspace-tabs{min-height:46px;box-sizing:border-box}.workspace-tabs button{padding:12px 18px}
 .shared-device-panel .form-input,.shared-device-panel .form-select,.shared-device-panel .target-search .btn{min-height:36px;box-sizing:border-box}
@@ -1382,5 +1765,6 @@ onBeforeUnmount(() => {
 .shared-device-panel .target-results{top:100%;margin-top:5px}.shared-device-panel .target-search .btn{min-width:88px}
 .production-panel .setting-row{grid-template-columns:1fr;align-items:start;gap:6px;margin-bottom:0}.production-panel .setting-row>span{text-align:left}
 .production-panel .form-input{min-height:36px;box-sizing:border-box}.deployment-toolbar .deploy-actions{margin:10px 0 0}
+.shared-device-panel .protocol-row,.shared-device-panel .clock-row{grid-column:1/-1}
 .production-panel .script-name-row{grid-column:1/-1}
 </style>

@@ -69,6 +69,22 @@ def endpoints(monkeypatch, tmp_path):
             assert not worker.is_alive()
 
 
+def test_request_forwards_observed_probe_and_generation_to_same_loopback_endpoint(endpoints, monkeypatch):
+    info, calls = endpoints(json_response({'ok': True}))
+    info['probe_id'] = 'fixture-probe'
+    observed = []
+    original = runtime.HTTPConnection.request
+    def capture(connection, method, path, body, headers):
+        observed.append((headers['X-MKLink-Probe'], headers['X-MKLink-Device-Generation']))
+        return original(connection, method, path, body, headers)
+    monkeypatch.setattr(runtime.HTTPConnection, 'request', capture)
+    assert runtime.request(info, 'POST', '/fixture', {}, device_generation=0) == {'ok': True}
+    assert observed == [('fixture-probe', '0')] and len(calls) == 1
+    with pytest.raises(ValueError):
+        runtime.request(info, 'POST', '/fixture', {}, device_generation=-1)
+    assert len(calls) == 1
+
+
 def save_endpoint(info, digit):
     probe_id = 'local-' + digit * 24
     path = runtime.runtime_dir(probe_id) / 'endpoint.json'

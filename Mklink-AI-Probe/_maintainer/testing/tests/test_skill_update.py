@@ -83,10 +83,72 @@ def make_archive(path: Path, source: Path, prefix: str = "Mklink-AI-Probe-v0.1.3
 
 
 def test_version_comparison_handles_stable_and_prerelease(updater):
-    assert updater.version_key("0.1.3") > updater.version_key("0.1.2")
-    assert updater.version_key("0.1.3") > updater.version_key("0.1.3-rc.1")
-    with pytest.raises(ValueError, match="unsupported version"):
-        updater.version_key("latest")
+    from mklink import update_check
+    versions = ['0.1.2', '0.1.3-1', '0.1.3-alpha', '0.1.3-alpha.1', '0.1.3-alpha.beta',
+                '0.1.3-beta', '0.1.3-beta.2', '0.1.3-beta.11', '0.1.3-rc.2', '0.1.3-rc.10',
+                '0.1.3', '0.1.4-alpha']
+    for checker in (updater, update_check):
+        keys = [checker.version_key(v) for v in versions]
+        assert all(a < b for a, b in zip(keys, keys[1:]))
+        for value in ('0.1.3', '0.1.3-rc.10'):
+            assert checker.version_key(value) == checker.version_key(value + '+local.001')
+        for invalid in ('latest', '01.0.0', '1.00.0', '1.0.01', '1.0.0-01', '1.0.0-rc..1',
+                        '1.0.0-', '1.0.0+', '1.0.0+a.', '1.0.0+bad_value', '１.0.0'):
+            with pytest.raises(ValueError, match='unsupported version'):
+                checker.version_key(invalid)
+
+
+@pytest.mark.parametrize('current,latest,available', [
+    ('1.2.3+client.1', '1.2.3+server.2', False),
+    ('1.2.3-rc.2', '1.2.3-rc.10+new', True),
+    ('1.2.3-rc.10', '1.2.3-rc.2', False),
+    ('1.2.3-rc.10', '1.2.3', True),
+    ('1.2.3', '1.2.3-rc.10', False),
+])
+def test_update_checks_only_offer_strictly_newer_versions(updater, monkeypatch, tmp_path, current, latest, available):
+    from mklink import update_check
+    root = make_root(tmp_path / 'installed', current)
+    manifest = {'version': latest, 'skill': {'version': latest}}
+    monkeypatch.setattr(update_check, 'current_version', lambda: current)
+    for checker in (updater, update_check):
+        monkeypatch.setattr(checker, 'fetch_manifest', lambda *args, **kwargs: (manifest, 'fixture'))
+        options = {'root': root} if checker is updater else {}
+        result = checker.check_for_update(cache_file=tmp_path / 'cache.json', force=True, **options)
+        assert result['status'] == 'ok' and result['update_available'] is available
+        assert (result['current_version'], result['latest_version']) == (current, latest)
+    if not available:
+        monkeypatch.setattr(updater, '_installed_app', lambda: ('installed', current))
+        assert updater.install_update(root=root, manifest=manifest, install_skill=True, install_app=True)['status'] == 'current'
+
+
+def test_standalone_update_check_works_without_site_packages_or_importing_mklink(tmp_path, monkeypatch):
+    import shutil
+    import subprocess
+    import sys
+    root = make_root(tmp_path / 'installed', '1.2.3-rc.2')
+    (root / 'scripts').mkdir()
+    (root / 'mklink').mkdir()
+    script = root / 'scripts' / 'skill_update.py'
+    shutil.copyfile(SCRIPT_PATH, script)
+    shutil.copyfile(SCRIPT_PATH.parents[1] / 'mklink/release_version.py', root / 'mklink/release_version.py')
+    (root / 'mklink/__init__.py').write_text("raise RuntimeError('standalone updater imported mklink')", encoding='utf-8')
+    index = tmp_path / 'manifest.json'
+    index.write_text(json.dumps({'version': '1.2.3-rc.10+build.9'}), encoding='utf-8')
+    monkeypatch.setenv('MKLINK_CACHE_DIR', str(tmp_path / 'cache'))
+    output = subprocess.check_output([sys.executable, '-I', '-S', '-B', str(script), 'check', '--force',
+                                      '--manifest-url', index.as_uri(), '--json'], cwd=tmp_path)
+    assert json.loads(output)['update_available'] is True
+
+
+def test_invalid_cached_version_is_refetched_before_use(updater, monkeypatch, tmp_path):
+    root = make_root(tmp_path / 'installed', '1.2.3')
+    cache = tmp_path / 'cache.json'
+    urls = ('https://example.test/latest.json',)
+    updater._write_cache(cache, {'version': '1.2.3-rc.01'}, urls[0], urls)
+    monkeypatch.setattr(updater, 'fetch_manifest', lambda *_: ({'version': '1.2.3+repack'}, urls[0]))
+    result = updater.check_for_update(root=root, urls=urls, cache_file=cache)
+    assert result['status'] == 'ok' and result['cached'] is False and result['update_available'] is False
+    assert updater._read_cache(cache, 24, urls)[0]['version'] == '1.2.3+repack'
 
 
 def test_independent_skill_version_does_not_install_an_older_payload(updater, monkeypatch, tmp_path):

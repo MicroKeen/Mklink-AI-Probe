@@ -21,7 +21,7 @@ def validate_hpm_clock_hz(hz: int, bridge=None) -> int:
     supported = (*V3_CLOCKS, 4_000_000) if jtag_multiclock(bridge) else PROFILES.values()
     if type(hz) is not int or hz not in supported:
         choices = ', '.join(str(value) for value in supported)
-        raise ValueError(f"HPM JTAG supports these clocks in Hz: {choices}. Read debug_speed capabilities; upgrade firmware for additional clocks. Arbitrary SWD clocks do not set JTAG TCK")
+        raise ValueError(f"HPM JTAG supports these clocks in Hz: {choices}. Select a clock listed by debug_speed.")
     return hz
 
 
@@ -40,18 +40,42 @@ def apply_bridge_profile(bridge, profile: str) -> dict:
     return apply_bridge_clock(bridge, profile_clock(profile), profile=profile)
 
 
+def apply_native_clock_if_supported(bridge, hz):
+    from mklink.capture_clock import resolve_clock_interface, supports_native_jtag_clock, supports_native_swd_clock
+    if supports_native_swd_clock(bridge) or supports_native_jtag_clock(bridge):
+        mode = resolve_clock_interface(bridge)
+        if mode == 'SWD' and supports_native_swd_clock(bridge):
+            return bridge.apply_native_swd_clock(hz)
+        if mode == 'JTAG' and supports_native_jtag_clock(bridge):
+            return bridge.apply_native_clock(hz, mode)
+    return None
+
+
 def apply_bridge_clock(bridge, hz: int, *, profile: str | None = None) -> dict:
     """Apply an explicit clock through the same ACK and idle-state guards."""
     from mklink._types import DeviceState
-    from mklink.capture_clock import acknowledge_clock, invalidate_clock, firmware_lines, _clock_reply, prepare_clock_capabilities
+    from mklink.capture_clock import prepare_clock_capabilities, resolve_clock_interface
 
     validate_clock_hz(hz)
     if bridge.state != DeviceState.READY:
         raise ValueError("Stop the active stream before changing debug speed")
     prepare_clock_capabilities(bridge)
-    if (getattr(bridge, 'idcode', None) == 0x1000563D
-            or getattr(bridge._ctx, 'clock_interface', None) == 'JTAG'):
+    if resolve_clock_interface(bridge) == 'JTAG':
         validate_hpm_clock_hz(hz, bridge)
+    result = apply_native_clock_if_supported(bridge, hz)
+    if result is None:
+        result = _apply_legacy_clock(bridge, hz)
+    qualification = (f"{result['interface']} profile confirmed; exact target and board stability not identified by IDCODE"
+                     if result['profile_confirmed'] else 'Probe accepted clock setting; target timing not verified')
+    if result['interface'] == 'JTAG' and result['apply_state'] == 'acknowledged':
+        qualification += '; application timing and IDE clock are not confirmed'
+    elif result['interface'] == 'JTAG':
+        qualification += '; IDE clock is independent; requested timing is not measured TCK'
+    return {**result, "profile": profile, "qualification": qualification}
+
+
+def _apply_legacy_clock(bridge, hz):
+    from mklink.capture_clock import acknowledge_clock, invalidate_clock, firmware_lines, _clock_reply
     # Clock configuration belongs to the probe, not the attached MCU. V3 may
     # omit the optional profile line while its target scanner has no IDCODE.
     # Accept its exact setting acknowledgement for every supported clock;
@@ -88,11 +112,4 @@ def apply_bridge_clock(bridge, hz: int, *, profile: str | None = None) -> dict:
             invalidate_clock(bridge)
             raise ValueError(f"Probe firmware did not confirm {interface} profile or fallback clock") from error
         raise ClockProfileUnavailable(f"Probe firmware does not confirm this {interface} profile; restored {fallback_hz // 1_000_000} MHz")
-    qualification = (f"{result['interface']} profile confirmed; exact target and board stability not identified by IDCODE"
-                     if result['profile_confirmed'] else 'Probe accepted clock setting; target timing not verified')
-    if result['interface'] == 'JTAG' and result['apply_state'] == 'acknowledged':
-        qualification += '; application timing and IDE clock are not confirmed'
-    elif result['interface'] == 'JTAG':
-        qualification += '; IDE clock is independent; requested timing is not measured TCK'
-    return {**result, "profile": profile,
-            "qualification": qualification}
+    return result

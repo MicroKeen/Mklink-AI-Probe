@@ -11,6 +11,7 @@ from starlette.requests import Request
 from mklink.cmsis_dap.algorithm_catalog import FlashAlgorithm
 from mklink.cmsis_dap.models import MemoryRegion, TargetRecord
 from mklink.firmware_check import Version, read_bridge_version, read_device_version
+from hpm_recipe_fixture import render_recipe
 from mklink.offline_download import (
     OfflineDownloadError,
     deploy_offline_bundle,
@@ -394,7 +395,7 @@ def test_v3_stm32f1_series_resolves_device_and_capacity(part_number, device_id, 
     assert f"flash_size=0x{flash_kib * 1024:08X}\n".encode("ascii") in config.security.unlock_config
 
 
-def test_v3_without_post_lock_resets_and_beeps_after_programming():
+def test_v3_without_post_lock_resets_after_programming_without_beep():
     script = generate_offline_script(
         parse_offline_config(_gd32_security_config(lock=False))
     )
@@ -404,12 +405,9 @@ def test_v3_without_post_lock_resets_and_beeps_after_programming():
     program = script.index('load.bin("assets.bin", 0x90000000)')
     reset = script.index("cmd.set_reset()")
     run = script.index("cmd.cpu_run()")
-    beep_on = script.index("cmd.set_beep_on()")
-    delay = script.index("time.sleep_ms(1000)")
-    beep_off = script.index("cmd.set_beep_off()")
     finished = script.index('print("auto download finished")')
-    assert program < reset < run < beep_on < delay < beep_off < finished
-    assert beep_off < script.index("if abort or i + 1 >= AUTO_DOWNLOAD_COUNT:")
+    assert program < reset < run < script.index("if abort or i + 1 >= AUTO_DOWNLOAD_COUNT:") < finished
+    assert "cmd.set_beep" not in script
 
 
 def _execute_completion_script(monkeypatch, payload, *, fail_image=0, reset_rc=0, capability=-1, power_rc=0, idcodes=None):
@@ -697,7 +695,7 @@ def test_hpm_offline_script_uses_rom_api_without_flm(model, image_format):
             parse_offline_config(payload)
         return
     config = parse_offline_config(payload)
-    script = generate_offline_script(config)
+    script = render_recipe(config)
 
     assert config.algorithms == ()
     assert "import hpm" in script
@@ -996,7 +994,8 @@ def test_read_device_version_imports_the_serial_bridge(monkeypatch):
         def __init__(self, port):
             calls.append(("init", port))
 
-        def connect(self):
+        def connect(self, *, recover_stream):
+            assert recover_stream is False
             calls.append(("connect",))
             return True
 
@@ -1034,7 +1033,8 @@ def test_read_device_version_rejects_failed_serial_connection(monkeypatch):
         def __init__(self, port):
             calls.append(("init", port))
 
-        def connect(self):
+        def connect(self, *, recover_stream):
+            assert recover_stream is False
             calls.append(("connect",))
             return False
 
@@ -1473,9 +1473,18 @@ def test_trigger_stream_keeps_resources_until_the_serial_thread_finishes(monkeyp
     asyncio.run(exercise_disconnect())
 
 
+def _legacy_probe_disk(monkeypatch, disk, port="fixture"):
+    from types import SimpleNamespace
+    monkeypatch.setattr("mklink.probes.select_probe", lambda *_: {"port": port, "probe_id": "legacy"})
+    monkeypatch.setattr("mklink.probe_volumes.resolve_volume", lambda *_: {"root": str(disk)})
+    monkeypatch.setattr("mklink.bridge.MKLinkSerialBridge", lambda _: SimpleNamespace(
+        connect=lambda *, recover_stream: True, close=lambda: None))
+
+
 def test_deploy_api_writes_uploaded_bundle_to_microkeen_disk(tmp_path, monkeypatch):
     disk = tmp_path / "MICROKEEN"
     disk.mkdir()
+    _legacy_probe_disk(monkeypatch, disk)
     payload = _config()
     payload["target_part"] = "DEVICE_A"
     app = create_app(auth_token=None, project_root=".")
@@ -1536,6 +1545,7 @@ def test_deploy_rejects_uploaded_bin_outside_target_flash(tmp_path, monkeypatch)
 def test_deploy_api_reads_current_local_firmware_paths(tmp_path, monkeypatch, recovery_failure):
     disk = tmp_path / "MICROKEEN"
     disk.mkdir()
+    _legacy_probe_disk(monkeypatch, disk)
     payload = _config()
     payload["target_part"] = "DEVICE_A"
     for index, firmware in enumerate(payload["firmwares"]):
@@ -1789,7 +1799,7 @@ def test_exact_catalog_precedes_family_default_and_preserves_separate_banks(monk
     from mklink.remote import offline_download_api as api
     def algorithm(name, address, size, source):
         return SimpleNamespace(algorithm_id=source, source_name=source, source_token=source, file_name=name,
-                               flash_start=address, ram_start=0x20000000, flash_size=size, default=source == "builtin")
+                               flash_start=address, ram_start=0x20000000, flash_size=size, payload_sha256="a" * 64, default=source == "builtin")
     main = "STM32F10x_512.FLM"
     records = [algorithm(main, 0x08000000, 524288, "builtin"), algorithm(main, 0x08000000, 524288, "pack"),
                algorithm("STM32F10x_OPT.FLM", 0x1ffff800, 16, "option")]
@@ -1798,3 +1808,36 @@ def test_exact_catalog_precedes_family_default_and_preserves_separate_banks(monk
         {"file_name": "STM32F10x_1024.FLM", "flash_base": api._hex(0x08000000)}])
     choices = api.discover_algorithms(None, "STM32F103RE", None)
     assert [(item["file_name"], item["flash_size"]) for item in choices] == [(main, 524288), ("STM32F10x_OPT.FLM", 16)]
+
+@pytest.mark.parametrize('name', ['..', '.', '/root', 'a/b', 'a\\\\b', 'C:job', 'end.', 'end ', 'COM1.txt', 'NUL', 'a?b', '产线', 'x'*52, '.a', ' a', 'CON .txt'])
+def test_v4_screen_rejects_invalid_fat_folder(name):
+    from mklink.offline_download import native_job_path, OfflineDownloadError
+    with pytest.raises(OfflineDownloadError):
+        native_job_path(name, 'MKLINK.MKP')
+
+
+def test_v4_screen_utf8_limit_includes_slash_and_filename():
+    from mklink.offline_download import native_job_path
+    folder = 'A' * 51
+    assert len(('/' + native_job_path(folder, 'MKLINK.MKP')).encode()) == 63
+
+def test_native_hpm_job_references_ascii_destinations_for_localized_images(tmp_path, monkeypatch):
+    from mklink import mkp_transport
+    from mklink.offline_download import parse_offline_config, deploy_offline_bundle
+    disk = tmp_path / 'volume'
+    disk.mkdir()
+    image = tmp_path / 'source.bin'
+    image.write_bytes(b'example')
+    (disk / 'app.bin').write_bytes(b'keep original')
+    config = parse_offline_config({'model': 'V4', 'task_format': 'hpm_v1',
+        'package_directory': 'Line A', 'target_part': 'HPM5301', 'board': 'hpm5301evklite',
+        'firmwares': [{'id': 'image', 'original_name': 'Demo.v1.bin', 'file_name': '应用.bin', 'format': 'bin', 'upload_index': 0,
+                       'base_address': '0x80000400', 'algorithm_id': ''}], 'algorithms': []})
+    monkeypatch.setattr(mkp_transport, 'bound_hpm_disk', lambda bridge: ('v4', disk))
+    from types import SimpleNamespace
+    bridge = SimpleNamespace(_native_product_id=2, read_feature_page1=lambda: 0x100)
+    result = deploy_offline_bundle(config, disk, firmware_sources={'image': image}, algorithm_sources={}, hpm_bridge=bridge)
+    assert result['script_name'] == 'Line A/Demo.v1.MKP'
+    assert 'hpm.program_verified("/Line A/image-1.bin",0x80000400)' in (disk / result['script_name']).read_text(encoding='utf-8')
+    assert (disk / 'Line A/image-1.bin').read_bytes() == image.read_bytes()
+    assert (disk / 'app.bin').read_bytes() == b'keep original'

@@ -95,7 +95,7 @@ def test_unadvertised_reset_cannot_interrupt_or_stop_capture(capturing):
     transport.capabilities = 31
     reply = request_reset(client)
     assert reply.status_code == 409
-    assert 'upgrade' in reply.json()['detail']
+    assert 'MUX HELLO 0x20' in reply.json()['detail']
     web = client.post('/api/device/reset')
     assert web.status_code == 409
     assert 'runtime/jobs' in web.json()['detail']  # GUI reset uses the same job route.

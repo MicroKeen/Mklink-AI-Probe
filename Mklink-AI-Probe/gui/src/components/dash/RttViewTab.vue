@@ -1,7 +1,5 @@
 <template>
   <div class="rtt-view-tab" @dblclick="fitPanels">
-    <SymbolReloadDialog v-if="reloadPromptOpen && sourcePending" rtt :busy="reloadingSources"
-      @later="reloadPromptOpen = false" @confirm="reloadSources" />
     <SetupHint
       v-if="!deviceConnected"
       kind="device"
@@ -22,8 +20,8 @@
           <span>{{ searching ? tr('搜索中', 'Searching') : tr('自动搜索', 'Auto Search') }}</span>
         </button>
         <button v-if="sourcePending" data-testid="reload-sources" type="button" class="btn-search"
-          :disabled="reloadingSources" :title="tr('板上固件就绪后重新加载', 'Reload when the target firmware is ready')"
-          @click="reloadSources">{{ tr('重新加载', 'Reload') }}</button>
+          :disabled="reloadingSources" :title="tr('从文件核对 RTT 控制块地址，当前采集继续运行', 'Check the RTT address in the file while capture continues')"
+          @click="reloadSources">{{ tr('核对 RTT 地址', 'Check RTT address') }}</button>
         <span v-if="addressError" class="address-error" role="alert">{{ addressError }}</span>
         <div class="rtt-channel-options" :aria-label="tr('显示通道', 'Visible channels')">
           <label v-for="ch in availableChannels" :key="ch.channel" :title="ch.name || `RTT ${ch.channel}`">
@@ -58,12 +56,10 @@ const guiId = useGuiId()
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { trackedSymbolPending, reloadTrackedSymbolSource } from '../../lib/trackedSymbolSource'
 import { Search } from '@lucide/vue'
-import SymbolReloadDialog from './SymbolReloadDialog.vue'
 import SymbolFileButton from './SymbolFileButton.vue'
 import { CAPTURE_START_TIMEOUT_MS } from '../../lib/captureStartup'
 import { useDashboard } from '../../composables/useDashboard'
 import { useMklinkApi } from '../../composables/useMklinkApi'
-import { flushWatchProfile } from '../../composables/useWatchProfile'
 import { useDashboardSetup } from '../../composables/useDashboardSetup'
 import { DESKTOP_SETTINGS_CHANGED_EVENT, isSameFileSourcePath, loadDesktopSettings, saveDesktopSettings, type DesktopSettings } from '../../lib/desktopSettings'
 import { cancelRttAddressRefresh } from '../../lib/rttSymbolAddress'
@@ -118,10 +114,11 @@ const starting = ref(false)
 const stopping = ref(false)
 const statusRunning = ref(false)
 const backendSourcePending = ref(false)
-const sourcePending = computed(() => backendSourcePending.value || trackedSymbolPending.value > 0)
+const checkedSource = ref('')
+const sourceSequence = ref(0)
+const pendingKey = computed(() => `${sourceSequence.value}:${trackedSymbolPending.value}`)
+const sourcePending = computed(() => (backendSourcePending.value || trackedSymbolPending.value > 0) && checkedSource.value !== pendingKey.value)
 const reloadingSources = ref(false)
-const reloadPromptOpen = ref(false)
-watch(trackedSymbolPending, revision => { if (revision) reloadPromptOpen.value = true }, { immediate: true })
 const statusKnown = ref(false)
 const downBuffers = ref<Array<{ channel?: number, active?: boolean }>>([])
 const runtimeError = ref<string | null>(null)
@@ -284,17 +281,21 @@ async function searchRttAddress(): Promise<void> {
 
 let lastSourceChange = 0
 async function reloadSources(): Promise<void> {
-  reloadPromptOpen.value = false
   reloadingSources.value = true
   try {
-    await flushWatchProfile()
-    if (!await reloadTrackedSymbolSource()) {
-      const response = await fetch(`${API_BASE}/api/symbols/reload-sources`, { method: 'POST' })
-      const result = await response.json()
-      if (!response.ok) throw new Error(typeof result.detail === 'string' ? result.detail : tr('重载失败', 'Reload failed'))
+    const key = pendingKey.value
+    let result = await reloadTrackedSymbolSource(undefined, 'rtt')
+    if (!result) {
+      const response = await fetch(`${API_BASE}/api/symbols/reload-sources?scope=rtt`, { method: 'POST' })
+      const body = await response.json()
+      if (!response.ok) throw new Error(body.detail || tr('地址检查失败', 'Address check failed'))
+      result = body
     }
-    await refreshStatus()
-    toast.success(tr('符号已重新加载', 'Symbols reloaded'), 2500)
+    if (!result || !result.rtt_addr || !isRttAddress(result.rtt_addr)) throw new Error(tr('文件中未找到 RTT 控制块', 'No RTT control block found in file'))
+    rttAddress.value = result.rtt_addr
+    persistSettings({ ...settings.value, rttAddress: result.rtt_addr })
+    checkedSource.value = key
+    toast.success(result.address_changed ? tr('地址已更新，下次启动 RTT 时使用', 'Address updated for the next RTT start') : tr('RTT 地址已核对', 'RTT address checked'), 2500)
   } catch (error) {
     toast.error(error instanceof Error ? error.message : String(error))
   } finally {
@@ -307,10 +308,10 @@ async function refreshStatus(): Promise<Record<string, any> | null> {
     if (response.ok) {
       const status = await response.json()
       const changed = status.file_source_change
+      sourceSequence.value = changed?.sequence ?? 0
       backendSourcePending.value = changed?.state === 'awaiting-reload' || changed?.state === 'failed'
       if (changed && changed.sequence !== lastSourceChange) {
         lastSourceChange = changed.sequence
-        if (changed.state === 'awaiting-reload') reloadPromptOpen.value = true
         if (changed.error) toast.error(changed.error)
         if (!changed.pending && changed.state === 'applied') {
           rttAddress.value = changed.rtt_addr && isRttAddress(changed.rtt_addr) ? changed.rtt_addr : ''

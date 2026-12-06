@@ -262,13 +262,29 @@ def build_server():
         return query_probe('power_read', info=info, probe=probe)
 
     @server.tool()
-    def read_configuration(part_number: str, model: str = "V4", otp_words: bool = False) -> dict:
+    def get_probe_info(probe: str | None = None) -> dict:
+        """Read the probe firmware's ordered version, product and capability report.
+
+        Uses the current connection's handshake when available. A cold query
+        requires an idle command port and does not attach or initialize a target.
+        Select a probe ID/alias, or omit it to use the current shared backend.
+        """
+        from mklink.runtime import query_probe
+        with lock:
+            current = holder.get('client')
+            info = current.info if current and not probe else None
+        return query_probe('probe_version', info=info, probe=probe)
+
+    @server.tool()
+    def read_configuration(part_number: str, model: str = "V4", otp_words: bool = False, task_format: str | None = None) -> dict:
         """Read configuration fields or request HPM JTAG words 0..127 with otp_words=True.
 
         Requires explicit connect and idle CDC. Validates the target identity;
         never changes protection, writes OTP or stops another client's capture.
         """
         arguments = {'part_number': part_number, 'model': model}
+        if task_format is not None:
+            arguments['task_format'] = task_format
         if otp_words:
             arguments['otp_words'] = True
         return client().call('read_configuration', arguments)
@@ -388,11 +404,10 @@ def build_server():
         device_status also returns firmware_update from a delayed cloud check of the
         cached handshake version. If status is available, relay current_version and
         latest_version and offer the GUI Config > Firmware page; never auto-upgrade.
-        If status is unrecognized, recommend upgrading matching firmware without
-        claiming a known installed/cloud version or selecting an unknown model.
+        If status is unrecognized, report that the installed version could not be identified.
         Do not wait for the check before normal work or poll it in a tight loop.
-        Missing capabilities require matching probe firmware; never stop capture or
-        upgrade automatically. Version strings alone do not establish support.
+        Report missing capabilities as limits on the selected operation. An update notice
+        requires a higher cloud version. Version strings alone do not establish support.
         scope='uart' attaches without MCU/CDC initialization, including the unselected lobby.
         Use gui_call for uart_ports, serial/modbus start/status/stop, serial_send, modbus_transaction
         and modbus_probe (one read-only address probe through the existing worker).
@@ -466,8 +481,10 @@ def build_server():
         All attached clients share it. Inspect gui_call('debug_speed') for cached status.
         No target MCU is required; profile_confirmed reports the optional timing-profile ACK.
         Pass exactly one of profile or integer clock_hz. Read gui_call('debug_speed')
-        interfaces/active_interface and clocks_hz first: modern SWD and HPM JTAG
-        advertise 14 discrete clocks. The interface selection never switches the
+        interfaces/active_interface and clocks_hz for presets. On a native
+        SWD interface, custom_range_hz also accepts every integer in the reported
+        range (1..10000000 Hz). Other interfaces follow their own clock list.
+        The interface selection never switches the
         physical debug mode. Default is 10 MHz. configured means saved, still
         pending application; only applied confirms timing configuration, not
         electrical calibration. Do not stop streams or replay a failed request.
@@ -568,6 +585,64 @@ def build_server():
         """
         from mklink.runtime import control_runtime
         return control_runtime(probe=runtime_selector(probe))
+
+    @server.tool()
+    def probe_led_brightness(action: Literal['read', 'apply', 'read-saved', 'save'], expected_probe_id: str,
+                             device_generation: StrictInt, led_brightness_pct: StrictInt | None = None,
+                             expected_revision: str | None = '') -> dict:
+        """Read/apply V3 indicator or V4/HPMLink LCD backlight brightness, or read/save its startup value (0..100%).
+
+        Select probe ID and generation from runtime_status. Save uses the revision from
+        read-saved, including explicit null for a missing file. Apply changes the physical indicators immediately.
+        """
+        from mklink.runtime import probe_led_brightness as operate
+        with lock:
+            current = holder.get('client')
+            info = current.info if current else None
+        return operate(action, expected_probe_id=expected_probe_id, device_generation=device_generation,
+                       led_brightness_pct=led_brightness_pct, expected_revision=expected_revision, runtime_info=info)
+
+    @server.tool()
+    def probe_startup_config(action: Literal['read', 'save', 'boot-record'], expected_probe_id: str,
+                             device_generation: StrictInt, vout_mv: StrictInt | None = None,
+                             auto_scan: StrictBool | None = None, confirm_user: StrictBool = False,
+                             confirm_5v: StrictBool = False, expected_config: dict | None = None,
+                             auto_follow_vref: StrictBool | None = None, led_brightness_pct: StrictInt | None = None) -> dict:
+        """Read or save probe startup parameters, or read the last boot record.
+
+        Copy the physical probe_id and device_generation from runtime_status.
+        For save, pass the complete result of the last read as expected_config
+        and the desired fields with user consent. On private probe storage, only supplied fields are
+        compared and saved. V3 accepts vout_mv, auto_scan and led_brightness_pct. Only V4/HPMLink can change auto_follow_vref. File storage requires voltage and scan.
+        If the saved file changes, read it again and reconfirm your changes.
+        Supply 0 (off) or 1201..5499 mV. From 5000 mV, require a separate
+        confirm_5v=true. A successful save changes the next startup configuration.
+        read returns source="missing" if the file is missing. boot-record reports the values
+        observed at the last startup, with source="factory_default" for built-in defaults.
+        """
+        from mklink.runtime import request, selected_runtime
+        if not expected_probe_id or expected_probe_id == 'lobby' or device_generation < 0:
+            raise ValueError('Select a physical probe and generation from runtime_status')
+        body = {}
+        if action == 'save':
+            from mklink.private_startup import startup_update
+            fields = {key: value for key, value in dict(vout_mv=vout_mv, auto_scan=auto_scan,
+                      auto_follow_vref=auto_follow_vref, led_brightness_pct=led_brightness_pct).items() if value is not None}
+            startup_update(expected_config, fields, confirm_user, confirm_5v)
+            body = {'expected_probe_id': expected_probe_id, **fields, 'confirm_user': True, 'expected_config': expected_config}
+            if confirm_5v:
+                body['confirm_5v'] = True
+        elif expected_config is not None or vout_mv is not None or auto_scan is not None or confirm_user or confirm_5v or auto_follow_vref is not None or led_brightness_pct is not None:
+            raise ValueError('Startup read actions accept only probe ID and generation')
+        with lock:
+            current = holder.get('client')
+            info = current.info if current else None
+        if info is None:
+            info = selected_runtime(expected_probe_id)
+        if not info or info.get('probe_id') != expected_probe_id:
+            raise RuntimeErrorResponse('The requested probe is not bound to this backend; inspect runtime_status')
+        return request(info, 'POST', '/api/runtime/control/startup-config/' + action, body,
+                       device_generation=device_generation)
 
     @server.tool()
     def probe_firmware(action: Literal['check', 'upgrade'] = 'check',

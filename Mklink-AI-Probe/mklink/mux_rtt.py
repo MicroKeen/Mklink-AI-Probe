@@ -49,7 +49,7 @@ class MuxRTTManager:
                 if self.address != address:
                     raise RuntimeError('RTT control-block conflict: active consumers use a different control block')
                 if not t.capabilities & t.RTT_UPDATE_CAPABILITY:
-                    raise RuntimeError('Concurrent RTT/SystemView requires incremental RTT firmware support; update the probe firmware')
+                    raise RuntimeError('Concurrent RTT/SystemView requires incremental RTT firmware support')
             new_up, new_down = self.up | up, self.down | down
             with t._condition:
                 session._queues.clear()

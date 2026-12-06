@@ -16,8 +16,12 @@ from mklink.firmware_check import cached_probe_version, _remote_firmwares
 def cached_identity(device):
     if device is None or not device.connected:
         return None
-    lines = firmware_lines(getattr(device, '_bridge', None))
-    version = cached_probe_version(getattr(device, '_bridge', None))
+    return cached_bridge_identity(getattr(device, '_bridge', None))
+
+
+def cached_bridge_identity(bridge):
+    lines = firmware_lines(bridge)
+    version = cached_probe_version(bridge)
     if version is None or version.major not in (2, 3, 4):
         return None
     products = {line.partition('=')[2].upper() for line in lines if line.startswith('PROBE_PRODUCT=')}
@@ -44,13 +48,14 @@ class FirmwareNotice:
 
     def snapshot(self, state):
         device = state.get('device')
-        if device is None or not device.connected:
+        if (device is None or not device.connected
+                or (state.get('connection_recovery') or {}).get('state') not in (None, 'idle')):
             return None
         connection = dict(probe_id=state.get('shared_probe_id') or device.port,
                           device_generation=state.get('device_generation', 0))
         identity = cached_identity(device)
         if identity is None:
-            return dict(connection, status='unrecognized', action='upgrade_probe_firmware')
+            return dict(connection, status='unrecognized')
         family, model, current = identity
         result = dict(status='checking', family=family, model=model,
                       current_version=str(current), latest_version=None,
@@ -64,7 +69,8 @@ class FirmwareNotice:
         entries = cached[1]
         if entries is None:
             return {**result, 'status': 'unavailable'}
-        latest = next((item for item in entries if item.family == family and item.model == model), None)
+        latest = max((item for item in entries if item.family == family and item.model == model),
+                     key=lambda item: item.version, default=None)
         if latest is None:
             return {**result, 'status': 'no_firmware'}
         result.update(status='available' if current < latest.version else 'current',

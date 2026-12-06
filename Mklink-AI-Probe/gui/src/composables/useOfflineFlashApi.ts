@@ -2,6 +2,7 @@ import { requestError } from '../lib/requestError'
 import { frontendFetch as fetch } from '../lib/frontendControl'
 import type {
   OfflineAlgorithmCandidate,
+  PackageCounter,
   OfflineConfigPayload,
   OfflineDeployResult,
   OfflineDiskStatus,
@@ -80,16 +81,56 @@ export function useOfflineFlashApi() {
     return request('/status' + (query.size ? `?${query}` : ''))
   }
 
+  function packageCapability(probeId: string, identityHeaders: Record<string, string>, checkPairRdp = false, checkUserWord = false, directoryJobs = false): Promise<{ probe_id: string; mkp_v1: boolean; hpm_v1?: boolean; counter_v1?: boolean; option_register_v1?: boolean; option_flash_regions_v1?: boolean; option_pair_reload_v1?: boolean; option_pair_rdp_v1?: boolean | null; option_feature_page1?: number | null; option_direct_word_v1?: boolean; option_control_v1?: boolean; option_power_cycle_v1?: boolean }> {
+    return request('/package-capability', { method: 'POST', body: JSON.stringify({ probe_id: probeId, ...(checkPairRdp && { option_pair_rdp: true }), ...(checkUserWord && { option_user_word: true }), ...(directoryJobs && { directory_jobs: true }) }), headers: identityHeaders })
+  }
+
+  function counterPackages(probeId: string, headers: Record<string, string>): Promise<{ probe_id: string; paths: string[] }> {
+    return request('/counter-packages', { method: 'POST', headers, body: JSON.stringify({ probe_id: probeId }) })
+  }
+  function readCounter(probeId: string, path: string, headers: Record<string, string>): Promise<PackageCounter> {
+    return request('/counter', { method: 'POST', headers, body: JSON.stringify({ probe_id: probeId, path }) })
+  }
+
   function listAlgorithms(partNumber: string): Promise<OfflineAlgorithmCandidate[]> {
     return request(`/algorithms?part_number=${encodeURIComponent(partNumber)}`)
   }
 
-  function getSecurityStatus(model: string, partNumber: string): Promise<OfflineSecurityCapability> {
-    return request(`/security?model=${encodeURIComponent(model)}&part_number=${encodeURIComponent(partNumber)}`)
+  function inspectFlm(source: string | File): Promise<{ flash_base: number; flash_size: number; content_sha256: string }> {
+    const body = new FormData()
+    if (typeof source === 'string') body.append('source_path', source)
+    else body.append('file', source, source.name)
+    return request('/inspect-flm', { method: 'POST', body })
   }
 
-  function preview(config: OfflineConfigPayload): Promise<OfflinePreview> {
+  function getSecurityStatus(model: string, partNumber: string, format?: string): Promise<OfflineSecurityCapability> {
+    return request(`/security?model=${encodeURIComponent(model)}&part_number=${encodeURIComponent(partNumber)}${format ? `&task_format=${encodeURIComponent(format)}` : ''}`)
+  }
+
+  function projectForm(config: OfflineConfigPayload, firmwareFiles: File[], flmFiles: File[]) {
+    const body = new FormData()
+    body.append('config_json', JSON.stringify(config))
+    firmwareFiles.forEach(file => body.append('firmware_files', file, file.name))
+    flmFiles.forEach(file => body.append('flm_files', file, file.name))
+    return body
+  }
+
+  function preview(config: OfflineConfigPayload, firmwareFiles: File[] = [], flmFiles: File[] = [], identityHeaders: Record<string, string> = {}): Promise<OfflinePreview> {
+    if (config.task_format === 'mkp_v1') {
+      return request('/package', { method: 'POST', headers: identityHeaders, body: projectForm(config, firmwareFiles, flmFiles) })
+    }
+    if (firmwareFiles.length || flmFiles.length) {
+      return request('/preview-images', { method: 'POST', body: projectForm(config, firmwareFiles, flmFiles) })
+    }
     return request('/preview', { method: 'POST', body: JSON.stringify(config) })
+  }
+
+  async function exportPackage(config: OfflineConfigPayload, firmwareFiles: File[], flmFiles: File[], identityHeaders: Record<string, string> = {}): Promise<Blob> {
+    const response = await fetch(`${base()}/package?download=true`, {
+      method: 'POST', headers: identityHeaders, body: projectForm(config, firmwareFiles, flmFiles),
+    })
+    if (!response.ok) throw await responseError(response)
+    return response.blob()
   }
 
   function deploy(
@@ -99,11 +140,8 @@ export function useOfflineFlashApi() {
     requestId: string = crypto.randomUUID(),
     identityHeaders: Record<string, string> = {},
   ): Promise<OfflineDeployResult> {
-    const body = new FormData()
-    body.append('config_json', JSON.stringify(config))
+    const body = projectForm(config, firmwareFiles, flmFiles)
     body.append('request_id', requestId)
-    firmwareFiles.forEach(file => body.append('firmware_files', file, file.name))
-    flmFiles.forEach(file => body.append('flm_files', file, file.name))
     return request<OfflineDeployResult>('/deploy', { method: 'POST', body,
       headers: { ...identityHeaders, 'X-MKLink-Request-Id': requestId } }).catch(error => {
       if (error instanceof Error) { error.message += `; request_id=${requestId}`; throw error }
@@ -129,6 +167,8 @@ export function useOfflineFlashApi() {
     port?: string,
     identityHeaders: Record<string, string> = {},
     programmingProtocol?: 'hpm_rom_isp_uart',
+    packageCrc?: number,
+    packageFormat: 'mkp_v1' | 'hpm_v1' = 'mkp_v1',
   ): Promise<OfflineTriggerResult> {
     const headers = new Headers({
       ...identityHeaders,
@@ -141,6 +181,7 @@ export function useOfflineFlashApi() {
       body: JSON.stringify({
         model,
         script_name: scriptName,
+        ...(packageCrc === undefined ? {} : { task_format: packageFormat, package_crc: packageCrc }),
         ...(programmingProtocol ? { programming_protocol: programmingProtocol } : {}),
         ...(port ? { port } : {}),
       }),
@@ -193,5 +234,5 @@ export function useOfflineFlashApi() {
     return result
   }
 
-  return { getStatus, listAlgorithms, getSecurityStatus, preview, deploy, deploymentStatus, trigger }
+  return { getStatus, packageCapability, counterPackages, readCounter, inspectFlm, listAlgorithms, getSecurityStatus, preview, exportPackage, deploy, deploymentStatus, trigger }
 }

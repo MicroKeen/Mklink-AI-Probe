@@ -7,10 +7,19 @@ describe('AppUpdateBanner', () => {
     const wrapper = mount(AppUpdateBanner, {
       props: { state: 'available', version: '0.5.3', progress: null, error: '' },
     })
-    expect(wrapper.get('[data-testid="install-update"]').text()).toContain('下载更新')
-    await wrapper.get('[data-testid="later-update"]').trigger('click')
+    expect(wrapper.get('[role="alertdialog"]').text()).toContain('v0.5.3')
+    expect(wrapper.get('[data-testid="confirmation-accept"]').text()).toBe('立即升级')
+    expect(wrapper.get('[data-testid="confirmation-cancel"]').text()).toBe('稍后升级')
+    await wrapper.get('[data-testid="confirmation-cancel"]').trigger('click')
     expect(wrapper.emitted('dismiss')).toHaveLength(1)
     expect(wrapper.emitted('install')).toBeUndefined()
+    wrapper.unmount()
+    const reopened = mount(AppUpdateBanner, {
+      props: { state: 'available', version: '0.5.3', progress: null, error: '' },
+    })
+    await reopened.get('[data-testid="confirmation-accept"]').trigger('click')
+    expect(reopened.emitted('install')).toHaveLength(1)
+    reopened.unmount()
   })
 
   it('offers only restart after an installed update could not relaunch', async () => {

@@ -12,6 +12,46 @@ describe('SuperWatchTab', () => {
     vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, json: async () => ({ profile: 'medium' }) })))
   })
   afterEach(() => vi.unstubAllGlobals())
+  it('edits the same mixed group from both catalogs without a loaded AXF', async () => {
+    const items = new Set(['gain'])
+    const edits: string[] = []
+    vi.mocked(fetch).mockImplementation(async (input, init) => {
+      const url = String(input)
+      const rows = () => [...items].map(name => ({name,source:name === 'GPIO.IDR' ? 'peripheral' : 'symbol'}))
+      let data: object = {}
+      if (url.endsWith('/items')) data = {items: rows(), peripheral_revision: 3}
+      if (url.endsWith('/peripherals')) data = {selection: {target:'F103',pack:'test',svd:'F103.svd'}, items:[{name:'GPIO.IDR'}], revision:3}
+      if (url.endsWith('/add') || url.endsWith('/remove')) {
+        const {name, peripheral_revision} = JSON.parse(String(init?.body))
+        expect(peripheral_revision).toBe(name === 'GPIO.IDR' ? 3 : undefined)
+        if (url.endsWith('/add')) items.add(name)
+        else items.delete(name)
+        edits.push(name)
+        data = {item: {name}}
+      }
+      return {ok:true, json: async () => data} as Response
+    })
+    const panel = mount(SuperWatchTab, {props:{deviceConnected:true,symbolLoaded:false}, global:{stubs:{WaveformViewer:true}}})
+    try {
+      await flushPromises()
+      const group = panel.get('.selected-groups').element
+      await panel.vm.execute('superwatch.catalog.set', {source:'peripherals'})
+      await panel.get('[data-testid="peripheral-GPIO.IDR"]').setValue(true)
+      await flushPromises()
+      expect(panel.findAll('.selected-groups')).toHaveLength(1)
+      expect(panel.get('.selected-groups').text()).toContain('GPIO.IDR')
+      await panel.get('.action-name[title="gain"]').trigger('click')
+      await panel.get('[data-testid="selected-remove-gain"]').trigger('click')
+      await flushPromises()
+      await panel.vm.execute('superwatch.catalog.set', {source:'variables'})
+      expect(panel.get('.selected-groups').element).toBe(group)
+      await panel.get('.action-name[title="GPIO.IDR"]').trigger('click')
+      await panel.get('[data-testid="selected-remove-GPIO.IDR"]').trigger('click')
+      await flushPromises()
+      expect(edits).toEqual(['GPIO.IDR','gain','GPIO.IDR'])
+      expect(items.size).toBe(0)
+    } finally { panel.unmount() }
+  })
   it('loads and saves shared AXF display settings only on an explicit panel operation', async () => {
     const profile = useWatchProfile(), previous = profile.profile.value
     const saved = { path: 'target.axf.superwatch.json', available: true, error: '', missing: [],

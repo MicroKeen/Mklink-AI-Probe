@@ -40,6 +40,10 @@ HPM_ROM_TARGETS = tuple(sorted({
 }))
 
 
+def isp_uuid_supported(part_number):
+    return str(part_number or '').strip().upper() in _DEFAULTS['isp_uuid_targets']
+
+
 def is_hpm_target(
     part_number: object = None,
     *,
@@ -59,6 +63,16 @@ def default_hpm_board(part_number: object) -> str | None:
         if normalized.startswith(prefix):
             return board
     return None
+
+
+def hpm_flash_region(part_number=None, board=None):
+    """Resolve board geometry independently of the four controller setup words."""
+    from mklink.cmsis_dap.models import MemoryRegion
+    selected = normalize_hpm_board(board) if board else default_hpm_board(part_number)
+    geometry = _DEFAULTS["flash_geometry"].get(selected)
+    if geometry is None:
+        return MemoryRegion("hpm-xpi", 0x80000000, 0x10000000, True, True)
+    return MemoryRegion(selected, geometry["base"], geometry["size"], True, True, geometry["sector"])
 
 
 def normalize_hpm_board(value: object) -> str:

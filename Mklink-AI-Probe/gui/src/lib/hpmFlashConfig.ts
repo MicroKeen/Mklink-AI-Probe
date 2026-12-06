@@ -3,6 +3,10 @@ import defaults from '../../../mklink/hpm_flash_defaults.json'
 export type HpmFlashWords = [string, string, string, string]
 export const HPM_FLASH_FIELDS = ['header', 'opt0', 'opt1', 'xpi_base_addr'] as const
 
+export function ispUuidSupported(part: string): boolean {
+  return defaults.isp_uuid_targets.includes(part.trim().toUpperCase())
+}
+
 export function hpmFlashPreset(target: string): { board: string; words: HpmFlashWords } {
   const part = target.trim().toLowerCase()
   const board = defaults.targets.find(([prefix]) => part.startsWith(prefix!))?.[1] || ''

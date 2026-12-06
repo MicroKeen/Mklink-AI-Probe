@@ -18,7 +18,7 @@ FPB 和 CPU 核心寄存器示例不适用于 HPM；地址须取自当前工程 
 
 ### 周期性 WFI 与睡眠访问
 
-普通连接默认关闭睡眠访问。需要观测周期性唤醒的 Cortex-M 时，在“配置 → 后台管理”中点击“开启睡眠访问”，或在已连接的 MCP 会话调用 `set_sleep_debug(enabled=True)`。共享 SDK 可调用 `client.call('set_sleep_debug', {'enabled': True})`。停止采集后可传 `False` 关闭，恢复先前的 SWD 时钟。设置属于当前连接，工程默认值不变。
+普通连接默认关闭睡眠访问。需要观测周期性唤醒的 Cortex-M 时，在“配置 → 后台设置 → 运行环境”中点击“开启睡眠访问”，或在已连接的 MCP 会话调用 `set_sleep_debug(enabled=True)`。共享 SDK 可调用 `client.call('set_sleep_debug', {'enabled': True})`。停止采集后可传 `False` 关闭，恢复先前的 SWD 时钟。设置属于当前连接，工程默认值不变。
 
 下载器声明支持原子睡眠访问时，上位机在当前 SWD 时钟下检查 Cortex-M 身份。一次传输由下载器暂停目标、访问内存并恢复原运行或暂停状态。写入限于工程或芯片配置中有依据的可写 RAM，下载器回读后才确认。此模式暂不支持 RTT、SystemView 和 SuperWatch 实时采集。关闭睡眠访问后可使用普通采集。
 
@@ -370,7 +370,7 @@ python -m mklink superwatch TIM2.CNT,ADC1.DR --svd path/to/device.svd --visualiz
 
 采集时钟统一使用配置页“连接设备”的 SWD/JTAG 选项，默认 10 MHz，SuperWatch 不单独配置速率。
 MCP 先查 `gui_call("debug_speed")` 的接口与档位，再传 `set_debug_speed(clock_hz=...)`。
-声明能力的 SWD/JTAG 支持完整 14 档；旧固件仅四档，新档位需更新匹配型号固件，详见
+声明完整时钟能力的 SWD/JTAG 支持 14 档，未声明时使用四个兼容档位。详见
 [共享时钟](shared-runtime.md) 与 [HPM](hpm.md)。HPM 不支持任意 8 MHz。
 兼容 profile 为 low=4 MHz、medium=10 MHz、high=20 MHz、ultra=30 MHz；现代接口
 只有声明相应 `SWD_CLOCKS_EXTRA=4000000` / `JTAG_CLOCKS_EXTRA=4000000` 才在原

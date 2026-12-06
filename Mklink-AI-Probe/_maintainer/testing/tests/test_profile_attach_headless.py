@@ -67,7 +67,7 @@ class ProfileSerial:
         else:
             self.peer.text.append(frame)
             data = {b'\n': b'>>>', (MKLINK_IDENTITY_COMMAND + '\n').encode(): MKLINK_IDENTITY_TOKEN.encode() + b'\n>>>',
-                    b'cmd.get_version()\n': b'MUX_TARGET=1\n>>>'}[frame]
+                    b'cmd.get_version()\n': b'V4.7.5\nMUX_TARGET=1\n>>>'}[frame]
         for value in data:
             self.rx.put_nowait(value)
         return len(frame)

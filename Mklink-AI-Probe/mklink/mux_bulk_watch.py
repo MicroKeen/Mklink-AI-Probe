@@ -36,7 +36,7 @@ class MuxBulkWatchSession:
     def start(self):
         transport = self.transport
         if not transport.capabilities & self.CAPABILITY:
-            raise RuntimeError('4096-byte continuous sampling requires MUX bulk capability 0x800; update probe firmware')
+            raise RuntimeError('4096-byte continuous sampling requires MUX bulk capability 0x800')
         with transport._commands:
             if transport.bulk_running:
                 raise RuntimeError('Another bulk sampling subscription is active')

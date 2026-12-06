@@ -178,7 +178,7 @@ function channelSignature(channels: readonly Record<string, unknown>[]): string 
   ]))
 }
 
-function applyVofaChannels(channels: readonly Record<string, unknown>[]): void {
+function applyVofaChannels(channels: readonly Record<string, unknown>[], continuing = false): void {
   if (disposed) return
   const signature = channelSignature(channels)
   if (signature === vofaChannelSignature) return
@@ -189,7 +189,8 @@ function applyVofaChannels(channels: readonly Record<string, unknown>[]): void {
   pendingBatch = null
   if (props.mode === 'VOFA') binary.configure(Math.max(1, channels.length))
   const viewer = getViewer()
-  viewer?.configureBinaryChannels?.(vofaChannels)
+  if (continuing) viewer?.configureBinaryChannels?.(vofaChannels, true)
+  else viewer?.configureBinaryChannels?.(vofaChannels)
   applyHiddenChannels()
 }
 
@@ -394,10 +395,10 @@ watch(() => binary.envelope.value, envelope => {
   }
 })
 
-watch(() => binary.superwatchMetadata.value, metadata => {
+watch(() => binary.superwatchMetadata.value, (metadata, previous) => {
   if (!metadata || props.mode !== 'SuperWatch') return
-  numericSamples.reset()
-  applyVofaChannels(metadata.channels)
+  if (metadata.version !== previous?.version && !metadata.continuing) numericSamples.reset()
+  applyVofaChannels(metadata.historyChannels ?? metadata.channels, metadata.continuing)
 }, { flush: 'sync' })
 
 watch([
@@ -688,7 +689,7 @@ function buildTemplate(mode: string): string {
 
   <div id="minimap-wrap">
     <canvas id="minimap-canvas"></canvas>
-    <div id="minimap-viewport"></div>
+    <div id="minimap-viewport">${mode === 'SuperWatch' ? '<button type="button" data-edge="start" aria-label="X min" title="X min"></button><button type="button" data-edge="end" aria-label="X max" title="X max"></button>' : ''}</div>
     <div id="cursor-readout"></div>
   </div>
 

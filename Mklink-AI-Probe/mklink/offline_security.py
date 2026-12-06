@@ -397,7 +397,7 @@ def _offline_profile(part_number: str, family: str) -> Optional[_OfflineSecurity
     return None
 
 
-def offline_security_capability(model: str, part_number: str) -> dict[str, object]:
+def offline_security_capability(model: str, part_number: str, task_format: str = "script") -> dict[str, object]:
     """Return the narrower security capability supported by offline firmware."""
 
     normalized_model = str(model or "").strip().upper()
@@ -407,31 +407,90 @@ def offline_security_capability(model: str, part_number: str) -> dict[str, objec
     # alias here so the offline UI uses the same capability as online flash.
     if part.casefold() in {"nrf54l", "nrf54l15"}:
         part = "nRF54L15"
-        supported = normalized_model == "V4"
+        supported = normalized_model == "V4" and task_format != "mkp_v1"
         return {
             "model": normalized_model, "part_number": part,
             "supported": supported, "unlock_supported": supported,
             "lock_supported": False, "family": "nrf54l15-ctrl-ap",
-            "reason": "需要支持 CTRL-AP 恢复命令的 V4 固件；恢复将擦除程序及 UICR。",
+            "reason": ("MKP v1 没有 CTRL-AP 恢复操作。"
+                       if task_format == "mkp_v1" else "需要支持 CTRL-AP 恢复命令的 V4 固件；恢复将擦除程序及 UICR。"),
             "unlock_erases_flash": True, "reversible_lock": False,
             "voltage_options_mv": [], "default_voltage_mv": None,
             "apply_method": "ctrl-ap",
         }
+    from mklink import stm32h743_options as h7
+    native_arm = normalized_model in ('V3', 'V4') and task_format == 'mkp_v1'
+    if native_arm and h7.matches(part):
+        return dict(model=normalized_model, part_number=part, supported=True, unlock_supported=True,
+                    lock_supported=True, family='stm32h743-rdp1', reason='需要 OPTION_REGISTER_V1；受保护时仍须验证器件容量。',
+                    unlock_erases_flash=True, reversible_lock=True, voltage_options_mv=[], default_voltage_mv=None,
+                    apply_method='register-v2', required_capability=h7.CAPABILITY, standalone_unlock=True)
+    from mklink import stm32h7_field_options as h7fields
+    if native_arm and h7fields.resolve(part):
+        return dict(model=normalized_model, part_number=part, supported=False, unlock_supported=False,
+                    lock_supported=False, family=None, apply_method='register-v2', standalone_unlock=False,
+                    reason='此型号可设置 STOP 模式看门狗；加解锁尚无独立恢复验证。',
+                    unlock_erases_flash=True, reversible_lock=False, voltage_options_mv=[],
+                    default_voltage_mv=None, required_capability=h7.CAPABILITY)
+    from mklink import stm32_pair_options as pairs
+    if native_arm and pairs.resolve(part):
+        return dict(model=normalized_model, part_number=part, supported=True, unlock_supported=True,
+                    lock_supported=True, family='stm32-pair-rdp1', apply_method='option-pairs', standalone_unlock=True,
+                    reason='保护与擦除式解锁需要 OPTION_PAIR_RDP_V1、可读取的真实选项与容量及已确认的恢复电压。',
+                    unlock_erases_flash=True, reversible_lock=True, voltage_options_mv=[1800,3300,5000],
+                    default_voltage_mv=None, required_capability=pairs.RDP_CAPABILITY)
+    from mklink import stm32l010_options as l0, stm32_stop_options as stops
+    fields = stops.resolve(part) if native_arm else None
+    field_page1 = stops.features(fields[0])[1] if fields else 0
+    if fields and not l0.matches(part):
+        h503 = fields[0] == stops.H503
+        return dict(model=normalized_model, part_number=part, supported=False, unlock_supported=False,
+                    lock_supported=False, family=None, standalone_unlock=False, reversible_lock=False,
+                    unlock_erases_flash=False, apply_method='register-v2' if h503 else 'user-word',
+                    field_page1=field_page1, required_capability=h7.CAPABILITY if h503 else l0.CAPABILITY,
+                    voltage_options_mv=[] if h503 else [1800, 3300, 5000],
+                    default_voltage_mv=None, reason='可配置进入 STOP 或 Standby 时的复位行为。')
+    if native_arm and l0.matches(part):
+        return dict(model=normalized_model, part_number=part, supported=True, unlock_supported=True,
+                    lock_supported=True, family='stm32l010-direct-rdp1', apply_method='direct-word', field_page1=field_page1,
+                    reason='解除一级读保护将清除主 Flash、数据 EEPROM 和备份域。',
+                    unlock_erases_flash=True, reversible_lock=True, voltage_options_mv=[1800, 3300, 5000],
+                    default_voltage_mv=None, required_capability=l0.CAPABILITY, standalone_unlock=True)
+    from mklink import stm32_option_control as control
+    from mklink.cmsis_dap.security import _stm32g474_bundle_part
+    if (native_arm and control.resolve(part)
+            and not _stm32g474_bundle_part(part)):
+        profile, size = control.resolve(part)
+        allow_rdp = not profile['ordinary_only']
+        return dict(model=normalized_model, part_number=part, supported=allow_rdp, unlock_supported=allow_rdp,
+                    lock_supported=allow_rdp, family='stm32-control-rdp1', apply_method='register-v3',
+                    reason=('下载器使用受控断电重载。解除一级读保护会擦除整片 Flash。' if allow_rdp
+                            else '仅在 RDP0 且安全扩展关闭时支持 STOP 和 Standby 复位选项。'),
+                    unlock_erases_flash=allow_rdp, reversible_lock=allow_rdp, voltage_options_mv=[1800, 3300, 5000],
+                    default_voltage_mv=None, required_capability=control.CAPABILITY, standalone_unlock=allow_rdp,
+                    requires_flash_regions=control.small_g4(profile, size))
     base = security_capability(part)
     profile = _offline_profile(part, base.family)
+    native_v4_g474 = normalized_model == 'V4' and task_format == 'mkp_v1' and base.family == _STM32G474_FAMILY
     supported = (
         profile is not None
-        and normalized_model in profile.models
+        and (normalized_model in profile.models or native_v4_g474)
         and base.supported
         and base.algorithm_path is not None
         and base.algorithm_sha256 == profile.algorithm_sha256
     )
-    if supported:
+    if (task_format == "mkp_v1" and part.upper().startswith(("STM32F101", "STM32F103"))
+            and (geometry := _stm32f1_geometry(part)) and geometry.device_id == 0x430):
+        supported = False
+        reason = "STM32F1 XL 的原生 MKP 尚无已验证的双 Bank 保护任务。"
+    elif supported:
         reason = ""
     elif normalized_model not in ("V3", "V4"):
         reason = "脱机加锁/解锁仅支持带安全命令的 V3/V4 下载器"
     elif profile is not None and normalized_model not in profile.models:
         reason = "该下载器型号的脱机安全固件尚未支持此配置"
+    elif part.upper().startswith("STM32H743") and base.supported:
+        reason = "此料号的在线 RDP 使用专用寄存器事务；当前脱机格式没有对应的加锁或解锁配方。"
     elif profile is None:
         reason = (
             "该器件已支持在线加锁/解锁，但当前下载器脱机安全配置格式尚未覆盖"
@@ -447,6 +506,9 @@ def offline_security_capability(model: str, part_number: str) -> dict[str, objec
         "unlock_supported": supported,
         "lock_supported": supported,
         "family": base.family if supported else "",
+        "standalone_unlock": (supported and native_arm
+                              and base.family in (_STM32F103_FAMILY, _STM32G474_FAMILY)),
+        **({"required_capability": "OPTION_POWER_CYCLE_V1=1"} if supported and native_v4_g474 else {}),
         "reason": reason,
         "unlock_erases_flash": bool(base.unlock_erases_flash) if supported else False,
         "reversible_lock": bool(base.reversible_lock) if supported else False,
@@ -476,9 +538,25 @@ def resolve_offline_security(
         return None
     if not part_number:
         raise ValueError("offline security operations require target_part")
-    status = offline_security_capability(model, part_number)
+    status = offline_security_capability(model, part_number, str(payload.get("task_format", "script")))
     if not status["supported"]:
         raise ValueError(str(status["reason"]))
+    if status.get('apply_method') == 'option-pairs':
+        from mklink import stm32_pair_options as pairs
+        from mklink.stm32_option_control import voltage
+        algorithm = pairs.option_algorithm(part_number)
+        return OfflineSecurityPlan(family=status['family'], unlock_before_download=unlock, lock_after_download=lock,
+                                   voltage_mv=voltage(payload.get('security_voltage_mv')), algorithm_file_name=algorithm.path.name,
+                                   algorithm_path=algorithm.path, algorithm_sha256=algorithm.sha256, option_address=pairs.OPTION_BASE,
+                                   ram_base=algorithm.ram_start, config_dir='', unlock_config=b'', lock_config=b'')
+    if status.get("apply_method") in ("register-v2", "register-v3", "direct-word"):
+        from mklink.stm32_option_control import voltage
+        restore_mv = voltage(payload.get("security_voltage_mv")) if status["apply_method"] != "register-v2" else 0
+        if not restore_mv and payload.get('security_voltage_mv') is not None:
+            raise ValueError('Register option jobs do not change target voltage')
+        return OfflineSecurityPlan(family=status['family'], unlock_before_download=unlock, lock_after_download=lock,
+                                   voltage_mv=restore_mv, algorithm_file_name='', algorithm_path=None, algorithm_sha256='',
+                                   option_address=0, ram_base=0, config_dir='', unlock_config=b'', lock_config=b'')
     if status.get("apply_method") == "ctrl-ap":
         if lock:
             raise ValueError("nRF54L15 offline lock is not supported")
@@ -496,6 +574,8 @@ def resolve_offline_security(
     base = security_capability(part_number)
     profile = _offline_profile(part_number, base.family)
     assert profile is not None
+    if status.get('required_capability') == 'OPTION_POWER_CYCLE_V1=1' and type(payload.get('security_voltage_mv')) is not int:
+        raise ValueError('Explicitly select the restoration voltage for V4 G474 protection')
     raw_voltage = payload.get("security_voltage_mv", profile.voltage_mv)
     if isinstance(raw_voltage, bool):
         raise ValueError("security voltage must be an integer")

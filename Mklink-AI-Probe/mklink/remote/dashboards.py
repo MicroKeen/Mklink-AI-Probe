@@ -1988,6 +1988,7 @@ class SuperWatchStreamManager:
         # On Windows before Python 3.13, perf_counter and monotonic can differ.
         self._last_metadata_publish_at = 0.0
         self._config_generation = 0
+        self._layout_boundary_pending = False
         self._completed_read_cycles = 0
         self._dropped_read_cycles = 0
         self._read_errors = 0
@@ -2194,12 +2195,13 @@ class SuperWatchStreamManager:
     def _sampling_layout_locked(self):
         return self._layout_for_snapshot_locked(self._array_snapshot)
 
-    def _layout_for_snapshot_locked(self, snapshot, scalar_items=None, disabled=None):
+    def _layout_for_snapshot_locked(self, snapshot, scalar_items=None, disabled=None, runtime=None):
         from mklink.superwatch import (
             SUPERWATCH_DUMP_MERGE_GAP,
             build_read_blocks,
         )
 
+        runtime = self._runtime if runtime is None else runtime
         if disabled is None:
             disabled = self._sampling_disabled
         if scalar_items is None:
@@ -2217,12 +2219,12 @@ class SuperWatchStreamManager:
             items,
             tuple(build_read_blocks(
                 items, max_gap=SUPERWATCH_DUMP_MERGE_GAP,
-                ram_ranges=self._runtime.ram_ranges if self._runtime else (),
+                ram_ranges=runtime.ram_ranges if runtime else (),
             )),
         )
 
-    def _validate_sampling_layout_locked(self, snapshot, scalar_items=None, disabled=None):
-        _, _, blocks = self._layout_for_snapshot_locked(snapshot, scalar_items, disabled)
+    def _validate_sampling_layout_locked(self, snapshot, scalar_items=None, disabled=None, runtime=None):
+        _, _, blocks = self._layout_for_snapshot_locked(snapshot, scalar_items, disabled, runtime)
         if not blocks:
             return  # An empty selection is a valid idle configuration.
         regions = [(block.address, block.size) for block in blocks]
@@ -2273,6 +2275,7 @@ class SuperWatchStreamManager:
         with self._read_lock:
             self._flush_binary_batch_locked()
             self._origin_us = None
+            self._layout_boundary_pending = False
             self._write_event_seq = 0
             self._write_events.clear()
             # A new capture starts a new device timeline, even with identical
@@ -2282,6 +2285,7 @@ class SuperWatchStreamManager:
             self._actual_rate = 0.0
 
         def _poll():
+            last_mux_clock = None
             try:
                 while not stop_event.is_set():
                     with self._read_lock:
@@ -2335,6 +2339,8 @@ class SuperWatchStreamManager:
                             session.start()
                             self._active_mux_watch = getattr(session, '_mux_watch', None)
                             if self._active_mux_watch is not None:
+                                if last_mux_clock is not None:
+                                    self._active_mux_watch.resume_sample_clock(last_mux_clock)
                                 self._acquisition_mode = "cdc-mux"
                             while (
                                 not stop_event.is_set()
@@ -2415,6 +2421,8 @@ class SuperWatchStreamManager:
                             raise
                         finally:
                             failure = sys.exc_info()[1]
+                            if self._active_mux_watch is not None:
+                                last_mux_clock = self._active_mux_watch.last_sample_clock
                             self._active_mux_watch = None
                             try:
                                 session.stop()
@@ -2590,10 +2598,14 @@ class SuperWatchStreamManager:
         elf_backend: str | None = None,
         *,
         device=None,
+        prepared=None,
     ) -> dict:
         target_device = device or self._device
         if target_device is None:
             raise RuntimeError("SuperWatch device is unavailable")
+
+        if self.running:
+            return self._rebind_live_symbols(target_device, axf_path, elf_backend, prepared)
 
         def load_catalog():
             if elf_backend is None:
@@ -2607,6 +2619,59 @@ class SuperWatchStreamManager:
             load_catalog,
             failure_phase="reparse",
         )
+
+    def _rebind_live_symbols(self, device, axf_path, elf_backend, prepared):
+        from mklink.superwatch import SuperWatchRuntime
+        from mklink.symbol_catalog import RebindSummary, rebind_paths
+
+        with self._operation_lock:
+            try:
+                if prepared is None:
+                    prepared = device.prepare_symbol_source(axf_path, elf_backend)
+                catalog = prepared[4]
+                if catalog.is_stale():
+                    raise ValueError("AXF changed while symbols were being parsed")
+            except Exception as exc:
+                raise SuperWatchTransactionError("reparse", exc) from exc
+
+            with self._read_lock:
+                old = self._runtime
+                if old is None or self._device is not device:
+                    raise SuperWatchTransactionError("rebind", ValueError("The active device changed"))
+                paths = [item.name for item in old.items if item.source == "ram"]
+                summary = rebind_paths(old.symbol_catalog, catalog, paths)
+                removed = set(summary.removed)
+                candidate = SuperWatchRuntime(items=[], dwarf_info=prepared[3], symbol_catalog=catalog,
+                    svd_registers=old.svd_registers, peripheral_items=old.peripheral_items,
+                    port=old.port, read_lock=self._read_lock)
+                for item in old.items:
+                    if item.name not in removed and candidate.add(item.name).get("error"):
+                        removed.add(item.name)
+                snapshot = self._array_snapshot
+                if snapshot:
+                    try:
+                        snapshot = self._build_array_snapshot_locked(catalog, snapshot["name"],
+                            snapshot["start_index"], snapshot["count"])
+                    except (KeyError, ValueError, IndexError):
+                        snapshot = None
+                try:
+                    self._validate_sampling_layout_locked(snapshot, candidate.items, runtime=candidate)
+                except ValueError as exc:
+                    raise SuperWatchTransactionError("rebind", exc) from exc
+                previous_layout = self._sampling_layout_locked()[1:]
+                device.activate_symbol_source(prepared)
+                self._flush_binary_batch_locked()
+                self._runtime = candidate
+                self._array_snapshot = snapshot
+                generation = self._config_generation
+                self._rebuild_metadata_cache_locked(publish=True, continuation=True)
+                if generation == self._config_generation and previous_layout != self._sampling_layout_locked()[1:]:
+                    self._config_generation += 1
+                if self._config_generation != generation:
+                    self._layout_boundary_pending = True
+                return RebindSummary(tuple(p for p in summary.preserved if p not in removed),
+                    tuple(p for p in summary.updated if p not in removed),
+                    tuple(p for p in paths if p in removed)).to_dict()
 
     def apply_c_definition(
         self,
@@ -2790,7 +2855,7 @@ class SuperWatchStreamManager:
                 self._latest_sample = None
                 self._rate_timestamps.clear()
                 self._actual_rate = 0.0
-                self._rebuild_metadata_cache_locked(publish=True)
+                self._rebuild_metadata_cache_locked(publish=True, continuation=True)
             return {"items": self.list_watches()}
 
     def add_watch(self, name: str, *, sampling_enabled=True) -> dict:
@@ -2807,7 +2872,7 @@ class SuperWatchStreamManager:
             if result.get("error") and not sampling_enabled:
                 self._sampling_disabled.discard(name)
             if not result.get("error"):
-                self._rebuild_metadata_cache_locked(publish=True)
+                self._rebuild_metadata_cache_locked(publish=True, continuation=True)
             if name in self._sampling_disabled and not result.get("error"):
                 result["sampling_enabled"] = False
             return {"item": result}
@@ -2819,7 +2884,7 @@ class SuperWatchStreamManager:
             self._flush_binary_batch_locked()
             result = self._runtime.remove(name, validate_layout=self._validate_scalar_edit_locked)
             if not result.get("error"):
-                self._rebuild_metadata_cache_locked(publish=True)
+                self._rebuild_metadata_cache_locked(publish=True, continuation=True)
             return {"item": result}
 
     def select_array_snapshot(
@@ -2930,7 +2995,7 @@ class SuperWatchStreamManager:
         with self._read_lock:
             return self._rebuild_metadata_cache_locked(publish=force)
 
-    def _rebuild_metadata_cache_locked(self, *, publish: bool = False, new_epoch: bool = False) -> int:
+    def _rebuild_metadata_cache_locked(self, *, publish: bool = False, new_epoch: bool = False, continuation: bool = False) -> int:
         configured = self._list_watches_locked()
         self._sampling_disabled.intersection_update(item["name"] for item in configured)
         self._configured_channels_json = json.dumps([
@@ -2943,9 +3008,12 @@ class SuperWatchStreamManager:
         with self._metadata_publish_lock:
             changed = new_epoch or signature != self._published_metadata_signature
             if changed:
+                if continuation:
+                    self._layout_boundary_pending = True
                 self._metadata_version += 1
                 self._config_generation += 1
-            payload = encode_superwatch_metadata(self._metadata_version, channels)
+            payload = encode_superwatch_metadata(self._metadata_version, channels,
+                continues_from=self._metadata_version - 1 if changed and continuation else None)
             self._published_metadata_signature = signature
             self._metadata_cache = (
                 payload,
@@ -3043,6 +3111,10 @@ class SuperWatchStreamManager:
         except (OverflowError, TypeError, ValueError):
             return False
         self._pending_latest_row = values[:channel_count]
+        if self._layout_boundary_pending:
+            # Reconfiguration breaks the trace without proving a lost sample.
+            break_before |= 2
+            self._layout_boundary_pending = False
         if break_before:
             self._pending_boundaries.append((self._pending_sample_count, break_before))
         self._pending_sample_count += 1

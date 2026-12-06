@@ -14,6 +14,10 @@ on:
           - macos-arm64
           - macos-x64
           - all
+      source_checks_only:
+        description: Test the native desktop without packaging or signing
+        type: boolean
+        default: false
       qualification_run:
         description: Optional successful package run to qualify instead of rebuilding
         type: string
@@ -64,7 +68,7 @@ jobs:
         shell: bash
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libusb-1.0-0-dev libudev-dev libfuse2 xvfb
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libusb-1.0-0-dev libudev-dev libfuse2 xvfb xauth dbus-x11 openbox wmctrl
       - name: Install macOS USB library
         if: runner.os == 'macOS'
         run: brew install libusb
@@ -79,14 +83,39 @@ jobs:
           ./scripts/build_workspace.ps1 -Action run -Executable python -ArgumentList @('-m', 'pip', 'install', '.[gui,mcp]', 'pyinstaller==6.18.0', 'pytest==8.4.2')
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           ./scripts/build_workspace.ps1 -Action run -WorkingDirectory ./gui -Executable npm -ArgumentList @('ci')
+      - name: Test legacy backend cleanup
+        run: ./scripts/build_workspace.ps1 -Action run -Executable python -ArgumentList @('-m', 'pytest', '-q', '_maintainer/testing/tests/test_unix_desktop_install.py', '_maintainer/testing/tests/test_firmware_upgrade.py::test_install_lock_blocks_confirmed_firmware_before_device_io')
+      - name: Test desktop startup and update choices
+        if: inputs.source_checks_only
+        run: ./scripts/build_workspace.ps1 -Action run -WorkingDirectory ./gui -Executable npm -ArgumentList @('test', '--', 'src/App.test.ts', 'AppUpdateBanner', 'useAppUpdater', 'updateCoordination')
+      - name: Build desktop without an installer
+        if: inputs.source_checks_only
+        run: ./scripts/build_workspace.ps1 -Action run -WorkingDirectory ./gui -Executable npx -ArgumentList @('tauri', 'build', '--no-bundle')
+      - name: Test native desktop lifecycle
+        if: inputs.source_checks_only
+        run: ./scripts/build_workspace.ps1 -Action run -WorkingDirectory ./gui/src-tauri -Executable cargo -ArgumentList @('test', '--locked', '--release', '--lib')
+      - name: Close two native desktop instances
+        if: inputs.source_checks_only
+        run: ./scripts/build_workspace.ps1 -Action run -Executable python -ArgumentList @('_maintainer/testing/desktop_unix_close.py', '${{ matrix.target }}')
+      - name: Upload native close result
+        if: always() && inputs.source_checks_only
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: native-close-${{ matrix.target }}-${{ github.sha }}
+          path: .build/artifacts/${{ matrix.target }}/native-close.json
+          if-no-files-found: warn
+          retention-days: 14
       - name: Build native desktop installer
+        if: ${{ !inputs.source_checks_only }}
         run: ./scripts/build_workspace.ps1 -Action run -Executable python -ArgumentList @('skills/tauri-gui-builder/scripts/build_unix.py')
       - name: USB regression tests
+        if: ${{ !inputs.source_checks_only }}
         run: ./scripts/build_workspace.ps1 -Action run -Executable python -ArgumentList @('-m', 'pytest', '-q', '_maintainer/testing/tests/test_usb_interfaces.py', '_maintainer/testing/tests/test_usb_platform.py', '_maintainer/testing/tests/test_discovery.py', '_maintainer/testing/tests/test_probe_volumes.py', '_maintainer/testing/tests/test_posix_probe_volumes.py')
       - name: Qualify frozen backend and installed package contents
+        if: ${{ !inputs.source_checks_only }}
         run: ./scripts/build_workspace.ps1 -Action run -Executable python -ArgumentList @('_maintainer/testing/desktop_unix_smoke.py', '${{ matrix.target }}')
       - name: Upload installers and qualification report
-        if: always()
+        if: always() && !inputs.source_checks_only
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: mklink-desktop-${{ matrix.target }}-${{ github.sha }}

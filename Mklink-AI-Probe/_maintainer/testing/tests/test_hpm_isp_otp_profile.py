@@ -126,8 +126,8 @@ def test_old_firmware_does_not_receive_new_family_or_security_writes(monkeypatch
     fallback = Mock(return_value={'words': []})
     monkeypatch.setattr(otp.legacy, 'read_snapshot', fallback)
     assert otp.read_snapshot(bridge, 'HPM5301')['capability'] == 'legacy_user'
-    with pytest.raises(ValueError, match='升级'): otp.read_snapshot(bridge, 'HPM6280')
-    with pytest.raises(ValueError, match='升级'): otp.plan_changes(bridge, 'HPM5301', [validate_change(1, 0, 1)])
+    with pytest.raises(ValueError, match='不支持读取'): otp.read_snapshot(bridge, 'HPM6280')
+    with pytest.raises(ValueError, match='不支持配置'): otp.plan_changes(bridge, 'HPM5301', [validate_change(1, 0, 1)])
     assert all(call.args[0] == otp.CAPABILITY for call in bridge.send_command.call_args_list)
 
 

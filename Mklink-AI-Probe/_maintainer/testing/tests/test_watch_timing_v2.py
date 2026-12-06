@@ -101,7 +101,7 @@ def test_unsupported_fastest_never_starts_or_falls_back(multiplex):
     transport, calls = peer(timing_v2=False)
     session = DumpMemoryStreamSession(bridge_for(transport, multiplex=multiplex),
                                       [(0x20000000, 4)], 0, fastest=True)
-    with pytest.raises(RuntimeError, match='update the probe firmware'):
+    with pytest.raises(RuntimeError, match='requires MUX sampling'):
         session.start()
     assert not session.started and not transport.watch_running
     assert all(op not in (0x31, 0x32) for op, _ in calls)

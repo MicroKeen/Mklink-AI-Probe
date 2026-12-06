@@ -241,9 +241,9 @@ describe('ConfigView', () => {
     wrapper.unmount()
   })
 
-  it('opens firmware settings from the clock prompt without starting an upgrade', async () => {
+  it('opens firmware settings from navigation without starting an upgrade', async () => {
     const wrapper = await mountView()
-    wrapper.findComponent({ name: 'ConnectionClockControl' }).vm.$emit('firmwareUpdate')
+    await wrapper.get('[data-testid="config-section-firmware"]').trigger('click')
     await flushPromises()
     expect(wrapper.get('[data-testid="firmware-upgrade-panel"]').exists()).toBe(true)
     expect(wrapper.vm.$route.query.section).toBe('firmware')
@@ -896,7 +896,7 @@ describe('ConfigView', () => {
     sharedRuntime.value = true
     const wrapper = await mountView()
     expect(wrapper.findAll('[data-testid="config-section"]').map(item => item.text())).toEqual([
-      '本地设备', '文件来源', '固件升级', '后台管理',
+      '本地设备', '文件来源', '固件升级', '后台设置',
     ])
     expect(wrapper.find('[data-testid="probe-alias"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="config-section-remote"]').exists()).toBe(false)

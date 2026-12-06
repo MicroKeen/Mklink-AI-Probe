@@ -8,7 +8,7 @@ import pytest
 from fastapi import HTTPException
 
 from test_shared_runtime import runtime
-from test_offline_download import _config
+from test_offline_download import _config, _legacy_probe_disk
 from mklink.remote.offline_download_api import create_offline_download_router
 from mklink.runtime_jobs import RuntimeJobs
 
@@ -42,7 +42,7 @@ def deployment(runtime, tmp_path, monkeypatch):
     disk.mkdir()
     control.info['jobs_path'] = str(tmp_path / 'jobs.json')
     control.jobs.path = Path(control.info['jobs_path'])
-    monkeypatch.setattr('mklink.probe_volumes.resolve_volume', lambda _: {'root': str(disk)})
+    _legacy_probe_disk(monkeypatch, disk)
     monkeypatch.setattr('mklink.discovery.find_microkeen_disk', lambda: str(disk))
     app.include_router(create_offline_download_router(SimpleNamespace(), app.state.mklink_state['resource_manager']))
     config = _config()
@@ -295,9 +295,11 @@ from fastapi.testclient import TestClient
 from mklink.runtime_api import install_runtime
 from mklink.remote.resource_manager import ResourceManager
 from mklink.remote.offline_download_api import create_offline_download_router
-import mklink.probes, mklink.probe_volumes, mklink.discovery, mklink.remote.dashboards
+import mklink.probes, mklink.probe_volumes, mklink.discovery, mklink.remote.dashboards, mklink.bridge
 journal, disk, payload, marker = map(Path, sys.argv[1:])
 mklink.probes.inventory = lambda: []
+mklink.probes.select_probe = lambda *_: {'port': 'fixture', 'probe_id': 'legacy'}
+mklink.bridge.MKLinkSerialBridge = lambda _: SimpleNamespace(connect=lambda **kw: True, close=lambda: None)
 mklink.probe_volumes.resolve_volume = lambda _: {'root': str(disk)}
 mklink.discovery.find_microkeen_disk = lambda: str(disk)
 mklink.remote.dashboards.get_managers = lambda: {}
@@ -471,7 +473,8 @@ def test_verify_capability_is_bound_and_journaled_without_replay(deployment, mon
     class Bridge:
         def __init__(self, port):
             assert port == 'FIXTURE'
-        def connect(self):
+        def connect(self, *, recover_stream):
+            assert recover_stream is False
             return True
         def send_command(self, command, **kwargs):
             commands.append(command)
@@ -488,5 +491,5 @@ def test_verify_capability_is_bound_and_journaled_without_replay(deployment, mon
     if supported:
         assert 'load.hex("rt-thread.hex", 0)' in (disk / 'python' / config['script_name']).read_text()
     else:
-        assert 'Upgrade downloader firmware' in first.text
+        assert 'OFFLINE_HEX_VERIFY=1' in first.text
         assert not list(disk.iterdir())

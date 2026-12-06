@@ -117,7 +117,7 @@ def test_old_firmware_rejected_without_target_command(caps, width):
     transport, calls = peer(caps=caps)
     watch = MuxWatchSession(transport, [(ADDRESS, width)], 4e-6)
     before = list(calls)
-    with pytest.raises(RuntimeError, match='update the probe firmware'):
+    with pytest.raises(RuntimeError, match='MUX sampling capabilities'):
         watch.start()
     assert calls == before
 

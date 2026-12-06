@@ -14,7 +14,7 @@ from mklink.offline_download import (
 def payload():
     return {
         "model": "V4", "target_part": "HPM5301", "script_name": "isp-test.py",
-        "programming_protocol": "hpm_rom_isp_uart",
+        "programming_protocol": "hpm_rom_isp_uart", "board": "custom-nor",
         "hpm_isp": {"flash_size": "0x800000"},
         "algorithms": [],
         "firmwares": [{"id": "app", "file_name": "app.bin", "format": "bin",
@@ -110,12 +110,13 @@ def test_successful_script_does_not_print_an_error(monkeypatch, capsys):
 @pytest.mark.parametrize("part", ["HPM5301", "HPM5300", "HPM5E31", "HPM6280", "HPM6E80", "HPM6750", "HPM6880", "HPM6P81"])
 def test_profile_capacity_allows_offset_images_without_user_capacity(tmp_path, part):
     data = payload()
+    data.pop("board")
     data["target_part"] = part
     data["hpm_isp"] = {}
     data["firmwares"].append({"id": "second", "file_name": "app-2.bin", "format": "bin",
                               "base_address": "0x80010400", "upload_index": 1})
     config = parse_offline_config(data)
-    assert config.hpm_isp.flash_size == 0x200000
+    assert config.hpm_isp.flash_size == (0x100000 if part == "HPM5301" else 0x200000)
     script = generate_offline_script(config)
     assert 'path0, 2147484672, path1, 2147550208' in script
     first, second = tmp_path / "first.bin", tmp_path / "second.bin"
@@ -237,7 +238,7 @@ def test_debug_beep_duration_reaches_script(model):
     data = _config()
     data.update(model=model, beep_duration_ms=275, auto_download_count=1 if model == 'V2' else 3)
     script = generate_offline_script(parse_offline_config(data))
-    assert 'cmd.set_beep_on()\n    time.sleep_ms(275)\n    cmd.set_beep_off()' in script
+    assert ('cmd.set_beep_on()\n    time.sleep_ms(275)\n    cmd.set_beep_off()' in script) == (model != 'V3')
     data['beep_on_completion'] = False
     assert 'cmd.set_beep_on()' not in generate_offline_script(parse_offline_config(data))
 
@@ -259,7 +260,7 @@ def test_isp_duration_uses_optional_config_arg_and_stops_before_program(monkeypa
     assert calls[0][1][-1] == 100
     assert [call[0] for call in calls] == ['config'] + (['program'] if config_result == 0 else [])
     if config_result != 0:
-        assert 'Upgrade HPMLINK firmware for configurable beep duration' in capsys.readouterr().out
+        assert 'Beep duration unsupported' in capsys.readouterr().out
 
 
 @pytest.mark.parametrize('completion', [{}, {'beep': False, 'beep_duration_ms': 100}])
@@ -280,7 +281,7 @@ def test_isp_legacy_and_disabled_beep_keep_twelve_config_args(monkeypatch, compl
 @pytest.mark.parametrize("response", ["", "1", "MKLINK_HPM_ISP_API 0", "MKLINK_HPM_ISP_API 11",
                                       "print('MKLINK_HPM_ISP_API 1')", "NameError: isp_supported"])
 def test_capability_probe_fails_closed(response):
-    with pytest.raises(ValueError, match="Upgrade"):
+    with pytest.raises(ValueError, match="USART ISP API v1"):
         require_capability(response)
 
 
@@ -296,7 +297,7 @@ def test_deployment_requires_capability_and_checks_all_files_before_copy(tmp_pat
                               "base_address": "0x80000800", "upload_index": 1})
     sources = {"app": first, "b": second}
     config = parse_offline_config(data)
-    with pytest.raises(OfflineDownloadError, match="Upgrade"):
+    with pytest.raises(OfflineDownloadError, match="USART ISP API v1"):
         deploy_offline_bundle(config, disk, firmware_sources=sources, algorithm_sources={})
     with pytest.raises(OfflineDownloadError, match="erase sector"):
         deploy_offline_bundle(config, disk, firmware_sources=sources, algorithm_sources={},
@@ -393,5 +394,5 @@ def test_http_deploy_old_firmware_does_not_write_files(tmp_path, monkeypatch):
             data={"config_json": json.dumps(payload())},
             files={"firmware_files": ("app.bin", b"test")})
     assert response.status_code == 422
-    assert "Upgrade" in response.text
+    assert "USART ISP API v1" in response.text
     assert list(tmp_path.iterdir()) == []

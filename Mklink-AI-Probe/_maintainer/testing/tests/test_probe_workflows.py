@@ -28,7 +28,7 @@ def test_offline_accepts_all_advertised_clocks_but_checks_firmware_before_copy(h
         config = parse_offline_config({**payload, 'swd_clock_hz': hz})
         require_verify_capabilities(config, response)
         if hz < 100000 or hpm and hz not in (10000000, 20000000, 30000000):
-            with pytest.raises(OfflineDownloadError, match='Upgrade'):
+            with pytest.raises(OfflineDownloadError, match='Required probe capabilities'):
                 require_verify_capabilities(config, 'V4.6.9')
     if hpm:
         with pytest.raises(OfflineDownloadError, match='JTAG'):
@@ -38,13 +38,14 @@ def test_offline_accepts_all_advertised_clocks_but_checks_firmware_before_copy(h
 def test_generated_script_aborts_on_rejected_clock_before_any_target_command(monkeypatch):
     import sys
     from test_hpm_jtag_offline_cycles import config
-    from mklink.offline_download import parse_offline_config, generate_offline_script
+    from hpm_recipe_fixture import render_recipe
+    from mklink.offline_download import parse_offline_config
     monkeypatch.setitem(sys.modules, 'PikaStdLib', SimpleNamespace())
     monkeypatch.setitem(sys.modules, 'cmd', SimpleNamespace(set_swd_clock=Mock(return_value=-1)))
     monkeypatch.setitem(sys.modules, 'hpm', SimpleNamespace())  # No target operations may be reached.
     output = []
     scope = {'print': lambda *args: output.append(' '.join(map(str, args)))}
-    exec(generate_offline_script(parse_offline_config(config())), scope)
+    exec(render_recipe(parse_offline_config(config())), scope)
     assert scope['abort'] is True and any('clock rejected' in line for line in output)
 
 
@@ -110,6 +111,58 @@ def test_diagnostics_and_isp_require_actual_firmware_records():
     bridge.send_command.return_value = 'MKLINK_HOST_RESULT 0'
     with pytest.raises(ValueError, match='diagnostic result'):
         execute(bridge, 'isp_link_probe', {'baud_rate': 115200})
+
+
+@pytest.mark.parametrize('report,command', [
+    ('V3.7.3\nPROBE_PRODUCT=MKLINK\nV2.9.3', 'diag heap'),
+    ('V4.7.3\nV3.7.3', 'cmd.get_memory(-1)'),
+    ('V4.7.3\nPROBE_PRODUCT=HPMLINK', 'cmd.get_memory(-1)'),
+    ('V3.7.3\nPROBE_PRODUCT=HPMLINK', 'cmd.get_memory(-1)'),
+    ('', 'cmd.get_memory(-1)'),
+])
+def test_console_routing_uses_current_product_not_changelog(report, command):
+    bridge = SimpleNamespace(_firmware_version_response=report,
+                             _firmware_capabilities=frozenset(report.splitlines()),
+                             send_command=Mock(return_value='MEM_HEAP total=10 used=2 peak=5'))
+    assert execute(bridge, 'probe_diagnostics', {})['ok']
+    bridge.send_command.assert_called_once_with(command, timeout=5)
+
+
+@pytest.mark.parametrize('raw', ['>>>', 'MEM_END', 'MEM_HEAP total=10 used=2 peak=5\nMEM_HEAP total=10 used=2 peak=5'])
+def test_v3_unrecognized_or_ambiguous_console_reply_never_replays(raw):
+    bridge = SimpleNamespace(_firmware_version_response='V3.7.3', send_command=Mock(return_value=raw))
+    with pytest.raises(ValueError, match='diagnostic record'):
+        execute(bridge, 'probe_diagnostics', {})
+    bridge.send_command.assert_called_once_with('diag heap', timeout=5)
+
+
+def test_v3_diagnostics_through_http_and_mcp_are_explicit_and_idle_only(shared, monkeypatch):
+    from mklink.shared_device import SharedDevice
+    http, _, _, managers, app = shared
+    device = app.state.mklink_state['device']
+    record = 'MEM_HEAP total=10 used=2 peak=5'
+    send = Mock(return_value=record)
+    device._bridge = SimpleNamespace(state=DeviceState.READY, _firmware_version_response='V3.7.3', send_command=send)
+    monkeypatch.setattr('mklink.probes.select_probe', lambda *a, **kw: {'probe_id': None, 'port': 'COM9'})
+    route = '/api/probe/probe-diagnostics'
+    async def scenario():
+        async with Client(runtime_mcp.build_server()) as mcp:
+            await mcp.call_tool('connect', {})
+            send.assert_not_called()
+            assert http.post(route, json={}).json()['records'] == [record]
+            result = await mcp.call_tool('probe_diagnostics', {})
+            assert result.data == {'ok': True, 'index': -1, 'records': [record], 'scope': 'probe'}
+            managers['rtt'].running = managers['superwatch'].running = True
+            try:
+                assert http.post(route, json={'index': -2}).status_code == 409
+                assert (await mcp.call_tool('probe_diagnostics', {'index': 31}, raise_on_error=False)).is_error
+                assert managers['rtt'].running and managers['superwatch'].running
+            finally:
+                managers['rtt'].running = managers['superwatch'].running = False
+    asyncio.run(scenario())
+    with SharedDevice(probe='test') as sdk:
+        assert sdk.call('probe_diagnostics', {})['records'] == [record]
+    assert [call.args for call in send.call_args_list] == [('diag heap',)] * 3
 
 
 def test_mcp_probe_workflow_reaches_backend_and_respects_capture(shared, monkeypatch):

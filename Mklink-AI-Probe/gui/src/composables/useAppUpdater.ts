@@ -2,7 +2,7 @@ import { isTauri } from '@tauri-apps/api/core'
 import { relaunch } from '@tauri-apps/plugin-process'
 import { check, type Update } from '@tauri-apps/plugin-updater'
 import { ref } from 'vue'
-import { reserveHostUpdate } from '../lib/updateCoordination'
+import { prepareDesktopOverwrite, reserveHostUpdate } from '../lib/updateCoordination'
 import { tr } from './useLanguage'
 
 export type AppUpdateState = 'idle' | 'checking' | 'available' | 'downloading' | 'ready' | 'waiting' | 'installing' | 'restart-required' | 'unavailable' | 'error'
@@ -114,6 +114,7 @@ export function useAppUpdater(canInstall: () => boolean = () => true) {
     state.value = 'installing'
     try {
       if (!installed) {
+        await prepareDesktopOverwrite()
         await availableUpdate.install()
         installed = true
       }

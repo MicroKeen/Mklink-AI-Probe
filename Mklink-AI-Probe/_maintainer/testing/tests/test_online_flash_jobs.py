@@ -53,7 +53,8 @@ class ReadBackend(FakeBackend):
     def memory_regions(self):
         from mklink.cmsis_dap.models import MemoryRegion
 
-        return (MemoryRegion("flash", 0x08000000, 0x200000, True),)
+        return (MemoryRegion("ram", 0, 0x10000, False),
+                MemoryRegion("flash", 0x08000000, 0x200000, True))
 
     def read_memory(self, address, size):
         self.calls.append(("read", address, size))
@@ -236,6 +237,26 @@ def test_read_memory_uses_resource_lock_and_splits_into_4k_chunks():
     assert backend.calls[2][2] == 16
     assert resources.get_active_lease(ResourceGroup.TARGET_DEBUG) is None
     manager.shutdown()
+
+
+@pytest.mark.parametrize("address,size,valid", [
+    (0x0803FFC0, 128, True), (0xFFC0, 64, True), (0xFFC0, 65, False),
+    (0x10000, 1, False), (0x081FFFFF, 2, False),
+])
+def test_read_range_with_ram_before_flash(address, size, valid):
+    backend = ReadBackend()
+    manager = OnlineFlashJobManager(lambda: backend, ResourceManager())
+    request = JobRequest(actions=("connect", "disconnect"), probe_id="probe", target_part="stm32h743xx")
+    try:
+        if valid:
+            assert manager.read_memory(request, address, size) == bytes((address + i) & 255 for i in range(size))
+        else:
+            with pytest.raises(FlashError) as error:
+                manager.read_memory(request, address, size)
+            assert error.value.code is FlashErrorCode.IMAGE_OUT_OF_RANGE
+            assert not any(call[0] == "read" for call in backend.calls)
+    finally:
+        manager.shutdown()
 
 
 def test_iter_memory_keeps_one_connection_for_sector_chunks():

@@ -45,19 +45,24 @@ interface FirmwarePickerWindow extends Window {
   }) => Promise<BrowserFirmwareFileHandle[]>
 }
 
-function pickBrowserFile(filter: { name: string, extensions: string[] }): Promise<File | null> {
+function pickBrowserFiles(filter: { name: string, extensions: string[] }, multiple: boolean): Promise<File[]> {
   return new Promise(resolve => {
     const input = document.createElement('input')
     input.type = 'file'
+    input.multiple = multiple
     input.accept = filter.extensions.map(extension => `.${extension}`).join(',')
-    const finish = (file: File | null) => {
+    const finish = (files: File[]) => {
       input.remove()
-      resolve(file)
+      resolve(files)
     }
-    input.addEventListener('change', () => finish(input.files?.[0] ?? null), { once: true })
-    input.addEventListener('cancel', () => finish(null), { once: true })
+    input.addEventListener('change', () => finish(Array.from(input.files || [])), { once: true })
+    input.addEventListener('cancel', () => finish([]), { once: true })
     input.click()
   })
+}
+
+async function pickBrowserFile(filter: { name: string, extensions: string[] }): Promise<File | null> {
+  return (await pickBrowserFiles(filter, false))[0] ?? null
 }
 
 async function pickFile(filter: { name: string, extensions: string[] }): Promise<PickedFile> {
@@ -93,24 +98,25 @@ export async function pickSymbolFile(): Promise<PickedFile> {
   }
 }
 
-export function pickFlmFile(): Promise<PickedFile> {
-  return pickFile(FLM_FILTER)
+export function pickFlmFiles(): Promise<Array<string | File>> {
+  return pickFiles(FLM_FILTER, true)
 }
 
 export function pickSvdFile(): Promise<PickedFile> {
   return pickFile({ name: 'CMSIS SVD / HPM XML', extensions: ['svd', 'xml'] })
 }
 
-export async function pickFirmwareFiles(multiple = false): Promise<Array<string | File>> {
+export function pickFirmwareFiles(multiple = false): Promise<Array<string | File>> {
+  return pickFiles(FIRMWARE_FILTER, multiple)
+}
+
+async function pickFiles(filter: typeof FLM_FILTER, multiple: boolean): Promise<Array<string | File>> {
   const selected = takeGuiFile()
   if (selected) return [selected]
-  if (!isTauri()) {
-    const selected = await pickBrowserFile(FIRMWARE_FILTER)
-    return selected ? [selected] : []
-  }
+  if (!isTauri()) return pickBrowserFiles(filter, multiple)
   try {
     const { open } = await import('@tauri-apps/plugin-dialog')
-    const result: unknown = await open({ multiple, filters: [FIRMWARE_FILTER] })
+    const result: unknown = await open({ multiple, filters: [filter] })
     if (typeof result === 'string') return [result]
     return Array.isArray(result) ? result.filter((item: unknown): item is string => typeof item === 'string') : []
   } catch {

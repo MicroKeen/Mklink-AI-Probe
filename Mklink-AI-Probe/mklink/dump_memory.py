@@ -127,10 +127,10 @@ def _require_memory_mux(bridge):
         raise DumpMemoryBusyError(f'memory capture requires an idle READY bridge; current state is {state.value}')
     supported = getattr(bridge, 'supports_multiplex', None)
     if not callable(supported) or supported() is not True:
-        raise DumpMemoryUnsupported('Memory capture requires MUX firmware; update the probe firmware and host together')
+        raise DumpMemoryUnsupported('Memory capture requires MUX firmware')
     transport = bridge.enable_multiplex()
     if transport is None:
-        raise DumpMemoryUnsupported('Memory capture requires MUX firmware; update the probe firmware and host together')
+        raise DumpMemoryUnsupported('Memory capture requires MUX firmware')
     return transport
 
 
@@ -941,10 +941,10 @@ class DumpMemoryStreamSession:
                                            wait_after_sample=self._wait_after_sample)
         supported = getattr(self.bridge, 'supports_multiplex', None)
         if not callable(supported) or supported() is not True:
-            raise DumpMemoryUnsupported('SuperWatch requires MUX sampling firmware; update the probe firmware and host together')
+            raise DumpMemoryUnsupported('SuperWatch requires MUX sampling firmware')
         watch.transport = self.bridge.enable_multiplex()
         if watch.transport is None:
-            raise DumpMemoryUnsupported('SuperWatch requires MUX sampling firmware; update the probe firmware and host together')
+            raise DumpMemoryUnsupported('SuperWatch requires MUX sampling firmware')
         self._mux_watch = watch
         self._mux_drop_key = 'bulk_dropped_bytes' if getattr(watch, 'EVENT', None) == 0x42 else 'watch_dropped_bytes'
         self._mux_dropped_bytes_start = watch.transport.stats()[self._mux_drop_key]
