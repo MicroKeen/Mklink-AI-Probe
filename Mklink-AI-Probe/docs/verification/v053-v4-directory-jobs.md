@@ -60,4 +60,7 @@
 
 - 新 HPM 目录包由固件扩展页 1 bit 8 声明支持。按路径触发携带内容类型和 CRC，计数归属于具体目录和包。旧版已部署的 HPM 任务仍可列出和触发。
 - 909 项后端相关测试、96 项前端测试、生产构建与 567 个交付文件 SHA-256 校验通过。独立桌面窗口启动并正常关闭。生产 Web 使用模拟下载器状态验证三种任务、可编辑目录、小三角折叠、操作按钮和输出区，覆盖 1440 px、640 px 两种宽度。软件凭据位于 `F:/MKLink-Build/offline-unified-mkp-20261206`，独立入口位于 `F:/MKLink-Build/artifacts/MKLink-Unified-MKP-29005919`。
-- 普通 V4 和 HPMLink 配套固件 `0b80a521` 已完成 SES 构建。公开 HTTP 入口生成三份 `Demo.v1.MKP`，ARM 为 20660 字节，JTAG 为 176 字节，ISP 为 239 字节。生产固件的 FatFs、屏幕调度、按目录触发和查数均通过模型，其中两份 HPM 包各自达到 5/5，重挂载后保留计数。类型不符时执行次数为零。证据为 `F:/MKLink-Build/v4-package-content-20261206/interop.json`。本次同扩展名功能待真机验证。
+- 普通 V4 和 HPMLink 配套固件 `0b80a521` 已完成 SES 构建。公开 HTTP 入口生成三份 `Demo.v1.MKP`，ARM 为 20660 字节，JTAG 为 176 字节，ISP 为 239 字节。生产固件的 FatFs、屏幕调度、按目录触发和查数均通过模型，其中两份 HPM 包各自达到 5/5，重挂载后保留计数。类型不符时执行次数为零。证据为 `F:/MKLink-Build/v4-package-content-20261206/interop.json`。该模型覆盖内容识别和执行。普通 V4 首次刷入此镜像后，实际 INFO 扩展页 1 为 0x000000FF。product_ext 原为 8 位，第 8 位在回报前被截断；上位机因而在写盘之前拒绝 HPM 的 .MKP 部署。
+
+- 固件修订 `0a3036df` 使用 32 位字段，已加入完整 INFO 回复帧回归。旧镜像 `0b80a521` 的真机结果取代先前基于模型的部署判断。新版验收须记录实机能力位和部署结果。
+- 本机已覆盖安装上位机 `29005919`，原桌面快捷方式启动正常，安装后 3835 个文件校验一致。安装版独立生成 ARM、HPM JTAG 和 UART ISP 三个镜像同名包。F746 双 FLM 验证使用目录中 64 KiB 的 RAM 工作区。记录见 `F:/MKLink-Build/reports/v053-install-29005919/installed-check.json`。
