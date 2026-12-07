@@ -140,8 +140,28 @@ def test_unsupported_policy_or_unconfirmed_voltage_produces_no_package(project, 
     assert result.status_code == 422 and result.content[:4] != b'MKP1'
 
 
-def test_fragment_with_unknown_algorithm_granularity_never_exports_or_installs(project, tmp_path, monkeypatch):
+@pytest.mark.parametrize('erase_all', [False, True])
+def test_fragment_with_unknown_granularity_exports_padded_flash_page(project, erase_all):
     app, config, files = project
+    config.update(model='V4', erase_all_before_download=erase_all)
+    config['firmwares'] = config['firmwares'][1:]
+    config['firmwares'][0]['upload_index'] = 0
+    files = [('firmware_files', ('app.hex', b':020000040800F2\n:020002000102F9\n:00000001FF\n')), files[-1]]
+    client = TestClient(app)
+    form = {'config_json': json.dumps(config)}
+    preview = client.post('/api/offline-download/package', data=form, files=files)
+    result = client.post('/api/offline-download/package?download=true', data=form, files=files)
+    assert preview.status_code == result.status_code == 200, (preview.text, result.content[:100])
+    manifest = inspect_package(result.content)
+    assert preview.json()['manifest']['sha256'] == manifest['sha256']
+    assert manifest['program_bytes'] == 8 and manifest['erase_bytes'] == (4096 if erase_all else 512)
+    assert result.content.endswith(b'\xff\xff\x01\x02' + b'\xff' * 4)
+
+
+def test_unknown_option_region_fragment_never_exports_or_installs(project, tmp_path, monkeypatch):
+    app, config, files = project
+    from mklink.cmsis_dap.models import MemoryRegion
+    app.state.online_flash.target_memory_provider = lambda _: (MemoryRegion('OTP', 0x08000000, 4096, True),)
     config['firmwares'] = config['firmwares'][:1]
     files = [('firmware_files', ('boot.bin', b'odd')), files[-1]]
     client = TestClient(app)
@@ -191,6 +211,7 @@ def test_connected_v3_preview_uses_negotiated_format_without_touching_probe(proj
 
 def test_native_deployment_and_trigger_preserve_probe_id_and_CRC(project, native, monkeypatch):
     app, config, files = project
+    files[0] = ('firmware_files', ('boot.bin', b'boot!'))
     bridge, link, disk, row = native
     monkeypatch.setattr('mklink.probes.select_probe', lambda key: row.copy())
     monkeypatch.setattr('mklink.probe_volumes.resolve_volume', lambda key: {'root': str(disk), 'probe_id': key})
@@ -218,7 +239,9 @@ def test_native_deployment_and_trigger_preserve_probe_id_and_CRC(project, native
     assert result.status_code == 200, result.text
     deployed = result.json()
     assert deployed['sha256'] == fingerprints[0] and deployed['slot'] == 1 and 'receipt' not in deployed
-    assert inspect_package((disk / 'MKLINK.MKP').read_bytes())['crc32'] == deployed['package_crc']
+    deployed_package = (disk / 'MKLINK.MKP').read_bytes()
+    assert b'boot!\xff\xff\xff' in deployed_package
+    assert inspect_package(deployed_package)['crc32'] == deployed['package_crc']
     assert not any(f[0] == 0x1c for f in link.frames)
     result = client.post(path + '/trigger', json={'model': 'V3'})
     assert result.status_code == 409 and 'task_format' in result.text

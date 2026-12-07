@@ -95,7 +95,7 @@ def _check_program_alignment(algorithm, address, length):
         raise ValueError(f'PROGRAM must be aligned to the algorithm minimum program unit ({unit} bytes)')
 
 
-def _image_plan(algorithm, segments, erase_mode):
+def _image_plan(algorithm, segments, erase_mode, *, fill_erased_pages):
     if erase_mode not in ('sector', 'chip'):
         raise ValueError('Erase mode must be sector or chip')
     ordered = sorted(segments, key=lambda segment: segment[0])
@@ -106,6 +106,7 @@ def _image_plan(algorithm, segments, erase_mode):
     sectors = {}
     runs = []
     last_end = None
+    unit = algorithm.min_program_unit or (algorithm.page_size if fill_erased_pages else 1)
     for address, data in ordered:
         if not isinstance(data, bytes):
             raise ValueError('Image segment data must be bytes')
@@ -122,19 +123,19 @@ def _image_plan(algorithm, segments, erase_mode):
                 if len(sectors) >= MAX_RECORDS:
                     raise ValueError('Image exceeds the MKP1 sector record limit')
                 cursor = start + size
-        # Only the cells actually touched by input data may be programmed.
-        # For an unknown write granule we only concatenate adjacent original
-        # data; the full-page check below must then pass without any padding.
-        unit = algorithm.min_program_unit or 1
+        # Derive erases from the original bytes above. Padding a touched cell
+        # or page must never add an erase. inspect_package checks coverage.
         aligned = address - (address - algorithm.flash_base) % unit
         stop = end + (-(end - algorithm.flash_base) % unit)
+        if stop > algorithm.flash_base + algorithm.flash_size:
+            raise ValueError(f'补齐后的写入范围 [{aligned:#010x}, {stop:#010x}) 超出所选 Flash。'
+                             ' Aligned program range extends beyond the selected FlashDevice')
         if runs and aligned <= runs[-1][0] + len(runs[-1][1]):
             run_start, content = runs[-1]
         else:
             run_start, content = aligned, bytearray()
             runs.append((run_start, content))
-        # Avoid filling large contiguous firmware spans twice. At most the two
-        # edge cells contain erased bytes absent from the source.
+        # Overwrite padding from earlier segments in this same cell or page.
         offset = address - run_start
         if offset > len(content):
             content.extend(bytes([algorithm.erased_value]) * (offset - len(content)))
@@ -231,7 +232,8 @@ def _policy_record(policy, feature_page1=0):
 
 def build_offline_groups(groups, *, erase_mode='sector', clock_hz=0, verify=True, reset_run=True,
                          attach_profile=None, checks=(), before_actions=(), after_actions=(), connect_under_reset=False,
-                         policy=None, uses_cm7_flash=False, max_success_count=None, required_features=None, required_feature_page1=0):
+                         policy=None, uses_cm7_flash=False, max_success_count=None, required_features=None, required_feature_page1=0,
+                         page_fill_algorithms=()):
     from .mux import encode_attach_profile
     rows = []
     if attach_profile is not None:
@@ -253,7 +255,8 @@ def build_offline_groups(groups, *, erase_mode='sector', clock_hz=0, verify=True
     rows.extend(_action_records(before_actions, {3}))
     plans = []
     for algorithm, segments in groups:
-        erases, programs = _image_plan(algorithm, segments, erase_mode)
+        erases, programs = _image_plan(algorithm, segments, erase_mode,
+                                      fill_erased_pages=any(algorithm is item for item in page_fill_algorithms))
         plans.append((_data_record(Kind.ALGO, 0, algorithm.to_mkla()), erases, programs))
     active = None
     for phase in (1, 2):
@@ -512,7 +515,8 @@ def inspect_package(payload):
                     intervals = erased.get(active_id, ())
                     pos = bisect_right(intervals, (address, _U32 + 1)) - 1
                     if pos < 0 or not intervals[pos][0] <= address < end <= intervals[pos][1]:
-                        raise ValueError('Programming extends beyond the preceding erases for this algorithm')
+                        raise ValueError(f'写入范围 [{address:#010x}, {end:#010x}) 超出此算法在本次作业的擦除范围。'
+                                         ' Programming extends beyond the preceding erases for this algorithm')
                     item['sha256'] = hashlib.sha256(data).hexdigest()
                 else:
                     if began_program or address < last_erase.get(active_id, 0):

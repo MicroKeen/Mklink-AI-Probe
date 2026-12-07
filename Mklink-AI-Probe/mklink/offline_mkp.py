@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import re
 
 from mklink.offline_download import OfflineDownloadError
 
@@ -70,6 +71,21 @@ def _same_algorithm_token(selected, catalog_token):
             and target_from_source_token(selected).casefold() == target_from_source_token(catalog_token).casefold())
 
 
+def _can_fill_flash_pages(algorithm, file_name, records, regions, board_external):
+    """Accept the validated firmware window, including an external board loader."""
+    start = algorithm.flash_base
+    end = start + algorithm.flash_size
+    mapped = [region for region in regions if region.start < end and start < region.end]
+    if not (mapped or board_external):
+        return False
+    if any(not region.is_flash or not region.writable or region.unsafe_sector_erase for region in mapped):
+        return False
+    # Some Packs expose option bytes and one-time storage as writable Flash.
+    names = [file_name, *(item.file_name for item in records), *(region.name for region in mapped)]
+    return not any(re.search(r'option|otp|fuse|uicr|ficr|(?:^|[^a-z])(?:opt|ob)(?:[^a-z]|$)', name, re.I)
+                   for name in names)
+
+
 def compile_project(payload, config, firmware_sources, algorithm_sources, services, *, for_use=True):
     from mklink.cmsis_dap.algorithm_catalog import discover_flash_algorithms
     from mklink.cmsis_dap.images import ImageInspector
@@ -97,6 +113,7 @@ def compile_project(payload, config, firmware_sources, algorithm_sources, servic
         flash_ranges = _merged_flash_ranges(regions)
         catalog = discover_flash_algorithms(target_part, paths=services.paths)
     groups = {}
+    page_fill_algorithms = []
     algorithms = {item.id.casefold(): item for item in config.algorithms}
 
     def image_parts():
@@ -152,6 +169,9 @@ def compile_project(payload, config, firmware_sources, algorithm_sources, servic
                 if config.erase_all_before_download:
                     raise OfflineDownloadError('Chip erase exceeds the selected target or bank capacity')
                 algorithm = algorithm.limit_flash(selected.flash_base, limit - selected.flash_base)
+            if algorithm.min_program_unit is None and _can_fill_flash_pages(
+                    algorithm, selected.file_name, records, regions, board_external):
+                page_fill_algorithms.append(algorithm)
             groups[selected.id] = (algorithm, [], limit)
         algorithm, segments, limit = groups[selected.id]
         for address, data in additions:
@@ -280,7 +300,7 @@ def compile_project(payload, config, firmware_sources, algorithm_sources, servic
         erase_mode='chip' if config.erase_all_before_download else 'sector',
         clock_hz=config.swd_clock_hz, verify=config.verify_after_download,
         reset_run=False, attach_profile=profile, checks=checks, policy=policy,
-        required_features=required or None, required_feature_page1=required_page1,
+        required_features=required or None, required_feature_page1=required_page1, page_fill_algorithms=page_fill_algorithms,
         before_actions=before, after_actions=after, uses_cm7_flash=uses_cm7_flash(target_part),
         connect_under_reset=payload.get('connect_under_reset', False), max_success_count=payload.get('max_success_count'),
     )
