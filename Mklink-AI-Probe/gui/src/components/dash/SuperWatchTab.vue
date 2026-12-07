@@ -3,15 +3,24 @@
     <div class="watch-catalog-pane">
       <div v-if="replayChannels" class="replay-catalog">
         <strong>{{ tr('日志通道', 'Log channels') }}</strong>
-        <div v-for="name in replayChannels" :key="name" class="replay-channel">
-          <label>
-            <input type="checkbox" :checked="!replayHidden.has(name)" @change="setReplayVisibility(name, ($event.target as HTMLInputElement).checked)">
-            <span>{{ name }}<small>{{ latestValues[name] ?? '—' }}</small></span>
-          </label>
-          <button v-if="replayChannels.length > 1" type="button" class="panel-btn"
-            :disabled="replayHidden.has(name) && !replayPanes.has(name)"
-            :aria-label="replayPaneLabel(name) + ' · ' + name" @click="toggleReplayPane(name)">{{ replayPaneLabel(name) }}</button>
-        </div>
+        <form class="replay-group-editor" @submit.prevent="addReplayGroup">
+          <input v-model.trim="groupName" maxlength="128" :aria-label="tr('分组名称', 'Group name')" :placeholder="tr('分组名称', 'Group name')">
+          <button class="panel-btn" :disabled="!groupName || replayGroups.length >= 128">{{ tr('新增分组', 'New group') }}</button>
+        </form>
+        <section v-for="group in replayGroups" :key="group.id" class="replay-group">
+          <strong>{{ group.name }}</strong>
+          <div v-for="name in group.channels" :key="name" class="replay-channel">
+            <label>
+              <input type="checkbox" :checked="!replayHidden.has(name)" @change="setReplayVisibility(name, ($event.target as HTMLInputElement).checked)">
+              <span>{{ name }}<small>{{ latestValues[name] ?? '—' }}</small></span>
+            </label>
+            <select :value="group.id" :aria-label="tr('移入分组', 'Move to group') + ' · ' + name"
+              @change="moveReplayChannel(name, ($event.target as HTMLSelectElement).value)">
+              <option v-for="target in replayGroups" :key="target.id" :value="target.id">{{ target.name }}</option>
+              <option v-if="group.channels.length > 1 && replayGroups.length < 128" value="">{{ tr('分离窗口', 'Split plot') }}</option>
+            </select>
+          </div>
+        </section>
       </div>
       <div v-show="!replayChannels" class="watch-source-tabs">
         <button :class="{ active: source === 'variables' }" @click="source = 'variables'">{{ tr('程序变量', 'Variables') }}</button>
@@ -62,7 +71,7 @@
         :array-snapshot-path="snapshotPath"
         @latest-values="latestValues = $event"
         @replay-channels="setReplayChannels"
-        @replay-panes="replayPanes = new Map($event)"
+        @replay-groups="replayGroups = $event"
         @visibility-change="(path, visible) => replayChannels ? setReplayVisibility(path, visible) : setChannelVisibility(path, visible)"
       >
         <template #actions>
@@ -118,16 +127,18 @@ const source = ref('variables')
 const latestValues = shallowRef<Record<string, number | boolean>>({})
 const replayChannels = shallowRef<string[] | null>(null)
 const replayHidden = shallowRef(new Set<string>())
-const replayPanes = shallowRef(new Map<string, string>())
-function replayPaneLabel(name: string) {
-  return replayPanes.value.has(name) ? tr('合并窗口', 'Merge plot') : tr('分离窗口', 'Split plot')
+const replayGroups = shallowRef<{ id: string; name: string; channels: string[] }[]>([])
+const groupName = ref('')
+async function addReplayGroup() {
+  if (!groupName.value) return
+  await waveformPanel.value?.execute('waveform.plot', { command: 'add', label: groupName.value })
+  groupName.value = ''
 }
-function toggleReplayPane(name: string) {
-  const group = replayPanes.value.get(name)
-  return waveformPanel.value?.execute('waveform.plot', group ? { command: 'merge', group } : { command: 'split', name })
+function moveReplayChannel(name: string, group: string) {
+  return waveformPanel.value?.execute('waveform.plot', group ? { command: 'assign', name, group } : { command: 'split', name })
 }
 function setReplayChannels(channels: string[] | null) {
-  if (!channels) replayPanes.value = new Map()
+  if (!channels) { replayGroups.value = []; groupName.value = '' }
   if (!replayChannels.value || !channels) replayHidden.value = new Set()
   replayChannels.value = channels
 }
@@ -316,7 +327,10 @@ defineExpose({ catalog, read, execute, restore })
 .replay-catalog { padding: 12px; overflow: auto; }
 .replay-channel { display: flex; align-items: center; gap: 8px; padding: 8px 0; border-bottom: 1px solid var(--border); }
 .replay-channel label { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; overflow-wrap: anywhere; }
-.replay-channel button { flex-shrink: 0; }
+.replay-group { margin-top: 12px; }
+.replay-group-editor { display: flex; gap: 6px; margin: 8px 0; }
+.replay-group-editor input { min-width: 0; flex: 1; }
+.replay-channel select { max-width: 45%; }
 .replay-catalog small { display: block; color: var(--accent); margin-top: 4px; }
 .watch-catalog-pane :deep(.symbol-panel) { flex: 1; min-height: 0; }
 .watch-source-tabs { display: flex; border-bottom: 1px solid var(--border); flex: 0 0 auto; }

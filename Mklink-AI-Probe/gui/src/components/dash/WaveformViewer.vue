@@ -4,7 +4,7 @@
     class="waveform-viewer"
     :class="{ 'superwatch-desktop': props.mode === 'SuperWatch' }"
   ></div>
-  <Teleport v-if="recordHost" :to="recordHost"><SuperWatchRecording ref="recordingControl" @state="updateRecordingLabel" /></Teleport>
+  <Teleport v-if="recordHost" :to="recordHost"><SuperWatchRecording ref="recordingControl" :get-workspace="() => getViewer()?.recordingWorkspace?.()" @state="updateRecordingLabel" /></Teleport>
   <Teleport v-if="actionsHost" :to="actionsHost"><slot name="actions" /></Teleport>
 </template>
 
@@ -46,6 +46,7 @@ const props = withDefaults(defineProps<{
 const emit = defineEmits<{
   'latest-values': [values: Record<string, number>]
   'replay-channels': [channels: string[] | null]
+  'replay-groups': [groups: { id: string; name: string; channels: string[] }[]]
   'replay-panes': [panes: [string, string][]]
   'visibility-change': [path: string, visible: boolean]
 }>()
@@ -214,6 +215,7 @@ function onReplay(event: Event) {
   emit('latest-values', detail.values)
 }
 function onReplayPanes(event: Event) {
+  emit('replay-groups', getViewer()?.replayGroups?.() || [])
   emit('replay-panes', (event as CustomEvent<[string, string][]>).detail)
 }
 

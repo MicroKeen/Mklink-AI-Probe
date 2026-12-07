@@ -43,6 +43,16 @@ describe('indexed capture playback', () => {
     expect(view.channels[0].columns[0]).toBe(1)
     expect(slices.mock.calls.filter(c => payloads.includes(c[0]!)).map(c=>c[0])).toEqual([payloads[1]])
   })
+  it.each([false, true])('reads recorded groups and late channel membership (interrupted=%s)', async interrupted => {
+    const layout = {groups: [{name:'Main', height:240}, {name:'Pair', height:200}], defaultGroup:0}
+    const { file } = capture('superwatch', ['a', 'b'].map((name, i) => ({
+      meta: {start:i, end:i, rows:1, gap:0, loss:false, tracks:{[name]:[1,i,2,i,2,i,2,i,2]},
+        ...(i ? {} : {layout}), groupMembers:{[name]:[1,i]}},
+      rows: [{_t:i, [name]:2}],
+    })), interrupted)
+    expect((await indexedWaveform(file)).metadata.layout).toEqual({...layout, members:{a:[1,0], b:[1,1]}})
+  })
+
   it.each(['serial','rtt'] as const)('seeks to the right %s frame and restores finished blocks after an interruption', async kind => {
     const {file} = capture(kind, [10,21].map(start => ({
       meta: {start,end:start+1,rows:2,gap:0,loss:false,tracks:{A:[2,start,start+1]}},

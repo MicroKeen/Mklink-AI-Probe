@@ -3495,9 +3495,14 @@ def create_app(
         return get_managers()["superwatch"].recording_status()
 
     @app.post("/api/dash/superwatch/recording/start")
-    async def superwatch_recording_start(directory: str = Body(..., embed=True, min_length=1, max_length=4096)):
+    async def superwatch_recording_start(directory: str = Body(..., min_length=1, max_length=4096),
+                                        workspace: dict | None = Body(None)):
         try:
-            return await run_in_threadpool(get_managers()["superwatch"].start_recording, directory)
+            from mklink.watch_workspace import recording_layout
+            if workspace is None:
+                workspace = (await superwatch_workspace())['workspace']
+            layout = recording_layout(workspace)
+            return await run_in_threadpool(get_managers()["superwatch"].start_recording, directory, layout)
         except OSError as exc:
             from mklink.work_files import file_error
             raise HTTPException(400, file_error('创建 SuperWatch 工程日志', exc, directory)) from exc

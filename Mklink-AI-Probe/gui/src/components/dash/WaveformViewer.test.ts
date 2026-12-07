@@ -342,6 +342,30 @@ describe('WaveformViewer VOFA binary transport', () => {
       expect(probe.serializeState().workspace.panes).toHaveLength(1)
     } finally { runtime.viewer.endReplay(); window.removeEventListener('mklink:workspace-split', sharedEdit); runtime.cleanup() }
   })
+  it('opens recorded groups in order, moves individual channels, and reuses matching live groups for legacy logs', async () => {
+    const runtime = await loadRttViewerRuntime('SuperWatch')
+    const { viewer } = runtime
+    const panes = [{ id: 'main', name: 'Main' }, { id: 'live', name: 'Live' }]
+    const live = { version: 2, defaultGroup: 'main', groups: panes, panes, signals: { a: { pane: 'live' } } }
+    const channels = ['a', 'b', 'c'].map(name => ({ name }))
+    const metadata = { duration: 1, rows: 3, channels }
+    try {
+      viewer.setWorkspace(live)
+      viewer.beginReplay({ ...metadata, layout: { groups: [{ name: 'A' }, { name: 'B' }], defaultGroup: 1, members: { a: [0, 2], b: [0, 1] } } }, vi.fn())
+      expect(viewer.replayGroups().map((g: any) => [g.name, g.channels])).toEqual([['A', ['b', 'a']], ['B', ['c']]])
+      await viewer.execute('waveform.plot', { command: 'add', label: 'Pair' })
+      const group = viewer.replayGroups()[2].id
+      for (const name of ['a','c']) await viewer.execute('waveform.plot', { command: 'assign', name, group })
+      expect(viewer.replayGroups()[2].channels).toEqual(['a','c'])
+      expect(viewer.replayGroups()[0].channels).toEqual(['b'])
+      viewer.endReplay()
+      viewer.beginReplay(metadata, vi.fn())
+      expect(viewer.replayGroups().map((g: any) => [g.name, g.channels])).toEqual([['Main', ['b','c']], ['Live', ['a']]])
+      viewer.endReplay()
+      expect(runtime.probe.serializeState().workspace).toEqual(live)
+    } finally { runtime.cleanup() }
+  })
+
   it('replays in the original canvas, isolates live updates, and restores the current live channels', async () => {
     const runtime = await loadRttViewerRuntime('SuperWatch')
     try {

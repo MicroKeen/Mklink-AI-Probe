@@ -190,7 +190,7 @@ def test_worker_startup_does_not_block_acquisition(tmp_path, monkeypatch):
     import threading
     entered, release = threading.Event(), threading.Event()
     class DelayedRecorder:
-        def __init__(self, directory):
+        def __init__(self, directory, **kwargs):
             entered.set()
             assert release.wait(2)
         def status(self): return {'state': 'recording', 'active': True}

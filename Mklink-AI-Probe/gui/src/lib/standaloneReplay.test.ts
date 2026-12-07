@@ -35,6 +35,11 @@ it('keeps standalone CLI playback in its original canvas and isolates the target
     expect(plot('log.field').textContent).toBe('Merge plot')
     plot('log.field').click()
     expect(document.querySelector<HTMLElement>('#chart-wrap')!.style.minHeight).toBe('260px')
+    const select = document.querySelector<HTMLSelectElement>('.replay-group[data-name="log"]')!
+    const shared = Array.from(select.options).find(option => option.text === 'state')!
+    select.value = shared.value
+    select.dispatchEvent(new Event('change', { bubbles: true }))
+    expect(document.querySelector('.replay-group[data-name="log"] option[selected]')?.textContent).toBe('state')
     expect(control).not.toHaveBeenCalled()
     ;(document.querySelector('#btn-start') as HTMLButtonElement).click()
     ;(document.querySelector('#btn-pause') as HTMLButtonElement).click()

@@ -2484,7 +2484,7 @@ class SuperWatchStreamManager:
                 raise RuntimeError('Recording changed; refresh its status before converting')
             return recorder.export()
 
-    def start_recording(self, directory: str) -> dict:
+    def start_recording(self, directory: str, layout=None) -> dict:
         from mklink.superwatch_recording import SuperWatchRecorder
 
         with self._recording_lock:
@@ -2493,7 +2493,7 @@ class SuperWatchStreamManager:
             if not self.running and self._thread is not None and self._thread.is_alive():
                 raise RuntimeError('SuperWatch acquisition is still stopping')
             # Worker startup/file creation must not hold the acquisition lock.
-            recorder = SuperWatchRecorder(directory)
+            recorder = SuperWatchRecorder(directory, layout=layout)
             try:
                 with self._read_lock:
                     if not self.running and self._thread is not None and self._thread.is_alive():

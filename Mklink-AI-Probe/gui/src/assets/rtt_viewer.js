@@ -385,22 +385,53 @@ function separatedReplayChannels() {
   return binaryChannelNames.filter(function(name) { return assignedPane(watchWorkspace, name) !== watchWorkspace.defaultGroup; })
     .map(function(name) { return [name, assignedPane(watchWorkspace, name)]; });
 }
+function replayGroups() {
+  if (!replaySession) return [];
+  return watchWorkspace.panes.map(function(pane) {
+    var names = binaryChannelNames.filter(function(name) { return assignedPane(watchWorkspace, name) === pane.id; });
+    names.sort(function(a, b) { return (watchWorkspace.signals[a]?.order ?? Infinity) - (watchWorkspace.signals[b]?.order ?? Infinity); });
+    return {id: pane.id, name: pane.name, channels: names};
+  });
+}
+function recordingWorkspace() {
+  // A recording started during playback uses the backend's current live workspace.
+  if (replaySession || !watchWorkspace) return;
+  var layout = watchWorkspace;
+  return {version: 2, defaultGroup: layout.defaultGroup, groups: layout.panes,
+    signals: Object.fromEntries(Object.entries(layout.signals).map(function([name, style]) {
+      return [name, {group: assignedPane(layout, name), order: style.order}];
+    }))};
+}
 function dispatchWorkspaceEvent(event) {
   if (!replaySession && (!root || viewerKey === CONFIG.mode)) { window.dispatchEvent(event); return; }
   var next = JSON.parse(JSON.stringify(watchWorkspace || { version: 2, groups: [{ id: 'main', name: 'Main', height: 240 }], panes: [{ id: 'main', name: 'Main', height: 240 }], signals: {} }));
   var detail = event.detail;
   var defaultGroup = next.defaultGroup || next.panes[0].id;
   if (event.type === 'mklink:workspace-split') {
-    if (replaySession && assignedPane(next, detail.path) !== defaultGroup) return;
+    if (replaySession) {
+      var current = assignedPane(next, detail.path);
+      if (current !== defaultGroup && !binaryChannelNames.some(function(name) { return name !== detail.path && assignedPane(next, name) === current; })) return;
+      if (next.panes.length >= 128) throw new Error('Group limit reached');
+    }
     var id = replaySession ? 'replay-' + binaryChannelNames.indexOf(detail.path) : 'plot-' + crypto.randomUUID();
+    if (next.panes.some(function(p) { return p.id === id; })) id = 'plot-' + crypto.randomUUID();
     next.panes.push({ id: id, name: signalLabel(detail.path), height: 200, collapsed: false });
     next.signals[detail.path] = Object.assign({}, next.signals[detail.path], { pane: id });
+  } else if (replaySession && event.type === 'mklink:replay-add') {
+    next.panes.push({id: 'plot-' + crypto.randomUUID(), name: detail.label, height: 200});
+  } else if (replaySession && event.type === 'mklink:replay-assign') {
+    next.signals[detail.name].pane = detail.group;
   } else if (event.type === 'mklink:workspace-merge') {
     Object.keys(next.signals).forEach(function(name) { if (next.signals[name].pane === detail.group) next.signals[name].pane = defaultGroup; });
     next.panes = next.panes.filter(function(p) { return p.id !== detail.group || p.id === defaultGroup; });
   } else if (event.type === 'mklink:workspace-resize') next.panes = detail;
   else if (event.type === 'mklink:workspace-import') next = detail;
-  if (replaySession) { applyWorkspace(next); return; }
+  if (replaySession) {
+    next.groups = next.panes;
+    Object.values(next.signals).forEach(function(style) { style.group = style.pane; });
+    applyWorkspace(next);
+    return;
+  }
   var shared = sharedWorkspaceSnapshot || next;
   var signalPanes = Object.create(null), sourcePanes = Object.create(null);
   Object.keys(next.signals).forEach(function(name) {
@@ -481,6 +512,7 @@ function applyWorkspace(value) {
   frozenSharedYRange = null;
   if (!replaySession) requestBinaryVisibleRangeAfterTimelineChange();
   if (replaySession && root) {
+    if (chartLegend) delete chartLegend.dataset.signature;
     root.dispatchEvent(new CustomEvent('mklink:replay-panes', {detail: separatedReplayChannels()}));
   }
   var wrap=document.getElementById('chart-wrap');
@@ -790,7 +822,7 @@ function setSplitChannel(name) {
   if (!IS_SUPERWATCH_MODE || !FIELDS[name] || !FIELDS[name].visible) return false;
   if (watchWorkspace) {
     if (replaySession && assignedPane(watchWorkspace, name) !== watchWorkspace.defaultGroup) {
-      dispatchWorkspaceEvent(new CustomEvent('mklink:workspace-merge', {detail: {group: assignedPane(watchWorkspace, name)}}));
+      dispatchWorkspaceEvent(new CustomEvent('mklink:replay-assign', {detail: {name: name, group: watchWorkspace.defaultGroup}}));
       return true;
     }
     dispatchWorkspaceEvent(new CustomEvent('mklink:workspace-split', {detail: {path: name}}));
@@ -3834,6 +3866,38 @@ function updateReplayControls() {
   badge.className = playing ? 'status-running' : 'status-paused';
 }
 
+function replayWorkspace(layout, live) {
+  var main = {id: 'main', name: t('replay_main'), height: 240};
+  var panes = [main], defaultId = main.id;
+  var styles = Object.fromEntries(binaryChannelNames.map(function(name) {
+    return [name, Object.assign({}, signalStyle(name), {pane: defaultId, group: defaultId})];
+  }));
+  if (layout) {
+    panes = layout.groups.map(function(g, i) {
+      return {id: 'recorded-' + i, name: g.name, height: g.height};
+    });
+    var defaultPane = panes[layout.defaultGroup];
+    defaultId = defaultPane.id;
+    binaryChannelNames.forEach(function(name) {
+      var member = layout.members[name];
+      var pane = member && panes[member[0]];
+      styles[name].pane = styles[name].group = (pane || defaultPane).id;
+      delete styles[name].order;
+      if (member && Number.isInteger(member[1])) styles[name].order = member[1];
+    });
+  } else if (live && binaryChannelNames.some(function(name) { return Object.hasOwn(live.signals, name); })) {
+    defaultId = live.defaultGroup || live.panes[0].id;
+    var used = new Set([defaultId]);
+    binaryChannelNames.forEach(function(name) {
+      var pane = assignedPane(live, name);
+      styles[name].pane = styles[name].group = pane;
+      used.add(pane);
+    });
+    panes = live.panes.filter(function(p) { return used.has(p.id); }).map(function(p) { return Object.assign({}, p); });
+  }
+  return {version: 2, defaultGroup: defaultId, groups: panes, panes: panes, signals: styles};
+}
+
 function beginReplay(metadata, control) {
   if (!IS_SUPERWATCH_MODE) return false;
   if (replaySession) endReplay();
@@ -3865,11 +3929,8 @@ function beginReplay(metadata, control) {
   document.getElementById('btn-apply-interval').disabled = true;
   document.getElementById('btn-apply-buffer').disabled = true;
   canvas.dataset.source = 'replay';
-  var main = {id: 'main', name: t('replay_main'), height: 240};
-  var styles = Object.fromEntries(binaryChannelNames.map(function(name) {
-    return [name, Object.assign({}, signalStyle(name), {pane: main.id})];
-  }));
-  applyWorkspace({version: 2, defaultGroup: main.id, groups: [main], panes: [main], signals: styles});
+  workspaceSignature = null;
+  applyWorkspace(replayWorkspace(metadata.layout, liveWorkspace));
   updateReplayControls();
   updateTimelineInteractionUI();
   drawChart(); drawMinimap();
@@ -3981,6 +4042,8 @@ if (typeof window !== 'undefined') {
   binaryViewer.flushPreferences = function() { clearTimeout(viewerPreferenceTimer); saveViewerPreferences(true); };
   binaryViewer.getFormulas = function() { return binaryChannelNames.map(function(name) { return signalStyle(name).formula || ''; }); };
   binaryViewer.beginReplay = beginReplay;
+  binaryViewer.recordingWorkspace = recordingWorkspace;
+  binaryViewer.replayGroups = replayGroups;
   binaryViewer.setReplayPosition = setReplayPosition;
   binaryViewer.renderReplayView = renderReplayView;
   binaryViewer.endReplay = endReplay;
@@ -6482,7 +6545,7 @@ var semanticActions = [
   semanticAction('channels', 'Choose this panel’s signal subset', { names: { type: 'array', items: semanticName, maxItems: 500 } }, ['names']),
   semanticAction('channel', 'Set visibility, color, numeric format and precision', { name: semanticName, visible: semanticBoolean, color: { type: 'string', maxLength: 7 }, format: semanticEnum(['auto', 'dec', 'hex', 'bin']), precision: { type: 'integer', minimum: 0, maximum: 12 } }, ['name']),
   semanticAction('style', 'Override signal presentation in this panel', { name: semanticName, alias: { type: 'string', maxLength: 256 }, color: { type: 'string', maxLength: 7 }, emphasis: semanticBoolean, renderMode: semanticEnum(['line', 'points']), formula: { type: 'string', maxLength: 256 } }, ['name']),
-  semanticAction('plot', 'Split a signal into a plot, merge a plot, or resize its height', { command: semanticEnum(['split', 'merge', 'resize']), name: semanticName, group: semanticName, height: { type: 'integer', minimum: 100, maximum: 2000 } }, ['command']),
+  semanticAction('plot', 'Split, merge or resize plots, or create a replay group and assign a channel to it', { command: semanticEnum(['split', 'merge', 'resize', 'add', 'assign']), label: { type: 'string', maxLength: 128 }, name: semanticName, group: semanticName, height: { type: 'integer', minimum: 100, maximum: 2000 } }, ['command']),
   semanticAction('legend', 'Show or hide the chart legend', { visible: semanticBoolean }, ['visible']),
   semanticAction('column', 'Configure a watch table column', { key: semanticEnum(WATCH_COLUMNS.map(function(c) { return c.key; })), visible: semanticBoolean, width: { type: 'integer', minimum: 44, maximum: 1000 } }, ['key']),
   semanticAction('viewport', 'Set time span in seconds, normalized position, or reset to latest', { span: { type: 'number', minimum: 0.000001, maximum: 86400 }, offset: { type: 'number', minimum: 0, maximum: 1 }, reset: semanticBoolean }),
@@ -6533,8 +6596,11 @@ function validateSemanticAction(action, args) {
     window.__mklinkCompileSignalFormula(args.formula);
   }
   if (action === 'waveform.plot') {
+    if ((args.command === 'add' || args.command === 'assign') && !replaySession) throw new Error('Open a recording first');
+    if (args.command === 'add' && (!args.label?.trim() || watchWorkspace.panes.length >= 128)) throw new Error('Enter a group name, up to 128 groups');
+    if (args.command === 'assign' && !binaryChannelNames.includes(args.name)) throw new Error('Unknown replay channel');
     if (args.command === 'split' && !args.name) throw new Error('Signal name is required');
-    if (args.command !== 'split' && (!args.group || !watchWorkspace || !watchWorkspace.panes.some(function(p) { return p.id === args.group; }))) throw new Error('Unknown plot group');
+    if (['merge', 'resize', 'assign'].includes(args.command) && (!args.group || !watchWorkspace || !watchWorkspace.panes.some(function(p) { return p.id === args.group; }))) throw new Error('Unknown plot group');
     if (args.command === 'resize' && args.height === undefined) throw new Error('Plot height is required');
   }
   return { valid: true };
@@ -6681,7 +6747,8 @@ async function executeSemanticAction(action, args, context) {
     if (args.color !== undefined) FIELDS[args.name].color = args.color;
     requestBinaryVisibleRangeAfterTimelineChange();
   } else if (action === 'waveform.plot') {
-    if (args.command === 'split') dispatchWorkspaceEvent(new CustomEvent('mklink:workspace-split', { detail: { path: args.name } }));
+    if (args.command === 'add' || args.command === 'assign') dispatchWorkspaceEvent(new CustomEvent('mklink:replay-' + args.command, {detail: args}));
+    else if (args.command === 'split') dispatchWorkspaceEvent(new CustomEvent('mklink:workspace-split', { detail: { path: args.name } }));
     else if (args.command === 'merge') dispatchWorkspaceEvent(new CustomEvent('mklink:workspace-merge', { detail: { group: args.group } }));
     else dispatchWorkspaceEvent(new CustomEvent('mklink:workspace-resize', { detail: watchWorkspace.panes.map(function(p) { return p.id === args.group ? Object.assign({}, p, { height: args.height }) : p; }) }));
   } else if (action === 'waveform.legend') setChartLegendVisible(args.visible);

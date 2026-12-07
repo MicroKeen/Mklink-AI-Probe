@@ -38,7 +38,7 @@ import { pickDirectory } from '../../lib/filePicker'
 import { takeGuiDirectory } from '../../lib/guiFileSelection'
 import { language } from '../../composables/useLanguage'
 import { domainAction, requireDomain, type DomainArgs } from '../../lib/domainActions'
-const props = withDefaults(defineProps<{ endpoint?: string; name?: string; channel?: number; disabled?: boolean }>(), {
+const props = withDefaults(defineProps<{ endpoint?: string; name?: string; channel?: number; disabled?: boolean; getWorkspace?: () => Record<string, unknown> | undefined }>(), {
   endpoint: '/api/dash/superwatch/recording', name: 'SuperWatch', channel: 0, disabled: false,
 })
 const storageKey = `mklink.${props.name.toLowerCase()}.recordDirectory`
@@ -142,7 +142,7 @@ async function start(strict: unknown = false, context?: SemanticExecutionContext
   statusGeneration++
   busy.value = true; error.value = ''
   try {
-    update(await request(route('start'), { directory: directory.value, ...(props.name === 'SuperWatch' ? {} : { channel: props.channel }) }, context))
+    update(await request(route('start'), { directory: directory.value, ...(props.name === 'SuperWatch' ? { workspace: props.getWorkspace?.() } : { channel: props.channel }) }, context))
     localStorage.setItem(projectStorageKey, directory.value)
     dialog.value?.close()
   } catch (caught) { error.value = String(caught); if (strict === true) throw caught }
@@ -158,7 +158,7 @@ async function stop(strict: unknown = false, context?: SemanticExecutionContext)
 async function convert() {
   statusGeneration++
   busy.value = true; error.value = ''
-  try { update(await request(route('export'), { path: status.value.path, ...(props.name === 'SuperWatch' ? {} : { channel: props.channel }) })) }
+  try { update(await request(route('export'), { path: status.value.path, ...(props.name === 'SuperWatch' ? { workspace: props.getWorkspace?.() } : { channel: props.channel }) })) }
   catch (caught) { error.value = String(caught) }
   finally { busy.value = false }
 }

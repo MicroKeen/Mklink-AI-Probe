@@ -4,6 +4,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from queue import Empty, Queue
 from threading import Event
+import json
 import time as real_time
 
 import pytest
@@ -54,7 +55,9 @@ def test_midnight_changes_files_while_recorder_stays_active(kind, tmp_path):
 
 
 def test_superwatch_worker_splits_one_batch_at_midnight_and_exports_all_days(tmp_path):
-    recorder = SuperWatchRecorder(tmp_path)
+    layout = {'groups': [{'name': 'Default', 'height': 200}, {'name': '电压', 'height': 240}],
+              'defaultGroup': 0, 'members': {'voltage': [1, 0], 'unused': [1, 1]}}
+    recorder = SuperWatchRecorder(tmp_path, layout=layout)
     try:
         recorder.append(array('f', [11, 12, 13]), array('d', [1000, 1100, 1200]),
                         [{'name': 'voltage'}], boundaries={1: 2},
@@ -65,6 +68,14 @@ def test_superwatch_worker_splits_one_batch_at_midnight_and_exports_all_days(tmp
         status = recorder.stop()
     a, b = map(Path, status['paths'])
     assert footer(a)['complete'] and footer(b)['complete']
+    from mklink.recording_file import BLOCK
+    for path in (a, b):
+        with path.open('rb') as stream:
+            stream.readline()
+            size, _ = BLOCK.unpack(stream.read(BLOCK.size))
+            meta = json.loads(stream.read(size))
+        assert meta['layout']['groups'] == layout['groups']
+        assert meta['groupMembers'] == {'voltage': [1, 0]}
     assert list(capture_rows(a)) == [{'voltage': 11, '_t': 1.0}]
     assert list(capture_rows(b)) == [
         {'event': 'discontinuity', 'reason': 2}, {'voltage': 12, '_t': 1.1}, {'voltage': 13, '_t': 1.2}]

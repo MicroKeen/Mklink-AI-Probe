@@ -151,7 +151,13 @@ window.__waveformViewers.SuperWatch = {
     metadata.channels.forEach(function(channel) { channels[channel.name] = {type: 'float'}; });
     applyChannelMetadata(channels);
     Object.keys(FIELDS).forEach(function(name) { FIELDS[name].ringBuf = new RingBuffer(4096); });
-    replaySession = {control: control, live: live, duration: Math.max(.001, metadata.duration), playing: false, split: new Set()};
+    var layout = metadata.layout;
+    var groups = layout ? layout.groups.map(function(g) { return g.name; }) : [CONFIG.lang === 'en' ? 'Main' : '默认分组'];
+    var defaultGroup = layout?.defaultGroup ?? 0;
+    replaySession = {control: control, live: live, duration: Math.max(.001, metadata.duration), playing: false,
+      groups: groups, defaultGroup: defaultGroup, soloGroups: new Map(), membership: new Map(metadata.channels.map(function(channel) {
+        return [channel.name, layout?.members[channel.name]?.[0] ?? defaultGroup];
+      }))};
     _watchStructGen++;
     replayLiveState = collectionState; replayLiveMetadata = null;
     paused = true; collectionState = 'paused';
@@ -1116,7 +1122,13 @@ function _buildWatchRowHtml(name, m) {
     '</span>'
   );
   if (replaySession && Object.keys(FIELDS).length > 1) {
-    var split = replaySession.split.has(name);
+    var group = replaySession.membership.get(name);
+    var split = group !== replaySession.defaultGroup;
+    visHtml += '<select class="replay-group" data-name="' + escapeHtml(name) + '" aria-label="' +
+      (CONFIG.lang === 'en' ? 'Move to group' : '移入分组') + ' · ' + escapeHtml(name) + '">' +
+      replaySession.groups.map(function(label, i) {
+        return '<option value="' + i + '"' + (group === i ? ' selected' : '') + '>' + escapeHtml(label) + '</option>';
+      }).join('') + '</select>';
     var action = CONFIG.lang === 'en' ? (split ? 'Merge plot' : 'Split plot') : (split ? '合并窗口' : '分离窗口');
     visHtml += '<button type="button" class="panel-btn replay-split-channel" data-name="' + escapeHtml(name) + '" aria-label="' + action + ' · ' + escapeHtml(name) + '">' + action + '</button>';
   }
@@ -1267,7 +1279,11 @@ function _bindWatchDelegates(tbody) {
   tbody._delegatesBound = true;
   tbody.addEventListener('change', function(e) {
     var el = e.target;
-    if (el.classList.contains('watch-visible-toggle')) {
+    if (replaySession && el.classList.contains('replay-group')) {
+      replaySession.membership.set(el.dataset.name, Number(el.value));
+      _watchStructGen++;
+      updateWatchTable(); drawChart();
+    } else if (el.classList.contains('watch-visible-toggle')) {
       setChannelVisible(el.dataset.name, el.checked);
     } else if (el.classList.contains('watch-child-add-toggle')) {
       var childPath = el.dataset.childPath;
@@ -1297,7 +1313,12 @@ function _bindWatchDelegates(tbody) {
     var plotButton = e.target.closest('.replay-split-channel');
     if (plotButton && replaySession) {
       var path = plotButton.dataset.name;
-      if (!replaySession.split.delete(path)) replaySession.split.add(path);
+      var group = replaySession.defaultGroup;
+      if (replaySession.membership.get(path) === group) {
+        if (!replaySession.soloGroups.has(path)) replaySession.soloGroups.set(path, replaySession.groups.push(path) - 1);
+        group = replaySession.soloGroups.get(path);
+      }
+      replaySession.membership.set(path, group);
       _watchStructGen++;
       updateWatchTable();
       drawChart();
@@ -2145,13 +2166,12 @@ function drawChart() {
   }
   var names = Object.keys(FIELDS).sort();
   var paneIndex = null, paneCount = 1;
-  if (replaySession && replaySession.split.size) {
-    paneIndex = new Map();
-    paneCount = names.some(function(name) { return FIELDS[name].visible && !replaySession.split.has(name); }) ? 1 : 0;
-    names.forEach(function(name) {
-      if (FIELDS[name].visible && replaySession.split.has(name)) paneIndex.set(name, paneCount++);
-    });
-    paneCount = Math.max(1, paneCount);
+  if (replaySession) {
+    var used = new Set(names.filter(function(name) { return FIELDS[name].visible; }).map(function(name) { return replaySession.membership.get(name); }));
+    var visibleGroups = new Map();
+    replaySession.groups.forEach(function(_, index) { if (used.has(index)) visibleGroups.set(index, visibleGroups.size); });
+    paneIndex = new Map(names.map(function(name) { return [name, visibleGroups.get(replaySession.membership.get(name))]; }));
+    paneCount = Math.max(1, visibleGroups.size);
   }
   var minHeight = paneCount > 1 ? paneCount * 130 + 'px' : '';
   if (wrap.style.minHeight !== minHeight) {

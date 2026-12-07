@@ -38,6 +38,26 @@ function lastStarted(entries, time) {
   return lo - 1;
 }
 
+function recordingLayout(blocks) {
+  const header = blocks[0].layout;
+  if (!Array.isArray(header?.groups) || !header.groups.length || header.groups.length > 128 ||
+      !header.groups.every(group => typeof group?.name === 'string' && group.name.trim() && group.name.length <= 128)) return;
+  const groups = header.groups.map(group => ({
+    name: group.name, height: Number.isFinite(group.height) ? Math.min(1000, Math.max(100, group.height)) : 200,
+  }));
+  const validGroup = i => Number.isInteger(i) && i >= 0 && i < groups.length;
+  const members = Object.create(null);
+  for (const block of blocks) {
+    for (const name of Object.keys(block.tracks)) {
+      const member = block.groupMembers?.[name];
+      if (Array.isArray(member) && validGroup(member[0])) {
+        members[name] = [member[0], Number.isInteger(member[1]) ? member[1] : null];
+      }
+    }
+  }
+  return {groups, defaultGroup: validGroup(header.defaultGroup) ? header.defaultGroup : 0, members};
+}
+
 export async function indexedWaveform(file) {
   const recording = await openRecording(file, 'superwatch');
   const { blocks } = recording, origin = blocks[0].start, duration = blocks.at(-1).end - origin;
@@ -150,5 +170,5 @@ export async function indexedWaveform(file) {
   const channels = [...tracks].map(([name, c]) => ({ name, count: c.count }));
   const overview = await range(0, duration, duration, 512, [...tracks.keys()], false, {}, true);
   return { range, metadata: { duration, origin, rows, values, format: 'mklog', incomplete: !recording.complete,
-    channels, overview: overview.channels } };
+    layout: recordingLayout(blocks), channels, overview: overview.channels } };
 }
