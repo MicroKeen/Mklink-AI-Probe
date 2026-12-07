@@ -124,6 +124,7 @@ async function loadReplayFile(path: string, context?: { fetch: typeof fetch }): 
   } finally { replayFileRequests.delete(controller) }
 }
 function requestLatestVisibleRange(interactive = false): void {
+  if (!props.active) return
   if (visibleRequestInFlight !== null) {
     visibleRangePending = true
     visibleRangePendingInteractive ||= interactive
@@ -466,9 +467,11 @@ watch(() => props.deviceConnected, (val) => {
 watch(() => props.active, visible => {
   if (visible) {
     startVofaStatusPolling(true)
+    requestLatestVisibleRange(true)
   } else {
     stopVofaStatusPolling()
-    binary.stop()
+    // SuperWatch owns the capture history in its stream worker, including frozen samples.
+    if (props.mode !== 'SuperWatch') binary.stop()
   }
 })
 

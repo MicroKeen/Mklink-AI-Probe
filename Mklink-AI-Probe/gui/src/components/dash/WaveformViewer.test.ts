@@ -551,7 +551,7 @@ describe('WaveformViewer VOFA binary transport', () => {
     }
   })
 
-  it('releases the hidden waveform reader and ignores late status and producer starts until visible again', async () => {
+  it('ignores late status and producer starts while hidden without releasing SuperWatch history', async () => {
     let resolveStatus!: (value: Response) => void
     const fetchMock = vi.spyOn(globalThis, 'fetch')
       .mockImplementationOnce(() => new Promise<Response>(resolve => { resolveStatus = resolve }))
@@ -562,7 +562,7 @@ describe('WaveformViewer VOFA binary transport', () => {
       expect(mocks.binary.start).not.toHaveBeenCalled()
       await wrapper.setProps({ active: true })
       await wrapper.setProps({ active: false })
-      expect(mocks.binary.stop).toHaveBeenCalledOnce()
+      expect(mocks.binary.stop).not.toHaveBeenCalled()
       resolveStatus(new Response(JSON.stringify({ items: [] })))
       window.dispatchEvent(new CustomEvent('mklink:vofa-stream-state', { detail: 'running' }))
       await new Promise(resolve => setTimeout(resolve, 0))
@@ -574,6 +574,20 @@ describe('WaveformViewer VOFA binary transport', () => {
       wrapper.unmount()
       fetchMock.mockRestore()
     }
+  })
+
+  it('keeps the active reader and frozen history across a dashboard tab switch', async () => {
+    const wrapper = mount(WaveformViewer, { props: { mode: 'SuperWatch', deviceConnected: true } })
+    try {
+      await new Promise(resolve => setTimeout(resolve, 0))
+      expect(mocks.binary.start).toHaveBeenCalled()
+      mocks.binary.reset.mockClear()
+      await wrapper.setProps({ active: false })
+      await wrapper.setProps({ active: true })
+      await new Promise(resolve => setTimeout(resolve, 0))
+      expect(mocks.binary.stop).not.toHaveBeenCalled()
+      expect(mocks.binary.reset).not.toHaveBeenCalled()
+    } finally { wrapper.unmount() }
   })
 
   it('keeps SuperWatch subscribed after stop so another GUI can restart it', async () => {
