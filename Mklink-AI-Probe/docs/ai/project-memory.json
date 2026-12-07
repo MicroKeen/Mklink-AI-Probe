@@ -1,11 +1,11 @@
 {
   "schema_version": 1,
-  "updated_at": "2026-12-07",
+  "updated_at": "2026-12-08",
   "repository": {
     "url": "https://github.com/MicroKeen/Mklink-AI-Probe",
     "project_root": "Mklink-AI-Probe",
     "branch": "codex/v0.5.4-fixes",
-    "head": "Windows x64 安装包和完整 Skill 已从 6efeaa49 构建并覆盖本地 0.5.3，包含 0244ad0e 的 SuperWatch 回放分组和 c9505730 的切页历史修复。已交付的 Linux 测试包基于 3f524f99。",
+    "head": "Windows x64 加密限次与通用包导出测试版构建自 b1a4cfee。此前覆盖本机的桌面和 Skill 为 6efeaa49，已交付的 Linux 测试包为 3f524f99。",
     "remote_head": "microkeen/main 基线 7595a0dd，开发分支跟踪 microkeen/codex/v0.5.4-fixes",
     "working_tree": "主仓库 `E:/software/HPM5300/Mklink-AI-Probe` 保留在 `codex/v0.5.2-fixes` 的 `bbd6f053`。交接时有 455 个未跟踪文件和 3 条 stash。同名远端旧分支已清理；[PR #99](https://github.com/MicroKeen/Mklink-AI-Probe/pull/99) 保留同一提交。"
   },
@@ -14,7 +14,7 @@
   },
   "current_session": {
     "current_task": "0.5.4 脱机通用包本地导出和普通 V4 加密限次作业。",
-    "status": "通用包已在无下载器连接时导出并在普通 V4 烧录；加密限次已与普通 V4 工程固件联测。台架已恢复。"
+    "status": "Windows 0.5.4 测试安装包已验证。使用相同 FLM 工作区时，无设备后台的浏览器导出与普通 V4 实际烧录的通用包逐字节一致。受保护累计额度已与普通 V4 隔离测试固件联测，台架已恢复。"
   },
   "milestones": [
     {

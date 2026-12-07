@@ -27,3 +27,7 @@ Chrome 在模拟设备列表为空、拦截并统计探针连接的环境下经�
 相关后端回归通过 1074 项，跳过 1 项；前端通过 98 项，生产页面构建成功。客户测试用的普通 V4 工程候选采用正式分区，另经固件侧构建和模型验证。上述实板配对及限次试验使用隔离测试分区。
 
 现场验收记录位于 `F:/MKLink-Build/reports/v054-encrypted-quota/`，包括 `hardware.json`、`browser-result.json` 和 `interop-result.json`。独立回读与台架恢复记录位于 `F:/MKLink-Build/v4-mke1-20261207/`。
+
+## Windows 测试安装包
+
+Windows x64 NSIS 由提交 `b1a4cfee` 构建，SHA-256 为 `8e1084ec5a619bfdf939ab06a7c04c00af5f51dc72daf0161d312fdba5ce2840`，位于 `F:/MKLink-Build/artifacts/v054-quota-b1a4cfee/`。解包后核对了构建清单中的 3835 个文件。测试使用包内后端，在独立目录启动无设备会话，PATH 仅含 Windows 系统目录。CLI 和 HTTP 对同一工程的导出完全相同。在浏览器中选用与实板一致的 FLM 及 RAM 工作区后，导出文件与实板已烧录的文件逐字节一致；其 SHA-256 为 `9a50da13de5c0a0ad80e4191592cf737a6f207cf49f81b3b7abae1b230b7c50b`。本轮检查了安装包内容，保留了本机既有的桌面安装。
