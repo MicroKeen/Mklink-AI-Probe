@@ -9,6 +9,13 @@ export interface ReleaseHistoryEntry {
 
 export const releaseHistory: ReleaseHistoryEntry[] = [
   {
+    version: '0.5.4', date: '2026-12-07',
+    summary: '脱机烧录支持不足整页的固件数据',
+    summaryEn: 'Offline flashing supports partial firmware pages',
+    changes: ['生成脱机烧录包时，可在本次擦除范围内补齐固件数据所在的 Flash 页。HEX 中没有数据的整页会跳过。'],
+    changesEn: ['Offline packaging can complete partial Flash pages within the planned erases. It skips whole pages that contain no image data.'],
+  },
+  {
     version: '0.5.3', date: '2026-12-06',
     summary: '跨日记录、波形查看与脱机烧录',
     summaryEn: 'Daily logs, waveform tools and offline flashing',
