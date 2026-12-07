@@ -6,11 +6,11 @@
 
 - 更新时间：`2026-12-07`
 - 分支：`codex/v0.5.4-fixes`
-- HEAD：`b69893af（0.5.4 Windows 测试包源码）`
+- HEAD：`16b5c9d9（XMC4800 上位机制包联调）；上一份 0.5.4 Windows 测试安装包源码为 b69893af`
 - 远端 HEAD：`microkeen/main 基线 7595a0dd，开发分支跟踪 microkeen/codex/v0.5.4-fixes`
 - 工作树：主仓库 `E:/software/HPM5300/Mklink-AI-Probe` 保留在 `codex/v0.5.2-fixes` 的 `bbd6f053`。交接时有 455 个未跟踪文件和 3 条 stash。同名远端旧分支已清理；[PR #99](https://github.com/MicroKeen/Mklink-AI-Probe/pull/99) 保留同一提交。
-- 当前任务：在 E:/Codex-Worktrees/mklink-v0.5.4-fixes 维护 0.5.4。首个上位机修复涉及稀疏镜像的脱机 MKP 打包。
-- 状态：`Windows x64 0.5.4 本地测试包已生成，等待用户用原始工程和实板复测。`
+- 当前任务：在 E:/Codex-Worktrees/mklink-v0.5.4-fixes 维护 0.5.4，与 V3 固件配合验证 XMC4800-E196x2048 的脱机编程准备。
+- 状态：`本地上位机、MKP 样包和 V3 执行器模型已联调。XMC4800 实板验证待完成。`
 
 ## 里程碑
 
@@ -19,6 +19,7 @@
 
 ## 验证证据
 
+- **V3 脱机编程准备复位**：V3 + XMC4800-E196x2048 的内置目录名和厂商 DFP 名生成相同的合成样包（CRC32 C5912176），V4 同芯片和 V3 F144 对照包与 10aa9790 基线逐字节一致。444 项相关测试通过。固件模型在命令和按键入口均先校验 SCU_IDCHIP，随后完成准备复位和擦写；错误芯片 ID 在复位前退出。旧 V3.8.0 解析器拒绝新包。注入读取 DHCSR、等待停核和停核复核故障可区分三个阶段。
 - **0.5.4 脱机打包**：411 项相关回归通过。使用 Windows NSIS 包内的桌面后端和 CLI，分别用 PY32F032x8、STM32F407ZGTx、GD32W515PIQ6 的内置 FLM（页长 128、1024、4096 字节）和有页内、页间空洞的测试 HEX 制包。按扇区与全片擦除共六组的预览和导出 SHA-256 一致，逐字节核对了目标页和空洞。桌面健康、版本、脱机界面和冻结 MCP 检查通过。安装向导与三款实板待复测。[草稿 PR #107](https://github.com/MicroKeen/Mklink-AI-Probe/pull/107)。
 - **正式包**：双源完整下载校验通过。Windows 已在本机覆盖安装并从原快捷方式启动；0.5.2 桌面能收到升级提示。完整 Skill 经主源及备用源升级，保留用户文件，MCP 验证通过。[跨平台构建](https://github.com/MicroKeen/Mklink-AI-Probe/actions/runs/47673023777) · [签名更新验收](https://github.com/MicroKeen/Mklink-AI-Probe/actions/runs/47676261239)。
 - **连续记录**：RTT 默认采集取消 24 小时时限；RTT、UART、SuperWatch 在后台电脑本地日期变化后，收到下一条数据时切换日志。已用模拟输入跨过实际零点，48 小时场景使用模拟时钟。[跨日验收](../verification/v053-daily-capture.md)。
@@ -37,8 +38,9 @@
 
 ## 下一动作
 
-1. 待用户用原始 HEX 和相同 FLM 在 V4 上复测部署到 U 盘、脱机烧录及校验。
-2. 后续 0.5.4 修复沿用当前开发分支。MCXA154 的复位反馈由下载器固件另行跟踪。
+1. 用候选 V3 固件及含 XMC4800 制包修复的上位机，复测 XMC4800-E196x2048 的首次擦除、实际写入、回读与完成复位。联调用 MKP 为合成测试数据，仅用于模型。
+2. 待用户用原始 HEX 和相同 FLM 在 V4 上复测部署到 U 盘、脱机烧录及校验。
+3. 后续 0.5.4 修复沿用当前开发分支。MCXA154 的复位反馈由下载器固件另行跟踪。
 
 ## 已知限制
 
