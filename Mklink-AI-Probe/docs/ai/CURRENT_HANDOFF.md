@@ -5,12 +5,12 @@
 ## 当前断点
 
 - 更新时间：`2026-12-07`
-- 分支：`main`
-- HEAD：`v0.5.3 / 1f12602e（发布基线）`
-- 远端 HEAD：`下轮以 git fetch microkeen 后的 microkeen/main 为准`
+- 分支：`codex/v0.5.4-fixes`
+- HEAD：`b69893af（0.5.4 Windows 测试包源码）`
+- 远端 HEAD：`microkeen/main 基线 7595a0dd，开发分支跟踪 microkeen/codex/v0.5.4-fixes`
 - 工作树：主仓库 `E:/software/HPM5300/Mklink-AI-Probe` 保留在 `codex/v0.5.2-fixes` 的 `bbd6f053`。交接时有 455 个未跟踪文件和 3 条 stash。同名远端旧分支已清理；[PR #99](https://github.com/MicroKeen/Mklink-AI-Probe/pull/99) 保留同一提交。
-- 当前任务：0.5.3 发布收尾；下一轮在独立分支处理用户提出的 0.5.4 问题。
-- 状态：`0.5.3 已正式发布，等待首个 0.5.4 问题。`
+- 当前任务：在 E:/Codex-Worktrees/mklink-v0.5.4-fixes 维护 0.5.4。首个上位机修复涉及稀疏镜像的脱机 MKP 打包。
+- 状态：`Windows x64 0.5.4 本地测试包已生成，等待用户用原始工程和实板复测。`
 
 ## 里程碑
 
@@ -19,12 +19,14 @@
 
 ## 验证证据
 
+- **0.5.4 脱机打包**：411 项相关回归通过。使用 Windows NSIS 包内的桌面后端和 CLI，分别用 PY32F032x8、STM32F407ZGTx、GD32W515PIQ6 的内置 FLM（页长 128、1024、4096 字节）和有页内、页间空洞的测试 HEX 制包。按扇区与全片擦除共六组的预览和导出 SHA-256 一致，逐字节核对了目标页和空洞。桌面健康、版本、脱机界面和冻结 MCP 检查通过。安装向导与三款实板待复测。[草稿 PR #107](https://github.com/MicroKeen/Mklink-AI-Probe/pull/107)。
 - **正式包**：双源完整下载校验通过。Windows 已在本机覆盖安装并从原快捷方式启动；0.5.2 桌面能收到升级提示。完整 Skill 经主源及备用源升级，保留用户文件，MCP 验证通过。[跨平台构建](https://github.com/MicroKeen/Mklink-AI-Probe/actions/runs/47673023777) · [签名更新验收](https://github.com/MicroKeen/Mklink-AI-Probe/actions/runs/47676261239)。
 - **连续记录**：RTT 默认采集取消 24 小时时限；RTT、UART、SuperWatch 在后台电脑本地日期变化后，收到下一条数据时切换日志。已用模拟输入跨过实际零点，48 小时场景使用模拟时钟。[跨日验收](../verification/v053-daily-capture.md)。
 - **调试与性能**：依[上位机回归基线](../verification/v043-host-baseline.md)。普通 V4 + STM32H743、SWD 30 MHz 对照 [USB7 A 和 USB7 反测](../verification/v043-control-ilm-b-ab.md) 两列，按相同采样与并发负载比较。F103RET6 的 V3/V4 对照及原始凭据索引见 `F:/MKLink-Build/artifacts/MKLink-baselines-v0.5.3/`。
 
 ## 架构决策
 
+- V3/V4 的 MKP 脱机作业遇到未知最小编程单位时，用 FLM 的擦除值补齐普通可写 Flash 中镜像实际触及的编程页。由原始镜像和擦除选项决定擦除范围，校验每个补齐页均被同一算法的先行擦除覆盖。特殊存储区仍要求足够的显式数据。
 - 桌面、Web、CLI、Skill、MCP 共用后台。变更连接、烧录或采集时验证受影响的入口和多下载器隔离；按每台设备实际协商的能力选择协议，保留旧固件路径。
 - 构建和测试统一通过 `scripts/build_workspace.ps1`，`-BuildRoot F:/MKLink-Build`。Windows 使用 PowerShell 7 和 UTF-8。
 
@@ -35,8 +37,8 @@
 
 ## 下一动作
 
-1. 在主仓库执行 `git fetch microkeen`，核对最新 main、同名本地和远端分支、工作树、工作区状态及 stash。从最新 main 在 `E:/Codex-Worktrees/` 创建独立 `codex/v0.5.4-fixes` 并推送同名上游；遇到已有分支先核对来源与差异。
-2. 报告实际路径、HEAD、上游、与 main 的差异及记忆校验结果，等待用户给出首个问题。
+1. 待用户用原始 HEX 和相同 FLM 在 V4 上复测部署到 U 盘、脱机烧录及校验。
+2. 后续 0.5.4 修复沿用当前开发分支。MCXA154 的复位反馈由下载器固件另行跟踪。
 
 ## 已知限制
 
