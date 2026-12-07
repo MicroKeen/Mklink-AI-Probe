@@ -608,6 +608,8 @@ def export_local_project(project, output):
     payload = json.loads(project.read_text(encoding='utf-8-sig'))
     if not isinstance(payload, dict) or not is_package_project(payload):
         raise OfflineDownloadError('Select model V3 or V4 and task_format mkp_v1')
+    if type(payload.get('max_success_count')) is int and payload['max_success_count'] == 0:
+        del payload['max_success_count']  # A local export must be usable without a probe-created .STA.
     for row in [*payload.get('algorithms', []), *payload.get('firmwares', [])]:
         if not isinstance(row, dict):
             raise OfflineDownloadError('Expected an algorithm or firmware object')
@@ -1246,23 +1248,26 @@ def create_offline_download_router(
     async def package_counter(request: Request, payload: dict = Body(...)):
         return await counter_operation(request, payload, listing=False)
 
-    def compile_mkp(payload, config, firmware_sources, algorithm_sources, *, for_use=True):
+    def compile_mkp(payload, config, firmware_sources, algorithm_sources, *, for_use=True, limited_inner=False):
         from mklink.cmsis_dap.errors import FlashError
         try:
             missing = [a.file_name for a in config.algorithms if a.id not in algorithm_sources]
             if missing:
                 raise OfflineDownloadError('Select the original FLM file: ' + ', '.join(missing))
-            return compile_project(payload, config, firmware_sources, algorithm_sources, online_services, for_use=for_use)
+            return compile_project(payload, config, firmware_sources, algorithm_sources, online_services,
+                                   for_use=for_use, limited_inner=limited_inner)
         except (ValueError, FlashError, OSError) as error:
             raise HTTPException(422, str(error)) from error
 
-    async def package_preview(request, payload, firmware_files=(), flm_files=(), *, download=False):
+    async def package_preview(request, payload, firmware_files=(), flm_files=(), *, download=False, host_only=False):
         from mklink.mkp import inspect_package, package_crc
         if not is_package_project(payload):
             raise OfflineDownloadError('Select MKP v1 package format')
         config = parse_offline_config(payload)
+        if host_only and any(a.source_kind == 'existing' for a in config.algorithms):
+            raise OfflineDownloadError('保存到电脑需要本地 FLM 或已安装的器件包。')
         disk_root = None
-        if any(a.source_kind in ('existing', 'profile') for a in config.algorithms):
+        if not host_only and any(a.source_kind in ('existing', 'profile') for a in config.algorithms):
             from mklink.probe_volumes import resolve_volume
             runtime = getattr(request.app.state, 'shared_runtime', None)
             if runtime is not None and runtime.info.get('probe_id') not in (None, 'lobby'):
@@ -1270,15 +1275,19 @@ def create_offline_download_router(
         with tempfile.TemporaryDirectory(prefix='mklink-mkp-') as raw_temp:
             sources = await asyncio.to_thread(_resolve_sources, config, firmware_files, flm_files,
                                               Path(raw_temp), disk_root, online_services.paths, package=True)
-            package = await asyncio.to_thread(compile_mkp, payload, config, *sources, for_use=download)
+            package = await asyncio.to_thread(compile_mkp, payload, config, *sources, for_use=download,
+                                               limited_inner=bool(config.max_success_count) and not download)
         if download:
             return Response(package, media_type='application/octet-stream',
                             headers={'Content-Disposition': f'attachment; filename="{config.package_name}"'})
         manifest = inspect_package(package)
+        if config.max_success_count:
+            manifest.update(max_success_count=config.max_success_count, requires_encryption=True)
         return {'model': config.model, 'task_format': 'mkp_v1', 'script_name': config.job_path(config.package_name),
                 'package_crc': package_crc(package), 'manifest': manifest,
                 'script': json.dumps(manifest, indent=2, ensure_ascii=False)}
 
+    @router.post("/export-host-package")
     @router.post("/package")
     async def package_file(request: Request, config_json: str = Form(...), download: bool = False,
                            firmware_files: List[UploadFile] = File(default=[]),
@@ -1287,7 +1296,12 @@ def create_offline_download_router(
             payload = json.loads(config_json)
             if not isinstance(payload, dict):
                 raise OfflineDownloadError('Offline project must be an object')
-            return await package_preview(request, payload, firmware_files, flm_files, download=download)
+            host_only = request.url.path.endswith('/export-host-package')
+            if (download or host_only) and payload.get('max_success_count'):
+                raise OfflineDownloadError('请使用制包方凭据并选择指定下载器，生成加密限次包。')
+            if host_only and type(payload.get('max_success_count')) is int and payload['max_success_count'] == 0:
+                del payload['max_success_count']  # A portable copy must run without a companion counter file.
+            return await package_preview(request, payload, firmware_files, flm_files, download=download or host_only, host_only=host_only)
         except (ValueError, OSError, RuntimeError) as error:
             raise HTTPException(422, str(error)) from error
         finally:
@@ -1367,6 +1381,7 @@ def create_offline_download_router(
         request_id: Optional[str] = Form(None),
         firmware_files: List[UploadFile] = File(default=[]),
         flm_files: List[UploadFile] = File(default=[]),
+        issuer_credential: Optional[UploadFile] = File(default=None),
     ) -> object:
         from mklink.discovery import find_microkeen_disk
 
@@ -1379,6 +1394,26 @@ def create_offline_download_router(
                 raise OfflineDownloadError("offline config must be an object")
             native = is_package_project(payload)
             config = parse_offline_config(payload)
+            credential = None
+            if config.max_success_count:
+                from ipaddress import ip_address
+                try:
+                    local = request.client and ip_address(request.client.host).is_loopback
+                except ValueError:
+                    local = False
+                origin = request.headers.get('origin')
+                allowed_origins = (f'{request.url.scheme}://{request.url.netloc}', 'tauri://localhost',
+                                   'http://tauri.localhost', 'https://tauri.localhost')
+                if (not local or request.url.hostname not in ('localhost', '127.0.0.1', '::1')
+                        or (origin is not None and origin not in allowed_origins)
+                        or '/remote-windows/' in request.url.path
+                        or any(name in request.headers for name in ('forwarded', 'x-forwarded-for', 'x-forwarded-host'))):
+                    raise HTTPException(403, '限次制包需要在可信电脑上直接连接所选下载器。')
+                if issuer_credential is None:
+                    raise OfflineDownloadError('请提供制包方凭据和原始固件。')
+                credential = await issuer_credential.read(33)
+                if len(credential) != 32:
+                    raise OfflineDownloadError('制包方凭据须为 32 字节。')
             runtime = getattr(request.app.state, 'shared_runtime', None)
             if (native or config.native_hpm_job) and runtime is None:
                 raise HTTPException(409, 'Deploy MKP files through an identity-bound shared backend')
@@ -1433,7 +1468,12 @@ def create_offline_download_router(
                                 raise HTTPException(409, 'Selected probe does not advertise MKP support')
                             options = {'directory': config.package_directory, 'filename': config.package_name} if config.package_directory else {}
                             try:
-                                receipt = deploy_job(bridge, package, slot=1, probe_id=probe_id, **options)
+                                if credential is not None:
+                                    from mklink.mkp_transport import deploy_limited_job
+                                    receipt = deploy_limited_job(bridge, package, probe_id=probe_id, directory=config.package_directory,
+                                        filename=config.package_name, source=source_id, maximum=config.max_success_count, credential=credential)
+                                else:
+                                    receipt = deploy_job(bridge, package, slot=1, probe_id=probe_id, **options)
                             except JobNotStarted as error:
                                 raise HTTPException(422, str(error)) from error
                             return {**receipt, 'model': config.model, 'task_format': 'mkp_v1', 'status': 'deployed',
@@ -1461,10 +1501,17 @@ def create_offline_download_router(
                     _deployment_inputs, payload, firmware_sources, algorithm_sources, temp,
                 )
                 if native:
-                    package = await asyncio.to_thread(compile_mkp, payload, config, firmware_sources, algorithm_sources)
-                    # The same package in two directories has two independent production counters.
-                    identity = (config.package_directory.encode('ascii') + b'\0' if config.package_directory else b'') + package
-                    fingerprint = hashlib.sha256(identity).hexdigest()
+                    package = await asyncio.to_thread(compile_mkp, payload, config, firmware_sources, algorithm_sources,
+                                                       limited_inner=credential is not None)
+                    if credential is not None:
+                        import hmac
+                        from mklink.quota_package import firmware_identity
+                        source_id = await asyncio.to_thread(firmware_identity, config, firmware_sources)
+                        # Receipt identity also covers quota, destination and issuer. No secret is journaled.
+                        fingerprint = hmac.digest(credential, fingerprint.encode('ascii'), 'sha256').hex()
+                    else:
+                        identity = (config.package_directory.encode('ascii') + b'\0' if config.package_directory else b'') + package
+                        fingerprint = hashlib.sha256(identity).hexdigest()
                 elif any(image.algorithm_ids for image in config.firmwares):
                     config, firmware_sources = await asyncio.to_thread(expand_script_hex, config, firmware_sources, algorithm_sources, temp)
                 # Validate the frozen bytes, not a source file that can change while preparing.
@@ -1481,6 +1528,8 @@ def create_offline_download_router(
         finally:
             for upload in list(firmware_files) + list(flm_files):
                 await upload.close()
+            if issuer_credential is not None:
+                await issuer_credential.close()
 
     @router.post("/trigger")
     @router.post("/trigger-job")

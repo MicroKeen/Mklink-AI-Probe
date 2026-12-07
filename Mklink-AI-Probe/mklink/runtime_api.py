@@ -34,6 +34,7 @@ LOCAL_IMAGE_INSPECTION_PATHS = frozenset({
     '/api/online-flash/images/inspect',
     '/api/online-flash/images/inspect-path',
     '/api/offline-download/preview-host-package',
+    '/api/offline-download/export-host-package',
     '/api/offline-download/preview-images',
     '/api/offline-download/inspect-flm',
 })

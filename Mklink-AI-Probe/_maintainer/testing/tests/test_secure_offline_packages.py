@@ -1,0 +1,115 @@
+import hashlib
+import hmac
+import json
+import struct
+from contextlib import nullcontext
+from types import SimpleNamespace
+
+from cryptography.exceptions import InvalidTag
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives.ciphers.aead import AESCCM
+from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+from fastapi.testclient import TestClient
+import pytest
+
+from mklink import quota_package as quota
+from mklink.mkp import build_offline_job, inspect_package
+from mklink.mkp_transport import deploy_limited_job
+from test_mkp_container import algorithm, BASE
+from test_offline_mkp_routes import project
+
+
+def test_portable_export_needs_no_probe_or_state(project, monkeypatch):
+    app, config, files = project
+    def unexpected(*args):
+        pytest.fail('Host export touched the probe')
+    monkeypatch.setattr('mklink.probe_volumes.resolve_volume', unexpected)
+    app.state.shared_runtime = SimpleNamespace(info={'probe_id': 'lobby'})
+    client = TestClient(app)
+    def export():
+        return client.post('/api/offline-download/export-host-package', data={'config_json': json.dumps(config)}, files=files)
+    plain = export()
+    assert plain.status_code == 200 and 'max_success_count' not in inspect_package(plain.content)
+    config['max_success_count'] = 0
+    assert export().content == plain.content
+    config.update(model='V4', max_success_count=4)
+    assert export().status_code == 422
+
+
+def test_authenticated_envelope_and_device_key(algorithm):
+    raw = build_offline_job(algorithm, [(BASE, b'firmware')])
+    receiver = ec.generate_private_key(ec.SECP256R1())
+    uid = b'ABCD0123456789EF'
+    key = quota.device_key(b'a' * 32, uid)
+    assert key != quota.device_key(b'a' * 32, b'0000000000000000')
+    source = hashlib.sha256(b'original').digest()
+    def issue():
+        return quota.seal(raw, uid=uid, public=quota.public_bytes(receiver), key=key, source=source, revision=1, maximum=3)
+    data = issue()
+    assert data != issue() and b'firmware' not in data and raw not in data
+    assert quota.inspect_envelope(data, key=key)['max_success_count'] == 3
+    with pytest.raises(ValueError):
+        quota.inspect_envelope(data, key=bytes(32))
+    for index in (20, 48, 160, 224, len(data)-1):
+        broken = bytearray(data)
+        broken[index] ^= 1
+        with pytest.raises(ValueError):
+            quota.inspect_envelope(broken, key=key)
+    public = ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP256R1(), b'\x04'+data[96:160])
+    digest = hashlib.sha256(data[:192]).digest()
+    def decrypt(private):
+        k = HKDF(hashes.SHA256(),16,data[160:176],b'MKLink/MKE1/ccm'+digest).derive(private.exchange(ec.ECDH(), public))
+        return AESCCM(k).decrypt(data[160:169] + bytes(4), data[256:], digest + struct.pack('<II',0,len(raw)))
+    assert decrypt(receiver) == raw
+    with pytest.raises(InvalidTag):
+        decrypt(ec.generate_private_key(ec.SECP256R1()))
+
+
+def test_reissue_keeps_ledger_and_credentials_off_media(algorithm, tmp_path, monkeypatch):
+    uid = b'0000000000000001'
+    owner = b'c' * 32
+    key = quota.device_key(owner, uid)
+    receiver = ec.generate_private_key(ec.SECP256R1())
+    public = quota.public_bytes(receiver)
+    source = hashlib.sha256(b'first input').digest()
+    job = quota.job_id(key, source)
+    saved = dict(revision=0, used=0, maximum=0)
+    def command(op, body, token, decode):
+        assert op == 0x29 and token == bridge.live_connection_token
+        if body == b'\x00':
+            return decode(bytes(4) + uid + public)
+        if body[0] == 5:
+            return decode(bytes(4) + hmac.digest(key,b'MKLink/MKE1/receiver'+uid+public+body[1:], 'sha256'))
+        pin = 0
+        if body[0] == 3:
+            staged = (tmp_path / body[1:].decode()[1:]).read_bytes()
+            manifest = quota.inspect_envelope(staged, key=key)
+            pin = manifest['crc32']
+            assert manifest['revision'] == saved['revision'] + 1
+            saved.update(revision=manifest['revision'], maximum=manifest['max_success_count'])
+        else:
+            assert body == b'\x04' + job
+        return decode(struct.pack('<I16s6I', 0 if saved['revision'] else 11, job, saved['revision'], saved['revision'],
+                                  saved['used'], saved['maximum'], 0, pin))
+    bridge = SimpleNamespace(_native_product_id=2, read_feature_page1=lambda:0x400, live_connection_token=('a','b','c'),
+                             _command_usb_identity=(1,2,uid.decode()), _native_command_slot=lambda _: nullcontext(),
+                             _claimed_probe_request=command)
+    monkeypatch.setattr('mklink.mkp_transport.bound_disk',lambda *_:('p',tmp_path))
+    raw = build_offline_job(algorithm,[(BASE,b'firmware')])
+    def deploy(maximum, directory='Line', credential=owner, original=source):
+        return deploy_limited_job(bridge,raw,probe_id='p',directory=directory,filename='A.MKP',
+                                  source=original,maximum=maximum,credential=credential)
+    first = deploy(3)
+    path = tmp_path / first['filename']
+    previous = path.read_bytes()
+    saved['used'] = 2
+    for args in [dict(maximum=4,credential=b'b'*32),dict(maximum=4,original=bytes(32)),dict(maximum=1)]:
+        with pytest.raises(ValueError):
+            deploy(**args)
+    assert saved == dict(revision=1,used=2,maximum=3) and path.read_bytes() == previous
+    assert deploy(4)['used'] == 2 and saved == dict(revision=2,used=2,maximum=4)
+    assert deploy(4,directory='Copy')['used'] == 2
+    assert not list(tmp_path.rglob('*.STA'))
+    for path in tmp_path.rglob('*.MKP'):
+        assert path.read_bytes().startswith(b'MKE1') and raw not in path.read_bytes() and key not in path.read_bytes()

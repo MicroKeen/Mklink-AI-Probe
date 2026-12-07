@@ -178,6 +178,8 @@ export interface OfflinePreview {
 }
 
 export interface OfflineDeployResult {
+  used?: number
+  max_success_count?: number
   package_crc?: number
   task_format?: 'mkp_v1' | 'hpm_v1'
   acquisition?: { errors: string[] }

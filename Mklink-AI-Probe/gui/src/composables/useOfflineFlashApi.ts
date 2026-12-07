@@ -126,7 +126,7 @@ export function useOfflineFlashApi() {
   }
 
   async function exportPackage(config: OfflineConfigPayload, firmwareFiles: File[], flmFiles: File[], identityHeaders: Record<string, string> = {}): Promise<Blob> {
-    const response = await fetch(`${base()}/package?download=true`, {
+    const response = await fetch(`${base()}/export-host-package`, {
       method: 'POST', headers: identityHeaders, body: projectForm(config, firmwareFiles, flmFiles),
     })
     if (!response.ok) throw await responseError(response)
@@ -139,8 +139,10 @@ export function useOfflineFlashApi() {
     flmFiles: File[],
     requestId: string = crypto.randomUUID(),
     identityHeaders: Record<string, string> = {},
+    credential?: File,
   ): Promise<OfflineDeployResult> {
     const body = projectForm(config, firmwareFiles, flmFiles)
+    if (credential) body.append('issuer_credential', credential, 'issuer.mkkey')
     body.append('request_id', requestId)
     return request<OfflineDeployResult>('/deploy', { method: 'POST', body,
       headers: { ...identityHeaders, 'X-MKLink-Request-Id': requestId } }).catch(error => {

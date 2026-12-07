@@ -86,7 +86,7 @@ def _can_fill_flash_pages(algorithm, file_name, records, regions, board_external
                    for name in names)
 
 
-def compile_project(payload, config, firmware_sources, algorithm_sources, services, *, for_use=True):
+def compile_project(payload, config, firmware_sources, algorithm_sources, services, *, for_use=True, limited_inner=False):
     from mklink.cmsis_dap.algorithm_catalog import discover_flash_algorithms
     from mklink.cmsis_dap.images import ImageInspector
     from mklink.flm_compiler import compile_flm
@@ -102,6 +102,8 @@ def compile_project(payload, config, firmware_sources, algorithm_sources, servic
     control_profile = control.resolve(config.target_part)
     small_dual = bool(control_profile and control.small_g4(*control_profile))
     validate_project(payload, config)
+    if config.max_success_count and (not limited_inner or config.model != 'V4' or not config.firmwares):
+        raise OfflineDownloadError('设置累计成功上限后须提供原始固件、制包方凭据和普通 V4 的设备授权。')
     if for_use and config.reset_after_download and config.reset_mode == 'power_cycle':
         if type(payload.get('confirm_restore_voltage_mv')) is not int or payload['confirm_restore_voltage_mv'] != config.reset_voltage_mv:
             raise OfflineDownloadError(f'Confirm this package restore voltage explicitly: {config.reset_voltage_mv} mV')
@@ -306,7 +308,8 @@ def compile_project(payload, config, firmware_sources, algorithm_sources, servic
         required_features=required or None, required_feature_page1=required_page1, page_fill_algorithms=page_fill_algorithms,
         preparation_reset=preparation.reset if preparation else None,
         before_actions=before, after_actions=after, uses_cm7_flash=uses_cm7_flash(target_part),
-        connect_under_reset=payload.get('connect_under_reset', False), max_success_count=payload.get('max_success_count'),
+        connect_under_reset=payload.get('connect_under_reset', False),
+        max_success_count=None if limited_inner else config.max_success_count,
     )
     if 'expected_package_sha256' in payload and hashlib.sha256(package).hexdigest() != payload['expected_package_sha256']:
         raise OfflineDownloadError('Package inputs changed since preview; preview and confirm the new package')

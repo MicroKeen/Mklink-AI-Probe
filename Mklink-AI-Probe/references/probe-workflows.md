@@ -66,7 +66,7 @@ ISP link probe 仅观察连接丢失/恢复；成功不等于烧录成功。不�
 触发返回后台 job，使用 `job_status(job_id=...)` 查终态。响应丢失先按 request_id 查
 保留任务；未知或已不在最近 64 项中都不允许盲目重放。
 
-支持原生烧录包的 V3 在本次握手的 INFO 中报告 `NATIVE_JOB_V1=1`。在桌面或 Web 的「脱机烧录」中选 V3、「原生烧录包 (.MKP)」和准确目标料号，选择实际 FLM 及 BIN 或 HEX。BIN 要填写基址，HEX 使用文件记录地址。点击「生成预览」核对完整物理擦除扇区，尤其是启动区、校准区与应用共用扇区的情况。点击「导出烧录包」可保存到电脑；确认所选下载器和卷后，点击「部署到 U 盘」可安装按键作业。全擦、选项字节和保护动作分别核对。缺少算法 Verify 入口时，启用校验会使用独立读回。
+在桌面或 Web 的「脱机烧录」中选择 V3 或 V4、准确的 ARM 目标料号、本地 FLM 及原始 BIN 或 HEX。BIN 需填写装载基址，HEX 使用文件中的地址。取消「限制成功次数」，点击「保存通用 .MKP 到电脑」即可导出普通包。制包时可以拔下下载器。接收方只需这个文件和支持包内烧录功能的下载器。V3 的按键作业使用卷根目录的 `MKLINK.MKP`，V4 可用作业目录和自选文件名。部署前核对擦除扇区，特别是启动区、校准区与应用共用的扇区。
 
 无下载器时也可在主机上导出同一个包：
 
@@ -74,13 +74,15 @@ ISP link probe 仅观察连接丢失/恢复；成功不等于烧录成功。不�
 python -m mklink offline-package project.json --output MKLINK.MKP
 ```
 
-工程使用 UTF-8 JSON，设置 `model` 为 `V3`、`task_format` 为 `mkp_v1`，并提供 `target_part`。本地 `source_path` 相对于工程文件，`firmwares[].algorithm_id` 对应 `algorithms[].id`。板数是单次生产运行的换板次数。密钥绑定、加密、持久配额和自动序列号尚未开放。
+工程使用 UTF-8 JSON，设置 `model` 为 `V3` 或 `V4`、`task_format` 为 `mkp_v1`，并提供 `target_part`。本地 `source_path` 相对于工程文件，`firmwares[].algorithm_id` 对应 `algorithms[].id`。普通包省略 `max_success_count`。板数是单次生产运行的换板次数。
 
 可部署的按键作业位于设备根目录 `MKLINK.MKP`。在线 SDK 使用独立的 `MKLJOB.MKP`。每次原生触发都核对目标下载器和包 CRC；收到结果未知时，先查询原作业记录。
 
-普通 V4 和 HPMLink 在原生 INFO 报告 `PACKAGE_COUNTER_V1=1` 时支持 ARM 脱机包的累计烧录次数。桌面和 Web 的「脱机烧录 → 烧录选项」可以设置成功上限。0 表示只记录次数，1 到 999999 表示跨批次累计成功的最大板数。CLI 工程和 MCP 的 `config` 使用整数 `max_success_count`。省略此字段可生成旧固件兼容包。
+在可信制包电脑上连接支持加密限次的普通 V4（PROBE_INFO 扩展页 1 bit 10），在 ARM/SWD 作业中设置 1 到 999999 的累计成功上限。首次生成并保存制包方凭据，然后「部署到 U 盘」。首次部署会配对这台下载器。制包方保存原始固件和凭据备份，只把加密的 `.MKP` 交给工位。下载器能独立解密和计数。丢失凭据会失去修改该设备额度的能力。
 
-使用「部署到 U 盘」安装计数包。下载器需要同目录下的隐藏文件 `.MKP.STA` 才能运行。重新部署相同包会保留计数，更换包时请另选目录。在「下载器上的烧录次数」点「刷新」并选择包即可读到下载器的实际值。MCP 的 `offline_download` 支持 `counter-packages` 和 `counter`，前者的 `config` 传 `probe_id`，后者另传返回的绝对 `.MKP` 路径 `path`。SDK 可调用 `Device.read_offline_job_counter("/LineA/MKLINK.MKP")`。达到上限后下载器拒绝再次烧录；如果提示上次未完成，先核查该板的实际状态。
+修改加密包的上限时，重新选择相同原始固件、目标、BIN 装载地址和原凭据，向同一台下载器部署。已用 2 次的任务将总上限调为 4 后，显示 2/4，还可成功 2 次。「下载器上的烧录次数」中可以查询。计数由该下载器持久保存，复制或移动包使用同一额度。
+
+旧格式的计数包仍使用原 `.MKP.STA` 文件，两者需一起保留。上限为 0 的计数部署继续只记录使用次数。MCP 的 `offline_download` 支持 `counter-packages` 和 `counter`，前者的 `config` 传 `probe_id`，后者另传绝对 `.MKP` 路径 `path`。SDK 可调用 `Device.read_offline_job_counter("/LineA/MKLINK.MKP")`。遇到未完成的烧录，先核查目标板状态。
 
 
 HPM JTAG 预览/部署的 `config` 示例（替换为实际工程）：

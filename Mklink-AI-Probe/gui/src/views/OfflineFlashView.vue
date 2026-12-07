@@ -19,7 +19,8 @@ import HpmOfflineOtpPanel from '../components/HpmOfflineOtpPanel.vue'
 import HpmIspSettings from '../components/HpmIspSettings.vue'
 import HpmIspOtpPanel from '../components/HpmIspOtpPanel.vue'
 import type { HpmIspOtpChange, HpmIspOtpBatchPlan, HpmIspOtpSnapshot } from '../types/hpmOtp'
-import { API_BASE } from '../lib/runtimeEndpoint'
+import { API_BASE, IS_REMOTE } from '../lib/runtimeEndpoint'
+import { saveBlobFile } from '../lib/downloadTextFile'
 import { flashClocks, formatFlashClock } from '../lib/flashClocks'
 import type { HpmOfflineOtp, HpmIspConfig, HpmIspOfflineOtp } from '../types/offlineFlash'
 import { HPM_ISP_BAUD_RATES } from '../types/offlineFlash'
@@ -33,6 +34,7 @@ import type {
   OfflineAlgorithmCandidate,
   OfflineAlgorithmConfig,
   OfflineConfigPayload,
+  OfflineDeployResult,
   OfflineDiskStatus,
   OfflineFirmwareConfig,
   OfflineSecurityCapability,
@@ -244,6 +246,28 @@ const powerCycleSupport = computed(() => disk.value?.option_power_cycle_v1 ?? (
 ))
 const trackOverride = ref<boolean | null>(null)
 const maxSuccessCount = ref<number | ''>(0)
+const issuerCredential = ref<File | null>(null)
+const savingCredential = ref(false)
+async function createIssuerCredential() {
+  savingCredential.value = true
+  try {
+    const key = new File([crypto.getRandomValues(new Uint8Array(32))], 'MKLink-issuer.mkkey', { type: 'application/octet-stream' })
+    if (await saveBlobFile(key.name, key)) issuerCredential.value = key
+  } catch (error) { setError(error) }
+  finally { savingCredential.value = false }
+}
+function selectIssuerCredential(event: Event) {
+  const input = event.target as HTMLInputElement
+  const key = input.files?.[0]
+  input.value = ''
+  issuerCredential.value = null
+  if (!key) return
+  if (key.size !== 32) {
+    setError(tr('请选择制包方保存的 32 字节凭据文件。', 'Select the 32-byte issuer credential file.'))
+    return
+  }
+  issuerCredential.value = key
+}
 const currentFormatSupport = computed(() => hpmMode.value ? hpmSupport.value : currentPackageSupport.value)
 const packageModel = computed(() => effectiveModel.value === 'V3' || effectiveModel.value === 'V4')
 const taskFormat = computed(() => {
@@ -261,6 +285,7 @@ const counterEligible = computed(() => (nativePackage.value && !hpmMode.value)
 const effectiveAuto = computed(() => automaticProgramming.value && autoAvailable.value)
 const trackPackage = computed({
   get() {
+    if (trackOverride.value === true && Number(maxSuccessCount.value) > 0) return true
     if (!counterEligible.value || counterSupport.value === false) return false
     if (ispMode.value && effectiveAuto.value) return true
     return trackOverride.value ?? true
@@ -271,6 +296,10 @@ const selectedJtagClock = computed(() => nativeHpmJob.value && !ispMode.value &&
 const validCount = computed(() => !trackPackage.value || (typeof maxSuccessCount.value === 'number'
   && Number.isInteger(maxSuccessCount.value) && maxSuccessCount.value >= 0 && maxSuccessCount.value <= 999999))
 const nativeHpmJob = computed(() => effectiveModel.value === 'V4' && taskFormat.value === 'hpm_v1')
+const finiteQuota = computed(() => trackPackage.value && Number(maxSuccessCount.value) > 0)
+const secureQuotaCapable = computed(() => nativePackage.value && effectiveModel.value === 'V4'
+  && !!(Number(featurePage.value) & 0x400))
+const localIssuer = computed(() => !IS_REMOTE && ['127.0.0.1', 'localhost', '[::1]'].includes(new URL(API_BASE || '.', window.location.href).hostname))
 const directoryJob = computed(() => nativeHpmJob.value || (effectiveModel.value === 'V4' && nativePackage.value))
 const folderError = computed(() => {
   if (!directoryJob.value) return ''
@@ -362,6 +391,7 @@ const canBuild = computed(() => (
   && (directoryJob.value || nativePackage.value || !!disk.value?.available)
   && (!selectedJtagClock.value || offlineClocks.value.includes(selectedJtagClock.value))
   && validCount.value && !folderError.value
+  && (!finiteQuota.value || (localIssuer.value && secureQuotaCapable.value && !!issuerCredential.value && firmwares.value.length > 0))
   && securityReady.value && (!lockAfterDownload.value || verifyAfterDownload.value)
   && (!ispMode.value || !ispOtpPending.value || !!ispOfflineOtp.value)
   && (ispMode.value || !hpmOtpPending.value || !!hpmOfflineOtp.value)
@@ -1303,14 +1333,16 @@ async function deploy(): Promise<void> {
     deploymentUncertain.value = true
     deployedScriptName.value = ''
     deployedModel.value = ''
-    const result = await offline.deploy(request.payload, request.firmwareFiles, request.flmFiles, deploymentRequestId.value, identityHeaders)
+    const result = finiteQuota.value
+      ? await offline.deploy(request.payload, request.firmwareFiles, request.flmFiles, deploymentRequestId.value, identityHeaders, issuerCredential.value!)
+      : await offline.deploy(request.payload, request.firmwareFiles, request.flmFiles, deploymentRequestId.value, identityHeaders)
     deploymentUncertain.value = false
     deployedFormat.value = result.task_format ?? (request.payload.task_format === 'script' ? undefined : request.payload.task_format)
     deployedScriptName.value = result.script_name
     triggerUncertain.value = false
     deployedPackageCrc.value = result.package_crc
     deployedModel.value = result.model
-    notice.value = tr('部署成功', 'Deployment succeeded')
+    notice.value = deploymentNotice(result)
     if (result.acquisition?.errors.length) setError(tr(`采集恢复失败：${result.acquisition.errors.join('; ')}`, `Capture restore failed: ${result.acquisition.errors.join('; ')}`))
     await refreshDisk()
   } catch (value) {
@@ -1319,6 +1351,27 @@ async function deploy(): Promise<void> {
     else setError(value)
   }
   finally { operationBusy.value = false }
+}
+
+async function saveLocalPackage(): Promise<void> {
+  if (operationBusy.value || finiteQuota.value) return
+  operationBusy.value = true
+  clearError()
+  notice.value = ''
+  try {
+    const request = buildRequest()
+    if (!await confirmPackageVoltage(request.payload)) return
+    const file = await offline.exportPackage(request.payload, request.firmwareFiles, request.flmFiles)
+    if (await saveBlobFile(directoryJob.value ? packageFilename.value : 'MKLINK.MKP', file))
+      notice.value = tr('已导出普通烧录包，可用于支持该任务的下载器。', 'Portable package exported for compatible probes.')
+  } catch (error) { setError(error) }
+  finally { operationBusy.value = false }
+}
+
+function deploymentNotice(result: OfflineDeployResult) {
+  return result.used !== undefined && result.max_success_count
+    ? tr(`部署成功，累计成功 ${result.used}/${result.max_success_count}。`, `Deployed. Successful runs: ${result.used}/${result.max_success_count}.`)
+    : tr('部署成功', 'Deployment succeeded')
 }
 
 async function queryDeployment(deploymentError?: unknown): Promise<void> {
@@ -1336,7 +1389,7 @@ async function queryDeployment(deploymentError?: unknown): Promise<void> {
       deployedScriptName.value = job.result.script_name
       deployedPackageCrc.value = job.result.package_crc
       deployedModel.value = job.result.model
-      notice.value = tr('部署成功', 'Deployment succeeded')
+      notice.value = deploymentNotice(job.result)
     } else if (job.state === 'failed' && !job.recovery_directory) {
       deploymentUncertain.value = false
       setError(job.error ?? tr('部署失败，请检查配置。', 'Deployment failed. Check the configuration.'))
@@ -1571,13 +1624,24 @@ onBeforeUnmount(() => {
           <label v-if="effectiveModel === 'V4'" class="security-option"><input :checked="effectiveAuto" :disabled="!autoAvailable" @change="automaticProgramming = ($event.target as HTMLInputElement).checked" type="checkbox" data-testid="offline-auto-program">{{ tr('自动烧录（换板后继续）', 'Auto program each new board after the first button press') }}</label>
           <p v-if="effectiveModel === 'V4' && !autoAvailable" class="warning">{{ ispMode && !ispUuidSupported(targetPart) ? tr('此型号尚未确认可用出厂 UUID 识别换板。', 'Board changes require a verified factory UUID for this target.') : tr('当前下载方式或固件不支持自动换板。', 'Automatic board changes are unavailable for this mode or firmware.') }}</p>
           <template v-if="packageModel">
-            <label class="security-option count-toggle"><input v-model="trackPackage" :disabled="!counterEligible || counterSupport === false || (ispMode && effectiveAuto)" type="checkbox" data-testid="offline-count-track">{{ tr('限制成功次数', 'Limit successful runs') }}</label>
+            <label class="security-option count-toggle"><input v-model="trackPackage" :disabled="(!finiteQuota && (!counterEligible || counterSupport === false)) || (ispMode && effectiveAuto)" type="checkbox" data-testid="offline-count-track">{{ tr('限制成功次数（自动加密）', 'Limit successful runs (encrypt package)') }}</label>
             <p v-if="ispMode && effectiveAuto" class="security-reason" data-testid="isp-auto-rearm">
             {{ tr('下载器持续监测 ROM，保持在线只烧一次。新版固件确认离线后，同一块板重新上线也可再烧；早期固件需要换另一块板。每次成功都计入上限。', 'The probe monitors the ROM and programs it once while it stays online. New firmware can program the same board after a confirmed disconnect and reconnect. Earlier firmware requires a different board. Each success counts toward the limit.') }}
           </p>
             <label class="setting-row"><span>{{ tr('累计成功上限（0 为不限）', 'Success limit (0 = unlimited)') }}</span>
               <input v-model.number="maxSuccessCount" :disabled="!trackPackage" @input="trackOverride = true" class="form-input" type="number" min="0" max="999999" step="1" data-testid="offline-count-limit"></label>
             <p v-if="!validCount" class="warning" role="alert">{{ tr('请输入 0 到 999999 的整数。', 'Enter a whole number from 0 to 999999.') }}</p>
+            <template v-if="finiteQuota">
+              <p v-if="!secureQuotaCapable" class="warning">{{ tr('限次包自动加密。请连接支持加密限次包的普通 V4，选择 ARM/SWD。', 'Limited packages are encrypted. Select ARM/SWD on a compatible MKLink V4.') }}</p>
+              <p v-else-if="!localIssuer" class="warning">{{ tr('请在制包电脑本机连接下载器后选择凭据。', 'Connect the probe directly to the issuing computer to select the credential.') }}</p>
+              <template v-else>
+                <label class="setting-row">{{ tr('制包方凭据', 'Issuer credential') }}
+                  <input type="file" accept=".mkkey" data-testid="offline-issuer-file" @change="selectIssuerCredential"></label>
+                <button type="button" class="btn" :disabled="savingCredential || operationBusy" @click="createIssuerCredential">{{ tr('生成并保存新凭据', 'Create and save a credential') }}</button>
+                <span v-if="issuerCredential">{{ issuerCredential.name }}</span>
+                <p class="security-reason">{{ tr('首次部署会将未配对的下载器绑定到此凭据。修改额度时请提供原始固件和原凭据。只将 .MKP 交给工位。', 'First deployment pairs an unpaired probe with this credential. Keep the original firmware and credential to change the limit. Give the operator only the .MKP.') }}</p>
+              </template>
+            </template>
             <p v-if="!counterEligible || counterSupport === false" class="warning">{{ tr('当前下载方式或固件不支持累计计数。', 'Counting is unavailable for this programming mode or firmware.') }}</p>
           </template>
           <OfflinePackageCounter v-if="disk?.available && disk.probe_id && counterSupport"
@@ -1704,6 +1768,8 @@ onBeforeUnmount(() => {
         <p v-if="ispMode && ispOtpPending" data-testid="offline-otp-summary">{{ ispOfflineOtp ? tr(`镜像 + OTP（${ispOfflineOtp.words.length} 个字）将一起部署`, `Images + OTP (${ispOfflineOtp.words.length} words) will be deployed together`) : tr('OTP 配置尚未确认，请在 OTP 操作中检查并确认。', 'Review and confirm the OTP configuration in OTP operations.') }}</p>
         <p v-if="!ispMode && hpmOtpPending" data-testid="offline-jtag-otp-summary">{{ hpmOfflineOtp ? tr('镜像校验成功后执行已确认的用户 OTP 配置。', 'Apply the confirmed user OTP configuration after image verification succeeds.') : tr('OTP 配置尚未确认，请在 OTP 操作中检查并确认。', 'Review and confirm the OTP configuration in OTP operations.') }}</p>
         <div class="deploy-actions">
+          <button v-if="nativePackage && !finiteQuota" class="btn" data-testid="offline-export"
+            :disabled="operationBusy || !canBuild || selectedAlgorithms.some(a => a.source_kind === 'existing')" @click="saveLocalPackage">{{ tr('保存通用 .MKP 到电脑', 'Save portable .MKP') }}</button>
           <button class="btn btn-primary" data-testid="offline-deploy" :disabled="operationBusy || !canBuild || !disk?.available || deploymentUncertain || needsHpmFilenameUpdate || (trackPackage && counterSupport !== true) || (registerRequested && registerSupport !== true) || (needsPowerCycleFeature && powerCycleSupport !== true) || (controlRequested && controlSupport !== true) || (directRequested && (directSupport !== true || !userWordReady)) || (pairRequested && pairSupport !== true) || (pairRdpRequested && pairRdpSupport !== true) || (securityRequested && securityCapability?.requires_flash_regions && regionsSupport !== true)" @click="deploy">{{ tr('部署到 U 盘', 'Deploy to USB Drive') }}</button>
           <span v-if="needsHpmFilenameUpdate" class="warning" data-testid="offline-hpm-filename-update">{{ tr('请升级下载器固件，以部署同名 .MKP 烧录包。', 'Update the probe firmware to deploy HPM jobs with the .MKP filename.') }}</span>
           <span v-else-if="directoryJob && featurePage != null && !(featurePage & 8)" class="muted">{{ tr('当前固件需在下载器屏幕上启动此目录中的任务。', 'Start this folder’s job on the probe screen with this firmware.') }}</span>

@@ -545,6 +545,8 @@ def parse_offline_config(
     if 'max_success_count' in payload:
         if type(maximum) is not int or not 0 <= maximum <= 999999:
             raise OfflineDownloadError('累计成功上限须为 0 到 999999 的整数。')
+        if maximum and (model != 'V4' or not native_arm or hpm_target):
+            raise OfflineDownloadError('新建限次加密包需要支持该功能的普通 V4 和 ARM/SWD 任务。')
         if not ((native_arm and not hpm_target) or (native_hpm and hpm_target and not isp_otp and not hpm_user_otp)):
             raise OfflineDownloadError('成功次数跟踪需要 ARM 原生 MKP 或无 OTP 的 HPM 原生编程任务。')
     if native_hpm and (model != 'V4' or not hpm_target or hpm_user_otp or not firmwares):

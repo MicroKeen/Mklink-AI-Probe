@@ -81,7 +81,7 @@ describe('OfflineFlashView', () => {
     expect(offlineMocks.deploy).not.toHaveBeenCalled()
   })
 
-  it('names a V4 package after its first image and exposes just deploy, test and output', async () => {
+  it('names a V4 package after its first image and offers a portable export', async () => {
     offlineMocks.getStatus.mockResolvedValue({ available: true, model: 'V4', probe_id: 'model-v4', mkp_v1: true, counter_v1: true })
     const wrapper = mount(OfflineFlashView)
     try {
@@ -95,7 +95,7 @@ describe('OfflineFlashView', () => {
       expect(wrapper.get('.status-strip').text()).toContain('Line A/Demo.v1.MKP')
       await wrapper.get('button[title="下移"]').trigger('click')
       expect(wrapper.get('.status-strip').text()).toContain('Line A/App 2.MKP')
-      expect(wrapper.get('.deploy-actions').findAll('button').map(button => button.text())).toEqual(['部署到 U 盘', '触发测试'])
+      expect(wrapper.get('.deploy-actions').findAll('button').map(button => button.text())).toEqual(['保存通用 .MKP 到电脑', '部署到 U 盘', '触发测试'])
       expect(wrapper.get('[data-testid="trigger-output"]').text()).toContain('等待触发测试')
       expect(wrapper.get('details.erase-disclosure').attributes('open')).toBeUndefined()
       expect(wrapper.get('details.erase-disclosure summary').text()).toContain('擦除与安全操作')
@@ -477,7 +477,7 @@ describe('OfflineFlashView', () => {
     await wrapper.get('[data-testid="offline-model"]').setValue('V3')
     expect(wrapper.text()).toContain('MKLINK.MKP')
     expect(wrapper.text()).not.toContain('脱机任务格式')
-    expect(wrapper.find('[data-testid="offline-export"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="offline-export"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="offline-beep-duration"]').exists()).toBe(false)
     expect(wrapper.get('[data-testid="offline-program-settings"]').find('[data-testid="offline-count-limit"]').exists()).toBe(true)
     expect(wrapper.get('[data-testid="offline-deploy"]').attributes('disabled')).toBeDefined()
@@ -509,7 +509,7 @@ describe('OfflineFlashView', () => {
     expect(offlineMocks.packageCapability).toHaveBeenCalledTimes(1)
     expect(wrapper.find('[data-testid="offline-script-name"]').exists()).toBe(!supported)
     if (model === 'V3') expect(wrapper.text().includes('offline_download.py')).toBe(!supported)
-    expect(wrapper.find('[data-testid="offline-export"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="offline-export"]').exists()).toBe(supported)
     expect(offlineMocks.trigger).not.toHaveBeenCalled()
     expect(vi.mocked(fetch).mock.calls.some(([url]) => String(url).includes('/device/connect'))).toBe(false)
   })
@@ -1464,9 +1464,12 @@ describe('OfflineFlashView', () => {
     await input.trigger('change')
     await flushPromises()
     await field('count-limit').setValue(3)
+    expect(field('deploy').attributes('disabled')).toBeDefined()
+    expect(wrapper.text()).toContain('限次包自动加密')
+    await field('count-limit').setValue(0)
     await field('deploy').trigger('click')
     await flushPromises()
-    expect(offlineMocks.deploy.mock.lastCall?.[0]).toMatchObject({firmwares: [expect.objectContaining({ original_name: 'app.bin' })], jtag_clock_hz: 20000000, max_success_count: 3})
+    expect(offlineMocks.deploy.mock.lastCall?.[0]).toMatchObject({firmwares: [expect.objectContaining({ original_name: 'app.bin' })], jtag_clock_hz: 20000000, max_success_count: 0})
     await field('protocol').setValue('hpm_rom_isp_uart')
     common()
     expect(wrapper.find('[data-testid="offline-jtag-clock"]').exists()).toBe(false)
@@ -1477,7 +1480,7 @@ describe('OfflineFlashView', () => {
     expect(wrapper.get('[data-testid="isp-auto-rearm"]').text()).toContain('早期固件需要换另一块板')
     await field('deploy').trigger('click')
     await flushPromises()
-    expect(offlineMocks.preview.mock.lastCall?.[0]).toMatchObject({ programming_protocol: 'hpm_rom_isp_uart', automatic_programming: true, max_success_count: 3 })
+    expect(offlineMocks.preview.mock.lastCall?.[0]).toMatchObject({ programming_protocol: 'hpm_rom_isp_uart', automatic_programming: true, max_success_count: 0 })
     expect(offlineMocks.preview.mock.lastCall?.[0]).not.toHaveProperty('jtag_clock_hz')
     offlineMocks.deploy.mockResolvedValueOnce({ status: 'deployed', model: 'V4', task_format: 'hpm_v1',
       script_name: 'HPM5301/app.MKP', package_crc: 0x12345678 })
