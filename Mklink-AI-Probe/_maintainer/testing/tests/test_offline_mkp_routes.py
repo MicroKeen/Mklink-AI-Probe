@@ -41,6 +41,33 @@ def test_same_hex_uses_internal_and_external_algorithms(dual_flash, model):
     assert [r['address'] for r in manifest['records'] if r['kind'] == 'PROGRAM'] == [0x08000800, 0x90000000]
 
 
+@pytest.mark.parametrize(('model', 'part', 'enabled'), [
+    ('V3', 'XMC4800-E196x2048', True), ('V3', 'XMC4800E196x2048', True),
+    ('V4', 'XMC4800-E196x2048', False), ('V3', 'XMC4800-F144x2048', False),
+    ('V3', 'XMC4800-E196x1024', False), ('V3', 'XMC4800-E196x2048-extra', False),
+])
+def test_offline_preparation_follows_exact_part_and_probe(project, monkeypatch, model, part, enabled):
+    app, config, files = project
+    config.update(model=model, target_part=part)
+    from mklink.cmsis_dap.algorithm_catalog import discover_flash_algorithms
+    algorithms = discover_flash_algorithms(part, paths=app.state.online_flash.paths)
+    _configure_offline_target_metadata(app, monkeypatch, target_part=part, algorithms=algorithms)
+    client = TestClient(app)
+    form = {'config_json': json.dumps(config)}
+    preview = client.post('/api/offline-download/package', data=form, files=files)
+    export = client.post('/api/offline-download/package?download=true', data=form, files=files)
+    assert preview.status_code == export.status_code == 200, (preview.text, export.content[:80])
+    manifest = inspect_package(export.content)
+    assert preview.json()['manifest']['sha256'] == manifest['sha256']
+    assert (manifest.get('preparation_reset') == 'vectreset') == enabled
+    checks = [r for r in manifest['records'] if r['kind'] == 'CHECK32']
+    if enabled:
+        assert manifest['required_features'] == 1 << 17 and manifest['required_feature_page1'] == 0x200
+        assert [(r['address'], r['mask'], r['expected']) for r in checks] == [(0x50004004, 0xffffffff, 0x48001)]
+    else:
+        assert not checks and 'required_features' not in manifest
+
+
 @pytest.mark.parametrize('problem,detail', [('gap', 'no matching FLM'), ('overlap', 'overlapping FLMs')])
 def test_multi_flm_rejects_ambiguous_and_uncovered_data(dual_flash, problem, detail):
     client, config, files = dual_flash
@@ -60,6 +87,22 @@ def test_contiguous_hex_data_can_cross_two_adjacent_flm_windows():
     blocks = [(ImageSegment(0x10fc, 0x1104), b'abcdefgh')]
     assert route_segments(blocks, {'a': (0x1000, 0x1100), 'b': (0x1100, 0x1200)}) == {
         'a': [(0x10fc, b'abcd')], 'b': [(0x1100, b'efgh')]}
+
+
+def test_script_only_probe_cannot_silently_deploy_preparation_reset(project, tmp_path, monkeypatch):
+    app, config, files = project
+    config.update(target_part='XMC4800-E196x2048', task_format='script')
+    config['firmwares'] = [config['firmwares'][1]]
+    config['firmwares'][0]['upload_index'] = 0
+    monkeypatch.setattr('mklink.discovery.find_microkeen_disk', lambda: str(tmp_path))
+    monkeypatch.setattr('mklink.probes.select_probe', lambda _: {'probe_id': 'test', 'port': 'virtual'})
+    monkeypatch.setattr('mklink.probe_volumes.resolve_volume', lambda _: {'root': str(tmp_path)})
+    monkeypatch.setattr('mklink.transport_factory.create_bridge', lambda _: SimpleNamespace(
+        connect=lambda **_: True, close=lambda: None))
+    response = TestClient(app).post('/api/offline-download/deploy', data={'config_json': json.dumps(config)},
+                                    files=files[1:])
+    assert response.status_code == 422 and 'VECTRESET' in response.text, response.text
+    assert not (tmp_path / 'python').exists()
 
 
 def test_legacy_split_deploys_only_matching_hex_bytes(dual_flash, tmp_path, monkeypatch):

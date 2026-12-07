@@ -30,6 +30,39 @@ def rechecksum(package):
     return bytes(package)
 
 
+@pytest.mark.parametrize('damage', ['cm7', 'base', 'page1', 'only_check16', 'zero_mask'])
+def test_preparation_reset_rejects_conflicting_or_unguarded_job(algorithm, damage):
+    check = (32, 0x50004004, 0xffff, 1)
+    job = bytearray(build_offline_groups([(algorithm, [(BASE, b'1234')])], checks=[check],
+                                        preparation_reset='vectreset'))
+    requirement, identity = records(job)[:2]
+    if damage == 'cm7':
+        job[16] |= 8
+    elif damage == 'base':
+        struct.pack_into('<I', job, requirement[3], 1)
+    elif damage == 'page1':
+        struct.pack_into('<I', job, requirement[3] + 4, 1)
+    elif damage == 'only_check16':
+        struct.pack_into('<I', job, 32 + 16, 6)
+    else:
+        struct.pack_into('<I', job, identity[3], 0)
+    with pytest.raises(ValueError):
+        inspect_package(rechecksum(job))
+
+
+def test_preparation_reset_combines_required_capabilities_and_keeps_completion(algorithm):
+    groups = [(algorithm, [(BASE, b'1234')])]
+    options = dict(checks=[(32, 0x50004004, 0xffffffff, 0x48001)], reset_run=False,
+                   policy=(1, 1000, 0, 1, 0), required_features=4, required_feature_page1=16)
+    before = inspect_package(build_offline_groups(groups, **options))
+    after = inspect_package(build_offline_groups(groups, preparation_reset='vectreset', **options))
+    assert 'preparation_reset' not in before and after['preparation_reset'] == 'vectreset'
+    assert after['required_features'] == (1 << 17) | 4
+    assert after['required_feature_page1'] == 0x210
+    assert after['policy'] == before['policy']
+    assert 'preparation_reset' not in inspect_package(build_online_job(algorithm, groups[0][1], action='program'))
+
+
 def test_sparse_program_is_deterministic_and_does_not_erase_hole(algorithm):
     image = [(BASE + 2080, b'hi'), (BASE + 10, b'bar'), (BASE, b'foo')]
     inputs = {'clock_hz': 30_000_000, 'checks': f103_identity_checks('STM32F103RET6')}

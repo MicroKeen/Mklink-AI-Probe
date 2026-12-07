@@ -826,6 +826,7 @@ def create_offline_download_router(
 
     async def _check_script_capability(config, runtime, disk_root):
         from mklink.firmware_check import read_bridge_version_response
+        from mklink.mkp_target import offline_preparation
         from mklink.probes import bound_probe, select_probe
         from mklink.probe_volumes import resolve_volume
         from mklink.remote.resource_manager import ResourceError
@@ -854,6 +855,8 @@ def create_offline_download_router(
                     if bridge is None and not connection.connect(recover_stream=False):
                         raise HTTPException(409, 'Selected probe is busy or unavailable')
                     require_script_bridge(connection)
+                    if config.firmwares and config.programming_protocol == 'debug' and offline_preparation(config.model, config.target_part):
+                        raise OfflineDownloadError('该目标的编程准备复位需要支持 VECTRESET 的 MKP 固件，请升级下载器后重新部署。')
                     if requirements:
                         response = read_bridge_version_response(connection)
                         require_verify_capabilities(config, response)
@@ -1424,12 +1427,15 @@ def create_offline_download_router(
                                     isp_capability_response=reply, hpm_bridge=bridge)
                         return await asyncio.to_thread(native_operation, runtime, install_hpm)
                     if native:
-                        from mklink.mkp_transport import deploy_job
+                        from mklink.mkp_transport import JobNotStarted, deploy_job
                         def install(bridge, probe_id, supported):
                             if not supported:
                                 raise HTTPException(409, 'Selected probe does not advertise MKP support')
                             options = {'directory': config.package_directory, 'filename': config.package_name} if config.package_directory else {}
-                            receipt = deploy_job(bridge, package, slot=1, probe_id=probe_id, **options)
+                            try:
+                                receipt = deploy_job(bridge, package, slot=1, probe_id=probe_id, **options)
+                            except JobNotStarted as error:
+                                raise HTTPException(422, str(error)) from error
                             return {**receipt, 'model': config.model, 'task_format': 'mkp_v1', 'status': 'deployed',
                                     'script_name': receipt['filename'], 'files': [receipt['filename']]}
                         return await asyncio.to_thread(native_operation, runtime, install)

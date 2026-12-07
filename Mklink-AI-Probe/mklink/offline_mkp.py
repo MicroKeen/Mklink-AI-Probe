@@ -91,8 +91,8 @@ def compile_project(payload, config, firmware_sources, algorithm_sources, servic
     from mklink.cmsis_dap.images import ImageInspector
     from mklink.flm_compiler import compile_flm
     from mklink.mkp import build_offline_groups
-    from mklink.probe_info import OPTION_POWER_CYCLE_MASK
-    from mklink.mkp_target import resolve_job_checks
+    from mklink.probe_info import OPTION_POWER_CYCLE_MASK, PACKAGE_V1_MASK
+    from mklink.mkp_target import offline_preparation, resolve_job_checks
     from mklink.cmsis_dap.h7_dualcore import uses_cm7_flash
     from mklink.profiles import resolve_attach_profile
     from mklink.remote.offline_download_api import _merged_flash_ranges
@@ -268,6 +268,9 @@ def compile_project(payload, config, firmware_sources, algorithm_sources, servic
     job_algorithms = [algorithm for algorithm, _, _ in groups.values()]
     job_algorithms.extend(algorithm for algorithm, _ in before + after if algorithm is not None)
     checks = resolve_job_checks(target_part, job_algorithms) if job_algorithms or not required & control.MASK else ()
+    preparation = offline_preparation(config.model, target_part) if groups else None
+    if preparation:
+        checks = tuple(dict.fromkeys((*preparation.checks, *checks)))
     if required & control.MASK:
         checks = tuple(dict.fromkeys((*control.identity(*control_profile), *checks)))
         if config.security and config.security.family == 'stm32-control-rdp1':
@@ -290,7 +293,7 @@ def compile_project(payload, config, firmware_sources, algorithm_sources, servic
         mode = 0
     if config.automatic_programming:
         from .probe_info import AUTOMATIC_BOARD_CHANGE
-        required |= 1 << 17  # Native offline job executor.
+        required |= PACKAGE_V1_MASK
         required_page1 |= AUTOMATIC_BOARD_CHANGE
     policy = (0 if config.automatic_programming else config.auto_download_count, config.wait_idcode_timeout_ms,
               config.beep_duration_ms if config.beep_on_completion else 0,
@@ -301,6 +304,7 @@ def compile_project(payload, config, firmware_sources, algorithm_sources, servic
         clock_hz=config.swd_clock_hz, verify=config.verify_after_download,
         reset_run=False, attach_profile=profile, checks=checks, policy=policy,
         required_features=required or None, required_feature_page1=required_page1, page_fill_algorithms=page_fill_algorithms,
+        preparation_reset=preparation.reset if preparation else None,
         before_actions=before, after_actions=after, uses_cm7_flash=uses_cm7_flash(target_part),
         connect_under_reset=payload.get('connect_under_reset', False), max_success_count=payload.get('max_success_count'),
     )

@@ -17,6 +17,17 @@ from mklink.probes import bound_probe, select_probe
 
 _SLOTS = ('MKLJOB.MKP', 'MKLINK.MKP')
 _RECEIPT = struct.Struct('<III')
+_VECTRESET_STAGES = {
+    1: '连接调试口 / connect debug port',
+    2: '请求初始停核 / request initial halt',
+    3: '设置复位捕获 / enable reset catch',
+    4: '读取 AIRCR / read AIRCR',
+    5: '写入 AIRCR / write AIRCR',
+    6: '读取 DHCSR / read DHCSR',
+    7: '等待 S_HALT 超时 / halt timeout',
+    8: '复核停核状态 / confirm halt',
+    9: '恢复 DEMCR / restore DEMCR',
+}
 
 
 def supports_mkp(bridge) -> bool:
@@ -127,13 +138,19 @@ def _submit(bridge, manifest, slot, *, path=None, hpm=False):
                     5: '烧录包或计数文件读取失败 / Package or counter I/O failed',
                     6: '已达累计成功上限 / Success limit reached',
                 }.get(detail & 0xffff)
+            elif exc.status == 5 and manifest.get('preparation_reset') == 'vectreset' and detail >> 16 == 2:
+                stage = detail & 0xffff
+                if stage in _VECTRESET_STAGES:
+                    reason = f'{exc} · FLM 准备复位 VECTRESET [{stage}] {_VECTRESET_STAGES[stage]}'
             exc.args = (f'{reason or exc}; record={record:#x}, detail={detail}, address={address:#010x}',)
         raise
 
 
 def _check_job_capabilities(bridge, manifest, slot):
-    from mklink.probe_info import OPTION_POWER_CYCLE_MASK, OPTION_POWER_CYCLE, live_feature
+    from mklink.probe_info import OPTION_POWER_CYCLE_MASK, OPTION_POWER_CYCLE, PREPARE_VECTRESET, live_feature
     required = manifest.get('required_features', 0)
+    if manifest.get('preparation_reset') == 'vectreset' and (slot != 1 or bridge._native_product_id != 1):
+        raise JobNotStarted('当前 VECTRESET 准备复位仅支持 MKLink V3 的脱机任务。')
     if manifest.get('g474_protection'):
         from mklink.capture_clock import firmware_lines
         if any(line.startswith('V4.') for line in firmware_lines(bridge)) and not required & OPTION_POWER_CYCLE_MASK:
@@ -145,8 +162,13 @@ def _check_job_capabilities(bridge, manifest, slot):
         if slot != 1 or not snapshot or snapshot[0] != bridge.live_connection_token or snapshot[1] & required != required:
             raise ValueError(f'固件不满足脱机任务所需的原生能力 REQUIRE_FEATURES 0x{required:08X}')
     page1 = manifest.get('required_feature_page1', 0)
-    if page1 and bridge.read_feature_page1() & page1 != page1:
-        raise ValueError(f'Firmware lacks required extended option capabilities (page 1, 0x{page1:08X})')
+    if page1:
+        supported = bridge.read_feature_page1()
+        if manifest.get('preparation_reset') == 'vectreset' and not supported & PREPARE_VECTRESET:
+            raise JobNotStarted('当前下载器固件不支持烧录前内核复位 VECTRESET（PROBE_INFO 第 1 页 bit 9）。'
+                                '请使用支持此能力的固件后重新部署。')
+        if supported & page1 != page1:
+            raise ValueError(f'Firmware lacks required extended option capabilities (page 1, 0x{page1:08X})')
     if manifest.get('requires_flash_regions'):
         from mklink.probe_info import OPTION_FLASH_REGIONS
         if slot != 1 or not live_feature(bridge, OPTION_FLASH_REGIONS):
@@ -184,7 +206,7 @@ def _active_file(root, slot, filename=None):
 
 
 class JobNotStarted(ValueError):
-    """A named job was rejected during host preflight, before any run request."""
+    """The host rejected the job before a write or run request."""
 
 
 class DeployedJobChanged(JobNotStarted):

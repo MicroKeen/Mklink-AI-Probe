@@ -11,12 +11,14 @@ from enum import IntEnum
 
 from .flm_compiler import decode_mkla
 from .mkp_options import validate_action
+from .probe_info import PACKAGE_V1_MASK, PREPARE_VECTRESET
 
 _HEADER = struct.Struct('<4sHH6I')
 _RECORD = struct.Struct('<4I')
 _CHECK = struct.Struct('<II')
 _POLICY = struct.Struct('<5I')
 MAX_RECORDS = 4096
+_PREPARE_VECTRESET_FLAG = 1 << 5
 _U32 = 1 << 32
 
 
@@ -176,7 +178,8 @@ def _valid_v3_clock(clock):
     return type(clock) is int and (0 <= clock <= 10_000_000 or clock in (20_000_000, 30_000_000))
 
 
-def _pack(records, clock_hz, verify, reset_run, connect_under_reset=False, uses_cm7_flash=False, max_success_count=None):
+def _pack(records, clock_hz, verify, reset_run, connect_under_reset=False, uses_cm7_flash=False, max_success_count=None,
+          preparation_reset=None):
     if not _valid_v3_clock(clock_hz):
         raise ValueError('Invalid SWD clock for the V3 job executor')
     if any(type(item) is not bool for item in (verify, reset_run, connect_under_reset, uses_cm7_flash)):
@@ -193,6 +196,10 @@ def _pack(records, clock_hz, verify, reset_run, connect_under_reset=False, uses_
     total = base + len(data)
     _range(0, total)
     flags = verify | reset_run << 1 | connect_under_reset << 2 | uses_cm7_flash << 3
+    if preparation_reset == 'vectreset':
+        flags |= _PREPARE_VECTRESET_FLAG
+    elif preparation_reset is not None:
+        raise ValueError('Unknown MKP preparation reset')
     if max_success_count is not None:
         if type(max_success_count) is not int or not 0 <= max_success_count <= 999999:
             raise ValueError('Maximum successful runs must be an integer from 0 to 999999')
@@ -233,16 +240,19 @@ def _policy_record(policy, feature_page1=0):
 def build_offline_groups(groups, *, erase_mode='sector', clock_hz=0, verify=True, reset_run=True,
                          attach_profile=None, checks=(), before_actions=(), after_actions=(), connect_under_reset=False,
                          policy=None, uses_cm7_flash=False, max_success_count=None, required_features=None, required_feature_page1=0,
-                         page_fill_algorithms=()):
+                         page_fill_algorithms=(), preparation_reset=None):
     from .mux import encode_attach_profile
     rows = []
     if attach_profile is not None:
         rows.append(_data_record(Kind.ATTACH_PROFILE, 0, encode_attach_profile(attach_profile)))
     if type(required_feature_page1) is not int or not 0 <= required_feature_page1 < _U32 or (required_feature_page1 and not required_features):
         raise ValueError('An extended REQUIRE_FEATURES word needs a valid base mask')
+    if required_features is not None and (type(required_features) is not int or not 0 < required_features < _U32):
+        raise ValueError('REQUIRE_FEATURES needs a nonzero uint32 mask')
+    if preparation_reset == 'vectreset':
+        required_features = (required_features or 0) | PACKAGE_V1_MASK
+        required_feature_page1 |= PREPARE_VECTRESET
     if required_features is not None:
-        if type(required_features) is not int or not 0 < required_features < _U32:
-            raise ValueError('REQUIRE_FEATURES needs a nonzero uint32 mask')
         mask = struct.pack('<I', required_features)
         if required_feature_page1:
             mask += struct.pack('<I', required_feature_page1)
@@ -266,7 +276,8 @@ def build_offline_groups(groups, *, erase_mode='sector', clock_hz=0, verify=True
                 rows.append(active)
             rows.extend(plan[phase])
     rows.extend(_action_records(after_actions, {1, 2}))
-    result = _pack(rows, clock_hz, verify, reset_run, connect_under_reset, uses_cm7_flash, max_success_count)
+    result = _pack(rows, clock_hz, verify, reset_run, connect_under_reset, uses_cm7_flash, max_success_count,
+                   preparation_reset)
     inspect_package(result)
     return result
 
@@ -318,12 +329,14 @@ def _read_header(payload):
         raise ValueError('Truncated MKP1 package')
     magic, version, header_size, total, count, flags, clock, crc, reserved = _HEADER.unpack_from(payload)
     if ((magic, version, header_size) != (b'MKP1', 1, _HEADER.size)
-            or reserved > (999999 if flags & 0x10 else 0) or flags & ~31 or not _valid_v3_clock(clock)
+            or reserved > (999999 if flags & 0x10 else 0) or flags & ~63 or not _valid_v3_clock(clock)
             or total != len(payload) or not 1 <= count <= MAX_RECORDS
             or _HEADER.size + count * _RECORD.size > total):
         raise ValueError('Invalid MKP1 header, flags, length or record count')
     if _crc(payload) != crc:
         raise ValueError('MKP1 CRC mismatch')
+    if flags & _PREPARE_VECTRESET_FLAG and flags & 8:
+        raise ValueError('VECTRESET preparation conflicts with CM7 Flash preparation')
     return count, flags, clock, crc, reserved
 
 
@@ -538,6 +551,12 @@ def inspect_package(payload):
         prior = kind
     if not began_effects or prior == Kind.ALGO:
         raise ValueError('Empty job or unused final algorithm')
+    if flags & _PREPARE_VECTRESET_FLAG:
+        if (not manifest.get('required_features', 0) & PACKAGE_V1_MASK
+                or not manifest.get('required_feature_page1', 0) & PREPARE_VECTRESET
+                or not any(row['kind'] == 'CHECK32' for row in manifest['records'])):
+            raise ValueError('VECTRESET preparation requires PACKAGE_V1, page 1 bit 9 and a preceding CHECK32')
+        manifest['preparation_reset'] = 'vectreset'
     _nonoverlapping(erase_ranges, 'erase')
     _nonoverlapping(program_ranges, 'program')
     manifest['program_bytes'] = sum(end - start for start, end in program_ranges)
