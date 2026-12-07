@@ -5,7 +5,7 @@
     "url": "https://github.com/MicroKeen/Mklink-AI-Probe",
     "project_root": "Mklink-AI-Probe",
     "branch": "codex/v0.5.4-fixes",
-    "head": "e09b6f92（Memory 读取结果排版与解析），含 5242ccbe 的 SuperWatch 提示精度修复。已交付的 Windows、Linux 和 Skill 测试包基于 3f524f99。",
+    "head": "0244ad0e（SuperWatch 录制与回放分组），含 c9505730 的切页历史修复、e09b6f92 的 Memory 排版与解析、5242ccbe 的提示精度修复。已交付的 Windows、Linux 和 Skill 测试包基于 3f524f99。",
     "remote_head": "microkeen/main 基线 7595a0dd，开发分支跟踪 microkeen/codex/v0.5.4-fixes",
     "working_tree": "主仓库 `E:/software/HPM5300/Mklink-AI-Probe` 保留在 `codex/v0.5.2-fixes` 的 `bbd6f053`。交接时有 455 个未跟踪文件和 3 条 stash。同名远端旧分支已清理；[PR #99](https://github.com/MicroKeen/Mklink-AI-Probe/pull/99) 保留同一提交。"
   },
@@ -13,8 +13,8 @@
     "product": "维护 MKLink 烧录、调试、桌面/Web、Skill/CLI/MCP。"
   },
   "current_session": {
-    "current_task": "在 0.5.4 修复分支维护 Memory 读取结果和 SuperWatch 曲线显示。",
-    "status": "两项界面修改已通过生产页面浏览器验证。XMC4800 脱机制包已通过固件模型联调，实板验证待完成。"
+    "current_task": "在 0.5.4 修复分支维护 SuperWatch 切页采样历史、日志分组及 Memory 显示。",
+    "status": "SuperWatch 切页及新日志分组已通过普通 V4 + STM32H743 实板与生产页面验证。XMC4800 脱机制包已通过固件模型联调，实板验证待完成。"
   },
   "milestones": [
     {
@@ -29,6 +29,10 @@
     }
   ],
   "verification": [
+    {
+      "area": "SuperWatch 切页采样和回放分组",
+      "result": "普通 V4.8.1 + STM32H743，SWD 30 MHz，三通道、1 ms。停留、切到 RTT、切页并发送 15 字节、先停止再切页，共四种路径均从 0 s 开始；停止及缩放前后，选定一秒的 1001 组时间戳和三个通道原始值哈希一致。实录 4891 行的新 MKLOG 在上位机和独立查看器均按记录分组打开，验证同组叠加、回放内移动和旧日志分组。跨日文件及中断恢复用自动化测试覆盖。565 项后端、230 项前端检查通过，生产页面构建成功。原始报告：F:/MKLink-Build/reports/v054-superwatch-history-groups/result-fixed.json。"
+    },
     {
       "area": "Memory 读取结果和 SuperWatch 精度",
       "result": "172 项相关前端测试通过。Chrome 加载生产页面并使用模拟读取结果，验证五种行宽、四种解析模式、字节序、64 位整数和尾部不足一组的显示。切换格式总计一次读取、零次写入。SuperWatch 用模拟浮点采样悬停显示 76.64930，与分组的七位有效数字规则一致。"

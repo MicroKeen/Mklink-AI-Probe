@@ -6,11 +6,11 @@
 
 - 更新时间：`2026-12-07`
 - 分支：`codex/v0.5.4-fixes`
-- HEAD：`e09b6f92（Memory 读取结果排版与解析），含 5242ccbe 的 SuperWatch 提示精度修复。已交付的 Windows、Linux 和 Skill 测试包基于 3f524f99。`
+- HEAD：`0244ad0e（SuperWatch 录制与回放分组），含 c9505730 的切页历史修复、e09b6f92 的 Memory 排版与解析、5242ccbe 的提示精度修复。已交付的 Windows、Linux 和 Skill 测试包基于 3f524f99。`
 - 远端 HEAD：`microkeen/main 基线 7595a0dd，开发分支跟踪 microkeen/codex/v0.5.4-fixes`
 - 工作树：主仓库 `E:/software/HPM5300/Mklink-AI-Probe` 保留在 `codex/v0.5.2-fixes` 的 `bbd6f053`。交接时有 455 个未跟踪文件和 3 条 stash。同名远端旧分支已清理；[PR #99](https://github.com/MicroKeen/Mklink-AI-Probe/pull/99) 保留同一提交。
-- 当前任务：在 0.5.4 修复分支维护 Memory 读取结果和 SuperWatch 曲线显示。
-- 状态：`两项界面修改已通过生产页面浏览器验证。XMC4800 脱机制包已通过固件模型联调，实板验证待完成。`
+- 当前任务：在 0.5.4 修复分支维护 SuperWatch 切页采样历史、日志分组及 Memory 显示。
+- 状态：`SuperWatch 切页及新日志分组已通过普通 V4 + STM32H743 实板与生产页面验证。XMC4800 脱机制包已通过固件模型联调，实板验证待完成。`
 
 ## 里程碑
 
@@ -19,6 +19,7 @@
 
 ## 验证证据
 
+- **SuperWatch 切页采样和回放分组**：普通 V4.8.1 + STM32H743，SWD 30 MHz，三通道、1 ms。停留、切到 RTT、切页并发送 15 字节、先停止再切页，共四种路径均从 0 s 开始；停止及缩放前后，选定一秒的 1001 组时间戳和三个通道原始值哈希一致。实录 4891 行的新 MKLOG 在上位机和独立查看器均按记录分组打开，验证同组叠加、回放内移动和旧日志分组。跨日文件及中断恢复用自动化测试覆盖。565 项后端、230 项前端检查通过，生产页面构建成功。原始报告：F:/MKLink-Build/reports/v054-superwatch-history-groups/result-fixed.json。
 - **Memory 读取结果和 SuperWatch 精度**：172 项相关前端测试通过。Chrome 加载生产页面并使用模拟读取结果，验证五种行宽、四种解析模式、字节序、64 位整数和尾部不足一组的显示。切换格式总计一次读取、零次写入。SuperWatch 用模拟浮点采样悬停显示 76.64930，与分组的七位有效数字规则一致。
 - **V3 脱机编程准备复位**：V3 + XMC4800-E196x2048 的内置目录名和厂商 DFP 名生成相同的合成样包（CRC32 C5912176），V4 同芯片和 V3 F144 对照包与 10aa9790 基线逐字节一致。444 项相关测试通过。固件模型在命令和按键入口均先校验 SCU_IDCHIP，随后完成准备复位和擦写；错误芯片 ID 在复位前退出。旧 V3.8.0 解析器拒绝新包。注入读取 DHCSR、等待停核和停核复核故障可区分三个阶段。
 - **0.5.4 脱机打包**：411 项相关回归通过。使用 Windows NSIS 包内的桌面后端和 CLI，分别用 PY32F032x8、STM32F407ZGTx、GD32W515PIQ6 的内置 FLM（页长 128、1024、4096 字节）和有页内、页间空洞的测试 HEX 制包。按扇区与全片擦除共六组的预览和导出 SHA-256 一致，逐字节核对了目标页和空洞。桌面健康、版本、脱机界面和冻结 MCP 检查通过。安装向导与三款实板待复测。[草稿 PR #107](https://github.com/MicroKeen/Mklink-AI-Probe/pull/107)。
