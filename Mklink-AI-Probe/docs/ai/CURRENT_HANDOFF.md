@@ -6,11 +6,11 @@
 
 - 更新时间：`2026-12-07`
 - 分支：`codex/v0.5.4-fixes`
-- HEAD：`16b5c9d9（XMC4800 上位机制包联调）；上一份 0.5.4 Windows 测试安装包源码为 b69893af`
+- HEAD：`e09b6f92（Memory 读取结果排版与解析），含 5242ccbe 的 SuperWatch 提示精度修复。已交付的 Windows、Linux 和 Skill 测试包基于 3f524f99。`
 - 远端 HEAD：`microkeen/main 基线 7595a0dd，开发分支跟踪 microkeen/codex/v0.5.4-fixes`
 - 工作树：主仓库 `E:/software/HPM5300/Mklink-AI-Probe` 保留在 `codex/v0.5.2-fixes` 的 `bbd6f053`。交接时有 455 个未跟踪文件和 3 条 stash。同名远端旧分支已清理；[PR #99](https://github.com/MicroKeen/Mklink-AI-Probe/pull/99) 保留同一提交。
-- 当前任务：在 E:/Codex-Worktrees/mklink-v0.5.4-fixes 维护 0.5.4，与 V3 固件配合验证 XMC4800-E196x2048 的脱机编程准备。
-- 状态：`本地上位机、MKP 样包和 V3 执行器模型已联调。XMC4800 实板验证待完成。`
+- 当前任务：在 0.5.4 修复分支维护 Memory 读取结果和 SuperWatch 曲线显示。
+- 状态：`两项界面修改已通过生产页面浏览器验证。XMC4800 脱机制包已通过固件模型联调，实板验证待完成。`
 
 ## 里程碑
 
@@ -19,6 +19,7 @@
 
 ## 验证证据
 
+- **Memory 读取结果和 SuperWatch 精度**：172 项相关前端测试通过。Chrome 加载生产页面并使用模拟读取结果，验证五种行宽、四种解析模式、字节序、64 位整数和尾部不足一组的显示。切换格式总计一次读取、零次写入。SuperWatch 用模拟浮点采样悬停显示 76.64930，与分组的七位有效数字规则一致。
 - **V3 脱机编程准备复位**：V3 + XMC4800-E196x2048 的内置目录名和厂商 DFP 名生成相同的合成样包（CRC32 C5912176），V4 同芯片和 V3 F144 对照包与 10aa9790 基线逐字节一致。444 项相关测试通过。固件模型在命令和按键入口均先校验 SCU_IDCHIP，随后完成准备复位和擦写；错误芯片 ID 在复位前退出。旧 V3.8.0 解析器拒绝新包。注入读取 DHCSR、等待停核和停核复核故障可区分三个阶段。
 - **0.5.4 脱机打包**：411 项相关回归通过。使用 Windows NSIS 包内的桌面后端和 CLI，分别用 PY32F032x8、STM32F407ZGTx、GD32W515PIQ6 的内置 FLM（页长 128、1024、4096 字节）和有页内、页间空洞的测试 HEX 制包。按扇区与全片擦除共六组的预览和导出 SHA-256 一致，逐字节核对了目标页和空洞。桌面健康、版本、脱机界面和冻结 MCP 检查通过。安装向导与三款实板待复测。[草稿 PR #107](https://github.com/MicroKeen/Mklink-AI-Probe/pull/107)。
 - **正式包**：双源完整下载校验通过。Windows 已在本机覆盖安装并从原快捷方式启动；0.5.2 桌面能收到升级提示。完整 Skill 经主源及备用源升级，保留用户文件，MCP 验证通过。[跨平台构建](https://github.com/MicroKeen/Mklink-AI-Probe/actions/runs/47673023777) · [签名更新验收](https://github.com/MicroKeen/Mklink-AI-Probe/actions/runs/47676261239)。
