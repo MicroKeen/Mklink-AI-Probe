@@ -22,6 +22,7 @@ import i18nUrl from '../../assets/rtt_i18n.js?url'
 import viewerUrl from '../../assets/rtt_viewer.js?url'
 import { DESKTOP_SETTINGS_STORAGE_KEY } from '../../lib/desktopSettings'
 import { signalFormula, compileSignalFormula } from '../../lib/signalFormula'
+import { formatWatchValue } from '../../lib/formatWatchValue'
 import { language } from '../../composables/useLanguage'
 import { API_BASE } from '../../lib/runtimeEndpoint'
 import { useGuiPanel } from '../../lib/guiAutomation'
@@ -776,6 +777,7 @@ function injectScripts(el: HTMLDivElement, mode: string) {
   ;(window as any).__mklinkSignalFormula = signalFormula
   ;(window as any).__mklinkCompileSignalFormula = compileSignalFormula
   const config = {
+    formatWatchValue,
     minPoints: mode === 'SuperWatch' ? 50000 : 2,
     maxPoints: mode === 'SuperWatch' ? 50000 : 10000,
     title: `MKLink ${mode}`, mode, panelId: viewerKey,

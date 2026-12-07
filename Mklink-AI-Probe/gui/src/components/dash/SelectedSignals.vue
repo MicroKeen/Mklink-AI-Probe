@@ -66,6 +66,7 @@ import { useWatchWorkspace, type SignalStyle } from '../../composables/useWatchW
 import InlineWatchName from './InlineWatchName.vue'
 import { tr } from '../../composables/useLanguage'
 import { compileSignalFormula, signalFormula } from '../../lib/signalFormula'
+import { formatWatchValue as formatValue } from '../../lib/formatWatchValue'
 import { domainAction, pathArg, pathsArg, boolArg, requireDomain, type DomainArgs } from '../../lib/domainActions'
 const props = defineProps<{ paths: string[]; values: Record<string, number | boolean>; hidden?: ReadonlySet<string>; expandedPath?: string; hideRows?: boolean; allPaths?: string[]; disabledSampling?: ReadonlySet<string>; samplingBusy?: boolean; setSampling?: (paths: string[], enabled: boolean) => Promise<void>; viewerId?: string | null }>()
 const emit = defineEmits<{ visibility: [path: string, visible: boolean]; actions: [path: string] }>()
@@ -107,7 +108,6 @@ async function toggleSampling(paths: string[], event: Event) {
   input.checked = count === paths.length
   await props.setSampling?.(paths, enabled)
 }
-const formatValue = (v: number | boolean | undefined) => typeof v === 'number' ? !Number.isFinite(v) ? '—' : Number.isInteger(v) ? String(v) : v.toPrecision(7) : v === undefined ? '—' : String(v)
 const value = (event: Event) => (event.target as HTMLInputElement).value
 async function add(paths: string[] = []) {
   if(prefs.workspace.value.groups.length >= 128) return

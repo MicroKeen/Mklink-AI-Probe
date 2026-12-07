@@ -5061,10 +5061,14 @@ function drawChart() {
       var bestY = hoverSample ? hoverSample.value : null;
       var bestDist = hoverSample ? hoverSample.distance : Infinity;
       if (bestY !== null && bestDist < (tMax - tMin) / pw * 15) {
-        var tipVal = formatTypedValue(bestY, FIELDS[k]);
+        var watchFormat = IS_SUPERWATCH_MODE && CONFIG.formatWatchValue;
+        var tipVal = watchFormat && !supportsIntegerFormats(FIELDS[k])
+          ? watchFormat(bestY) : formatTypedValue(bestY, FIELDS[k]);
         if (signalStyle(k).formula) {
           var computed = calculatedValue(k, bestY);
-          tipVal = '原始 / Raw: ' + tipVal + ' · 计算 / Calculated: ' + (Number.isFinite(computed) ? String(Number(computed.toPrecision(8))) : '—');
+          var computedText = watchFormat ? watchFormat(computed)
+            : (Number.isFinite(computed) ? String(Number(computed.toPrecision(8))) : '—');
+          tipVal = '原始 / Raw: ' + tipVal + ' · 计算 / Calculated: ' + computedText;
         }
         var enumName = _resolveEnumName(k, bestY);
         if (enumName) tipVal = enumName + ' (' + tipVal + ')';

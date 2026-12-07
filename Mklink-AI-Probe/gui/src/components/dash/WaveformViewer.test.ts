@@ -4,6 +4,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { nextTick, shallowRef } from 'vue'
 import WaveformViewer from './WaveformViewer.vue'
+import { formatWatchValue } from '../../lib/formatWatchValue'
 import { StreamType } from '../../lib/stream/protocol'
 import { StreamDecoder, type WorkerOutput } from '../../workers/streamDecoder.worker'
 import { interaction } from '../../lib/frontendControl'
@@ -172,7 +173,7 @@ async function loadRttViewerRuntime(
   })
   vi.stubGlobal('t', (key: string) => key)
   ;(globalThis as any).CONFIG = {
-    maxPoints: capacity, title: 'test', mode, lang: 'en', deviceConnected: true,
+    maxPoints: capacity, title: 'test', mode, lang: 'en', deviceConnected: true, formatWatchValue,
   }
   ;(window as any).__ringToArrayCalls = 0
   ;(window as any).__ringPointVisits = 0
@@ -2460,7 +2461,7 @@ describe('VOFA viewer hot path source guard', () => {
       runtime.viewer.configureBinaryChannels([{ name: 'A' }, { name: 'B' }])
       expect(runtime.viewer.acceptBinaryBatch({
         sequence: 1n, timestampNs: 3_000_000n, itemCount: 601, channelCount: 2,
-        layout: 'sample-major-float32', values: Float32Array.from({length: 1202}, (_, i) => i % 2 ? 7 : 31).buffer,
+        layout: 'sample-major-float32', values: Float32Array.from({length: 1202}, (_, i) => i % 2 ? 7.125 : 31.125).buffer,
         times: Float64Array.from({length: 601}, (_, i) => i).buffer,
       })).toBe(true)
       runtime.viewer.renderBinaryFrame()
@@ -2480,6 +2481,7 @@ describe('VOFA viewer hot path source guard', () => {
       const focus = canvas.dataset.focusedCurve
       expect(['A', 'B']).toContain(focus)
       expect([...document.querySelectorAll('.tooltip-label')].map(el => el.textContent)).toEqual([focus + ':'])
+      expect(document.querySelector('.tooltip-value')?.textContent).toBe(focus === 'A' ? '31.12500' : '7.125000')
       expect(runtime.probe.hover.active).toBe(true)
       clickPlot()
       expect(canvas.dataset.focusedCurve).toBe('')
