@@ -23,9 +23,9 @@
         <label class="read-size"><input class="form-input size-input" v-model.number="size" type="number" min="1" max="4096" required @input="editAddress" />{{ tr('字节', 'bytes') }}</label>
         <button type="submit" class="btn btn-primary" :disabled="busy || !address.trim()">{{ tr('读取', 'Read') }}</button>
       </form>
-      <div v-if="active" class="mem-result">
-        <div class="last-read">{{ tr('上次读取', 'Last read') }} · {{ active.readAt.toLocaleTimeString() }}</div>
-        <HexMemoryView :data-hex="active.result.data_hex" :base-address="active.result.address" />
+      <div :hidden="!active" class="mem-result">
+        <div class="last-read">{{ tr('上次读取', 'Last read') }} · {{ active?.readAt.toLocaleTimeString() }}</div>
+        <HexMemoryView :data-hex="active?.result.data_hex ?? ''" :base-address="active?.result.address" />
       </div>
       <div class="mem-write" v-if="active">
         <h4>{{ tr('写入内存', 'Write Memory') }}</h4>
