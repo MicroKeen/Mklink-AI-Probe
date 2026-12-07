@@ -5,72 +5,44 @@
 ## 当前断点
 
 - 更新时间：`2026-12-07`
-- 分支：`codex/daily-capture-logs`
-- HEAD：`5ca46080`
-- 远端 HEAD：`main 基线 f25931d1（PR #104）`
-- 工作树：0.5.3 本地覆盖包 4f3ae798，同包前端 5ca46080。
-- 当前任务：[0.5.3 发布前覆盖验收](../verification/v053-release-install.md)，PR #105。
-- 状态：`线上 0.5.2，0.5.3 按版本号提示升级。V3 使用 MKP 和原生出厂设置。`
+- 分支：`main`
+- HEAD：`v0.5.3 / 1f12602e（发布基线）`
+- 远端 HEAD：`下轮以 git fetch microkeen 后的 microkeen/main 为准`
+- 工作树：主仓库 `E:/software/HPM5300/Mklink-AI-Probe` 保留在 `codex/v0.5.2-fixes` 的 `bbd6f053`。交接时有 455 个未跟踪文件和 3 条 stash。同名远端旧分支已清理；[PR #99](https://github.com/MicroKeen/Mklink-AI-Probe/pull/99) 保留同一提交。
+- 当前任务：0.5.3 发布收尾；下一轮在独立分支处理用户提出的 0.5.4 问题。
+- 状态：`0.5.3 已正式发布，等待首个 0.5.4 问题。`
 
 ## 里程碑
 
-- **V3 原生烧录包** — `0.5.3 开发候选`。上位机 b3c7ece6 与固件 192f1837 复验开机记录。早期配套 333150d1 与 9c8fcb9 完成 F103RE 烧录、选项与擦除台架验收。[上位机草稿 PR #102](https://github.com/MicroKeen/Mklink-AI-Probe/pull/102)。
-- **MKLink 0.5.0** — `正式`。[PR #79](https://github.com/MicroKeen/Mklink-AI-Probe/pull/79) 与 v0.5.0 为 1097f98e。后续 PR #84 与 PR #86 更新 Windows 和完整 Skill；最终双渠道记录见慢下载验收。
-- **0.5.0 上位机开发基线** — `已合入 main`。[PR #78](https://github.com/MicroKeen/Mklink-AI-Probe/pull/78) 以2861d7a6合入，新增显式重载AXF/ELF；[PR #76](https://github.com/MicroKeen/Mklink-AI-Probe/pull/76) 以cf034fe1合入，修复普通用户jobs.json权限导致连接失败。[Issue #77](https://github.com/MicroKeen/Mklink-AI-Probe/issues/77)、[Issue #75](https://github.com/MicroKeen/Mklink-AI-Probe/issues/75) 均已Completed。
-- **MKLink 0.4.3** — `正式`。`v0.4.3` 指向 `3905a68b`。Windows 上位机、完整 Skill、Site Agent、MicroLink V3.6.9、MicroLink V4.7.3 和 HPMLink V4.7.3 已发布。MicroLink V2 沿用 V2.9.3。
+- **上位机与完整 Skill 0.5.3** — `已发布`。[PR #105](https://github.com/MicroKeen/Mklink-AI-Probe/pull/105) 已合入。Windows x64、Linux x64、macOS Intel / Apple Silicon 与完整 Skill 已同步到[腾讯云](https://download.microkeenai.com/)和 [GitHub](https://github.com/MicroKeen/Mklink-AI-Probe/releases/tag/v0.5.3)。功能变化见[更新日志](../releases/v0.5.3.md)。
+- **下载器固件** — `已发布`。普通 V3 为 V3.8.0，普通 V4 和 HPMLink 为 V4.8.0，两款 V4 各有独立 UF2。见[公开固件](https://github.com/MicroKeen/Mklink-AI-Probe/releases/tag/firmware-assets)。
 
 ## 验证证据
 
-- **慢下载保存与受保护安装目录**：公共保存及按需同用户 UAC 修复：Python7195/2跳过、GUI1299；真实 Chrome/Skill 四型号慢下载、实际 UAC 取消/同意、普通安装通过。PR #86 main a38557b9 最终签名包无 /D 覆盖 3687 文件一致，设置保留；冻结 MCP/Web 通过。腾讯云/GitHub 五文件完整回读、HEAD/Range/回退和索引通过；release 5539a7b5，见[报告](https://github.com/MicroKeen/Mklink-AI-Probe/blob/7371497486182ad103f1306c470be07f00096a86/Mklink-AI-Probe/docs/verification/v050-save-elevation.md)。
-- **GUI共享控制、回放与多窗口健康**：多窗口桌面/Web、暂停回放、探针后台复用、SystemView与同步采集验收见[共享控制](../verification/v050-gui-control.md)、[IRQ锁与重启](../verification/v050-systemview-loss-reboot.md)、[刷新](../verification/v050-systemview-refresh.md)。0.5.1 修复公式保存时保留曲线颜色、视口固定网格、悬浮读数避边与拖动换组，已在 Edge/WebView2 验证。 0.5.2 全局断开通过 STM32F103 实测。 三平台直接关窗与更新弹窗见[验收](../verification/v053-desktop-update-close.md)。
-- **HPM Flash 配置、连接设置与脱机 OTP**：目录覆盖 41 个型号，见[读取验收](../verification/v051-hpm-jtag-otp.md)。HPM6E80 桌面 MCP 核对 256 个显示值，ROM 读芯片标识通过。首次编程 rc=-10，Word 72 仍为 0，见[读写验收](../verification/v051-hpm-jtag-otp-write.md)。
-- **ELF 解析与完整 UART 波特率**：ELF 可写范围合并 PT_LOAD，客户 ELF 的结构体成员恢复，400 项解析/共享关联及真实浏览器通过，未操作客户板，见[ELF 报告](../verification/v050-elf-load-segments.md)。串口助手/Modbus 按 UART、RS485 独立声明使用 34 档至 10M，870 后端/25 GUI/69 Skill 及双 V4 实读通过，未发高速载荷，见[波特率报告](../verification/v050-uart-baud.md)。两项已随 ad00c962 普通用户覆盖并复验，见[覆盖报告](../verification/v050-elf-baud-overwrite.md)。
-- **固件能力提醒与采集中写入**：Windows Tauri 更新 12/12，零下载。GUI 1534/1534。V3.7.3 实测开机记录来源 7/4/1；见[版本判断](../verification/v053-desktop-update-close.md)与[V3 验收](../verification/v053-v3-native-flash-jobs.md)。 同一V4/STM32F103RC实测V4.7.3与V4.7.4写入前后最大采样间隔0.195/0.208/0.192ms；RTT并行为1.562ms，各轮10次写入成功且无序号/读错。真实Web写入保持约15.9kHz，三端警告一致，状态检查无设备I/O，见[能力报告](../verification/v050-firmware-capabilities.md)。V2.9.4与云端V2.9.3不误报降级；版本缓存/提醒/跳转验收见[提醒报告](../verification/v050-firmware-update-notice.md)。客户端先行、MCP重载与重启失败互斥恢复见[更新顺序](../verification/v050-update-order.md)。V3/V4拔插恢复既有实物证据见[恢复报告](../verification/v050-superwatch-swclk.md)。 V3 文本诊断实板通过。原生调速实板通过。UF2 与目标复位 958 项 Python、92 项 GUI 通过；三种 V3 固件完成实板验证。
-- **macOS 兼容性与跨平台回归**：最终原生包源8d532019；Mac ARM/Intel DMG与Linux AppImage/DEB的冻结后台、真实WebView/MCP操作、错误签名拒绝、有效更新与重启通过。USB各73项通过/1项Windows专属跳过。Windows Python7175/2跳过、GUI1291和生产构建通过；两渠道13附件及5平台索引验证完成。设施边界见[原生验收](../verification/v050-native-release.md)。
-- **SuperWatch 配置与手动日志转换**：Excel 1,114,032组/4,456,128值、RTT 505行，对照[转换](../verification/v050-manual-recording-export.md)、[配置](../verification/v050-superwatch-profile.md)及[TXT](../verification/v050-rtt-txt-readable.md)。0.5.1 导出与分组见[Windows验收](../verification/v051-superwatch-export-profile.md)。 Windows 及串口见[验收](../verification/v051-f103-desktop-uart.md)。 0.5.2 回放：832 万值、RTT/串口各 2.4 万条，Edge 跳转及启停分文件通过。 手动解析、外设及 Windows 三类 Web 日志见[验收](../verification/v053-watch-symbol-reload.md)。
-- **V0.5.0 发布、安装与升级**：首发源1097f98e的安装、四类回放、冻结MCP与双渠道发布见[首发交接](../verification/v050-release-handoff.md)；PR #84 main ed5d55aa的安装路径、脱机静默刷新与工程日志修订，及V2.9.5双渠道发布/归档见[修订发布](../verification/v050-revision-release.md)。本轮最新Windows/Skill修订见本页首项；原标签与其他平台保留。
+- **正式包**：双源完整下载校验通过。Windows 已在本机覆盖安装并从原快捷方式启动；0.5.2 桌面能收到升级提示。完整 Skill 经主源及备用源升级，保留用户文件，MCP 验证通过。[跨平台构建](https://github.com/MicroKeen/Mklink-AI-Probe/actions/runs/47673023777) · [签名更新验收](https://github.com/MicroKeen/Mklink-AI-Probe/actions/runs/47676261239)。
+- **连续记录**：RTT 默认采集取消 24 小时时限；RTT、UART、SuperWatch 在后台电脑本地日期变化后，收到下一条数据时切换日志。已用模拟输入跨过实际零点，48 小时场景使用模拟时钟。[跨日验收](../verification/v053-daily-capture.md)。
+- **调试与性能**：依[上位机回归基线](../verification/v043-host-baseline.md)。普通 V4 + STM32H743、SWD 30 MHz 对照 [USB7 A 和 USB7 反测](../verification/v043-control-ilm-b-ab.md) 两列，按相同采样与并发负载比较。F103RET6 的 V3/V4 对照及原始凭据索引见 `F:/MKLink-Build/artifacts/MKLink-baselines-v0.5.3/`。
 
 ## 架构决策
 
-- 采集或调试改动须按[上位机基线](../verification/v043-host-baseline.md)同条件核对数据完整性和性能。SystemView每次附着刷新INIT/任务列表，按实际通道，不猜选；RT-Thread模板锁覆盖可记录的高优先级IRQ，保留嵌套掩码。时间窗口仅控制可视跨度，连续跟随不补造事件；统计限频不影响精确检查，暂停显示仍可缩放且不暂停采集。用户显式重启所选MKLink时停止其采集、重启一次并退役会话/释放占用，其他探针与独立UART隔离，不自动重连或重放。 桌面与Web GUI操作共用gui_control/gui_action；先显式选择窗口和新鲜控件，路由/探针身份/代次变更后重读。页面回执仅说明指令执行，异步设备任务仍核对共享终态，unconfirmed不自动重放。GUI回放仅影响本窗口；RTT/串口历史TX不重发。SystemView状态只用原有1Hz轮询，不再占用长期HTTP SSE连接，数据仍走WebSocket。
-- 默认仅构建 Windows，PowerShell 7、UTF-8；构建测试用 scripts/build_workspace.ps1，根为 F:/MKLink-Build。主仓库在 E:/software/HPM5300/Mklink-AI-Probe，新工作树优先 E:/Codex-Worktrees，禁止新建到C盘；工具默认C盘时不得继续。Codex默认目录未改，用户选择先清理并记录约定。
-- Windows NSIS默认currentUser；不自动命名USB端口，只有用户确认修改/恢复名称才调用UAC助手。按2026-11-14最终指令，覆盖安装直接强制结束当前用户MKLink桌面/共享后台/Skill/MCP及其WebView，含活动任务，不依赖旧版API，不杀AI宿主或无关Python；受保护旧目录或同用户进程访问拒绝时请求同账户UAC；不同账户拒绝，取消不写入，不循环提权。覆盖安装先恢复有效的原机器级目录，尊重显式 /D 和目录页选择；机器登记/目录权限不更改，受保护目录提权后仍使用原路径，失败时不另建用户副本。损坏历史仍原样备份核验后初始化；有效未知结果不清空，权限/占用/链接异常跳过，不重放旧操作。
-- 后续发布只到腾讯云和 MicroKeen/Mklink-AI-Probe GitHub，Gitee 与旧 GitHub 保留历史，不上传新附件/标签/索引。AI / Skill / 固件按腾讯云、GitHub 顺序回退，不并发查询；备用 Skill 文件须匹配所选版本、大小、SHA-256。上海服务器直供最新版，COS/Git 存历史；COS 189 GiB 告警、207.9 GiB 停止，无日期截止。见[下载策略](tencent-updates.md)。
-- 跨会话固件联测固定上位机提交并核对 mklink/runtime 模块导入路径；主工作区和全局 editable 入口不自动代表当前任务版本。
-- project-init 是可选离线配置工具；通用工程可显式传型号和文件，直接烧录不依赖初始化。型号或镜像不明确时要求补充输入，不猜测，也不自动迁移已有芯片配置。 ELF 可写范围合并 SHF_WRITE/ALLOC 节及 PF_W 的 PT_LOAD 段，使用 p_vaddr/p_memsz；不凭 AX 或 RAM 地址放宽，不把 Flash 装载镜像当 RAM。已知只读映射不走通用回退。 HPM 四字 Flash 配置按实际 NOR 设置，GUI 可编辑/按器件保存/JSON 导入导出；无默认值时手填，不沿用旧型号。GUI/Python 共用参考表，显式 hpm_flash_cfg 优先于 board，已知默认值也走 flash_cfg；未知显式板名保留旧入口。XPI 控制器基址不等于 BIN 地址，USART ISP 配置独立。JTAG 脱机 OTP 只生成已确认的 hpm_user_otp 配方，读取绑定身份与代次；修改、断开或换设备后重新确认，系统字段只读。
-- RTT / SuperWatch 实时记录 JSONL；停止记录不自动转换。用户手动将 SuperWatch 转为 Excel、RTT 转为带主机时间戳的 UTF-8 TXT，三端共用低优先级后台转换；Excel 保留采样相对时间，开始日期写在 Info 页。JSONL 保留作无损回放源。 RTT TXT 普通行仅含时间、CH 通道、RX/TX 和正文；session 在每个分段首次输出或切换时单列注释，JSONL 保留完整字段。
-- SuperWatch 配置由共享后台保存在 AXF/ELF 旁，名称为原文件名加 .superwatch.json；三端共用名称与修订协议，不存变量地址、不自动开始采集。显示修改防抖，样本接收不写配置；浏览器匹配原件时复用工程配置，其余使用上传副本。
-- macOS 原生包使用 ad-hoc 签名且不启用 Hardened Runtime；Developer ID 发布须在冻结阶段正确签内嵌库。0.5.0 原生补发与CI验收已完成，正式标签/旧附件不变。在线烧录身份枚举已移到工作线程，查询前后核对身份/代次；其他发现接口不据此宣称已全部异步化。
-- 缺固件能力按已有文本/HELLO 缓存判断，版本号不替代协商；Web/CLI/SDK/MCP 共用 firmware_compatibility 和 firmware_warning。未知型号或未协商状态不猜测；status 5/6、超时、目标及硬件限制不误报升级可解决。SuperWatch 运行或暂停时缺 MUX 写能力则提示升级并保留采集，不自动停流写入；地址限制提示显式停止。未知写结果不重放，不自动升级固件。 串口助手与 Modbus 共用完整 34 档预设（300～10M）；已识别 UART / RS485 分别按自身固件声明限制选择。列表刷新只用缓存，显式查询走物理探针共享所有者且不停止采集；缺声明提示升级，第三方预设不保证支持。已有连接的自定义速率只读保留。 固件云端提醒复用有序握手缓存，后台延迟 3 秒检查、成功缓存 6 小时/失败 15 分钟；无产品标识默认 MicroLink，显式 HPMLink 独立匹配。不能解析时直接提示升级但不猜版本/镜像。弹窗仅跳转，不停止采集或刷写，同窗口/设备/版本去重；能力协商保留。 更新顺序推荐客户端先行，重载 MCP/空闲旧后台后再重连检查固件；修订版立即安装可中断当前用户调试，遇新版固件写入或并行安装则等候；重启失败暂缓固件。Skill 首次异步检查并主动提醒，未连接固件待查，不自动安装。
+- 桌面、Web、CLI、Skill、MCP 共用后台。变更连接、烧录或采集时验证受影响的入口和多下载器隔离；按每台设备实际协商的能力选择协议，保留旧固件路径。
+- 构建和测试统一通过 `scripts/build_workspace.ps1`，`-BuildRoot F:/MKLink-Build`。Windows 使用 PowerShell 7 和 UTF-8。
 
 ## 真机环境
 
-- **操作前**：上板前重新核对下载器、型号、目标与占用；固件、VCC、OTP 编程依各自授权执行。
-- **普通 V4**：沿用V4.7.4 / STM32F103RC及此前IRQ锁/CH2 8KiB目标；本轮没有刷写、供电或应用变更。ba3a334b安装版SWD10MHz，四变量1ms+RTT CH0/1+Trace CH2，645064事件/9任务且无解析/目标/主机丢弃。RTT没有文本载荷，UART/RS485未接；采集停止、断开、测试窗口关闭，下次重新核对占用。
-- **普通 V3**：V3.7.3 / STM32F103RE 512 KiB。原生烧录包按键槽经 MUX 触发完成；现场原始主 Flash 与选项均已回读比对。实体按键单列。
-- **普通 V2**：固件V2.9.5 / 2026-11-15T21:39:19，测试源码56f5fdf5、合并main866fc5ff，未重编。固件会话备用V2+STM32F103RE完成47/49命令、34档UART189回环及复位/烧录/采集/Keil联测，原512KiB恢复一致。YMODEM对端、Modbus从站、USB12Mbps、H7双核、深度低功耗和SWD拔插未完整验收；原故障V2取消恢复。11月16日上位机用当前V2+STM32F103拍公众号：匹配AXF后四路1kHz记录10135组、Excel与回放通过；未刷写，设备已释放，GUI留在回放。
-- **HPMLink V4**：HPM6E80、V4.7.5（11月19日15:00:56）。OTP 30 MHz，ROM 返回0x10206141，Word 72 熔丝/影子均0且未锁，授权已用，暂停永久写入。11月20日授权烧录 hello_world，RTT 10 MHz、0x012841D0，75秒150条三端一致，MCP退出后GUI继续。
-- **STM32F103 UART5**：本轮 HPMLink V4.7.5：COM62 命令，COM61 TTL，PC12 TX、PD2 RX。目标工程 12 MHz HSE、PLL×6，应用始于 0x08005000、独立校验 118272 字节，Bootloader 保留。RS485 未接。
+- **上板前**：重新枚举下载器、目标板、端口及占用，按身份绑定设备。普通 V3、普通 V4 与 HPMLink 分别记录结果。固件台架和还原备份索引在 `F:/MKLink-Build/artifacts/MKLink-firmware-V3.8.0-V4.8.0/baseline/`。
+- **HPM6E80**：OTP Word 72 的既有永久写入授权已使用，永久写入继续暂停。
 
 ## 下一动作
 
-1. 待验：三平台签名覆盖、其他 S32K3、Data Flash 与客户现场。HPM6E80 OTP Word 72 暂停。
-2. 覆盖安装会结束当前用户旧MKLink及Skill/MCP活动任务，安装后由AI宿主重载MCP。保留损坏历史备份；异常收集installation-history-report.json、history-backups及诊断包，区分权限、占用和格式，不删除有效未知结果或重放烧录。
-3. 客户SystemView先核对实际CH、目标IRQ锁及元数据。1µs三路溢出先采集0x40 CH2设备时间戳/长度/序号与主机单调到达时间，低频读0x10错误和0x14批次耗时；诊断开销保持一致，再判断背压、重试或调度，不直接假定80ms停读或给CH2固定优先级。多视图假离线已完成修复与安装版六窗口复验。保留目标构建快照供AXF源码路径使用，原工程重编后再清理；见[静态补充](../verification/v050-systemview-loss-reboot.md)。
-4. 有Linux/Mac实物后补验真实USB、Gatekeeper首次安装和交互式提权；不能把本轮CI结果当作这些硬件/系统验收。
-5. 固件会话继续维护 STOP 状态码补丁；客户信息齐备并获得明确实物安排后再做同条件 STOP/唤醒验证，不自动抢占调试器或刷写设备。
+1. 在主仓库执行 `git fetch microkeen`，核对最新 main、同名本地和远端分支、工作树、工作区状态及 stash。从最新 main 在 `E:/Codex-Worktrees/` 创建独立 `codex/v0.5.4-fixes` 并推送同名上游；遇到已有分支先核对来源与差异。
+2. 报告实际路径、HEAD、上游、与 main 的差异及记忆校验结果，等待用户给出首个问题。
 
 ## 已知限制
 
-- 普通读取 P95 和间隔读取稳定低于 1 ms、最大采样间隔 20 µs、40 µs 翻转零漏采仍是未达目标。
-- 公网远程中继继续延期。独立 [S3 PR #65](https://github.com/MicroKeen/Mklink-AI-Probe/pull/65) 仍开放。其他硬件的[历史未验范围](known-limits-20261030.md)按需查阅。
-- 转换入口针对后台最近一次记录，应在开启下一次记录前触发；没有历史文件选择器或全局转换并发上限。Excel 约 15 位有效数字，原始 JSONL 不变。转换仍消耗 CPU/磁盘，本轮未做完整真机性能 A/B；冻结 Excel 父进程退出后仍运行的时间窗口未直接观测，详见报告。 RTT TXT 精简已包含在 V0.5.0 / 3a3fb298 安装包。
-- Mac/Linux 实物 USB、Gatekeeper/Finder 首次安装、交互式提权及历史原生客户端升级未验；维护者接受CI原生验证。合成旧版本AppHandle的真实签名安装与最终包窗口操作已通过，见[原生验收](../verification/v050-native-release.md)。
-- 客户旧版长停流未复现；14b86cd0同固件安装前后短测SW单独约15.793kHz、RTT共存约13.816kHz，40次写入无序号/读错，但不能证明所有负载零退化。普通HTTP读取P95含代理约4.463/4.921ms。未完成外部调试器共存、全部性能目标、8通道字节全量或长期压力。用户确认UART/RS485未接，本轮串口/Modbus未验。正式0.4.3→0.5.0签名自动更新和重启已验；覆盖安装按明确要求会中断活动任务，普通用户无法结束管理员进程或突破目录权限。 HPM6750客户截图：0x16为块读，状态5及调试rc=-4须先对照已知Flash/RAM；缓存和RTT分流待客户板与对应ELF核实。
-- STOP 案例中，V4 源码确认 0x17 重连失败会误报 6；固件会话提供修正为 5 的独立补丁和离线证据，尚未应用或刷写。客户固件版本、完整芯片型号与电气条件未齐备；持续 STOP 的调试访问不保证可唤醒，status 5 可能包含恢复未确认。
-- STM32F103RC旧锁导致的SystemView解析丢字节/异常ISR已修复；客户丢名需芯片、RTOS、通道和原始流。1µs四变量SW+RTT+Trace约60秒仍有5次目标溢出/895丢包，MUX/主机队列0。固件静态复核未见固定80ms停顿，但USB背压/内部重试/调度无最大服务间隔保证；现有快照无法归因，不自动降采样。多视图假离线已定位并修复，见GUI控制验收；长期低延迟/恒定60FPS、HPM/FreeRTOS实物和全部性能门禁未验。
-- ELF与34档波特率已在Windows候选包含；客户ELF仅离线解析/配置，未操作客户板。本轮没有高速串口/Modbus物理验收；固件会话RS485双V4测试不等同本轮/客户快速应答验证，10Mbps大帧丢包边界仍保留，第三方驱动可拒绝高档位。
+- Linux/macOS 原生签名更新已有 CI 验收；实物 USB、Gatekeeper 首装和交互式提权仍待验证。Windows 使用 Tauri 更新签名，macOS 正式包未经 Apple 公证。
+- 型号和实板覆盖见 [STM32 选项矩阵](../verification/v053-stm32-option-coverage.md)。采集延迟、漏采及客户现场边界见[性能基线](../verification/v043-host-baseline.md)和[上一版交接](https://github.com/MicroKeen/Mklink-AI-Probe/blob/v0.5.3/Mklink-AI-Probe/docs/ai/CURRENT_HANDOFF.md)。无线调试独立跟踪于 [S3 PR #65](https://github.com/MicroKeen/Mklink-AI-Probe/pull/65)。
 
 ## 延续协议
 
-- PR #87（73714974）的发布报告和存储交接列有 F 盘受保护安装测试目录、三个 relaunch.exe、C 盘旧工作树及未推送临时副本。保留这些目录、证据和 stash。合成固件禁止刷写。
+- 每轮修复更新本 JSON，运行 `python -B scripts/ai_memory.py render` 和 `validate`。交付时分别列出软件测试、真机结果和待验证项。版本号、合并、签名与发布按该轮授权执行。
