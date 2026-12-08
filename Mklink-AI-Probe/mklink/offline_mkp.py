@@ -193,9 +193,17 @@ def compile_project(payload, config, firmware_sources, algorithm_sources, servic
             raise OfflineDownloadError('序列号地址和完整宽度须位于唯一的已选普通 Flash 算法范围内。')
         algorithm, segments, limit = groups[serial_groups[0]]
         serial = config.serial_number
-        if (algorithm.sector_bounds(serial.address)[0] < algorithm.flash_base
-                or algorithm.sector_bounds(serial.address + serial.width - 1)[1] > limit):
-            raise OfflineDownloadError('序列号所在擦除扇区超出所选 Flash 范围。')
+        # Check the original image before adding placeholders for sparse HEX input.
+        cursor = serial.address
+        while cursor < serial.address + serial.width:
+            start, end = algorithm.sector_bounds(cursor)
+            if start < algorithm.flash_base or end > limit:
+                raise OfflineDownloadError('序列号所在擦除扇区超出所选 Flash 范围。')
+            if not any(address < end and start < address + len(data) for address, data in segments):
+                raise OfflineDownloadError(
+                    f'序列号字段超出固件使用的扇区：0x{start:08X}–0x{end - 1:08X} 内没有原始固件数据。'
+                    '请将整个字段放在固件使用的扇区内。')
+            cursor = end
         serial.reserve_gaps(segments, algorithm.erased_value)
     if config.erase_all_before_download and len(groups) > 1:
         raise OfflineDownloadError('Select a single Flash bank for chip erase, or use sector erase')

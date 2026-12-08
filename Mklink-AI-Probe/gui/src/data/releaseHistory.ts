@@ -14,7 +14,7 @@ export const releaseHistory: ReleaseHistoryEntry[] = [
     summaryEn: 'Offline flash quotas and serial numbers, SuperWatch replay and memory viewing',
     changes: [
       '配套普通 V3/V4 固件支持设备绑定的加密限次包。用原始固件和首次配对凭据调整上限，已用次数会保留。',
-      '脱机烧录可将序列号写入目标 Flash，自定地址、编码、宽度、起始值和步长。烧录校验成功后递增。普通不限次包可无设备、无凭据导出。',
+      '脱机烧录可将序列号写入目标 Flash，自定地址、编码、宽度、起始值和步长。序列号随程序写入固件使用的扇区，校验成功后递增。普通不限次包可无设备、无凭据导出。',
       '支持对本次擦除范围内不足整页的数据补齐后制包。每个镜像可直接选择下载算法。',
       'SuperWatch 切换 RTT 后保留捕获时间轴和缩放数据。新日志可按录制分组回放，曲线提示值与左侧变量使用相同精度。',
       'Memory 可按每行 1、2、4、8 或 16 字节排版，并切换 ASCII、有符号整数、无符号整数或浮点解析。',
@@ -22,7 +22,7 @@ export const releaseHistory: ReleaseHistoryEntry[] = [
     ],
     changesEn: [
       'Compatible standard V3/V4 firmware supports device-bound encrypted packages with a cumulative success limit. Reissue with the original image and paired issuer credential to change the limit and retain the used count.',
-      'Write a serial number to target flash at a configurable address, encoding, width, start and step. It advances after successful programming and verification. Export unlimited packages without a probe or credential.',
+      'Write a serial number to target flash at a configurable address, encoding, width, start and step. Program the serial with the image in sectors it already uses. Advance it after successful verification. Export unlimited packages without a probe or credential.',
       'Package partial pages within the planned erase range. Select a flash algorithm directly for each image.',
       'SuperWatch preserves the capture timeline and zoom history across RTT tab switches. Replay new logs with their recorded groups. Curve tooltips use the same precision as the variable list.',
       'Display 1, 2, 4, 8 or 16 bytes per row in Memory. Decode as ASCII, signed integers, unsigned integers or floating point.',

@@ -81,7 +81,7 @@ def test_container_coverage_and_counter_source(algorithm):
 @pytest.mark.parametrize('model', ['V3', 'V4'])
 def test_unlimited_form_exports_hidden_initial_counter(project, tmp_path, monkeypatch, model):
     app, config, files = project
-    config.update(model=model, serial_number=dict(address='0x080001fe', encoding='ascii_decimal',
+    config.update(model=model, serial_number=dict(address='0x080001f8', encoding='ascii_decimal',
                                                    width=8, start=1234, step=7))
     if model == 'V4':
         config.update(package_directory='line', script_name='demo.MKP')
@@ -99,14 +99,55 @@ def test_unlimited_form_exports_hidden_initial_counter(project, tmp_path, monkey
         state = tmp_path/'initial.STA'
         state.write_bytes(archive.read(name+'.STA'))
     assert job_counter.read_record(state, manifest) == (0, 0)
-    assert manifest['serial_number']['address'] == BASE+0x1fe
+    assert manifest['serial_number']['address'] == BASE+0x1f8
     assert manifest['max_success_count'] == 0
-    assert any(r['kind']=='PROGRAM' and r['address'] <= BASE+0x1fe < r['end'] for r in manifest['records'])
+    assert any(r['kind']=='PROGRAM' and r['address'] <= BASE+0x1f8 < r['end'] for r in manifest['records'])
     for overrides in (dict(verify_after_download=False), dict(task_format='script'),
                       dict(serial_number=dict(config['serial_number'],address='0x1FFFF800'))):
         denied=TestClient(app).post('/api/offline-download/export-host-package',
                                    data={'config_json':json.dumps(dict(config,**overrides))}, files=files)
         assert denied.status_code == 422
+
+
+@pytest.mark.parametrize('limit', [0, 3], ids=['ordinary', 'secure-inner'])
+@pytest.mark.parametrize('chip_erase', [False, True], ids=['sector-erase', 'chip-erase'])
+@pytest.mark.parametrize('offset, denied_sector', [
+    (0x000, None),   # Existing BIN bytes.
+    (0x900, None),   # Sparse field in the 1 KiB sector touched by the HEX file.
+    (0x400, 0x400),  # A whole unused sector between the two images.
+    (0x1ff, 0x200),  # Only the first byte fits in a touched sector.
+    (0x7ff, 0x600),  # Only the trailing bytes fit in a touched sector.
+])
+def test_serial_sector_coverage(project, limit, chip_erase, offset, denied_sector):
+    app, config, files = project
+    config.update(max_success_count=limit, erase_all_before_download=chip_erase,
+                  serial_number=dict(address=BASE + offset, encoding='ascii_decimal', width=8, start=1, step=1))
+    client = TestClient(app)
+    def preview(settings):
+        return client.post('/api/offline-download/package', data={'config_json': json.dumps(settings)}, files=files)
+
+    response = preview(config)
+    if denied_sector is not None:
+        assert response.status_code == 422
+        assert f'0x{BASE + denied_sector:08X}' in response.text and '没有原始固件数据' in response.text
+        return
+    assert response.status_code == 200, response.text
+    records = response.json()['manifest']['records']
+    original = preview({key: value for key, value in config.items() if key != 'serial_number'})
+    assert original.status_code == 200, original.text
+    assert [r for r in records if r['kind'].startswith('ERASE')] == [
+        r for r in original.json()['manifest']['records'] if r['kind'].startswith('ERASE')]
+
+
+def test_serial_crosses_two_image_sectors(project):
+    app, config, files = project
+    # Keep the sectors contiguous but leave a gap at the boundary for the serial.
+    config['firmwares'][0]['base_address'] = hex(BASE + 0x600)
+    config['serial_number'] = dict(address=BASE + 0x7fc, encoding='ascii_decimal', width=8, start=1, step=1)
+    response = TestClient(app).post('/api/offline-download/package', data={'config_json': json.dumps(config)}, files=files)
+    assert response.status_code == 200, response.text
+    erases = [r for r in response.json()['manifest']['records'] if r['kind'] == 'ERASE_SECTOR']
+    assert [(r['address'], r['length']) for r in erases] == [(BASE + 0x600, 512), (BASE + 0x800, 1024)]
 
 
 @pytest.mark.parametrize('product,slot,page,ok', [(1,1,0x2000,True), (2,1,0x2000,True),

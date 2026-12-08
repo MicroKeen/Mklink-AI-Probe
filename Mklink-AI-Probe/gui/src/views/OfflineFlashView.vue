@@ -1660,7 +1660,7 @@ onBeforeUnmount(() => {
                 <input v-model.number="serial.start" class="form-input" type="number" min="0" max="4294967295" data-testid="serial-start"></label>
               <label class="setting-row"><span>{{ tr('步长', 'Increment') }}</span>
                 <input v-model.number="serial.step" class="form-input" type="number" min="1" max="4294967295" data-testid="serial-step"></label>
-              <p class="security-reason">{{ tr('请预留此 Flash 字段，其所在扇区会被擦除。每成功烧录并校验一次，下一个序列号增加一个步长。', 'Reserve this Flash field. Its sector will be erased. Each successful, verified run advances the next serial number by one increment.') }}</p>
+              <p class="security-reason">{{ tr('请在固件使用的扇区内预留序列号字段。序列号随程序一起烧录，校验成功后按步长递增。', 'Reserve the serial field in sectors used by the firmware image. The serial number is programmed with the firmware and advances by the configured step after successful verification.') }}</p>
               <p v-if="serialError" class="warning" role="alert">{{ serialError }}</p>
               <p v-if="!serialMode || (disk?.available && !serialSupported)" class="warning">{{ tr('部署序列号任务需要支持写入序列号的普通 V3/V4 固件。', 'Deployment requires V3/V4 firmware with serial number support.') }}</p>
             </template>
