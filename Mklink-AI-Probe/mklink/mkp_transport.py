@@ -232,6 +232,8 @@ class DeployedJobChanged(JobNotStarted):
 
 def deploy_limited_job(bridge, inner, *, probe_id, directory, filename, source, maximum, credential):
     from mklink import quota_package as quota
+    from mklink import probe_factory_reset
+    from mklink.probe_info import FACTORY_RESET
     from mklink.mkp import inspect_package
     from mklink.offline_download import checked_job_folder, native_job_path, screen_package_name
     if not directory:
@@ -239,7 +241,13 @@ def deploy_limited_job(bridge, inner, *, probe_id, directory, filename, source, 
     name = native_job_path(directory, screen_package_name(filename))
     with bridge._native_command_slot(NATIVE_JOB_COMMAND):
         key, root = bound_disk(bridge, probe_id)
-        quota.require_device(bridge, staged=True)
+        features = quota.require_device(bridge, staged=True)
+        generation = 0
+        if features & FACTORY_RESET:
+            reset = probe_factory_reset.read_status(bridge, bridge._command_usb_identity[2].upper())
+            if reset['phase']:
+                raise JobNotStarted('下载器正在恢复出厂，请等待完成后制包。')
+            generation = reset['generation']
         _check_job_capabilities(bridge, inspect_package(inner), 1)
         folder = checked_job_folder(root, directory)
         path = _active_file(folder, 1, filename)
@@ -265,7 +273,8 @@ def deploy_limited_job(bridge, inner, *, probe_id, directory, filename, source, 
         if current['used'] > maximum:
             raise JobNotStarted(f"累计成功上限不能低于已使用的 {current['used']} 次。")
         revision = current['stored'] + 1
-        package = quota.seal(inner, uid=uid, public=public, key=pairing_key, source=source, revision=revision, maximum=maximum)
+        package = quota.seal(inner, uid=uid, public=public, key=pairing_key, source=source, revision=revision,
+                             maximum=maximum, generation=generation)
         manifest = quota.inspect_envelope(package, key=pairing_key)
         if bound_disk(bridge, key)[1] != root:
             raise JobNotStarted('所选下载器卷已改变。')

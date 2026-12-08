@@ -26,7 +26,8 @@ GUI_STREAM_PATHS = {f'/api/dash/{name}/stream': name for name in (*STREAMS, 'ser
 GUI_STREAM_PATHS.update({f'/ws/streams/{name}': name.split('-')[0] for name in STREAM_TYPES})
 
 RESOURCE_RELEASE_PATHS = frozenset({'/api/resources/release-all', '/api/resources/release'})
-UART_EXCLUSIVE_PATHS = RESOURCE_RELEASE_PATHS | {'/api/probe/firmware-upgrade'}
+PROBE_MAINTENANCE_PATHS = frozenset({'/api/probe/firmware-upgrade', '/api/probe/factory-reset/submit'})
+UART_EXCLUSIVE_PATHS = RESOURCE_RELEASE_PATHS | PROBE_MAINTENANCE_PATHS
 # These POSTs parse host files and cache immutable image snapshots. They neither
 # access the probe nor change the active job. In particular, a replacement
 # inspection must not fail while a cancelled inspection is still finishing.
@@ -798,8 +799,7 @@ class RuntimeGate:
         if path == '/api/dash/superwatch/peripherals/select' and (
                 c.attach_lock.locked() or any(key != session_id for key in c.target_sessions)):
             return await reject(409, 'Detach other shared clients before changing the peripheral catalog')
-        if path in {"/api/symbols/c-layout",
-                    "/api/probe/firmware-upgrade"} and (c.target_sessions or c.attach_lock.locked()):
+        if (path == "/api/symbols/c-layout" or path in PROBE_MAINTENANCE_PATHS) and (c.target_sessions or c.attach_lock.locked()):
             return await reject(409, {
                 'reason': 'shared_clients_attached',
                 'message': 'Other runtime clients are attached; open Probe Settings > Runtime to end their sessions before releasing the shared device',
@@ -807,11 +807,11 @@ class RuntimeGate:
             })
         if path in UART_EXCLUSIVE_PATHS and (c.sessions or c.attach_lock.locked() or c.uart_operations):
             return await reject(409, 'Detach clients and finish independent UART operations before releasing resources')
-        if path == '/api/probe/firmware-upgrade':
+        if path in PROBE_MAINTENANCE_PATHS:
             from mklink.remote.dashboards import get_managers
             from mklink.remote.api import _dashboard_worker_alive
             if any(_dashboard_worker_alive(manager) for manager in get_managers().values()):
-                return await reject(409, 'Stop active captures before updating the probe firmware')
+                return await reject(409, 'Stop active captures before probe maintenance')
         for stream in STREAMS:
             if path == f"/api/dash/{stream}/pause" or (stream == "vofa" and path == "/api/dash/vofa/interval"):
                 others = [key for key, s in c.sessions.items() if stream in s.streams and key != session_id]

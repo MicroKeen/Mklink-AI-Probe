@@ -15,7 +15,7 @@ import pytest
 
 from mklink import quota_package as quota
 from mklink.mkp import build_offline_job, inspect_package
-from mklink.mkp_transport import deploy_limited_job
+from mklink.mkp_transport import deploy_limited_job, JobNotStarted
 from test_mkp_container import algorithm, BASE
 from test_offline_mkp_routes import project
 
@@ -37,7 +37,8 @@ def test_portable_export_needs_no_probe_or_state(project, monkeypatch):
     assert export().status_code == 422
 
 
-def test_authenticated_envelope_and_device_key(algorithm):
+@pytest.mark.parametrize('generation', [0, 0x12345678])
+def test_authenticated_envelope_and_device_key(algorithm, generation):
     raw = build_offline_job(algorithm, [(BASE, b'firmware')])
     receiver = ec.generate_private_key(ec.SECP256R1())
     uid = b'ABCD0123456789EF'
@@ -45,13 +46,15 @@ def test_authenticated_envelope_and_device_key(algorithm):
     assert key != quota.device_key(b'a' * 32, b'0000000000000000')
     source = hashlib.sha256(b'original').digest()
     def issue():
-        return quota.seal(raw, uid=uid, public=quota.public_bytes(receiver), key=key, source=source, revision=1, maximum=3)
+        return quota.seal(raw, uid=uid, public=quota.public_bytes(receiver), key=key, source=source, revision=1, maximum=3, generation=generation)
     data = issue()
+    assert data[176:192] == struct.pack('<I12x', generation)
+    assert quota.inspect_envelope(data, key=key)['generation'] == generation
     assert data != issue() and b'firmware' not in data and raw not in data
     assert quota.inspect_envelope(data, key=key)['max_success_count'] == 3
     with pytest.raises(ValueError):
         quota.inspect_envelope(data, key=bytes(32))
-    for index in (20, 48, 160, 224, len(data)-1):
+    for index in (20, 48, 160, 176, 180, 224, len(data)-1):
         broken = bytearray(data)
         broken[index] ^= 1
         with pytest.raises(ValueError):
@@ -77,7 +80,11 @@ def test_reissue_keeps_ledger_and_credentials_off_media(algorithm, tmp_path, mon
     saved = dict(revision=0, used=0, maximum=0)
     stage_paths = []
     lose_ack = False
+    reset_phase = 0
     def command(op, body, token, decode):
+        if op == 0x2a:
+            assert body == b'\0'
+            return decode(struct.pack('<I16sII16s', 0, uid, 5, reset_phase, bytes(16)))
         assert op == 0x29 and token == bridge.live_connection_token
         if body == b'\x00':
             return decode(bytes(4) + uid + public)
@@ -111,12 +118,18 @@ def test_reissue_keeps_ledger_and_credentials_off_media(algorithm, tmp_path, mon
     with pytest.raises(ValueError, match='升级'):
         deploy(3)
     assert not list(tmp_path.iterdir()) and not stage_paths
-    features |= 0x800
+    features |= 0x1800
+    reset_phase = 1
+    with pytest.raises(JobNotStarted, match='正在恢复出厂'):
+        deploy(3)
+    assert not stage_paths
+    reset_phase = 0
     first = deploy(3)
     path = tmp_path / first['filename']
     assert list(tmp_path.iterdir()) == [path.parent]
     assert stage_paths[-1].parent == path.parent and list(path.parent.iterdir()) == [path]
     previous = path.read_bytes()
+    assert quota.inspect_envelope(previous, key=key)['generation'] == 5
     saved['used'] = 2
     for args in [dict(maximum=4,credential=b'b'*32),dict(maximum=4,original=bytes(32)),dict(maximum=1)]:
         with pytest.raises(ValueError):

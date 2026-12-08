@@ -78,8 +78,9 @@ def test_lobby_upgrade_offers_manual_download_without_opening_a_probe(probe):
     assert not calls
 
 
+@pytest.mark.parametrize('path', ['/api/probe/firmware-upgrade', '/api/probe/factory-reset/submit'])
 @pytest.mark.parametrize('busy', ['capture', 'client', 'job', 'uart_capture', 'uart_client'])
-def test_probe_update_still_protects_active_users_and_jobs(probe, monkeypatch, busy):
+def test_probe_update_still_protects_active_users_and_jobs(probe, monkeypatch, busy, path):
     client, control, _, _, calls, managers, _ = probe
     monkeypatch.setattr('mklink.runtime_probe.upgrade_firmware', lambda *a: pytest.fail('Unsafe update reached worker'))
     if busy == 'capture': managers['rtt'].running = True
@@ -88,7 +89,7 @@ def test_probe_update_still_protects_active_users_and_jobs(probe, monkeypatch, b
     else:
         from mklink.runtime_api import Session
         control.sessions['ai'] = Session('.', None, scope='uart' if busy == 'uart_client' else 'target')
-    assert client.post('/api/probe/firmware-upgrade', json=True).status_code == 409
+    assert client.post(path, json=True).status_code == 409
     assert not calls
 
 
