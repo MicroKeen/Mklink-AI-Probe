@@ -28,9 +28,14 @@ export function downloadBlobFile(filename: string, blob: Blob): void {
 }
 
 export async function saveBlobFile(filename: string, blob: Blob): Promise<boolean> {
+  return (await saveBlobFileName(filename, blob)) !== null
+}
+
+export async function saveBlobFileName(filename: string, blob: Blob): Promise<string | null> {
   if (!isTauri()) {
     const picker = (window as Window & {
       showSaveFilePicker?: (options?: unknown) => Promise<{
+        name: string
         createWritable: () => Promise<{
           write: (value: Blob) => Promise<void>
           close: () => Promise<void>
@@ -52,20 +57,20 @@ export async function saveBlobFile(filename: string, blob: Blob): Promise<boolea
           }],
         })
       } catch (error) {
-        if (error instanceof DOMException && error.name === 'AbortError') return false
+        if (error instanceof DOMException && error.name === 'AbortError') return null
         // Only picker permission/activation denial can fall back. A write
         // failure after selecting a file must be reported, never saved twice.
         if (!(error instanceof DOMException && error.name === 'SecurityError')) throw error
         downloadBlobFile(filename, blob)
-        return true
+        return filename
       }
       const writable = await handle.createWritable()
       await writable.write(blob)
       await writable.close()
-      return true
+      return handle.name || filename
     }
     downloadBlobFile(filename, blob)
-    return true
+    return filename
   }
   const { save } = await import('@tauri-apps/plugin-dialog')
   const extension = filename.match(/\.([A-Za-z0-9]+)$/)?.[1]?.toLowerCase() || 'txt'
@@ -73,11 +78,11 @@ export async function saveBlobFile(filename: string, blob: Blob): Promise<boolea
     defaultPath: filename,
     filters: [{ name: 'MKLink Data', extensions: [extension] }],
   })
-  if (!path) return false
+  if (!path) return null
   const { invoke } = await import('@tauri-apps/api/core')
   const contents = Array.from(new Uint8Array(await blob.arrayBuffer()))
   await invoke('write_file', { path, contents })
-  return true
+  return path.split(/[\\/]/).pop() || filename
 }
 
 export function saveTextFile(filename: string, text: string): Promise<boolean> {

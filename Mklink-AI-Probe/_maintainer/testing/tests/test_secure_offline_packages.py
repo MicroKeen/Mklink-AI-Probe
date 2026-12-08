@@ -75,6 +75,8 @@ def test_reissue_keeps_ledger_and_credentials_off_media(algorithm, tmp_path, mon
     source = hashlib.sha256(b'first input').digest()
     job = quota.job_id(key, source)
     saved = dict(revision=0, used=0, maximum=0)
+    stage_paths = []
+    lose_ack = False
     def command(op, body, token, decode):
         assert op == 0x29 and token == bridge.live_connection_token
         if body == b'\x00':
@@ -83,16 +85,22 @@ def test_reissue_keeps_ledger_and_credentials_off_media(algorithm, tmp_path, mon
             return decode(bytes(4) + hmac.digest(key,b'MKLink/MKE1/receiver'+uid+public+body[1:], 'sha256'))
         pin = 0
         if body[0] == 3:
-            staged = (tmp_path / body[1:].decode()[1:]).read_bytes()
+            stage = tmp_path / body[1:].decode()[1:]
+            assert stage.suffix == '.TMP' and len(body[1:]) <= 63
+            stage_paths.append(stage)
+            staged = stage.read_bytes()
             manifest = quota.inspect_envelope(staged, key=key)
             pin = manifest['crc32']
             assert manifest['revision'] == saved['revision'] + 1
             saved.update(revision=manifest['revision'], maximum=manifest['max_success_count'])
+            if lose_ack:
+                raise OSError('connection lost')
         else:
             assert body == b'\x04' + job
         return decode(struct.pack('<I16s6I', 0 if saved['revision'] else 11, job, saved['revision'], saved['revision'],
                                   saved['used'], saved['maximum'], 0, pin))
-    bridge = SimpleNamespace(_native_product_id=2, read_feature_page1=lambda:0x400, live_connection_token=('a','b','c'),
+    features = 0x400
+    bridge = SimpleNamespace(_native_product_id=2, read_feature_page1=lambda:features, live_connection_token=('a','b','c'),
                              _command_usb_identity=(1,2,uid.decode()), _native_command_slot=lambda _: nullcontext(),
                              _claimed_probe_request=command)
     monkeypatch.setattr('mklink.mkp_transport.bound_disk',lambda *_:('p',tmp_path))
@@ -100,8 +108,14 @@ def test_reissue_keeps_ledger_and_credentials_off_media(algorithm, tmp_path, mon
     def deploy(maximum, directory='Line', credential=owner, original=source):
         return deploy_limited_job(bridge,raw,probe_id='p',directory=directory,filename='A.MKP',
                                   source=original,maximum=maximum,credential=credential)
+    with pytest.raises(ValueError, match='升级'):
+        deploy(3)
+    assert not list(tmp_path.iterdir()) and not stage_paths
+    features |= 0x800
     first = deploy(3)
     path = tmp_path / first['filename']
+    assert list(tmp_path.iterdir()) == [path.parent]
+    assert stage_paths[-1].parent == path.parent and list(path.parent.iterdir()) == [path]
     previous = path.read_bytes()
     saved['used'] = 2
     for args in [dict(maximum=4,credential=b'b'*32),dict(maximum=4,original=bytes(32)),dict(maximum=1)]:
@@ -110,6 +124,23 @@ def test_reissue_keeps_ledger_and_credentials_off_media(algorithm, tmp_path, mon
     assert saved == dict(revision=1,used=2,maximum=3) and path.read_bytes() == previous
     assert deploy(4)['used'] == 2 and saved == dict(revision=2,used=2,maximum=4)
     assert deploy(4,directory='Copy')['used'] == 2
+    # The longest legal directory leaves just one byte for the temporary stem.
+    long_dir = 'L' * 56
+    (tmp_path / long_dir).mkdir()
+    other = tmp_path / long_dir / '0.TMP'
+    other.write_bytes(b'user file')
+    monkeypatch.setattr('mklink.mkp_transport.secrets.randbelow', lambda _: 0)
+    deploy(4, directory=long_dir)
+    assert stage_paths[-1].parent.name == long_dir and other.read_bytes() == b'user file'
+    previous = path.read_bytes()
+    lose_ack = True
+    with pytest.raises(OSError, match=r'Line/\w+\.TMP'):
+        deploy(4)
+    assert stage_paths[-1].parent == path.parent and stage_paths[-1].is_file()
+    assert path.read_bytes() == previous and not (tmp_path / 'MKISSUE').exists()
+    lose_ack = False
+    recovery = stage_paths[-1]
+    assert deploy(4)['used'] == 2 and recovery.is_file()
     assert not list(tmp_path.rglob('*.STA'))
     for path in tmp_path.rglob('*.MKP'):
         assert path.read_bytes().startswith(b'MKE1') and raw not in path.read_bytes() and key not in path.read_bytes()

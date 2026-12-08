@@ -46,6 +46,33 @@ vi.mock('../composables/useOnlineFlashApi', () => ({
 }))
 
 describe('OfflineFlashView', () => {
+  it('shows one current credential after selection, re-selection and cancel', async () => {
+    offlineMocks.getStatus.mockResolvedValue({ available: true, model: 'V4', probe_id: 'p',
+      mkp_v1: true, counter_v1: true, option_feature_page1: 0xc00 })
+    const wrapper = mount(OfflineFlashView)
+    await flushPromises()
+    await wrapper.get('[data-testid="offline-count-limit"]').setValue('10')
+    const input = wrapper.get<HTMLInputElement>('[data-testid="offline-issuer-file"]')
+    const status = wrapper.get('[data-testid="offline-issuer-status"]')
+    const select = async (files: File[]) => {
+      Object.defineProperty(input.element, 'files', { configurable: true, value: files })
+      await input.trigger('change')
+    }
+    const file = new File([new Uint8Array(32)], 'bench.mkkey')
+    expect(status.text()).toContain('尚未选择凭据')
+    await select([file])
+    expect(status.text()).toContain('bench.mkkey')
+    await select([])
+    expect(status.text()).toContain('bench.mkkey')
+    await select([file])
+    expect(status.text()).toContain('bench.mkkey')
+    await select([new File(['bad'], 'bad.mkkey')])
+    expect(status.text()).toContain('尚未选择凭据')
+    expect(wrapper.text()).toContain('32 字节')
+    await select([file])
+    expect(wrapper.text()).not.toContain('32 字节')
+  })
+
   it('prepares a tracked V4 offline and validates the cumulative limit independently of the batch size', async () => {
     offlineMocks.getStatus.mockResolvedValue({ available: false })
     const wrapper = mount(OfflineFlashView)

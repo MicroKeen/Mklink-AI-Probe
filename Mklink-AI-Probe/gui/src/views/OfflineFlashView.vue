@@ -20,7 +20,7 @@ import HpmIspSettings from '../components/HpmIspSettings.vue'
 import HpmIspOtpPanel from '../components/HpmIspOtpPanel.vue'
 import type { HpmIspOtpChange, HpmIspOtpBatchPlan, HpmIspOtpSnapshot } from '../types/hpmOtp'
 import { API_BASE, IS_REMOTE } from '../lib/runtimeEndpoint'
-import { saveBlobFile } from '../lib/downloadTextFile'
+import { saveBlobFile, saveBlobFileName } from '../lib/downloadTextFile'
 import { flashClocks, formatFlashClock } from '../lib/flashClocks'
 import type { HpmOfflineOtp, HpmIspConfig, HpmIspOfflineOtp } from '../types/offlineFlash'
 import { HPM_ISP_BAUD_RATES } from '../types/offlineFlash'
@@ -242,12 +242,17 @@ const powerCycleSupport = computed(() => disk.value?.option_power_cycle_v1 ?? (
 const trackOverride = ref<boolean | null>(null)
 const maxSuccessCount = ref<number | ''>(0)
 const issuerCredential = ref<File | null>(null)
+const issuerError = ref('')
 const savingCredential = ref(false)
 async function createIssuerCredential() {
   savingCredential.value = true
   try {
     const key = new File([crypto.getRandomValues(new Uint8Array(32))], 'MKLink-issuer.mkkey', { type: 'application/octet-stream' })
-    if (await saveBlobFile(key.name, key)) issuerCredential.value = key
+    const name = await saveBlobFileName(key.name, key)
+    if (name) {
+      issuerCredential.value = new File([key], name, { type: key.type })
+      issuerError.value = ''
+    }
   } catch (error) { setError(error) }
   finally { savingCredential.value = false }
 }
@@ -255,12 +260,13 @@ function selectIssuerCredential(event: Event) {
   const input = event.target as HTMLInputElement
   const key = input.files?.[0]
   input.value = ''
-  issuerCredential.value = null
   if (!key) return
   if (key.size !== 32) {
-    setError(tr('请选择制包方保存的 32 字节凭据文件。', 'Select the 32-byte issuer credential file.'))
+    issuerCredential.value = null
+    issuerError.value = tr('请选择制包方保存的 32 字节凭据文件。', 'Select the 32-byte issuer credential file.')
     return
   }
+  issuerError.value = ''
   issuerCredential.value = key
 }
 const currentFormatSupport = computed(() => hpmMode.value ? hpmSupport.value : currentPackageSupport.value)
@@ -294,6 +300,7 @@ const nativeHpmJob = computed(() => effectiveModel.value === 'V4' && taskFormat.
 const finiteQuota = computed(() => trackPackage.value && Number(maxSuccessCount.value) > 0)
 const secureQuotaCapable = computed(() => nativePackage.value && effectiveModel.value === 'V4'
   && !!(Number(featurePage.value) & 0x400))
+const quotaStagingSupported = computed(() => !!(Number(featurePage.value) & 0x800))
 const localIssuer = computed(() => !IS_REMOTE && ['127.0.0.1', 'localhost', '[::1]'].includes(new URL(API_BASE || '.', window.location.href).hostname))
 const directoryJob = computed(() => nativeHpmJob.value || (effectiveModel.value === 'V4' && nativePackage.value))
 const folderError = computed(() => {
@@ -386,7 +393,7 @@ const canBuild = computed(() => (
   && (directoryJob.value || nativePackage.value || !!disk.value?.available)
   && (!selectedJtagClock.value || offlineClocks.value.includes(selectedJtagClock.value))
   && validCount.value && !folderError.value
-  && (!finiteQuota.value || (localIssuer.value && secureQuotaCapable.value && !!issuerCredential.value && firmwares.value.length > 0))
+  && (!finiteQuota.value || (localIssuer.value && secureQuotaCapable.value && quotaStagingSupported.value && !!issuerCredential.value && firmwares.value.length > 0))
   && securityReady.value && (!lockAfterDownload.value || verifyAfterDownload.value)
   && (!ispMode.value || !ispOtpPending.value || !!ispOfflineOtp.value)
   && (ispMode.value || !hpmOtpPending.value || !!hpmOfflineOtp.value)
@@ -1581,12 +1588,18 @@ onBeforeUnmount(() => {
             <p v-if="!validCount" class="warning" role="alert">{{ tr('请输入 0 到 999999 的整数。', 'Enter a whole number from 0 to 999999.') }}</p>
             <template v-if="finiteQuota">
               <p v-if="!secureQuotaCapable" class="warning">{{ tr('限次包自动加密。请连接支持加密限次包的普通 V4，选择 ARM/SWD。', 'Limited packages are encrypted. Select ARM/SWD on a compatible MKLink V4.') }}</p>
+              <p v-else-if="!quotaStagingSupported" class="warning">{{ tr('请升级普通 V4 下载器固件，以支持在作业目录中激活 .TMP 限次包。', 'Update the V4 probe firmware to activate a .TMP quota package in the job folder.') }}</p>
               <p v-else-if="!localIssuer" class="warning">{{ tr('请在制包电脑本机连接下载器后选择凭据。', 'Connect the probe directly to the issuing computer to select the credential.') }}</p>
               <template v-else>
-                <label class="setting-row">{{ tr('制包方凭据', 'Issuer credential') }}
-                  <input type="file" accept=".mkkey" data-testid="offline-issuer-file" @change="selectIssuerCredential"></label>
+                <div class="setting-row">
+                  <span>{{ tr('制包方凭据', 'Issuer credential') }}</span>
+                  <label class="btn issuer-picker">{{ tr('选择凭据', 'Select credential') }}
+                    <input type="file" accept=".mkkey" data-testid="offline-issuer-file" :disabled="savingCredential" :aria-describedby="guiId('issuer-status')" @change="selectIssuerCredential">
+                  </label>
+                  <span :id="guiId('issuer-status')" class="issuer-status" role="status" data-testid="offline-issuer-status">{{ issuerCredential ? tr('当前凭据：', 'Current credential: ') + issuerCredential.name : tr('尚未选择凭据', 'No credential selected') }}</span>
+                  <span v-if="issuerError" class="warning" role="alert">{{ issuerError }}</span>
+                </div>
                 <button type="button" class="btn" :disabled="savingCredential || operationBusy" @click="createIssuerCredential">{{ tr('生成并保存新凭据', 'Create and save a credential') }}</button>
-                <span v-if="issuerCredential">{{ issuerCredential.name }}</span>
                 <p class="security-reason">{{ tr('首次部署会将未配对的下载器绑定到此凭据。修改额度时请提供原始固件和原凭据。只将 .MKP 交给工位。', 'First deployment pairs an unpaired probe with this credential. Keep the original firmware and credential to change the limit. Give the operator only the .MKP.') }}</p>
               </template>
             </template>
@@ -1726,6 +1739,10 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+.issuer-picker { position: relative; justify-self: start; cursor: pointer; }
+.issuer-picker input[type="file"] { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
+.issuer-picker:focus-within { outline: 2px solid currentColor; outline-offset: 2px; }
+.issuer-status { overflow-wrap: anywhere; }
 .erase-disclosure { margin: 8px 0 0; padding: 0; }
 .erase-heading { cursor: pointer; color: var(--fg); font-size: 12px; font-weight: 600; }
 .erase-heading::marker { color: var(--muted); }

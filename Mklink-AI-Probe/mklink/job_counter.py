@@ -22,10 +22,11 @@ def supported(bridge):
     return bool(token and token == getattr(bridge, 'live_connection_token', None))
 
 
-def counter_path(path):
+def counter_path(path, *, staged=False):
+    suffix = '.TMP' if staged else '.MKP'
     if (not isinstance(path, str) or not path.startswith('/') or not path.isascii() or len(path) > 63
-            or not path.casefold().endswith('.mkp')):
-        raise ValueError('Select an absolute ASCII .MKP path of at most 63 bytes')
+            or not path.upper().endswith(suffix) or (staged and path.count('/') != 2)):
+        raise ValueError(f'Select an absolute ASCII {suffix} path of at most 63 bytes')
     for component in path[1:].split('/'):
         if (not component or any(not ch.isprintable() or ch in '<>:"\\|?*' for ch in component)
                 or component.endswith((' ', '.'))

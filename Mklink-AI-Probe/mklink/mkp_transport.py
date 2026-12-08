@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+import secrets
 import struct
 import tempfile
 import zlib
@@ -207,6 +208,20 @@ def _active_file(root, slot, filename=None):
     return path
 
 
+def _create_quota_stage(folder):
+    # The activation command counts both slashes and the suffix in its 63 bytes.
+    digits = min(8, 63 - len(folder.name) - len('//.TMP'))
+    slots = 16 ** digits
+    first = secrets.randbelow(slots)
+    for offset in range(min(64, slots)):
+        name = f'{(first + offset) % slots:0{digits}X}.TMP'
+        try:
+            return (folder / name).open('xb')
+        except FileExistsError:
+            continue
+    raise JobNotStarted('作业目录中没有可用的暂存文件名，请核对已有的 .TMP 文件。')
+
+
 class JobNotStarted(ValueError):
     """The host rejected the job before a write or run request."""
 
@@ -224,7 +239,7 @@ def deploy_limited_job(bridge, inner, *, probe_id, directory, filename, source, 
     name = native_job_path(directory, screen_package_name(filename))
     with bridge._native_command_slot(NATIVE_JOB_COMMAND):
         key, root = bound_disk(bridge, probe_id)
-        quota.require_device(bridge)
+        quota.require_device(bridge, staged=True)
         _check_job_capabilities(bridge, inspect_package(inner), 1)
         folder = checked_job_folder(root, directory)
         path = _active_file(folder, 1, filename)
@@ -255,12 +270,11 @@ def deploy_limited_job(bridge, inner, *, probe_id, directory, filename, source, 
         if bound_disk(bridge, key)[1] != root:
             raise JobNotStarted('所选下载器卷已改变。')
         folder.mkdir(exist_ok=True)
-        stage_folder = checked_job_folder(root, 'MKISSUE')
-        stage_folder.mkdir(exist_ok=True)
         stage = None
         activation_sent = False
+        published = False
         try:
-            with tempfile.NamedTemporaryFile(dir=stage_folder, prefix='Q', suffix='.MKP', delete=False) as out:
+            with _create_quota_stage(folder) as out:
                 stage = Path(out.name)
                 if out.write(package) != len(package):
                     raise OSError('加密包暂存不完整。')
@@ -282,6 +296,7 @@ def deploy_limited_job(bridge, inner, *, probe_id, directory, filename, source, 
             if os.path.lexists(str(target) + '.STA') or (target.read_bytes() if target.exists() else None) != original:
                 raise OSError('目标位置已改变，保留已激活的暂存包。')
             os.replace(stage, target)
+            published = True
             sync_directory(folder)
             if bound_disk(bridge, key)[1] != root or sha256_file(target) != manifest['sha256']:
                 raise OSError('无法确认已激活的加密包文件。')
@@ -291,7 +306,8 @@ def deploy_limited_job(bridge, inner, *, probe_id, directory, filename, source, 
             raise
         except Exception as error:
             if activation_sent:
-                raise OSError(f'加密任务激活或保存结果待核查。请查询 {name}，并核对暂存包 MKISSUE/{stage.name}。{error}') from error
+                location = name if published else stage.relative_to(root).as_posix()
+                raise OSError(f'加密任务激活或保存结果待核查。请查询 {name}，并核对文件 {location}。{error}') from error
             raise
         finally:
             # A lost activation acknowledgement may follow a durable revision advance.

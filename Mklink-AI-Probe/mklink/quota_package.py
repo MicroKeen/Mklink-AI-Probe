@@ -15,7 +15,7 @@ from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 from mklink.file_content import sha256_file
 from mklink.mux import SECURE_JOB_COMMAND
 from mklink.offline_download import OfflineDownloadError
-from mklink.probe_info import SECURE_OFFLINE_PACKAGE
+from mklink.probe_info import SECURE_OFFLINE_PACKAGE, SECURE_OFFLINE_TMP_ACTIVATION
 
 MAGIC = b'MKE1'
 CHUNK = 4096
@@ -90,9 +90,12 @@ def inspect_envelope(data, *, key=None):
                 uid=uid.decode('ascii'), job_id=job.hex(), source_identity=source.hex())
 
 
-def require_device(bridge):
-    if bridge._native_product_id != 2 or not bridge.read_feature_page1() & SECURE_OFFLINE_PACKAGE:
+def require_device(bridge, *, staged=False):
+    features = bridge.read_feature_page1() if bridge._native_product_id == 2 else 0
+    if not features & SECURE_OFFLINE_PACKAGE:
         raise OfflineDownloadError('此下载器不支持加密限次包，请使用配套普通 V4 固件。')
+    if staged and not features & SECURE_OFFLINE_TMP_ACTIVATION:
+        raise OfflineDownloadError('请升级普通 V4 下载器固件，以支持在作业目录中激活 .TMP 限次包。')
 
 
 def _request(bridge, body, decode):
@@ -150,7 +153,8 @@ def paired_receiver(bridge, serial, credential):
 def ledger(bridge, operation, value):
     from mklink.job_counter import counter_path
     if operation in (2, 3):
-        value = counter_path(value).encode('ascii')
+        staged = operation == 3 and isinstance(value, str) and value.lower().endswith('.tmp')
+        value = counter_path(value, staged=staged).encode('ascii')
     elif operation != 4 or not isinstance(value, bytes) or len(value) != 16:
         raise ValueError('Invalid secure counter request')
 
