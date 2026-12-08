@@ -5,7 +5,7 @@
     "url": "https://github.com/MicroKeen/Mklink-AI-Probe",
     "project_root": "Mklink-AI-Probe",
     "branch": "codex/v0.5.4-fixes",
-    "head": "Windows 上位机和完整 Skill 的 0.5.4 测试包均已从 0990da77 本地覆盖安装。Linux 测试包为 3f524f99。",
+    "head": "Windows 上位机和完整 Skill 的 0.5.4 测试包均已从 55703fbb 本地覆盖安装。Linux 测试包为 3f524f99。",
     "remote_head": "microkeen/main 基线 7595a0dd，开发分支跟踪 microkeen/codex/v0.5.4-fixes",
     "working_tree": "主仓库 `E:/software/HPM5300/Mklink-AI-Probe` 保留在 `codex/v0.5.2-fixes` 的 `bbd6f053`。交接时有 455 个未跟踪文件和 3 条 stash。同名远端旧分支已清理；[PR #99](https://github.com/MicroKeen/Mklink-AI-Probe/pull/99) 保留同一提交。"
   },
@@ -31,7 +31,7 @@
   "verification": [
     {
       "area": "0.5.4 原始固件重新部署与早期候选验收",
-      "result": "上位机 238 项相关回归通过，覆盖同目录普通包覆盖与计数重新初始化、回执重试、错误凭据及发布失败回滚。在 Edge 中验证凭据选择与兼容性，在 Chrome 中无设备导出普通 MKP。固件侧用上位机公开样包通过普通 V3/V4 生产 C 模型验证：2/3 重新部署为 0/4，同修订重试保持当前计数，旧修订拒绝；普通 V4 的 HPM JTAG 与 UART ISP 也在模型中验证。证据目录 F:/MKLink-Build/reports/v054-source-redeploy 和 F:/MKLink-Build/mke1-new-batch-20261208。紧凑账本候选在普通 V3 与 H743 实测：同源 BIN 2/4 重发为 0/4，旧包拒绝且末扇区逐字节相同，新批首板为 1/4，序列号重新从 00046000 开始。V3/V4 的 HEX、BIN 均通过生产 C 模型；30 个作业轮流成功烧录 600 板，两个内部扇区合计擦除由 1199 次降为 54 次。见[紧凑账本验收](../verification/v054-secure-offline.md#从原始固件重新部署加密限次包)。早期固件的累计额度、同目录暂存、恢复出厂、序列号与 HPM JTAG 验收见[历史台架记录](../verification/v054-secure-offline.md)。0.5.4 早期安装版另用 PY32F032x8、STM32F407ZGTx、GD32W515PIQ6 三种 FLM 核对了稀疏 HEX 的整页补齐。"
+      "result": "上位机 238 项相关回归通过，覆盖同目录普通包覆盖与计数重新初始化、回执重试、错误凭据及发布失败回滚。在 Edge 中验证凭据选择与兼容性，在 Chrome 中无设备导出普通 MKP。固件侧用上位机公开样包通过普通 V3/V4 生产 C 模型验证：2/3 重新部署为 0/4，同修订重试保持当前计数，旧修订拒绝；普通 V4 的 HPM JTAG 与 UART ISP 也在模型中验证。证据目录 F:/MKLink-Build/reports/v054-source-redeploy 和 F:/MKLink-Build/mke1-new-batch-20261208。紧凑账本候选在普通 V3 与 H743 实测：同源 BIN 2/4 重发为 0/4，旧包拒绝且末扇区逐字节相同，新批首板为 1/4，序列号重新从 00046000 开始。V3/V4 的 HEX、BIN 均通过生产 C 模型；30 个作业轮流成功烧录 600 板，两个内部扇区合计擦除由 1199 次降为 54 次。见[紧凑账本验收](../verification/v054-secure-offline.md#从原始固件重新部署加密限次包)。早期固件的累计额度、同目录暂存、恢复出厂、序列号与 HPM JTAG 验收见[历史台架记录](../verification/v054-secure-offline.md)。0.5.4 早期安装版另用 PY32F032x8、STM32F407ZGTx、GD32W515PIQ6 三种 FLM 核对了稀疏 HEX 的整页补齐。55703fbb 通过 105 项相关前端测试。Edge 使用模拟设备状态验证断开时下载到电脑、识别到下载器时部署；卷未就绪时部署按钮禁用。三种窗口宽度下核验凭据按钮等宽同排、长文件名与清除反馈。安装版与完整 Skill 已覆盖，桌面已打开脱机烧录页。记录见 F:/MKLink-Build/reports/v054-credential-layout。"
     },
     {
       "area": "0.5.4 Windows 和 Skill 本地覆盖安装",
