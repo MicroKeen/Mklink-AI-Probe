@@ -719,13 +719,11 @@ describe('OfflineFlashView', () => {
     expect(wrapper.text()).toContain('JTAG')
   })
 
-  it('provides multi-file firmware selection and editable BIN address and FLM bases', () => {
+  it('provides multi-file firmware selection and an editable BIN address', () => {
     const source = readFileSync('src/views/OfflineFlashView.vue', 'utf8')
 
     expect(source).toContain('multiple accept=".bin,.hex"')
     expect(source).toContain('v-model="item.base_address"')
-    expect(source).toContain('v-model="item.flash_base"')
-    expect(source).toContain('v-model="item.ram_base"')
     expect(source).toContain('自动烧录次数')
     expect(source).toContain('data-testid="offline-clock"')
     expect(source).toContain('添加本地 FLM')
@@ -923,9 +921,14 @@ describe('OfflineFlashView', () => {
     await wrapper.get('.target-result').trigger('click')
     await flushPromises()
 
-    expect(wrapper.findAll('[data-testid="offline-algorithm-row"]')).toHaveLength(2)
-    expect(wrapper.text()).toContain('内置 Pack')
-    expect(wrapper.text()).toContain('用户 FLM')
+    await wrapper.get('[data-testid="offline-firmware-drop-zone"]').trigger('drop', {
+      dataTransfer: { files: [new File(['hex'], 'app.hex')] },
+    })
+    const options = wrapper.get('select[aria-label="固件使用的 FLM"]').findAll('option')
+    expect(options.find(o => o.element.value === 'builtin')?.text()).toContain('内置 Pack')
+    expect(options.find(o => o.element.value === 'custom')?.text()).toContain('用户 FLM')
+    expect(wrapper.text()).not.toContain('已加载的 FLM')
+    expect(wrapper.find('.algorithm-list').exists()).toBe(false)
   })
 
   it('adds multiple local FLMs from the firmware panel and routes one HEX by address', async () => {
@@ -939,11 +942,12 @@ describe('OfflineFlashView', () => {
     const panel = wrapper.get('[data-testid="offline-firmware-drop-zone"]')
     await panel.get('[data-testid="offline-add-flm"]').trigger('click')
     await flushPromises()
-    expect(panel.findAll('[data-testid="offline-algorithm-row"]')).toHaveLength(2)
     const input = panel.get('[data-testid="offline-firmware-input"]')
     Object.defineProperty(input.element, 'files', { value: [new File(['hex'], 'mixed.hex')] })
     await input.trigger('change')
     await flushPromises()
+    expect(panel.get('.firmware-fields select').text()).toContain('internal.FLM')
+    expect(panel.get('.firmware-fields select').text()).toContain('qspi.FLM')
     expect(panel.get<HTMLSelectElement>('.firmware-fields select').element.value).toBe('@address')
     await wrapper.get('[data-testid="offline-deploy"]').trigger('click')
     await flushPromises()
@@ -1013,7 +1017,7 @@ describe('OfflineFlashView', () => {
     await input.trigger('change')
 
     expect(wrapper.get('[data-testid="offline-selection-warning"]').text()).toContain('STM32F10x_1024.FLM')
-    expect(wrapper.get('[data-testid="offline-algorithm-unavailable"]').text()).toContain('选择本地 FLM')
+    expect(wrapper.get('option[value="missing"]').text()).toContain('不可用')
     expect(wrapper.get('[data-testid="offline-deploy"]').attributes('disabled')).toBeDefined()
   })
 
@@ -1377,8 +1381,8 @@ describe('OfflineFlashView', () => {
     expect(log.element.scrollTop).toBe(500)
   })
 
-  it('validates the V4 screen directory and groups equal algorithm bytes across target RAM layouts', async () => {
-    offlineMocks.getStatus.mockResolvedValue({available: true, model: 'V4', mkp_v1: true, option_feature_page1: 24})
+  it('selects the FLM workspace per image and validates the V4 screen directory', async () => {
+    offlineMocks.getStatus.mockResolvedValue({available: true, model: 'V4', mkp_v1: true, counter_v1: true, option_feature_page1: 24})
     onlineMocks.searchTargets.mockResolvedValue([{part_number: 'STM32H743IITx', installed: true}])
     const base = {file_name: 'H7.FLM', flash_base: '0x08000000', flash_size: 2097152, available: true,
       content_sha256: '1'.repeat(64), source_kind: 'pack', default: true}
@@ -1390,14 +1394,15 @@ describe('OfflineFlashView', () => {
     await flushPromises()
     await wrapper.get('.target-result').trigger('click')
     await flushPromises()
-    expect(wrapper.findAll('[data-testid="offline-algorithm-row"]')).toHaveLength(1)
-    const select = wrapper.get<HTMLSelectElement>('[data-testid="offline-algorithm-workspace"]')
-    const settings = wrapper.get('details.algorithm-settings')
-    expect(settings.element.hasAttribute('open')).toBe(false)
-    expect(settings.get('summary').text()).toBe('算法设置')
+    await wrapper.get('[data-testid="offline-firmware-drop-zone"]').trigger('drop', {
+      dataTransfer: { files: [new File(['bin'], 'app.bin')] },
+    })
+    await flushPromises()
+    const select = wrapper.get<HTMLSelectElement>('select[aria-label="固件使用的 FLM"]')
     expect(select.element.value).toBe('vendor')
+    expect(select.get('option[value="axi"]').text()).toContain('0x24000000')
+    expect(select.get('option[value="vendor"]').text()).toContain('0x20000000')
     await select.setValue('axi')
-    expect(select.element.value).toBe('axi')
     const folder = wrapper.get<HTMLInputElement>('[data-testid="offline-job-folder"]')
     expect(folder.element.value).toBe('STM32H743IITx')
     await folder.setValue('产线')
@@ -1410,6 +1415,10 @@ describe('OfflineFlashView', () => {
     expect(automatic.element.checked).toBe(false)
     await automatic.setValue(true)
     expect(automatic.element.checked).toBe(true)
+    await wrapper.get('[data-testid="offline-deploy"]').trigger('click')
+    await flushPromises()
+    const [payload] = offlineMocks.preview.mock.lastCall!
+    expect(payload.algorithms).toEqual([expect.objectContaining({ id: 'axi', source_token: 'axi', ram_base: '0x24000000' })])
   })
 
   it.each([0x18, 0x38])('gates HPM JTAG tracking on the live capability page %i', async page => {

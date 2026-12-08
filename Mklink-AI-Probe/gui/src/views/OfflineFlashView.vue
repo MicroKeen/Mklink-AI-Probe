@@ -41,9 +41,6 @@ import type {
 } from '../types/offlineFlash'
 
 interface AlgorithmRow extends Omit<OfflineAlgorithmCandidate, 'source_kind'> {
-  workspaces?: OfflineAlgorithmCandidate[]
-  excludeFromHex?: boolean
-  autoRam?: boolean
   source_kind: 'upload' | 'pack' | 'profile' | 'existing'
   file: File | null
   source_path: string | null
@@ -172,8 +169,6 @@ const triggerUncertain = ref(false)
 const deployedScriptName = ref('')
 const deployedModel = ref<'V2' | 'V3' | 'V4' | ''>('')
 const firmwareDropActive = ref(false)
-const replacementAlgorithmId = ref('')
-const replacementFlmInput = ref<HTMLInputElement | null>(null)
 let sourcePollTimer: ReturnType<typeof setTimeout> | null = null
 let sourcePollingEnabled = false
 let stopNativeDropListener: (() => void) | null = null
@@ -357,8 +352,8 @@ const unavailableSelectedAlgorithms = computed(() => selectedAlgorithms.value.fi
 )))
 const selectionWarning = computed(() => unavailableSelectedAlgorithms.value.length
   ? tr(
-    `烧录顺序使用的下载算法不可用：${unavailableSelectedAlgorithms.value.map(item => item.file_name).join('、')}。请选择本地 FLM 替换，或为固件选择其他算法。`,
-    `The flash sequence uses unavailable algorithms: ${unavailableSelectedAlgorithms.value.map(item => item.file_name).join(', ')}. Choose a local FLM replacement or select another algorithm.`,
+    `烧录顺序使用的下载算法不可用：${unavailableSelectedAlgorithms.value.map(item => item.file_name).join('、')}。请在固件镜像中选择可用算法，或点击“添加本地 FLM”后选择该文件。`,
+    `The flash sequence uses unavailable algorithms: ${unavailableSelectedAlgorithms.value.map(item => item.file_name).join(', ')}. Select an available algorithm for the image, or add and select a local FLM.`,
   )
   : '')
 const optionByteChanges = ref<Record<string, number | string>>({})
@@ -472,8 +467,8 @@ function setError(value: unknown): void {
   if (missingFlm) {
     errorTitle.value = tr(`缺少下载算法 ${missingFlm[1]}`, `Missing flash algorithm ${missingFlm[1]}`)
     errorDetail.value = tr(
-      `当前烧录顺序使用了这个 FLM，但下载器 U 盘中没有对应文件。请选择本地 FLM 替换，或为固件选择其他算法。`,
-      `The current flash sequence uses this FLM, but it is not on the probe USB drive. Choose a local FLM replacement or select another algorithm for the firmware.`,
+      `当前烧录顺序使用了这个 FLM，但下载器 U 盘中没有对应文件。请在固件镜像中选择可用算法，或点击“添加本地 FLM”后选择该文件。`,
+      `The current flash sequence uses this FLM, but it is not on the probe USB drive. Select an available algorithm for the image, or add and select a local FLM.`,
     )
     return
   }
@@ -824,9 +819,33 @@ function targetSearchKeydown(event: KeyboardEvent): void {
   }
 }
 
+// Identical FLMs can have several RAM workspaces. Auto-match the preferred
+// catalog entry once, while keeping every workspace selectable per image.
+const automaticAlgorithms = computed(() => {
+  const preferred: AlgorithmRow[] = []
+  for (const item of algorithms.value) {
+    const index = item.source_kind === 'pack' && item.content_sha256
+      ? preferred.findIndex(other => other.source_kind === 'pack' && other.content_sha256 === item.content_sha256
+        && other.file_name === item.file_name && other.flash_base === item.flash_base
+        && other.flash_size === item.flash_size && other.processor === item.processor)
+      : -1
+    if (index < 0) preferred.push(item)
+    else if ((!preferred[index].available && item.available)
+      || (preferred[index].available === item.available && item.catalog_source === 'installed-pack'
+        && preferred[index].catalog_source !== 'installed-pack')) preferred[index] = item
+  }
+  return preferred
+})
+
+const algorithmOptions = computed(() => algorithms.value.map(item => {
+  const sameName = algorithms.value.some(other => other.id !== item.id && other.file_name === item.file_name)
+  const label = sameName ? [item.file_name, item.origin, `RAM ${item.ram_base}`].filter(Boolean).join(' · ') : item.file_name
+  return { id: item.id, label: item.available || item.source_kind === 'upload' ? label : `${label} · ${tr('不可用', 'unavailable')}` }
+}))
+
 function defaultBinBase(): string {
   if (hpmMode.value) return '0x80000400'
-  const available = algorithms.value.filter(item => item.available)
+  const available = automaticAlgorithms.value.filter(item => item.available)
   const defaults = available.filter(item => item.default)
   const bases = new Set((defaults.length ? defaults : available).map(item => Number(item.flash_base)))
   if (bases.size !== 1) return ''
@@ -841,13 +860,13 @@ async function matchFirmware(row: FirmwareRow) {
   if (row.manualSelection || hpmMode.value) return
   const part = targetPart.value
   const base = row.format === 'bin' ? row.base_address : null
-  const available = algorithms.value.filter(item => item.flash_size && item.available && (row.format !== 'hex' || !item.excludeFromHex))
+  const available = automaticAlgorithms.value.filter(item => item.flash_size && item.available)
   const known = available.filter(item => item.source_kind === 'upload' || !available.some(local =>
     local.source_kind === 'upload' && Number(local.flash_base) === Number(item.flash_base) && local.flash_size === item.flash_size))
   row.algorithm_id = ''
   row.matchedIds = []
-  if (row.format === 'hex' && algorithms.value.length === 1 && algorithms.value[0].source_kind === 'upload') {
-    row.algorithm_id = algorithms.value[0].id
+  if (row.format === 'hex' && automaticAlgorithms.value.length === 1 && automaticAlgorithms.value[0].source_kind === 'upload') {
+    row.algorithm_id = automaticAlgorithms.value[0].id
     return
   }
   if (row.format === 'hex' && !part && known.length > 1) {
@@ -856,7 +875,7 @@ async function matchFirmware(row: FirmwareRow) {
     return
   }
   if (!known.length) {
-    if (algorithms.value.length === 1 && !algorithms.value[0].excludeFromHex) row.algorithm_id = algorithms.value[0].id
+    if (automaticAlgorithms.value.length === 1) row.algorithm_id = automaticAlgorithms.value[0].id
     return
   }
   if ((!part && !(row.file && row.format === 'bin')) || (row.format === 'bin' && !base)) return
@@ -873,7 +892,7 @@ async function matchFirmware(row: FirmwareRow) {
     if (row.format === 'hex' && touched.length > 1) {
       row.matchedIds = touched.map(item => item.id)
       row.algorithm_id = '@address'
-    } else if (matching.length === 1 && algorithms.value.includes(matching[0])) row.algorithm_id = matching[0].id
+    } else if (matching.length === 1 && automaticAlgorithms.value.includes(matching[0])) row.algorithm_id = matching[0].id
     else if (row.format === 'hex' && known.length) {
       row.matchedIds = (touched.length ? touched : known).map(item => item.id)
       row.algorithm_id = '@address'
@@ -896,7 +915,7 @@ function selectFirmwareAlgorithm(row: FirmwareRow): void {
 }
 
 function mergeAlgorithms(items: OfflineAlgorithmCandidate[]): void {
-  for (const local of algorithms.value.filter(row => row.source_kind === 'upload' && row.autoRam)) {
+  for (const local of algorithms.value.filter(row => row.source_kind === 'upload')) {
     const workspace = items.find(item => item.content_sha256 && item.content_sha256 === local.content_sha256)
       || items.find(item => Number(item.flash_base) === Number(local.flash_base))
       || items.find(item => item.default) || items[0]
@@ -906,42 +925,15 @@ function mergeAlgorithms(items: OfflineAlgorithmCandidate[]): void {
     if (item.content_sha256 && algorithms.value.some(row => row.source_kind === 'upload'
       && row.content_sha256 === item.content_sha256 && Number(row.flash_base) === Number(item.flash_base)
       && row.flash_size === item.flash_size && Number(row.ram_base) === Number(item.ram_base))) continue
-    const equivalent = algorithms.value.find(existing =>
-      !!item.content_sha256 && existing.content_sha256 === item.content_sha256 && existing.file_name === item.file_name
-      && existing.flash_base === item.flash_base && existing.flash_size === item.flash_size
-      && existing.processor === item.processor && existing.source_kind === 'pack')
-    if (equivalent?.workspaces) {
-      if (!equivalent.workspaces.some(option => option.source_token === item.source_token)) {
-        const preferPack = item.catalog_source === 'installed-pack' && equivalent.workspaces.length === 1
-        equivalent.workspaces.push(item)
-        if (preferPack && item.source_token) chooseWorkspace(equivalent, item.source_token)
-      }
-      continue
-    }
     const duplicate = algorithms.value.some(existing => (
       existing.file_name.toLowerCase() === item.file_name.toLowerCase()
       && existing.flash_base === item.flash_base
       && existing.ram_base === item.ram_base
       && (existing.source_token || existing.id) === (item.source_token || item.id)
     ))
-    if (!duplicate) algorithms.value.push({ ...item, workspaces: [item], file: null, source_path: null })
+    if (!duplicate) algorithms.value.push({ ...item, file: null, source_path: null })
   }
   firmwares.value.forEach(row => { void matchFirmware(row) })
-}
-
-function chooseWorkspace(row: AlgorithmRow, token: string) {
-  const selected = row.workspaces?.find(item => item.source_token === token)
-  if (!selected) return
-  if (row.source_kind === 'upload') {
-    row.ram_base = selected.ram_base
-    row.source_token = selected.source_token
-    row.autoRam = false
-  } else Object.assign(row, selected, { id: row.id })
-  rematchFirmware()
-}
-
-function rematchFirmware(): void {
-  for (const row of firmwares.value) void matchFirmware(row)
 }
 
 async function addTargetAlgorithms(target: TargetRecord): Promise<void> {
@@ -1003,8 +995,6 @@ async function addManualFlmSource(source: string | File): Promise<void> {
     flash_size: geometry.flash_size,
     content_sha256: geometry.content_sha256,
     default: existing ? existing.default : undefined,
-    autoRam: existing ? existing.autoRam !== false : true,
-    workspaces: existing ? existing.workspaces : undefined,
     ram_base: ramBase,
     source_kind: 'upload',
     source_token: existing ? existing.source_token : null,
@@ -1030,48 +1020,6 @@ async function browseManualFlm(): Promise<void> {
   }
   await Promise.all(firmwares.value.map(matchFirmware))
   if (errors.length) setError(new Error(errors.join('\n')))
-}
-
-function chooseReplacement(id: string): void {
-  replacementAlgorithmId.value = id
-  replacementFlmInput.value?.click()
-}
-
-async function replaceAlgorithm(event: Event): Promise<void> {
-  const input = event.target as HTMLInputElement
-  const file = input.files?.[0]
-  input.value = ''
-  const algorithm = algorithms.value.find(item => item.id === replacementAlgorithmId.value)
-  replacementAlgorithmId.value = ''
-  if (!file || !algorithm) return
-  if (!file.name.toLowerCase().endsWith('.flm')) {
-    setError(new Error(tr('下载算法必须是 .FLM 文件', 'Flash algorithm must be an .FLM file')))
-    return
-  }
-  try {
-    const geometry = await offline.inspectFlm(file)
-    algorithm.flash_base = '0x' + geometry.flash_base.toString(16).padStart(8, '0').toUpperCase()
-    algorithm.flash_size = geometry.flash_size
-    algorithm.content_sha256 = geometry.content_sha256
-  } catch (error) { setError(error); return }
-  algorithm.source_kind = 'upload'
-  algorithm.workspaces = undefined
-  algorithm.source_token = null
-  algorithm.origin = tr('本地替换', 'Local replacement')
-  algorithm.available = true
-  algorithm.on_probe = false
-  algorithm.file = file
-  algorithm.source_path = null
-  await Promise.all(firmwares.value.map(matchFirmware))
-  clearError()
-}
-
-function removeAlgorithm(index: number): void {
-  const [removed] = algorithms.value.splice(index, 1)
-  firmwares.value.forEach(item => {
-    if (item.algorithm_id === removed.id) item.manualSelection = false
-    void matchFirmware(item)
-  })
 }
 
 function addFirmwareSources(sources: Array<string | File>): void {
@@ -1669,9 +1617,9 @@ onBeforeUnmount(() => {
               <small v-if="item.original_name && item.original_name !== item.file_name" class="file-name">{{ tr('源文件', 'Source file') }} · {{ item.original_name }}</small>
               <input v-model="item.file_name" class="compact-input mono file-name">
               <select v-if="!hpmMode" v-model="item.algorithm_id" @change="selectFirmwareAlgorithm(item)" class="compact-input" :aria-label="tr('固件使用的 FLM', 'FLM for this image')">
-                <option v-if="item.format === 'hex' && algorithms.length > 1 || item.algorithm_id === '@address'" value="@address">{{ tr('按地址匹配 FLM', 'Match FLMs by address') }}</option>
+                <option v-if="item.format === 'hex' && automaticAlgorithms.length > 1 || item.algorithm_id === '@address'" value="@address">{{ tr('按地址匹配 FLM', 'Match FLMs by address') }}</option>
                 <option value="" disabled>{{ tr('选择 FLM', 'Select FLM') }}</option>
-                <option v-for="algorithm in algorithms" :key="algorithm.id" :value="algorithm.id">{{ algorithm.file_name }}{{ !algorithm.available && algorithm.source_kind !== 'upload' ? ` · ${tr('不可用', 'unavailable')}` : '' }}</option>
+                <option v-for="option in algorithmOptions" :key="option.id" :value="option.id">{{ option.label }}</option>
               </select>
               <span v-else class="embedded-address">{{ ispMode ? 'USART ISP' : 'HPM ROM API' }}</span>
               <input v-if="item.format === 'bin'" v-model="item.base_address" @change="item.manualBase = true; item.manualSelection = false; matchFirmware(item)" class="compact-input mono" :placeholder="tr('BIN 基地址', 'BIN base address')">
@@ -1686,28 +1634,6 @@ onBeforeUnmount(() => {
           </div>
           <p v-if="!firmwares.length" class="empty-state">{{ ispMode ? tr('添加 1–8 个 BIN 文件，并逐个填写写入地址。', 'Add 1–8 BIN files and enter their write addresses.') : tr('拖拽 BIN / HEX 到此工作区，或点击“添加固件”。仅配置选项字节时无需添加固件。', 'Drop BIN / HEX here, or click Add Firmware. Option-only configuration needs no firmware file.') }}</p>
         </div>
-        <details v-if="!hpmMode && algorithms.length" class="image-loaders">
-          <summary>{{ tr('已加载的 FLM', 'Loaded FLMs') }} ({{ algorithms.length }})</summary>
-        <div class="algorithm-list">
-          <div v-for="(item, index) in algorithms" :key="item.id" class="algorithm-row" :class="{ unavailable: !item.available && item.source_kind !== 'upload' }" data-testid="offline-algorithm-row">
-            <div class="row-title"><input v-model="item.file_name" class="compact-input mono"><button class="icon-command" :title="tr('移除算法', 'Remove algorithm')" @click="removeAlgorithm(index)">×</button></div>
-            <div v-if="!item.available && item.source_kind !== 'upload'" class="algorithm-warning" data-testid="offline-algorithm-unavailable">
-              <span>{{ tr('U 盘中不可用', 'Unavailable on USB drive') }}</span>
-              <button class="btn btn-sm" type="button" @click="chooseReplacement(item.id)">{{ tr('选择本地 FLM', 'Choose local FLM') }}</button>
-            </div>
-            <details class="algorithm-settings" :open="item.source_kind === 'upload'">
-              <summary>{{ tr('算法设置', 'Algorithm settings') }}</summary>
-              <label v-if="algorithms.length > 1"><input type="checkbox" :checked="!item.excludeFromHex" @change="item.excludeFromHex = !($event.target as HTMLInputElement).checked; rematchFirmware()">{{ tr('参与 HEX 地址匹配', 'Use for HEX address matching') }}</label>
-              <span>{{ item.origin === '本地文件' ? tr('本地文件', 'Local file') : item.origin }}</span>
-              <label>Flash<input v-model="item.flash_base" class="compact-input mono" @change="rematchFirmware"></label>
-              <label v-if="item.workspaces && item.workspaces.length > 1">{{ tr('工作区', 'Workspace') }}<select class="compact-input" data-testid="offline-algorithm-workspace" :value="item.source_token ?? ''" @change="chooseWorkspace(item, ($event.target as HTMLSelectElement).value)">
-                <option v-for="choice in item.workspaces" :key="choice.id" :value="choice.source_token ?? ''">{{ choice.ram_base }} · {{ choice.ram_size }} B</option>
-              </select></label>
-              <label v-else>RAM<input v-model="item.ram_base" class="compact-input mono" @change="item.autoRam = false"></label>
-            </details>
-          </div>
-        </div>
-        </details>
       </section>
 
 
@@ -1795,7 +1721,6 @@ onBeforeUnmount(() => {
     </section>
       </main>
     </div>
-    <input ref="replacementFlmInput" class="visually-hidden" type="file" accept=".flm" @change="replaceAlgorithm">
     <ConfirmationDialog v-if="confirmationMessage !== null" :message="confirmationMessage" @answer="answerConfirmation" />
   </div>
 </template>
@@ -1805,24 +1730,24 @@ onBeforeUnmount(() => {
 .erase-heading { cursor: pointer; color: var(--fg); font-size: 12px; font-weight: 600; }
 .erase-heading::marker { color: var(--muted); }
 .erase-heading em { margin-inline-start: 8px; font-size: 10px; font-style: normal; font-weight: normal; }
-.algorithm-settings { grid-column: 1 / -1; color: var(--muted); font-size: 12px; }
-.algorithm-settings summary { cursor: pointer; }
-.algorithm-settings label { margin-top: 6px; }
+
+
+
 .folder-hint { display: block; margin: 0 0 10px; color: var(--muted); }
 .workspace-tabs{display:flex;gap:3px;border-bottom:1px solid var(--border)}.workspace-tabs button{padding:12px 22px;background:var(--surface);border:1px solid var(--border);border-bottom:0;border-radius:7px 7px 0 0;color:var(--muted);cursor:pointer;font-size:13px}.workspace-tabs button[aria-selected=true]{background:var(--bg);color:var(--accent);box-shadow:inset 0 -2px var(--accent)}.workspace-tabs button:disabled{opacity:.5;cursor:default}.configuration-workspace{min-width:0}
 
 .trigger-output{margin-top:8px;border:1px solid var(--border);border-radius:5px;overflow:hidden}.trigger-output .trigger-log{margin:0;border-radius:0;min-height:100px;white-space:pre-wrap}
 .firmware-panel{outline:2px solid transparent;outline-offset:-2px}.firmware-panel.dragging{outline-color:var(--accent);background:color-mix(in srgb,var(--accent) 8%,var(--surface))}.visually-hidden{position:absolute!important;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
-.deployment-query{display:flex;flex-wrap:wrap;gap:7px;margin:10px 0;padding:10px;border:1px solid var(--border);border-radius:5px}.deployment-query label{width:100%;font-size:11px;color:var(--muted)}.deployment-query input{margin-top:5px}.deployment-query p{margin:0;font-size:11px;line-height:1.5;color:var(--muted)}.offline-page{min-height:0;display:flex;flex-direction:column;gap:10px}.status-strip{display:flex;align-items:center;gap:28px;min-height:46px;padding:8px 14px;border:1px solid var(--border);border-radius:6px;background:var(--surface)}.status-strip>div{display:flex;align-items:baseline;gap:8px;min-width:0}.status-strip b{font-size:12px;font-family:var(--font-mono);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.status-label{font-size:11px;color:var(--muted)}.status-actions{margin-left:auto}.ok{color:var(--success)}.bad{color:var(--danger)}.error-detail{display:block;margin-top:4px}.technical-error{margin-top:6px;color:var(--muted);font-size:11px}.technical-error code{display:block;margin-top:4px;white-space:pre-wrap;word-break:break-word;font:11px/1.45 var(--font-mono)}.offline-workspace{display:grid;grid-template-columns:minmax(260px,.9fr) minmax(360px,1.25fr) minmax(300px,1fr);gap:10px;min-height:620px}.work-panel{min-width:0;min-height:0;padding:14px;border:1px solid var(--border);border-radius:6px;background:var(--surface);overflow:auto}.panel-heading{height:34px;display:flex;align-items:flex-start;justify-content:space-between;gap:10px;border-bottom:1px solid var(--border-subtle);margin-bottom:10px}.panel-heading h2{font-size:14px}.file-button{position:relative;overflow:hidden}.file-button input{position:absolute;inset:0;opacity:0;cursor:pointer}.target-search{display:grid;grid-template-columns:1fr auto;gap:6px}.target-results{display:grid;gap:5px;max-height:150px;overflow:auto;margin:8px 0 12px}.target-result{display:flex;align-items:center;justify-content:space-between;text-align:left;padding:7px 9px;border:1px solid var(--border);border-radius:5px;background: var(--input-bg, #fff);color:var(--fg);cursor:pointer}.target-result span{display:grid}.target-result small{font-size:10px;color:var(--muted)}.target-result em{font-style:normal;font-size:10px;color:var(--accent)}.hpm-mode{padding:12px;border:1px solid var(--border);border-radius:5px;background:var(--bg);color:var(--success);font-size:12px}.algorithm-list,.firmware-list{display:grid;gap:7px}.algorithm-row,.firmware-row{border:1px solid var(--border);border-radius:5px;background:var(--input-bg)}.algorithm-row{padding:8px}.algorithm-row.unavailable{border-color:var(--warn)}.algorithm-warning{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 8px;margin-bottom:5px;border-radius:4px;background:var(--warn-bg);color:var(--warn);font-size:11px}.row-title{display:grid;grid-template-columns:1fr auto auto;align-items:center;gap:7px;margin-bottom:7px}.row-title span{font-size:10px;color:var(--muted)}.algorithm-row>label{display:grid;grid-template-columns:42px 1fr;align-items:center;gap:6px;margin-top:5px;font-size:10px;color:var(--muted)}.compact-input{width:100%;height:27px;padding:0 7px;border:1px solid var(--border);border-radius:4px;background: var(--input-bg, #fff);color:var(--fg);min-width:0}.mono{font-family:var(--font-mono)}.icon-command{width:27px;height:27px;border:1px solid var(--border);border-radius:4px;background:transparent;color:var(--muted);cursor:pointer}.icon-command:hover{color:var(--accent);border-color:var(--accent)}.icon-command:disabled{opacity:.35;cursor:not-allowed}.firmware-row{display:grid;grid-template-columns:34px 1fr 28px;padding:8px;gap:7px}.sequence-number{display:grid;place-items:center;width:28px;height:28px;border-radius:4px;background:var(--bg);font-family:var(--font-mono);font-weight:600}.firmware-fields{display:grid;grid-template-columns:minmax(120px,1.2fr) minmax(110px,1fr);gap:6px}.firmware-fields .file-name{grid-column:1/-1}.embedded-address{align-self:center;font-size:11px;color:var(--muted)}.row-actions{display:grid;gap:4px}.setting-row{display:grid;grid-template-columns:108px 1fr auto;align-items:center;gap:8px;margin-bottom:9px}.setting-row>span{font-size:12px;color:var(--muted);text-align:right}.setting-row em{font-size:10px;color:var(--muted);font-style:normal}.security-settings{margin:12px 0;padding:10px;border:1px solid var(--border);border-radius:5px;background:var(--bg)}.security-option{display:flex;align-items:flex-start;gap:7px;margin:7px 0;font-size:11px;line-height:1.45}.security-option input{margin-top:2px}.security-voltage{margin:9px 0 4px}.security-reason{margin:7px 0 0;color:var(--muted);font-size:10px;line-height:1.5}.deploy-actions{display:flex;flex-wrap:wrap;gap:7px;margin:14px 0}.output-title{display:flex;justify-content:space-between;padding:6px 9px;background:var(--bg);font-size:10px;color:var(--muted)}.trigger-log{margin:0;padding:10px;max-height:310px;overflow:auto;background:#16191d;color:#d9dee5;font:11px/1.55 var(--font-mono);white-space:pre}.trigger-log{margin-top:8px;border-radius:5px}.empty-state{padding:20px 8px;text-align:center;color:var(--dim);font-size:12px}@media(max-width:1100px){.offline-workspace{grid-template-columns:1fr 1.25fr}.settings-panel{grid-column:1/-1}}@media(max-width:760px){.status-strip{align-items:flex-start;flex-wrap:wrap}.status-actions{margin-left:0}.offline-workspace{grid-template-columns:1fr}.settings-panel{grid-column:auto}.firmware-fields{grid-template-columns:1fr}.firmware-fields .file-name{grid-column:auto}}
+.deployment-query{display:flex;flex-wrap:wrap;gap:7px;margin:10px 0;padding:10px;border:1px solid var(--border);border-radius:5px}.deployment-query label{width:100%;font-size:11px;color:var(--muted)}.deployment-query input{margin-top:5px}.deployment-query p{margin:0;font-size:11px;line-height:1.5;color:var(--muted)}.offline-page{min-height:0;display:flex;flex-direction:column;gap:10px}.status-strip{display:flex;align-items:center;gap:28px;min-height:46px;padding:8px 14px;border:1px solid var(--border);border-radius:6px;background:var(--surface)}.status-strip>div{display:flex;align-items:baseline;gap:8px;min-width:0}.status-strip b{font-size:12px;font-family:var(--font-mono);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.status-label{font-size:11px;color:var(--muted)}.status-actions{margin-left:auto}.ok{color:var(--success)}.bad{color:var(--danger)}.error-detail{display:block;margin-top:4px}.technical-error{margin-top:6px;color:var(--muted);font-size:11px}.technical-error code{display:block;margin-top:4px;white-space:pre-wrap;word-break:break-word;font:11px/1.45 var(--font-mono)}.offline-workspace{display:grid;grid-template-columns:minmax(260px,.9fr) minmax(360px,1.25fr) minmax(300px,1fr);gap:10px;min-height:620px}.work-panel{min-width:0;min-height:0;padding:14px;border:1px solid var(--border);border-radius:6px;background:var(--surface);overflow:auto}.panel-heading{height:34px;display:flex;align-items:flex-start;justify-content:space-between;gap:10px;border-bottom:1px solid var(--border-subtle);margin-bottom:10px}.panel-heading h2{font-size:14px}.file-button{position:relative;overflow:hidden}.file-button input{position:absolute;inset:0;opacity:0;cursor:pointer}.target-search{display:grid;grid-template-columns:1fr auto;gap:6px}.target-results{display:grid;gap:5px;max-height:150px;overflow:auto;margin:8px 0 12px}.target-result{display:flex;align-items:center;justify-content:space-between;text-align:left;padding:7px 9px;border:1px solid var(--border);border-radius:5px;background: var(--input-bg, #fff);color:var(--fg);cursor:pointer}.target-result span{display:grid}.target-result small{font-size:10px;color:var(--muted)}.target-result em{font-style:normal;font-size:10px;color:var(--accent)}.hpm-mode{padding:12px;border:1px solid var(--border);border-radius:5px;background:var(--bg);color:var(--success);font-size:12px}.firmware-list{display:grid;gap:7px}.firmware-row{border:1px solid var(--border);border-radius:5px;background:var(--input-bg)}.compact-input{width:100%;height:27px;padding:0 7px;border:1px solid var(--border);border-radius:4px;background: var(--input-bg, #fff);color:var(--fg);min-width:0}.mono{font-family:var(--font-mono)}.icon-command{width:27px;height:27px;border:1px solid var(--border);border-radius:4px;background:transparent;color:var(--muted);cursor:pointer}.icon-command:hover{color:var(--accent);border-color:var(--accent)}.icon-command:disabled{opacity:.35;cursor:not-allowed}.firmware-row{display:grid;grid-template-columns:34px 1fr 28px;padding:8px;gap:7px}.sequence-number{display:grid;place-items:center;width:28px;height:28px;border-radius:4px;background:var(--bg);font-family:var(--font-mono);font-weight:600}.firmware-fields{display:grid;grid-template-columns:minmax(120px,1.2fr) minmax(110px,1fr);gap:6px}.firmware-fields .file-name{grid-column:1/-1}.embedded-address{align-self:center;font-size:11px;color:var(--muted)}.row-actions{display:grid;gap:4px}.setting-row{display:grid;grid-template-columns:108px 1fr auto;align-items:center;gap:8px;margin-bottom:9px}.setting-row>span{font-size:12px;color:var(--muted);text-align:right}.setting-row em{font-size:10px;color:var(--muted);font-style:normal}.security-settings{margin:12px 0;padding:10px;border:1px solid var(--border);border-radius:5px;background:var(--bg)}.security-option{display:flex;align-items:flex-start;gap:7px;margin:7px 0;font-size:11px;line-height:1.45}.security-option input{margin-top:2px}.security-voltage{margin:9px 0 4px}.security-reason{margin:7px 0 0;color:var(--muted);font-size:10px;line-height:1.5}.deploy-actions{display:flex;flex-wrap:wrap;gap:7px;margin:14px 0}.output-title{display:flex;justify-content:space-between;padding:6px 9px;background:var(--bg);font-size:10px;color:var(--muted)}.trigger-log{margin:0;padding:10px;max-height:310px;overflow:auto;background:#16191d;color:#d9dee5;font:11px/1.55 var(--font-mono);white-space:pre}.trigger-log{margin-top:8px;border-radius:5px}.empty-state{padding:20px 8px;text-align:center;color:var(--dim);font-size:12px}@media(max-width:1100px){.offline-workspace{grid-template-columns:1fr 1.25fr}.settings-panel{grid-column:1/-1}}@media(max-width:760px){.status-strip{align-items:flex-start;flex-wrap:wrap}.status-actions{margin-left:0}.offline-workspace{grid-template-columns:1fr}.settings-panel{grid-column:auto}.firmware-fields{grid-template-columns:1fr}.firmware-fields .file-name{grid-column:auto}}
 .step-heading{height:auto;min-height:44px;align-items:flex-start}.step-title{display:flex;gap:8px;min-width:0}.step-title>span{display:grid;place-items:center;flex:0 0 27px;height:27px;border-radius:5px;background:color-mix(in srgb,var(--accent) 13%,var(--bg));color:var(--accent);font:600 11px var(--font-mono)}.step-title h2{margin:0}.step-title small{display:block;margin-top:2px;color:var(--muted);font-size:9px;font-weight:400}.target-combobox{position:relative}.target-results{position:absolute;z-index:30;top:34px;left:0;right:0;max-height:260px;margin:4px 0;padding:4px;border:1px solid var(--accent);border-radius:5px;background:var(--surface);box-shadow:0 10px 24px rgba(0,0,0,.18)}.target-result.active{border-color:var(--accent);background:color-mix(in srgb,var(--accent) 8%,var(--surface))}.selected-target{display:flex;align-items:center;justify-content:space-between;margin:8px 0 10px;padding:7px 9px;border-radius:5px;background:var(--bg);font-size:10px;color:var(--muted)}.selected-target b{color:var(--success);font-family:var(--font-mono)}.action-guide{margin:-7px 0 12px;color:var(--muted);font-size:10px;line-height:1.5}
 .security-reason.erase-all-warning{padding:8px;border-left:3px solid var(--warn);background:color-mix(in srgb,var(--warn) 10%,var(--bg));color:var(--warn);font-size:11px}
 
-.offline-layout{display:grid;grid-template-columns:320px minmax(0,1fr);gap:14px;align-items:stretch}.shared-device-panel{overflow:visible;padding:16px}.shared-controls{border:0;padding:0;margin:0;min-width:0}.shared-controls:disabled{opacity:.65}.section-title{font-size:14px;margin:0 0 16px}.field-title{font-size:12px;color:var(--muted);margin:14px 0 7px}.shared-device-panel .setting-row{grid-template-columns:1fr;gap:6px;margin-bottom:14px}.shared-device-panel .setting-row>span{text-align:left}.shared-device-panel .target-search{grid-template-columns:minmax(0,1fr) auto}.shared-device-panel .target-search .btn{padding:6px 9px}.programming-workspace{min-width:0;display:flex;flex-direction:column}.image-workspace{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,280px),1fr));gap:12px;padding-top:12px}.configuration-workspace{padding-top:12px}.algorithm-panel .algorithm-list{grid-template-columns:repeat(auto-fit,minmax(250px,1fr))}.algorithm-panel .hpm-mode{border:0;padding:0;margin:0;background:none}.firmware-panel{min-height:0}.panel-heading{height:auto;min-height:32px}.production-panel{margin-top:12px}.production-panel .shared-controls{display:grid;grid-template-columns:1fr 1fr;gap:0 18px}.production-panel .shared-controls>div{grid-column:1/-1}.production-panel .security-settings{margin-bottom:0}.deployment-toolbar{padding:4px 16px 12px;border:1px solid var(--border);border-radius:6px;background:var(--surface);margin-top:12px}.run-workspace{display:grid;gap:12px;flex:1;min-height:140px;grid-auto-rows:minmax(0,1fr)}.run-workspace pre{max-height:320px;flex:1}.step-title>div{min-width:0}.shared-device-panel :deep(.isp-settings){padding:0;border:0;border-top:1px solid var(--border);border-radius:0;margin-top:18px}.shared-device-panel :deep(.isp-settings>label:not(.check)){grid-template-columns:1fr;gap:5px}.shared-device-panel :deep(.isp-settings legend){padding:0 7px 0 0}.shared-device-panel :deep(.isp-settings details){padding:0 10px;border:1px solid var(--border);border-radius:4px}.shared-device-panel :deep(.isp-settings p){margin:8px 0}.configuration-workspace :deep(.otp-workspace){min-height:500px}
+.offline-layout{display:grid;grid-template-columns:320px minmax(0,1fr);gap:14px;align-items:stretch}.shared-device-panel{overflow:visible;padding:16px}.shared-controls{border:0;padding:0;margin:0;min-width:0}.shared-controls:disabled{opacity:.65}.section-title{font-size:14px;margin:0 0 16px}.field-title{font-size:12px;color:var(--muted);margin:14px 0 7px}.shared-device-panel .setting-row{grid-template-columns:1fr;gap:6px;margin-bottom:14px}.shared-device-panel .setting-row>span{text-align:left}.shared-device-panel .target-search{grid-template-columns:minmax(0,1fr) auto}.shared-device-panel .target-search .btn{padding:6px 9px}.programming-workspace{min-width:0;display:flex;flex-direction:column}.image-workspace{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,280px),1fr));gap:12px;padding-top:12px}.configuration-workspace{padding-top:12px}.firmware-panel{min-height:0}.panel-heading{height:auto;min-height:32px}.production-panel{margin-top:12px}.production-panel .shared-controls{display:grid;grid-template-columns:1fr 1fr;gap:0 18px}.production-panel .shared-controls>div{grid-column:1/-1}.production-panel .security-settings{margin-bottom:0}.deployment-toolbar{padding:4px 16px 12px;border:1px solid var(--border);border-radius:6px;background:var(--surface);margin-top:12px}.run-workspace{display:grid;gap:12px;flex:1;min-height:140px;grid-auto-rows:minmax(0,1fr)}.run-workspace pre{max-height:320px;flex:1}.step-title>div{min-width:0}.shared-device-panel :deep(.isp-settings){padding:0;border:0;border-top:1px solid var(--border);border-radius:0;margin-top:18px}.shared-device-panel :deep(.isp-settings>label:not(.check)){grid-template-columns:1fr;gap:5px}.shared-device-panel :deep(.isp-settings legend){padding:0 7px 0 0}.shared-device-panel :deep(.isp-settings details){padding:0 10px;border:1px solid var(--border);border-radius:4px}.shared-device-panel :deep(.isp-settings p){margin:8px 0}.configuration-workspace :deep(.otp-workspace){min-height:500px}
 @media(min-width:1600px){.offline-layout{grid-template-columns:350px minmax(0,1fr)}}
 @media(max-width:900px){.offline-layout{grid-template-columns:260px minmax(0,1fr)}.production-panel .shared-controls{grid-template-columns:1fr}.firmware-fields{grid-template-columns:1fr}.firmware-fields .file-name{grid-column:auto}}
 @media(max-width:650px){.offline-layout{grid-template-columns:1fr}.shared-device-panel .shared-controls{display:grid;grid-template-columns:1fr 1fr;column-gap:14px}.shared-device-panel .target-combobox,.shared-device-panel .selected-target,.shared-device-panel :deep(.isp-settings),.shared-device-panel .security-settings,.shared-device-panel .field-title{grid-column:1/-1}.workspace-tabs button{flex:1;padding:12px}.production-panel .setting-row{grid-template-columns:100px 1fr auto}}
 .image-workspace{grid-template-columns:minmax(0,1fr)}
-.image-actions{display:flex;gap:6px;flex-wrap:wrap}.firmware-panel .panel-heading{height:auto;min-height:34px;flex-wrap:wrap}.image-loaders{margin-top:12px;border-top:1px solid var(--border-subtle);padding-top:8px}.image-loaders>summary{cursor:pointer;color:var(--muted);font-size:12px}
+.image-actions{display:flex;gap:6px;flex-wrap:wrap}.firmware-panel .panel-heading{height:auto;min-height:34px;flex-wrap:wrap}
 .run-workspace{margin-top:12px;min-width:0;grid-template-columns:minmax(0,1fr);align-items:stretch}.run-workspace .trigger-output{margin-top:0}.run-workspace .trigger-output{display:flex;flex-direction:column;min-width:0;min-height:0;background:#16191d}.run-workspace .output-title{min-height:28px;box-sizing:border-box;align-items:center}.run-workspace pre{min-height:100px;box-sizing:border-box}
 .shared-device-panel>.section-title{display:flex;align-items:center;min-height:46px;margin:-16px -16px 16px;padding:0 16px;border-bottom:1px solid var(--border)}
 .workspace-tabs{min-height:46px;box-sizing:border-box}.workspace-tabs button{padding:12px 18px}
