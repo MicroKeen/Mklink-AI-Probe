@@ -10,7 +10,7 @@
 - 远端 HEAD：`microkeen/main 基线 7595a0dd，开发分支跟踪 microkeen/codex/v0.5.4-fixes`
 - 工作树：主仓库 `E:/software/HPM5300/Mklink-AI-Probe` 保留在 `codex/v0.5.2-fixes` 的 `bbd6f053`。交接时有 455 个未跟踪文件和 3 条 stash。同名远端旧分支已清理；[PR #99](https://github.com/MicroKeen/Mklink-AI-Probe/pull/99) 保留同一提交。
 - 当前任务：在普通 V3、V4 上实现可回收的外置加密作业账本，配套上位机通过原始 HEX/BIN 发布和恢复作业。HPM5301 UART ISP 实板仍待切换接线。
-- 状态：`扩展页 1 bit 17 的外置作业采用同目录 TMP、MKP、MKS 两步发布。配套 bit 18 的旧卷可在脱机烧录页确认格式化，按设备、世代和请求号验证重新挂载，保留配对及既有内部授权。298 项后端与 116 项前端测试通过；八份公开 HTTP 样包已交固件验证。现场升级与实际格式化分别验收。`
+- 状态：`Windows 0.5.4 测试包 373fca9b 已通过 298 项后端与 116 项相关前端测试。普通 V3 33D6 与 V4 F13E 均通过旧卷格式化和挂载验收，保留配对及旧额度 1/4、2/2。外置作业从原始固件发布、删除后回收并拒绝原包回放；V4 最终候选在同一次运行中另完成票号 2 全流程。两台均保留配套候选、清除测试文件，未烧录目标。证据见 F:/MKLink-Build/reports/v054-external-ledger/volume-verification.json。`
 
 ## 里程碑
 
