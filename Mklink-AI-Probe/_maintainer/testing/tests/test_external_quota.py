@@ -45,6 +45,10 @@ def bench(request, tmp_path, monkeypatch, algorithm):
             m = quota.inspect_envelope(stage.read_bytes(), key=key)
             assert m['job_id'] == job.hex()
             if sub == 3 and m != media.current:
+                if m['batch_id'] <= media.last:
+                    live = media.current or dict(revision=0, max_success_count=0, crc32=0)
+                    return decode(struct.pack('<I16s6I', 6, job, m['revision'], live['revision'], media.used,
+                                              live['max_success_count'], 0, m['crc32']))
                 assert m['batch_id'] == media.last + 1
                 media.last = m['batch_id']
                 media.current, media.phase, media.used = m, 13, 0
@@ -101,6 +105,19 @@ def test_resume_committed_stage_after_lost_reply(bench):
     r = deploy()
     assert r['recovered_previous'] and r['batch_id'] == '501'
     assert path.read_bytes() == original and media.last == 501
+
+
+def test_original_input_replaces_stale_stage_after_job_id_reuse(bench):
+    media, path, deploy = bench
+    assert deploy()['revision'] == 1
+    previous = path.read_bytes()
+    path.unlink()
+    path.with_suffix('.MKS').unlink()
+    media.current, media.phase = None, 11
+    assert deploy()['revision'] == 1
+    path.with_suffix('.TMP').write_bytes(previous)
+    current = deploy()
+    assert (current['batch_id'], current['revision'], media.last) == ('503', 2, 503)
 
 
 def test_lost_final_ack_uses_read_only_file_confirmation(bench):

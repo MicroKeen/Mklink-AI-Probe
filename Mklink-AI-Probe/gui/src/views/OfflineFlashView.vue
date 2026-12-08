@@ -13,6 +13,7 @@ import { selectDownloadProbe } from '../lib/downloadProbe'
 import { hpmJtagOtpProfile, hpmOtpProfile } from '../lib/hpmOtpProfiles'
 import { hpmIspOutput, hpmIspConnection, type IspConnection } from '../lib/hpmIspOutput'
 import ConfirmationDialog from '../components/ConfirmationDialog.vue'
+import WorkVolumePanel from '../components/WorkVolumePanel.vue'
 import OfflinePackageCounter from '../components/OfflinePackageCounter.vue'
 import DeviceConfigurationPanel from '../components/DeviceConfigurationPanel.vue'
 import HpmOfflineOtpPanel from '../components/HpmOfflineOtpPanel.vue'
@@ -134,7 +135,13 @@ const targetBusy = ref(false)
 const targetSearchBox = ref<HTMLElement | null>(null)
 const targetSuggestionsOpen = ref(false)
 const activeTargetSuggestion = ref(-1)
-const operationBusy = ref(false)
+const flashBusy = ref(false)
+const workVolumeBusy = ref(false)
+const operationBusy = computed({
+  get: () => flashBusy.value || workVolumeBusy.value,
+  set: (value: boolean) => { flashBusy.value = value },
+})
+const workVolumeBlocked = ref(false)
 const otpReading = ref(false)
 const otpSnapshot = ref<HpmIspOtpSnapshot | null>(null)
 const workspaceTab = ref<'image' | 'configuration'>('image')
@@ -433,6 +440,7 @@ const canBuild = computed(() => (
   && validCount.value && !folderError.value && !serialError.value
   && (!serialEnabled.value || (serialMode.value && verifyAfterDownload.value && firmwares.value.length > 0))
   && (!finiteQuota.value || (!issuerError.value && firmwares.value.length > 0))
+  && !(protectedBatch.value && workVolumeBlocked.value)
   && (!protectedBatch.value || (localIssuer.value && secureQuotaCapable.value && quotaStagingSupported.value && newBatchSupported.value))
   && securityReady.value && (!lockAfterDownload.value || verifyAfterDownload.value)
   && (!ispMode.value || !ispOtpPending.value || !!ispOfflineOtp.value)
@@ -1564,6 +1572,10 @@ onBeforeUnmount(() => {
         <button class="btn" data-testid="offline-refresh-probe" :disabled="operationBusy || diskLoading" @click="refreshDisk(false, true)">{{ diskLoading ? tr('识别中…', 'Detecting…') : tr('刷新下载器', 'Refresh Probes') }}</button>
       </div>
     </header>
+
+    <WorkVolumePanel v-if="localIssuer && disk?.available && disk.probe_id && (Number(featurePage) & 0x20000)"
+      :key="disk.probe_id" :probe-id="disk.probe_id" :model="effectiveModel || ''" :busy="operationBusy"
+      @working="workVolumeBusy = $event" @blocked="workVolumeBlocked = $event" @ready="clearError()" />
 
     <div v-if="error" class="alert alert-error" data-testid="offline-error">
       <strong>{{ errorTitle || tr('脱机烧录无法继续', 'Offline flash could not continue') }}</strong>

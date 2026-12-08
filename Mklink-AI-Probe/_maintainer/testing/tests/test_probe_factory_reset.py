@@ -65,7 +65,8 @@ def test_lost_ack_has_no_retry(probe):
     ('192.0.2.8', None, True, '3', 403), ('127.0.0.1', 'https://untrusted.example', True, '3', 403),
     ('127.0.0.1', None, False, '3', 422), ('127.0.0.1', None, True, '2', 409),
 ])
-def test_usb_route_guard(host, origin, confirm, header, expected, monkeypatch):
+@pytest.mark.parametrize('route,capability', [('factory-reset', 'factory_reset_submit'), ('work-volume', 'work_volume_submit')])
+def test_usb_route_guard(host, origin, confirm, header, expected, monkeypatch, route, capability):
     import asyncio
     app = FastAPI()
     app.include_router(create_probe_router({'shared_probe_id': 'bound', 'device_generation':3}))
@@ -75,7 +76,7 @@ def test_usb_route_guard(host, origin, confirm, header, expected, monkeypatch):
         headers = {'X-MKLink-Probe':'bound', 'X-MKLink-Device-Generation':header}
         if origin: headers['Origin'] = origin
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app, client=(host, 5000)), base_url='http://127.0.0.1') as client:
-            return await client.post('/api/probe/factory-reset/submit', json=dict(
+            return await client.post(f'/api/probe/{route}/submit', json=dict(
                 probe_id='bound', uid=UID, generation=0, request_id=REQUEST, confirm=confirm), headers=headers)
     assert asyncio.run(run()).status_code == expected
-    assert calls == (['factory_reset_submit'] if expected == 200 else [])
+    assert calls == ([capability] if expected == 200 else [])

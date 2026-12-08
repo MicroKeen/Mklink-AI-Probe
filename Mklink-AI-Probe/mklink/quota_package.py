@@ -166,21 +166,26 @@ def paired_receiver(bridge, serial, credential, *, allow_enrollment=True):
     return uid, public, key
 
 
-def external_media(bridge):
+def read_external_media(bridge):
     def decode(data):
         if len(data) != _MEDIA.size:
             raise OfflineDownloadError('外置账本状态响应长度无效。')
         result, capacity, active, media_state, last_batch = _MEDIA.unpack(data)
-        if media_state == 2:
-            raise OfflineDownloadError('当前用户卷占用了外置账本预留区。请先备份并迁移该卷。')
-        if media_state == 3:
-            raise OfflineDownloadError('外置账本介质未就绪或校验失败。请检查下载器存储。')
         check_status(result)
-        if media_state not in (0, 1) or not capacity or active > capacity or (media_state == 1 and (active or last_batch)):
+        if media_state not in (0, 1, 2, 3) or (media_state in (0, 1) and (not capacity or active > capacity)) or (media_state == 1 and (active or last_batch)):
             raise OfflineDownloadError('下载器报告的外置账本状态无效。')
         return dict(capacity=capacity, active=active, last_batch=last_batch, media_state=media_state)
 
     return _request(bridge, b'\x06', decode)
+
+
+def external_media(bridge):
+    media = read_external_media(bridge)
+    if media['media_state'] == 2:
+        raise OfflineDownloadError('请在脱机烧录页点击「准备加密作业盘」，按提示完成一次格式化。')
+    if media['media_state'] == 3:
+        raise OfflineDownloadError('外置账本介质未就绪或校验失败。请检查下载器存储。')
+    return media
 
 
 def ledger(bridge, operation, value):

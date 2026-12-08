@@ -98,7 +98,7 @@ def publish(bridge, key, root, path, original, current, media, *, inner, uid, pu
                 prepare_sidecar(staged=True)
                 return finish(info, True)
 
-    recovering = False
+    recovered_state = None
     if os.path.lexists(stage):
         if not stage.is_file():
             raise JobNotStarted('同名暂存路径已被占用。')
@@ -108,15 +108,21 @@ def publish(bridge, key, root, path, original, current, media, *, inner, uid, pu
         except ValueError as error:
             raise JobNotStarted('同名 .TMP 已被其他文件占用。请先移走该文件。') from error
         if info['batch_id'] <= media['last_batch'] and info['revision'] == current['stored'] and current['code'] != 11:
-            recovering = True
-        else:
+            # A reclaimed job can have revision 1 again. Confirm this exact ciphertext.
+            check_publication(info)
+            candidate = quota.ledger(bridge, 3, wire_stage)
+            if candidate['code'] != 6:
+                quota.check_status(candidate['code'], (0, 7, 8, 13))
+                _match(candidate, info)
+                recovered_state = candidate
+        if recovered_state is None:
             # Only discard an authenticated uncommitted or obsolete staging file for this source.
             check_disk()
             if sha256_file(stage) != info['sha256']:
                 raise OSError('清理暂存包前文件已改变。')
             stage.unlink()
             sync_directory(path.parent)
-    if not recovering:
+    if recovered_state is None:
         if media['last_batch'] == 0xffffffffffffffff:
             raise JobNotStarted('下载器全机批次号已用尽。')
         data = quota.seal(inner, uid=uid, public=public, key=pairing_key, source=source,
@@ -141,22 +147,23 @@ def publish(bridge, key, root, path, original, current, media, *, inner, uid, pu
         sync_directory(path.parent)
 
     check_publication(info)
-    try:
-        state = quota.ledger(bridge, 3, wire_stage)
-        quota.check_status(state['code'], (0, 7, 8, 13) if recovering else (13,))
-        _match(state, info)
-    except quota.QuotaRejection as error:
-        if not recovering and error.code in (1, 2, 3, 4, 5, 6, 9, 11):
-            check_disk()
-            if sha256_file(stage) == info['sha256']:
+    state = recovered_state
+    if state is None:
+        try:
+            state = quota.ledger(bridge, 3, wire_stage)
+            quota.check_status(state['code'], (13,))
+        except quota.QuotaRejection as error:
+            if error.code in (1, 2, 3, 4, 5, 6, 9, 11):
+                check_publication(info)
                 stage.unlink()
                 sync_directory(path.parent)
-        raise
-    if not recovering and (state['used'] or state['pending']):
-        raise OSError('下载器未确认新批次从零计数。')
+            raise
+        _match(state, info)
+        if state['used'] or state['pending']:
+            raise OSError('下载器未确认新批次从零计数。')
     prepare_sidecar(staged=state['code'] == 13)
     check_publication(info)
     job_counter.check_batch_files(path, ordinary_state)
     os.replace(stage, path)
     sync_directory(path.parent)
-    return finish(info, recovering)
+    return finish(info, recovered_state is not None)

@@ -26,7 +26,8 @@ GUI_STREAM_PATHS = {f'/api/dash/{name}/stream': name for name in (*STREAMS, 'ser
 GUI_STREAM_PATHS.update({f'/ws/streams/{name}': name.split('-')[0] for name in STREAM_TYPES})
 
 RESOURCE_RELEASE_PATHS = frozenset({'/api/resources/release-all', '/api/resources/release'})
-PROBE_MAINTENANCE_PATHS = frozenset({'/api/probe/firmware-upgrade', '/api/probe/factory-reset/submit'})
+PROBE_MAINTENANCE_PATHS = frozenset({'/api/probe/firmware-upgrade', '/api/probe/factory-reset/submit',
+                                     '/api/probe/work-volume/submit'})
 UART_EXCLUSIVE_PATHS = RESOURCE_RELEASE_PATHS | PROBE_MAINTENANCE_PATHS
 # These POSTs parse host files and cache immutable image snapshots. They neither
 # access the probe nor change the active job. In particular, a replacement
