@@ -116,7 +116,7 @@ export function useOfflineFlashApi() {
   }
 
   function preview(config: OfflineConfigPayload, firmwareFiles: File[] = [], flmFiles: File[] = [], identityHeaders: Record<string, string> = {}): Promise<OfflinePreview> {
-    if (config.task_format === 'mkp_v1') {
+    if (config.task_format === 'mkp_v1' || (config.task_format === 'hpm_v1' && (config.serial_number || config.max_success_count))) {
       return request('/package', { method: 'POST', headers: identityHeaders, body: projectForm(config, firmwareFiles, flmFiles) })
     }
     if (firmwareFiles.length || flmFiles.length) {

@@ -399,6 +399,13 @@ def _nonoverlapping(ranges, name):
         previous_end = end
 
 
+def inspect_offline_package(payload, *, secure_inner=False):
+    if payload.startswith(b'HPM1'):
+        from .hpm_package import inspect
+        return inspect(payload, secure_inner=secure_inner)
+    return inspect_package(payload, secure_inner=secure_inner)
+
+
 def inspect_package(payload, *, secure_inner=False):
     """Validate the complete record table and report exact, half-open flash ranges."""
     count, flags, clock, crc, maximum = _read_header(payload)

@@ -13,13 +13,15 @@ def is_package_project(payload):
         raise OfflineDownloadError('Unknown offline task format')
     if mode == 'mkp_v1' and payload.get('model') not in ('V3', 'V4'):
         raise OfflineDownloadError('MKP v1 requires a V3 or V4 downloader')
-    return mode == 'mkp_v1'
+    return mode == 'mkp_v1' or (mode == 'hpm_v1' and
+            ('serial_number' in payload or bool(payload.get('max_success_count'))))
 
 
 def is_host_package_preview(payload):
     """A host-only preview may read named host files / Pack assets, never resolve a probe volume."""
-    if (not isinstance(payload, dict) or payload.get('model') not in ('V3', 'V4') or payload.get('task_format') != 'mkp_v1'
-            or payload.get('programming_protocol', 'debug') != 'debug' or payload.get('port')):
+    if (not isinstance(payload, dict) or payload.get('model') not in ('V3', 'V4') or not is_package_project(payload)
+            or (payload.get('task_format') == 'mkp_v1' and payload.get('programming_protocol', 'debug') != 'debug')
+            or payload.get('port')):
         return False
     algorithms, firmwares = payload.get('algorithms'), payload.get('firmwares')
     if not isinstance(algorithms, list) or not isinstance(firmwares, list):
@@ -87,6 +89,12 @@ def _can_fill_flash_pages(algorithm, file_name, records, regions, board_external
 
 
 def compile_project(payload, config, firmware_sources, algorithm_sources, services, *, for_use=True, limited_inner=False):
+    if config.hpm_binary:
+        from mklink.hpm_package import compile_package
+        package = compile_package(config, firmware_sources, secure_inner=limited_inner)
+        if 'expected_package_sha256' in payload and hashlib.sha256(package).hexdigest() != payload['expected_package_sha256']:
+            raise OfflineDownloadError('HPM 烧录包与预览不一致，请重新预览。')
+        return package
     from mklink.cmsis_dap.algorithm_catalog import discover_flash_algorithms
     from mklink.cmsis_dap.images import ImageInspector
     from mklink.flm_compiler import compile_flm

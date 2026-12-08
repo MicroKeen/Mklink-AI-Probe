@@ -3,6 +3,10 @@ import defaults from '../../../mklink/hpm_flash_defaults.json'
 export type HpmFlashWords = [string, string, string, string]
 export const HPM_FLASH_FIELDS = ['header', 'opt0', 'opt1', 'xpi_base_addr'] as const
 
+export function hpmGeometryKnown(board: string): boolean {
+  return Object.prototype.hasOwnProperty.call(defaults.flash_geometry, board)
+}
+
 export function ispUuidSupported(part: string): boolean {
   return defaults.isp_uuid_targets.includes(part.trim().toUpperCase())
 }

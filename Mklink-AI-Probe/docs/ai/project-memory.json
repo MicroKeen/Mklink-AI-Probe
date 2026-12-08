@@ -13,8 +13,8 @@
     "product": "维护 MKLink 烧录、调试、桌面/Web、Skill/CLI/MCP。"
   },
   "current_session": {
-    "current_task": "限制脱机序列号的完整字段只能使用原始固件触及的扇区。",
-    "status": "Windows 和完整 Skill 0990da77 已在本地覆盖安装，脱机页已打开。原生窗口和 Web 均核对了中英文提示。146 项后端和 97 项界面回归通过，原 H743 真机作业的包内容逐字节相同。见[序列号验收](../verification/v054-secure-offline.md#写入目标序列号)。"
+    "current_task": "适配普通 V4 的 HPM JTAG 和 UART ISP 脱机加密限次、随程序写入序列号。",
+    "status": "HPM1 上位机代码、365 项相关后端测试、94 项脱机界面测试和 Edge 两协议界面检查通过。真实制包入口已提供双协议普通包、STA 和公开密封向量。HPM5301 原片已另行备份，正在等待配套固件进行实机联调。"
   },
   "milestones": [
     {
@@ -31,7 +31,7 @@
   "verification": [
     {
       "area": "0.5.4 通用包导出和受保护累计额度",
-      "result": "无设备时浏览器导出独立 MKP1，同一包已烧录。普通 V4 隔离版与 STM32H743 完成 2/3 改为 2/4、4/4 拒绝、迁移目录、恢复旧文件和重启计数验证。独立 SWD 确认写入并核对还原后目标全片。同一 Windows NSIS 与正式分区候选另行验证 2/3 → 2/4 → 4/4，以及重启后第五次拒绝。[台架验收](../verification/v054-secure-offline.md)。 411 项相关回归通过。使用 Windows NSIS 包内的桌面后端和 CLI，分别用 PY32F032x8、STM32F407ZGTx、GD32W515PIQ6 的内置 FLM（页长 128、1024、4096 字节）和有页内、页间空洞的测试 HEX 制包。按扇区与全片擦除共六组的预览和导出 SHA-256 一致，逐字节核对了目标页和空洞。桌面健康、版本、脱机界面和冻结 MCP 检查通过。安装向导与三款实板待复测。[草稿 PR #107](https://github.com/MicroKeen/Mklink-AI-Probe/pull/107)。 Windows 界面精简后，在安装版桌面及 Web 选择 STM32H743IITx 的 FLM，导出的通用包与实板验收文件相同。覆盖安装记录见 F:/MKLink-Build/reports/v054-offline-algorithm-select/。 同目录暂存、凭据显示和恢复出厂确认框已在 Windows 安装版与普通 V4 上验收，参见[恢复出厂验证](../verification/v054-secure-offline.md#从后台设置恢复下载器出厂状态)。 脱机页两条限次能力说明已移除，用模拟 V4 在 Edge 核对，88 项页面回归通过。 普通 V4、V3 都已实测不限次序列号，V3 加密固定槽通过真机修订额度、重启防重放与独立读回。见[序列号验证](../verification/v054-secure-offline.md#写入目标序列号)。"
+      "result": "无设备时浏览器导出独立 MKP1，同一包已烧录。普通 V4 隔离版与 STM32H743 完成 2/3 改为 2/4、4/4 拒绝、迁移目录、恢复旧文件和重启计数验证。独立 SWD 确认写入并核对还原后目标全片。同一 Windows NSIS 与正式分区候选另行验证 2/3 → 2/4 → 4/4，以及重启后第五次拒绝。[台架验收](../verification/v054-secure-offline.md)。 411 项相关回归通过。使用 Windows NSIS 包内的桌面后端和 CLI，分别用 PY32F032x8、STM32F407ZGTx、GD32W515PIQ6 的内置 FLM（页长 128、1024、4096 字节）和有页内、页间空洞的测试 HEX 制包。按扇区与全片擦除共六组的预览和导出 SHA-256 一致，逐字节核对了目标页和空洞。桌面健康、版本、脱机界面和冻结 MCP 检查通过。安装向导与三款实板待复测。[草稿 PR #107](https://github.com/MicroKeen/Mklink-AI-Probe/pull/107)。 Windows 界面精简后，在安装版桌面及 Web 选择 STM32H743IITx 的 FLM，导出的通用包与实板验收文件相同。覆盖安装记录见 F:/MKLink-Build/reports/v054-offline-algorithm-select/。 同目录暂存、凭据显示和恢复出厂确认框已在 Windows 安装版与普通 V4 上验收，参见[恢复出厂验证](../verification/v054-secure-offline.md#从后台设置恢复下载器出厂状态)。 脱机页两条限次能力说明已移除，用模拟 V4 在 Edge 核对，88 项页面回归通过。 普通 V4、V3 都已实测不限次序列号，V3 加密固定槽通过真机修订额度、重启防重放与独立读回。见[序列号验证](../verification/v054-secure-offline.md#写入目标序列号)。 普通 V4 按下载方式分别协商扩展页 1 bit 14 和 bit 15。普通序列号作业导出自包含 HPM1 和初始 STA，正数额度使用 MKE1、设备私有账本及同目录暂存。源身份覆盖目标和原始文件，同一作业换传输方式保留额度。对应的制包、部署和浏览器证据在 F:/MKLink-Build/reports/hpm1-v054-adaptation/。"
     },
     {
       "area": "0.5.4 Windows 和 Skill 本地覆盖安装",

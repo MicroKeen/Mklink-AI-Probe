@@ -50,8 +50,8 @@ def public_bytes(private):
 
 
 def seal(inner, *, uid, public, key, source, revision, maximum, generation=0):
-    from mklink.mkp import inspect_package
-    manifest = inspect_package(inner, secure_inner=True)
+    from mklink.mkp import inspect_offline_package
+    manifest = inspect_offline_package(inner, secure_inner=True)
     encoded_length = 256 + len(inner) + 16 * ((len(inner) + CHUNK - 1) // CHUNK)
     if ('max_success_count' in manifest or encoded_length > 0xffffffff
             or not 1 <= maximum <= 999999 or not 1 <= revision <= 0xffffffff

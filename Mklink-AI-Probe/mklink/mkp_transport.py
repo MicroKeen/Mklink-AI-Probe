@@ -104,6 +104,11 @@ def _decode_receipt(reply):
 def completion_timeout(manifest, *, single_board=False):
     """The first board waits for insertion, subsequent boards for removal and insertion."""
     from mklink.stm32h743_options import TIMEOUT_MS
+    if manifest.get('format') == 'HPM1' or manifest.get('hpm_encrypted'):
+        # UART ISP may wait an hour for boot ROM and transfer at the selected baud.
+        size = manifest['size']
+        baud = manifest.get('isp_baud', 115200)
+        return FLM_LOAD_TIMEOUT + manifest.get('connect_timeout_ms', 3600000) / 1000 + 20 * size / baud + 240
     if manifest.get('format') == 'MKE1':
         # Both trigger protocols run one board. Its encrypted policy can request up to
         # 600 s for insertion, 10 s for the beep, and unlock, field update and lock.
@@ -155,6 +160,13 @@ def _submit(bridge, manifest, slot, *, path=None, hpm=False):
 
 def _check_job_capabilities(bridge, manifest, slot):
     from mklink.probe_info import FLASH_SERIAL_NUMBER, OPTION_POWER_CYCLE_MASK, OPTION_POWER_CYCLE, PREPARE_VECTRESET, live_feature
+    if manifest.get('format') == 'HPM1':
+        from mklink.native_hpm import enabled
+        required = manifest['required_feature_page1']
+        if (slot != 1 or bridge._native_product_id != 2 or not enabled(bridge)
+                or not bridge.read_feature_page1() & required):
+            raise JobNotStarted('当前下载器固件不支持所选 HPM 下载方式的加密限次与序列号。')
+        return
     required = manifest.get('required_features', 0)
     if manifest.get('serial_number'):
         if slot != 1 or getattr(bridge, '_native_product_id', None) not in (1, 2):
@@ -282,7 +294,7 @@ def deploy_limited_job(bridge, inner, *, probe_id, directory, filename, source, 
     from mklink import quota_package as quota
     from mklink import probe_factory_reset
     from mklink.probe_info import FACTORY_RESET
-    from mklink.mkp import inspect_package
+    from mklink.mkp import inspect_offline_package as inspect_package
     from mklink.offline_download import checked_job_folder, native_job_path, screen_package_name
     fixed = bridge._native_product_id == 1
     if model is not None and model != ('V3' if fixed else 'V4'):
@@ -403,7 +415,7 @@ def require_unified_hpm(bridge):
 
 
 def deploy_job(bridge, payload: bytes, *, slot: int, execute=False, probe_id=None, directory="", filename=None):
-    from mklink.mkp import inspect_package
+    from mklink.mkp import inspect_offline_package as inspect_package
     name = slot_name(slot)
     from mklink.capture_clock import firmware_lines
     from mklink.offline_download import checked_job_folder, native_job_path, screen_package_name
@@ -419,6 +431,9 @@ def deploy_job(bridge, payload: bytes, *, slot: int, execute=False, probe_id=Non
     if not isinstance(payload, bytes):
         raise ValueError('Native job deployment requires immutable package bytes')
     manifest = inspect_package(payload)
+    hpm_image = manifest['format'] == 'HPM1'
+    if hpm_image and (slot != 1 or not directory):
+        raise JobNotStarted('HPM1 需要 V4 脱机作业目录。')
     crc = manifest['crc32']
     digest = manifest['sha256']
     # The serial handle is cross-process exclusive. This lock also spans MSC
@@ -441,13 +456,15 @@ def deploy_job(bridge, payload: bytes, *, slot: int, execute=False, probe_id=Non
                 header = stream.read(32)
             if header.startswith(b'MKE1'):
                 raise JobNotStarted('此位置已有加密限次包。修改额度需要原固件和制包方凭据。')
+            if header.startswith(b'HPM1') and not hpm_image:
+                raise JobNotStarted('同名位置已有 HPM1 序列号任务，请选择其他目录。')
             if job_counter.hpm_recipe_header(header):
                 raise ValueError('同名位置已有 HPM 任务，请选择其他目录。')
         if tracked:
             result['max_success_count'] = manifest['max_success_count']
             if job_counter.existing_deployment(bridge, path, '/' + name.lstrip('/'), manifest):
                 if execute:
-                    result['receipt'] = _submit(bridge, manifest, slot, path=name) if directory else _submit(bridge, manifest, slot)
+                    result['receipt'] = _submit(bridge, manifest, slot, path=name, hpm=hpm_image) if directory else _submit(bridge, manifest, slot)
                 return result
         elif slot == 1:
             if os.path.lexists(state_path):
@@ -480,7 +497,7 @@ def deploy_job(bridge, payload: bytes, *, slot: int, execute=False, probe_id=Non
                 if bound_disk(bridge, key)[1] == root:
                     temporary.unlink(missing_ok=True)
         if execute:
-            result['receipt'] = _submit(bridge, manifest, slot, path=name) if directory else _submit(bridge, manifest, slot)
+            result['receipt'] = _submit(bridge, manifest, slot, path=name, hpm=hpm_image) if directory else _submit(bridge, manifest, slot)
         return result
 
 
@@ -494,7 +511,7 @@ def _encrypted_execution_manifest(bridge, data):
 
 
 def run_deployed_job(bridge, expected_crc: int, *, slot: int, probe_id=None, job_path=None, expected_hpm=None):
-    from mklink.mkp import inspect_package
+    from mklink.mkp import inspect_offline_package as inspect_package
     from mklink.offline_download import checked_job_folder, deployed_native_path
     name = slot_name(slot)
     if type(expected_crc) is not int or not 0 <= expected_crc <= 0xffffffff:
@@ -508,6 +525,8 @@ def run_deployed_job(bridge, expected_crc: int, *, slot: int, probe_id=None, job
         if job_path is None:
             key, root = bound_disk(bridge, probe_id)
             data = _active_file(root, slot).read_bytes()
+            if data.startswith(b'HPM1'):
+                raise JobNotStarted('HPM1 只能通过 V4 作业目录执行。')
             if data.startswith(b'MKE1'):
                 if slot != 1 or bridge._native_product_id != 1:
                     raise JobNotStarted('此加密包需要普通 V3 的脱机固定槽或普通 V4 的作业目录。')
@@ -532,11 +551,14 @@ def run_deployed_job(bridge, expected_crc: int, *, slot: int, probe_id=None, job
                     raise DeployedJobChanged('部署文件已移动或被替换，请重新部署。')
                 with path.open('rb') as stream:
                     header = stream.read(8)
-                hpm = job_counter.hpm_recipe_header(header)
+                recipe = job_counter.hpm_recipe_header(header)
+                packed_hpm = header.startswith(b'HPM1')
+                # The MKE1 inner type is authenticated and checked by the device.
+                hpm = recipe or packed_hpm or (header.startswith(b'MKE1') and expected_hpm is True)
                 if (expected_hpm is not None and hpm != expected_hpm
                         or not hpm and not header.startswith((b'MKP1', b'MKE1'))):
                     raise DeployedJobChanged('部署文件内容与任务类型不符，请重新部署。')
-                if hpm:
+                if recipe:
                     if not folder:
                         raise JobNotStarted('HPM .MKP 任务需要放在用户指定的目录内。')
                     require_unified_hpm(bridge)
@@ -551,11 +573,20 @@ def run_deployed_job(bridge, expected_crc: int, *, slot: int, probe_id=None, job
                         if not bridge.read_feature_page1() & HPM_JOB_JTAG_CLOCK:
                             raise JobNotStarted('当前下载器固件不支持指定脱机 JTAG 时钟。')
                     manifest = {'crc32': zlib.crc32(recipe)}
+                elif packed_hpm:
+                    if not folder:
+                        raise JobNotStarted('HPM1 需要 V4 脱机作业目录。')
+                    manifest = inspect_package(path.read_bytes())
+                    _check_job_capabilities(bridge, manifest, slot)
                 elif header.startswith(b'MKE1'):
+                    if hpm and (not folder or not bridge.read_feature_page1() & 0xc000):
+                        raise JobNotStarted('当前下载器不支持 HPM 加密作业。')
                     manifest = _encrypted_execution_manifest(bridge, path.read_bytes())
                 else:
                     manifest = inspect_package(path.read_bytes())
                     _check_job_capabilities(bridge, manifest, slot)
+                if hpm and manifest.get('format') == 'MKE1':
+                    manifest['hpm_encrypted'] = True
                 if manifest['crc32'] != expected_crc or bound_disk(bridge, key)[1] != root:
                     raise DeployedJobChanged('部署文件或 U 盘已改变，未提交烧录。请重新部署后测试。')
             except JobNotStarted:

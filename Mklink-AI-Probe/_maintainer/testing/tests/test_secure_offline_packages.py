@@ -69,7 +69,8 @@ def test_authenticated_envelope_and_device_key(algorithm, generation):
         decrypt(ec.generate_private_key(ec.SECP256R1()))
 
 
-def test_reissue_keeps_ledger_and_credentials_off_media(algorithm, tmp_path, monkeypatch):
+@pytest.mark.parametrize('transport', ['arm', 'jtag', 'isp'])
+def test_reissue_keeps_ledger_and_credentials_off_media(algorithm, tmp_path, tmp_path_factory, monkeypatch, transport):
     uid = b'0000000000000001'
     owner = b'c' * 32
     key = quota.device_key(owner, uid)
@@ -106,12 +107,26 @@ def test_reissue_keeps_ledger_and_credentials_off_media(algorithm, tmp_path, mon
             assert body == b'\x04' + job
         return decode(struct.pack('<I16s6I', 0 if saved['revision'] else 11, job, saved['revision'], saved['revision'],
                                   saved['used'], saved['maximum'], 0, pin))
-    features = 0x400
+    features = 0x400 | {'arm': 0, 'jtag': 0x4000, 'isp': 0x8000}[transport]
+    monkeypatch.setattr('mklink.native_hpm.enabled', lambda _: True)
     bridge = SimpleNamespace(_native_product_id=2, read_feature_page1=lambda:features, live_connection_token=('a','b','c'),
                              _command_usb_identity=(1,2,uid.decode()), _native_command_slot=lambda _: nullcontext(),
                              _claimed_probe_request=command)
     monkeypatch.setattr('mklink.mkp_transport.bound_disk',lambda *_:('p',tmp_path))
-    raw = build_offline_job(algorithm,[(BASE,b'firmware')])
+    if transport == 'arm':
+        raw = build_offline_job(algorithm,[(BASE,b'firmware')])
+    else:
+        from mklink.hpm_package import compile_package
+        from mklink.offline_download import parse_offline_config
+        src = tmp_path_factory.mktemp('issuer') / 'A.bin'
+        src.write_bytes(b'original firmware bytes')
+        cfg = dict(model='V4', task_format='hpm_v1', target_part='HPM5301', package_directory='Line',
+                   script_name='A.MKP', algorithms=[], max_success_count=3, firmwares=[
+                       dict(id='a', file_name='A.bin', format='bin', base_address='0x80000400',
+                            algorithm_id='', source_path=str(src))])
+        if transport == 'isp':
+            cfg.update(programming_protocol='hpm_rom_isp_uart', hpm_isp={})
+        raw = compile_package(parse_offline_config(cfg), {'a': src}, secure_inner=True)
     def deploy(maximum, directory='Line', credential=owner, original=source):
         return deploy_limited_job(bridge,raw,probe_id='p',directory=directory,filename='A.MKP',
                                   source=original,maximum=maximum,credential=credential)

@@ -603,7 +603,7 @@ def _resolve_sources(config, firmware_files, flm_files, temp, disk_root, paths, 
 
 def export_local_project(project, output):
     """Compile explicitly selected local files without probing USB or reading any probe volume."""
-    from mklink.mkp import inspect_package
+    from mklink.mkp import inspect_offline_package
     project = Path(project).expanduser().resolve(strict=True)
     payload = json.loads(project.read_text(encoding='utf-8-sig'))
     if not isinstance(payload, dict) or not is_package_project(payload):
@@ -616,7 +616,7 @@ def export_local_project(project, output):
         if row.get('source_path'):
             row['source_path'] = str((project.parent / row['source_path']).resolve())
     package = local_package(payload)
-    manifest = inspect_package(package)
+    manifest = inspect_offline_package(package)
     config = parse_offline_config(payload)
     if config.serial_number:
         package = serial_archive(package, config)
@@ -632,13 +632,13 @@ def serial_archive(package, config):
     from io import BytesIO
     from zipfile import ZipFile, ZipInfo
     from mklink.job_counter import initial_record
-    from mklink.mkp import inspect_package
+    from mklink.mkp import inspect_offline_package
 
     path = config.job_path(config.package_name)
     stream = BytesIO()
     with ZipFile(stream, 'w') as archive:
         for name, data, attributes in ((path, package, 0x20),
-                                       (path + '.STA', initial_record(inspect_package(package)), 0x22)):
+                                       (path + '.STA', initial_record(inspect_offline_package(package)), 0x22)):
             entry = ZipInfo(name)
             entry.create_system = 0
             entry.external_attr = attributes
@@ -673,7 +673,8 @@ def local_package(payload, *, for_use=True):
             sources = _resolve_sources(config, [], [], Path(temp), None, services.paths, package=True)
             if any(item.id not in sources[1] for item in config.algorithms):
                 raise OfflineDownloadError('Local export needs algorithm files from this PC or an installed Pack')
-            return compile_project(payload, config, *sources, services, for_use=for_use)
+            return compile_project(payload, config, *sources, services, for_use=for_use,
+                                   limited_inner=bool(config.max_success_count) and not for_use)
     finally:
         shutdown_online_flash_services(services)
 
@@ -1284,7 +1285,7 @@ def create_offline_download_router(
             raise HTTPException(422, str(error)) from error
 
     async def package_preview(request, payload, firmware_files=(), flm_files=(), *, download=False, host_only=False):
-        from mklink.mkp import inspect_package, package_crc
+        from mklink.mkp import inspect_offline_package
         if not is_package_project(payload):
             raise OfflineDownloadError('Select MKP v1 package format')
         config = parse_offline_config(payload)
@@ -1308,11 +1309,11 @@ def create_offline_download_router(
                                 headers={'Content-Disposition': f'attachment; filename="{name}"'})
             return Response(package, media_type='application/octet-stream',
                             headers={'Content-Disposition': f'attachment; filename="{config.package_name}"'})
-        manifest = inspect_package(package, secure_inner=bool(config.max_success_count))
+        manifest = inspect_offline_package(package, secure_inner=bool(config.max_success_count))
         if config.max_success_count:
             manifest.update(max_success_count=config.max_success_count, requires_encryption=True)
-        return {'model': config.model, 'task_format': 'mkp_v1', 'script_name': config.job_path(config.package_name),
-                'package_crc': package_crc(package), 'manifest': manifest,
+        return {'model': config.model, 'task_format': payload['task_format'], 'script_name': config.job_path(config.package_name),
+                'package_crc': manifest['crc32'], 'manifest': manifest,
                 'script': json.dumps(manifest, indent=2, ensure_ascii=False)}
 
     @router.post("/export-host-package")
@@ -1340,7 +1341,11 @@ def create_offline_download_router(
     async def preview_images(config_json: str = Form(...), firmware_files: List[UploadFile] = File(default=[]),
                              flm_files: List[UploadFile] = File(default=[])):
         try:
-            config = parse_offline_config(json.loads(config_json))
+            payload = json.loads(config_json)
+            config = parse_offline_config(payload)
+            if config.hpm_binary:
+                return await package_preview(request=None, payload=payload,
+                                             firmware_files=firmware_files, flm_files=flm_files)
             multi = any(image.algorithm_ids for image in config.firmwares)
             if not config.is_hpm and not multi:
                 raise OfflineDownloadError("This preview requires an HPM project")
@@ -1459,7 +1464,7 @@ def create_offline_download_router(
                 firmware_sources, algorithm_sources = await asyncio.to_thread(
                     _resolve_sources, config, firmware_files, flm_files, temp, disk_root, getattr(online_services, 'paths', None), package=native)
                 async def perform(recovery=None):
-                    if config.native_hpm_job:
+                    if config.native_hpm_job and not native:
                         from mklink.native_hpm import enabled
                         from mklink.mkp_transport import bound_hpm_disk
                         loop = asyncio.get_running_loop()
@@ -1504,7 +1509,7 @@ def create_offline_download_router(
                                     receipt = deploy_job(bridge, package, slot=1, probe_id=probe_id, **options)
                             except JobNotStarted as error:
                                 raise HTTPException(422, str(error)) from error
-                            return {**receipt, 'model': config.model, 'task_format': 'mkp_v1', 'status': 'deployed',
+                            return {**receipt, 'model': config.model, 'task_format': payload['task_format'], 'status': 'deployed',
                                     'script_name': receipt['filename'], 'files': [receipt['filename']]}
                         return await asyncio.to_thread(native_operation, runtime, install)
                     try:
@@ -1542,8 +1547,9 @@ def create_offline_download_router(
                         fingerprint = hashlib.sha256(identity).hexdigest()
                 elif any(image.algorithm_ids for image in config.firmwares):
                     config, firmware_sources = await asyncio.to_thread(expand_script_hex, config, firmware_sources, algorithm_sources, temp)
-                # Validate the frozen bytes, not a source file that can change while preparing.
-                await asyncio.to_thread(_validate_bin_firmware_ranges, config, online_services, firmware_sources)
+                # HPM1 already checked its final merged image and erased sectors.
+                if not config.hpm_binary:
+                    await asyncio.to_thread(_validate_bin_firmware_ranges, config, online_services, firmware_sources)
                 job = await runtime.jobs.record_deployment(request_id, fingerprint, perform)
                 return _deployment_result(job)
         except OfflineRecoveryError as error:

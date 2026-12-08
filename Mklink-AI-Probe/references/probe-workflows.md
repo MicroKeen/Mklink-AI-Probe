@@ -85,6 +85,10 @@ python -m mklink offline-package project.json --output MKLINK.MKP
 旧格式的计数包仍使用原 `.MKP.STA` 文件，两者需一起保留。上限为 0 的计数部署继续只记录使用次数。MCP 的 `offline_download` 支持 `counter-packages` 和 `counter`，前者的 `config` 传 `probe_id`，后者另传绝对 `.MKP` 路径 `path`。SDK 可调用 `Device.read_offline_job_counter("/LineA/MKLINK.MKP")`。遇到未完成的烧录，先核查目标板状态。
 
 
+HPM JTAG 和 UART ISP 的加密限次及目标序列号使用自包含的 HPM1 镜像，均需配套的普通 V4 固件。JTAG 检查 PROBE_INFO 扩展页 1 bit 14，UART ISP 检查 bit 15。加密部署还需要该设备的配对凭据、bit 10 和同目录暂存 bit 11。两种方式用相同的目标料号、原始文件和 BIN 地址重新制包时沿用同一授权额度。选择 UART ISP 时按目标板配置 NOR 参数并进入 ROM ISP。JTAG 板型没有内置几何信息时，填写实际 NOR 容量及擦除扇区字节数。
+
+用户可单独勾选「写入目标序列号」，将字段放在原始固件已使用的擦除扇区内。设置为不限次时，可离线导出 ZIP，内含 .MKP 和对应的初始 .STA。将 ZIP 中的作业目录完整交给新工位；恢复已有工位请保留其现有计数状态。正数上限使用设备的私有账本，工位只需加密的 .MKP。JTAG 支持 BIN、HEX，UART ISP 支持 BIN。
+
 HPM JTAG 预览/部署的 `config` 示例（替换为实际工程）：
 
 ```json

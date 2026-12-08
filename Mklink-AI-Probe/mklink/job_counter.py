@@ -131,13 +131,13 @@ def existing_deployment(bridge, path, probe_path, manifest):
         if path.exists() and sha256_file(path) == manifest['sha256']:
             raise ValueError('同一烧录包的计数文件缺失，无法重新部署。')
         if path.exists() and path.suffix.lower() == '.mkp':
-            from mklink.mkp import inspect_package
+            from mklink.mkp import inspect_offline_package
             with path.open('rb') as stream:
                 header = stream.read(8)
             if hpm_recipe_header(header):
                 tracked = header.startswith((b'HPMJOB3', b'HPMJOB4'))
             else:
-                tracked = 'max_success_count' in inspect_package(path.read_bytes())
+                tracked = 'max_success_count' in inspect_offline_package(path.read_bytes())
             if tracked:
                 raise ValueError('原任务计数文件缺失，请先核查已部署的任务。')
         return False

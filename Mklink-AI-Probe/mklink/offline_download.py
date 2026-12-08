@@ -101,6 +101,11 @@ class OfflineDownloadConfig:
     max_success_count: Optional[int] = None
     package_directory: str = ""
     serial_number: Optional[SerialNumber] = None
+    hpm_flash_geometry: Optional[tuple[int, int]] = None
+
+    @property
+    def hpm_binary(self) -> bool:
+        return self.native_hpm_job and bool(self.max_success_count or self.serial_number)
 
     def job_path(self, filename: str) -> str:
         return f"{self.package_directory}/{filename}" if self.package_directory else filename
@@ -547,14 +552,12 @@ def parse_offline_config(
     if 'max_success_count' in payload:
         if type(maximum) is not int or not 0 <= maximum <= 999999:
             raise OfflineDownloadError('累计成功上限须为 0 到 999999 的整数。')
-        if maximum and (not native_arm or hpm_target):
-            raise OfflineDownloadError('新建限次加密包需要支持该功能的普通 V3/V4 和 ARM/SWD 任务。')
         if not ((native_arm and not hpm_target) or (native_hpm and hpm_target and not isp_otp and not hpm_user_otp)):
             raise OfflineDownloadError('成功次数跟踪需要 ARM 原生 MKP 或无 OTP 的 HPM 原生编程任务。')
     serial = None
     if 'serial_number' in payload:
-        if not native_arm or hpm_target or not firmwares or not verify_after_download:
-            raise OfflineDownloadError('写入序列号需要普通 V3/V4 ARM/SWD 镜像任务并启用烧录后校验。')
+        if not ((native_arm and not hpm_target) or (native_hpm and hpm_target and not isp_otp and not hpm_user_otp)) or not firmwares or not verify_after_download:
+            raise OfflineDownloadError('写入序列号需要启用校验的 ARM/SWD 或 HPM JTAG、UART ISP 镜像任务。')
         if maximum is None:
             maximum = 0
         serial = SerialNumber.from_config(payload['serial_number'], maximum)
@@ -569,6 +572,17 @@ def parse_offline_config(
         raise OfflineDownloadError('UART ISP 自动换板需要计数及支持出厂 UUID 的目标型号。')
     if native_hpm and isp is None and count != 1:
         raise OfflineDownloadError('Native HPM JTAG jobs support one board per screen selection')
+    geometry = payload.get('hpm_flash_geometry')
+    if geometry is not None:
+        if (not native_hpm or isp or not (serial or maximum) or not isinstance(geometry, dict)
+                or set(geometry) != {'size', 'sector_size'}):
+            raise OfflineDownloadError('自定义 NOR 几何仅适用于 HPM1 JTAG 作业。')
+        geometry = (_positive_int(geometry['size'], 'NOR size', 256, 0x10000000),
+                    _positive_int(geometry['sector_size'], 'NOR sector', 256, 65536))
+        from mklink.hpm_config import hpm_flash_region
+        region = hpm_flash_region(target_part, board)
+        if region.sector_size and (geometry[0] > region.length or geometry[1] != region.sector_size):
+            raise OfflineDownloadError('NOR 配置超出已知板卡的容量或与扇区规格不符。')
     directory = payload.get('package_directory', '')
     if not isinstance(directory, str) or directory and (model != 'V4' or not (native_hpm or native_arm)):
         raise OfflineDownloadError('Named job directories require a native V4 screen job')
@@ -602,7 +616,7 @@ def parse_offline_config(
         swd_clock_hz=swd_clock,
         target_part=target_part,
         board=board,
-        hpm_flash_cfg=hpm_flash_cfg,
+        hpm_flash_cfg=hpm_flash_cfg, hpm_flash_geometry=geometry,
         erase_all_before_download=erase_all_before_download,
         algorithms=tuple(algorithms),
         firmwares=tuple(firmwares),
@@ -860,6 +874,8 @@ def validate_hpm_firmwares(config, sources):
 
 
 def _require_script_options(config):
+    if config.hpm_binary:
+        raise OfflineDownloadError('HPM 限次加密包和序列号须通过 HPM1 二进制制包入口。')
     from mklink import stm32h743_options as h7
     from mklink import stm32_option_control as control, stm32_pair_options as pairs
     from mklink import stm32_stop_options as stops
@@ -892,6 +908,8 @@ def generate_offline_script(config: OfflineDownloadConfig, *, firmware_sources=N
 
 
 def _render_offline_script(config: OfflineDownloadConfig) -> str:
+    if config.hpm_binary:
+        raise OfflineDownloadError('HPM1 不能转换为明文脚本。')
     if config.hpm_isp is not None:
         from mklink.hpm_isp import generate_script
         return generate_script(config, native=True) if config.native_hpm_job else generate_script(config)

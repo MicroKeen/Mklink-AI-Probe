@@ -116,6 +116,30 @@ describe('OfflineFlashView', () => {
     expect(wrapper.text()).not.toContain('32 字节')
   })
 
+  it.each([['debug', 0x4000], ['hpm_rom_isp_uart', 0x8000]] as const)(
+    'enables HPM serial and bound quota for the advertised %s executor', async (protocol, capability) => {
+      const caps = { available: true, model: 'V4', probe_id: 'p', hpm_v1: true, mkp_v1: true,
+        counter_v1: true, option_feature_page1: 0xd68 | capability }
+      offlineMocks.getStatus.mockResolvedValue(caps)
+      offlineMocks.packageCapability.mockResolvedValue(caps)
+      onlineMocks.searchTargets.mockResolvedValue([{ part_number: 'HPM5301', vendor: 'HPMicro', installed: true, source: 'builtin' }])
+      const wrapper = mount(OfflineFlashView)
+      await flushPromises()
+      await wrapper.get('.target-result').trigger('click')
+      await flushPromises()
+      await wrapper.get('[data-testid="offline-protocol"]').setValue(protocol)
+      await wrapper.get('[data-testid="offline-serial"]').setValue(true)
+      expect(wrapper.find('[data-testid="serial-address"]').exists()).toBe(true)
+      expect(wrapper.find('[data-testid="offline-export"]').exists()).toBe(true)
+      await wrapper.get('[data-testid="offline-count-limit"]').setValue('3')
+      expect(wrapper.find('[data-testid="offline-issuer-file"]').exists()).toBe(true)
+      expect(wrapper.find('[data-testid="offline-export"]').exists()).toBe(false)
+      await wrapper.get('[data-testid="offline-protocol"]').setValue(protocol === 'debug' ? 'hpm_rom_isp_uart' : 'debug')
+      expect(wrapper.find('[data-testid="offline-issuer-file"]').exists()).toBe(false)
+      wrapper.unmount()
+    },
+  )
+
   it('requests V3 extended capabilities when a positive limit is entered', async () => {
     offlineMocks.getStatus.mockResolvedValue({ available: true, model: 'V3', probe_id:'p', mkp_v1:true, counter_v1:true })
     offlineMocks.packageCapability.mockResolvedValue({ probe_id:'p', mkp_v1:true, counter_v1:true, option_feature_page1:0xc00 })

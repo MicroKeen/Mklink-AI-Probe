@@ -120,6 +120,7 @@ export interface OfflineConfigPayload {
   package_directory?: string
   connect_under_reset?: boolean
   confirm_restore_voltage_mv?: number
+  hpm_flash_geometry?: { size: number; sector_size: number }
   expected_package_sha256?: string
   max_success_count?: number
   task_format?: 'mkp_v1' | 'hpm_v1' | 'script'
