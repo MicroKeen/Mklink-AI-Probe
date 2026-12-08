@@ -10,7 +10,7 @@
 - 远端 HEAD：`microkeen/main 基线 7595a0dd，开发分支跟踪 microkeen/codex/v0.5.4-fixes`
 - 工作树：主仓库 `E:/software/HPM5300/Mklink-AI-Probe` 保留在 `codex/v0.5.2-fixes` 的 `bbd6f053`。交接时有 455 个未跟踪文件和 3 条 stash。同名远端旧分支已清理；[PR #99](https://github.com/MicroKeen/Mklink-AI-Probe/pull/99) 保留同一提交。
 - 当前任务：适配普通 V4 的 HPM JTAG 和 UART ISP 脱机加密限次、随程序写入序列号。
-- 状态：`HPM1 上位机代码、365 项相关后端测试、94 项脱机界面测试和 Edge 两协议界面检查通过。真实制包入口已提供双协议普通包、STA 和公开密封向量。HPM5301 原片已另行备份，正在等待配套固件进行实机联调。`
+- 状态：`HPM1 上位机代码、365 项相关后端测试、94 项脱机界面测试和 Edge 两协议界面检查通过。真实制包入口已提供双协议普通包、STA 和公开密封向量。Windows 候选 eb8fa7b8 已在 F13E 与 HPM5301 上实测 JTAG 普通、加密序列号及限次，详见[验证记录](../verification/v054-secure-offline.md#hpm5301)。UART ISP 等待现场切线。`
 
 ## 里程碑
 
