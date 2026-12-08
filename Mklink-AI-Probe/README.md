@@ -20,6 +20,8 @@ AI 助手需要本地文件和程序执行能力。普通网页聊天需连接�
 
 ## 下载与安装
 
+[0.5.4 测试版更新说明](references/release-notes-v0.5.4.md)
+
 在[下载中心](https://download.microkeenai.com/)选择所需资源，也可以查看历史下载。最新正式版本与更新说明以下载中心和 [GitHub Releases](https://github.com/MicroKeen/Mklink-AI-Probe/releases/latest) 为准。
 
 | 资源 | 用途 | 如何选择 |

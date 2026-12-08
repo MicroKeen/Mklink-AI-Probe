@@ -9,11 +9,25 @@ export interface ReleaseHistoryEntry {
 
 export const releaseHistory: ReleaseHistoryEntry[] = [
   {
-    version: '0.5.4', date: '2026-12-07',
-    summary: '脱机烧录支持不足整页的固件数据',
-    summaryEn: 'Offline flashing supports partial firmware pages',
-    changes: ['生成脱机烧录包时，可在本次擦除范围内补齐固件数据所在的 Flash 页。HEX 中没有数据的整页会跳过。'],
-    changesEn: ['Offline packaging can complete partial Flash pages within the planned erases. It skips whole pages that contain no image data.'],
+    version: '0.5.4', date: '2026-12-08',
+    summary: '脱机烧录限次与序列号、SuperWatch 回放和内存查看',
+    summaryEn: 'Offline flash quotas and serial numbers, SuperWatch replay and memory viewing',
+    changes: [
+      '配套普通 V3/V4 固件支持设备绑定的加密限次包。用原始固件和首次配对凭据调整上限，已用次数会保留。',
+      '脱机烧录可将序列号写入目标 Flash，自定地址、编码、宽度、起始值和步长。烧录校验成功后递增。普通不限次包可无设备、无凭据导出。',
+      '支持对本次擦除范围内不足整页的数据补齐后制包。每个镜像可直接选择下载算法。',
+      'SuperWatch 切换 RTT 后保留捕获时间轴和缩放数据。新日志可按录制分组回放，曲线提示值与左侧变量使用相同精度。',
+      'Memory 可按每行 1、2、4、8 或 16 字节排版，并切换 ASCII、有符号整数、无符号整数或浮点解析。',
+      '在后台设置中可对支持此功能的下载器恢复出厂，清除用户盘、配对和额度记录。',
+    ],
+    changesEn: [
+      'Compatible standard V3/V4 firmware supports device-bound encrypted packages with a cumulative success limit. Reissue with the original image and paired issuer credential to change the limit and retain the used count.',
+      'Write a serial number to target flash at a configurable address, encoding, width, start and step. It advances after successful programming and verification. Export unlimited packages without a probe or credential.',
+      'Package partial pages within the planned erase range. Select a flash algorithm directly for each image.',
+      'SuperWatch preserves the capture timeline and zoom history across RTT tab switches. Replay new logs with their recorded groups. Curve tooltips use the same precision as the variable list.',
+      'Display 1, 2, 4, 8 or 16 bytes per row in Memory. Decode as ASCII, signed integers, unsigned integers or floating point.',
+      'Factory reset in Backend Settings clears the user volume, pairing and quota records on supported probes.',
+    ],
   },
   {
     version: '0.5.3', date: '2026-12-06',
