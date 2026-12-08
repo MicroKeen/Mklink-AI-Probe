@@ -127,7 +127,8 @@ def test_status_exposes_runtime_selector_without_private_credentials(runtime):
     assert calls == []
 
 
-@pytest.mark.parametrize('path', ['/api/dash/superwatch/recording/export', '/api/dash/rtt/traffic-recording/export'])
+@pytest.mark.parametrize('path', ['/api/dash/superwatch/recording/export', '/api/dash/superwatch/cache/export',
+                                  '/api/dash/rtt/traffic-recording/export'])
 def test_manual_recording_conversion_does_not_reserve_hardware(runtime, path):
     client, control, calls, managers, app = runtime
     @app.post(path)

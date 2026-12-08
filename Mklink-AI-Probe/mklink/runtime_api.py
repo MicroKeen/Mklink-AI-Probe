@@ -40,11 +40,12 @@ LOCAL_IMAGE_INSPECTION_PATHS = frozenset({
     '/api/offline-download/preview-images',
     '/api/offline-download/inspect-flm',
 })
-# The folder chooser and closed recording exports operate on the host.
+# The folder chooser and recording/cache exports operate on the host.
 # Waiting for a human must leave shared hardware admission available.
 LOCAL_RECORDING_PATHS = frozenset({
     '/api/recording/choose-directory',
     '/api/dash/superwatch/recording/export',
+    '/api/dash/superwatch/cache/export',
     '/api/dash/rtt/traffic-recording/export',
 })
 WATCH_SETTINGS_PATHS = frozenset({
