@@ -3,6 +3,7 @@ import hmac
 import json
 import struct
 from contextlib import nullcontext
+from pathlib import Path
 from types import SimpleNamespace
 
 from cryptography.exceptions import InvalidTag
@@ -54,7 +55,7 @@ def test_authenticated_envelope_and_device_key(algorithm, generation):
     assert quota.inspect_envelope(data, key=key)['max_success_count'] == 3
     with pytest.raises(ValueError):
         quota.inspect_envelope(data, key=bytes(32))
-    for index in (20, 48, 160, 176, 180, 224, len(data)-1):
+    for index in (8,20, 48, 160, 176, 180, 224, len(data)-1):
         broken = bytearray(data)
         broken[index] ^= 1
         with pytest.raises(ValueError):
@@ -70,7 +71,7 @@ def test_authenticated_envelope_and_device_key(algorithm, generation):
 
 
 @pytest.mark.parametrize('transport', ['arm', 'jtag', 'isp'])
-def test_reissue_keeps_ledger_and_credentials_off_media(algorithm, tmp_path, tmp_path_factory, monkeypatch, transport):
+def test_authenticated_reissue_starts_new_batch_and_keeps_credentials_off_media(algorithm, tmp_path, tmp_path_factory, monkeypatch, transport):
     uid = b'0000000000000001'
     owner = b'c' * 32
     key = quota.device_key(owner, uid)
@@ -100,7 +101,8 @@ def test_reissue_keeps_ledger_and_credentials_off_media(algorithm, tmp_path, tmp
             manifest = quota.inspect_envelope(staged, key=key)
             pin = manifest['crc32']
             assert manifest['revision'] == saved['revision'] + 1
-            saved.update(revision=manifest['revision'], maximum=manifest['max_success_count'])
+            assert manifest['new_batch']
+            saved.update(used=0, revision=manifest['revision'], maximum=manifest['max_success_count'])
             if lose_ack:
                 raise OSError('connection lost')
         else:
@@ -134,11 +136,22 @@ def test_reissue_keeps_ledger_and_credentials_off_media(algorithm, tmp_path, tmp
         deploy(3)
     assert not list(tmp_path.iterdir()) and not stage_paths
     features |= 0x1800
+    with pytest.raises(ValueError, match='升级'):
+        deploy(3)
+    assert not list(tmp_path.iterdir())
+    features |= 0x10000
     reset_phase = 1
     with pytest.raises(JobNotStarted, match='正在恢复出厂'):
         deploy(3)
     assert not stage_paths
     reset_phase = 0
+    if transport == 'arm':
+        from mklink import job_counter
+        ordinary = build_offline_job(algorithm, [(BASE,b'firmware')], max_success_count=0)
+        destination = tmp_path / 'Line' / 'A.MKP'
+        destination.parent.mkdir()
+        destination.write_bytes(ordinary)
+        Path(str(destination) + '.STA').write_bytes(job_counter.initial_record(inspect_package(ordinary)))
     first = deploy(3)
     path = tmp_path / first['filename']
     assert list(tmp_path.iterdir()) == [path.parent]
@@ -146,12 +159,12 @@ def test_reissue_keeps_ledger_and_credentials_off_media(algorithm, tmp_path, tmp
     previous = path.read_bytes()
     assert quota.inspect_envelope(previous, key=key)['generation'] == 5
     saved['used'] = 2
-    for args in [dict(maximum=4,credential=b'b'*32),dict(maximum=4,original=bytes(32)),dict(maximum=1)]:
-        with pytest.raises(ValueError):
-            deploy(**args)
+    with pytest.raises(ValueError, match='凭据'):
+        deploy(4,credential=b'b'*32)
     assert saved == dict(revision=1,used=2,maximum=3) and path.read_bytes() == previous
-    assert deploy(4)['used'] == 2 and saved == dict(revision=2,used=2,maximum=4)
-    assert deploy(4,directory='Copy')['used'] == 2
+    assert deploy(4)['used'] == 0 and saved == dict(revision=2,used=0,maximum=4)
+    saved['used'] = 3
+    assert deploy(1,directory='Copy')['used'] == 0 and saved['maximum'] == 1
     # The longest legal directory leaves just one byte for the temporary stem.
     long_dir = 'L' * 56
     (tmp_path / long_dir).mkdir()
@@ -168,7 +181,7 @@ def test_reissue_keeps_ledger_and_credentials_off_media(algorithm, tmp_path, tmp
     assert path.read_bytes() == previous and not (tmp_path / 'MKISSUE').exists()
     lose_ack = False
     recovery = stage_paths[-1]
-    assert deploy(4)['used'] == 2 and recovery.is_file()
+    assert deploy(4)['used'] == 0 and recovery.is_file()
     assert not list(tmp_path.rglob('*.STA'))
     for path in tmp_path.rglob('*.MKP'):
         assert path.read_bytes().startswith(b'MKE1') and raw not in path.read_bytes() and key not in path.read_bytes()

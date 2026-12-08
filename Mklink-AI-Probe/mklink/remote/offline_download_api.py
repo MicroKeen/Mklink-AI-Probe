@@ -1425,8 +1425,13 @@ def create_offline_download_router(
             payload = json.loads(config_json)
             if not isinstance(payload, Mapping):
                 raise OfflineDownloadError("offline config must be an object")
-            native = is_package_project(payload)
             config = parse_offline_config(payload)
+            if config.max_success_count and issuer_credential is None and config.firmwares:
+                payload = {**payload, 'max_success_count': 0}
+                config = parse_offline_config(payload)
+            if issuer_credential is not None and not config.max_success_count:
+                raise OfflineDownloadError('制包方凭据仅用于加密限次包。')
+            native = is_package_project(payload)
             credential = None
             if config.max_success_count:
                 from ipaddress import ip_address
@@ -1506,7 +1511,7 @@ def create_offline_download_router(
                                     receipt = deploy_limited_job(bridge, package, probe_id=probe_id, model=config.model, directory=config.package_directory,
                                         filename=config.package_name, source=source_id, maximum=config.max_success_count, credential=credential)
                                 else:
-                                    receipt = deploy_job(bridge, package, slot=1, probe_id=probe_id, **options)
+                                    receipt = deploy_job(bridge, package, slot=1, probe_id=probe_id, from_sources=bool(config.firmwares), **options)
                             except JobNotStarted as error:
                                 raise HTTPException(422, str(error)) from error
                             return {**receipt, 'model': config.model, 'task_format': payload['task_format'], 'status': 'deployed',

@@ -188,6 +188,7 @@ export interface OfflinePreview {
 }
 
 export interface OfflineDeployResult {
+  recovered_previous?: boolean
   used?: number
   max_success_count?: number
   package_crc?: number

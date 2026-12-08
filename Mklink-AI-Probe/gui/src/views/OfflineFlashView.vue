@@ -298,13 +298,16 @@ const validCount = computed(() => !trackPackage.value || (typeof maxSuccessCount
   && Number.isInteger(maxSuccessCount.value) && maxSuccessCount.value >= 0 && maxSuccessCount.value <= 999999))
 const nativeHpmJob = computed(() => effectiveModel.value === 'V4' && taskFormat.value === 'hpm_v1')
 const finiteQuota = computed(() => trackPackage.value && Number(maxSuccessCount.value) > 0)
+const protectedBatch = computed(() => finiteQuota.value && !!issuerCredential.value)
+const newBatchSupported = computed(() => !!(Number(featurePage.value) & 0x10000))
 const serialEnabled = ref(false)
 const serial = ref<OfflineSerialNumber>({ address: '', encoding: 'binary_le', width: 4, start: 1, step: 1 })
 const hpmImageMode = computed(() => nativeHpmJob.value && !hpmOfflineOtp.value && !hpmOtpPending.value
   && !ispOfflineOtp.value && !ispOtpPending.value)
-const hpmBinary = computed(() => hpmImageMode.value && (finiteQuota.value || serialEnabled.value))
+const hpmBinary = computed(() => hpmImageMode.value && (protectedBatch.value || serialEnabled.value))
 const hpmTransportSupport = computed(() => !!(Number(featurePage.value) & (ispMode.value ? 0x8000 : 0x4000)))
 const serialMode = computed(() => (nativePackage.value && !hpmMode.value && !ispMode.value) || hpmImageMode.value)
+const useCounter = computed(() => trackPackage.value && (counterSupport.value !== false || protectedBatch.value || serialEnabled.value))
 const norSize = ref<number | ''>('')
 const norSector = ref<number | ''>('')
 const customGeometry = computed(() => hpmBinary.value && !ispMode.value && !hpmGeometryKnown(hpmReferenceBoard.value || ''))
@@ -322,7 +325,7 @@ const serialError = computed(() => {
     return tr('起始值须为非负整数，步长须为正的 32 位整数。', 'Use a nonnegative integer start and a positive 32-bit integer step.')
   const radix = binary ? 256 : encoding === 'ascii_decimal' ? 10 : 16
   const largest = Math.min(0xffffffff, radix ** width - 1)
-  if (start > largest || (finiteQuota.value && Number(maxSuccessCount.value) - 1 > Math.floor((largest - start) / step)))
+  if (start > largest || (protectedBatch.value && Number(maxSuccessCount.value) - 1 > Math.floor((largest - start) / step)))
     return tr('序列号超出所选宽度或 32 位范围。', 'The serial number exceeds the selected width or the 32-bit range.')
   return ''
 })
@@ -349,7 +352,7 @@ const folderError = computed(() => {
     return tr('请重命名第一个 BIN 或 HEX 文件，使用下载器屏幕可显示的英文文件名。', 'Rename the first BIN or HEX file using a screen-compatible ASCII filename.')
   }
   const names = nativeHpmJob.value ? [packageFilename.value, ...firmwares.value.map(f =>
-    trackPackage.value ? 'I' + '0'.repeat(24) + '.' + f.format : f.file_name)] : [packageFilename.value]
+    useCounter.value ? 'I' + '0'.repeat(24) + '.' + f.format : f.file_name)] : [packageFilename.value]
   return names.some(file => name.length + file.length + 2 > 63)
     ? tr('目录和文件组成的完整路径最多为 63 字节。', 'The complete path is limited to 63 bytes.') : ''
 })
@@ -429,7 +432,8 @@ const canBuild = computed(() => (
   && (!customGeometry.value || (Number(norSize.value) > 0 && Number(norSector.value) > 0))
   && validCount.value && !folderError.value && !serialError.value
   && (!serialEnabled.value || (serialMode.value && verifyAfterDownload.value && firmwares.value.length > 0))
-  && (!finiteQuota.value || (localIssuer.value && secureQuotaCapable.value && quotaStagingSupported.value && !!issuerCredential.value && firmwares.value.length > 0))
+  && (!finiteQuota.value || (!issuerError.value && firmwares.value.length > 0))
+  && (!protectedBatch.value || (localIssuer.value && secureQuotaCapable.value && quotaStagingSupported.value && newBatchSupported.value))
   && securityReady.value && (!lockAfterDownload.value || verifyAfterDownload.value)
   && (!ispMode.value || !ispOtpPending.value || !!ispOfflineOtp.value)
   && (ispMode.value || !hpmOtpPending.value || !!hpmOfflineOtp.value)
@@ -459,7 +463,7 @@ const canTrigger = computed(() => (
 ))
 
 watch(
-  [model, taskFormat, serialEnabled, serial, norSize, norSector, trackPackage, maxSuccessCount, connectUnderReset, scriptName, packageDirectory, automaticProgramming, automaticCount, idcodeTimeout, swdClock, jtagClock, targetPart, hpmWords, algorithms, firmwares, eraseAllBeforeDownload, unlockBeforeDownload, lockAfterDownload, securityVoltageMv, optionByteChanges, hpmOfflineOtp, hpmOtpPending, programmingProtocol, ispConfig, beepOnCompletion, beepDurationMs, resetAfterDownload, resetMode, resetVoltageMv, verifyAfterDownload],
+  [model, taskFormat, serialEnabled, serial, norSize, norSector, trackPackage, maxSuccessCount, issuerCredential, connectUnderReset, scriptName, packageDirectory, automaticProgramming, automaticCount, idcodeTimeout, swdClock, jtagClock, targetPart, hpmWords, algorithms, firmwares, eraseAllBeforeDownload, unlockBeforeDownload, lockAfterDownload, securityVoltageMv, optionByteChanges, hpmOfflineOtp, hpmOtpPending, programmingProtocol, ispConfig, beepOnCompletion, beepDurationMs, resetAfterDownload, resetMode, resetVoltageMv, verifyAfterDownload],
   () => {
     deployedScriptName.value = ''
     deployedModel.value = ''
@@ -1238,7 +1242,7 @@ function buildRequest(): {
       model: model.value,
       task_format: taskFormat.value,
       ...(nativePackage.value ? { connect_under_reset: connectUnderReset.value } : {}),
-      ...(trackPackage.value && typeof maxSuccessCount.value === "number" ? { max_success_count: maxSuccessCount.value } : {}),
+      ...(useCounter.value && typeof maxSuccessCount.value === "number" ? { max_success_count: protectedBatch.value ? maxSuccessCount.value : 0 } : {}),
       ...(customGeometry.value ? { hpm_flash_geometry: { size: Number(norSize.value), sector_size: Number(norSector.value) } } : {}),
       ...(serialEnabled.value ? { serial_number: { ...serial.value } } : {}),
       programming_protocol: programmingProtocol.value,
@@ -1334,12 +1338,12 @@ async function deploy(): Promise<void> {
     deploymentUncertain.value = true
     deployedScriptName.value = ''
     deployedModel.value = ''
-    const result = finiteQuota.value
+    const result = protectedBatch.value
       ? await offline.deploy(request.payload, request.firmwareFiles, request.flmFiles, deploymentRequestId.value, identityHeaders, issuerCredential.value!)
       : await offline.deploy(request.payload, request.firmwareFiles, request.flmFiles, deploymentRequestId.value, identityHeaders)
     deploymentUncertain.value = false
     deployedFormat.value = result.task_format ?? (request.payload.task_format === 'script' ? undefined : request.payload.task_format)
-    deployedScriptName.value = result.script_name
+    deployedScriptName.value = result.recovered_previous ? '' : result.script_name
     triggerUncertain.value = false
     deployedPackageCrc.value = result.package_crc
     deployedModel.value = result.model
@@ -1355,7 +1359,7 @@ async function deploy(): Promise<void> {
 }
 
 async function saveLocalPackage(): Promise<void> {
-  if (operationBusy.value || finiteQuota.value) return
+  if (operationBusy.value || protectedBatch.value) return
   operationBusy.value = true
   clearError()
   notice.value = ''
@@ -1373,6 +1377,11 @@ async function saveLocalPackage(): Promise<void> {
 }
 
 function deploymentNotice(result: OfflineDeployResult) {
+  if (result.recovered_previous) return tr(
+    `已恢复上次部署的加密包（${result.used}/${result.max_success_count}）。要按当前设置开始新批次，请再次部署。`,
+    `Recovered the previous package (${result.used}/${result.max_success_count}). Deploy again to start a batch with the current settings.`,
+  )
+  if (result.used === 0 && result.max_success_count === 0) return tr('部署成功，新批次从 0 计数，不限次。', 'Deployed. This unlimited batch starts at zero.')
   return result.used !== undefined && result.max_success_count
     ? tr(`部署成功，累计成功 ${result.used}/${result.max_success_count}。`, `Deployed. Successful runs: ${result.used}/${result.max_success_count}.`)
     : tr('部署成功', 'Deployment succeeded')
@@ -1639,6 +1648,9 @@ onBeforeUnmount(() => {
             <label class="setting-row"><span>{{ tr('累计成功上限（0 为不限）', 'Success limit (0 = unlimited)') }}</span>
               <input v-model.number="maxSuccessCount" :disabled="!trackPackage" @input="trackOverride = true" class="form-input" type="number" min="0" max="999999" step="1" data-testid="offline-count-limit"></label>
             <p v-if="!validCount" class="warning" role="alert">{{ tr('请输入 0 到 999999 的整数。', 'Enter a whole number from 0 to 999999.') }}</p>
+            <p v-if="finiteQuota && !issuerCredential && !issuerError" class="security-reason">{{ tr('未选凭据，部署普通包，本次不设成功次数上限。', 'No credential selected. This deployment has no success limit.') }}</p>
+            <p v-if="finiteQuota && secureQuotaCapable && !newBatchSupported" class="warning">{{ tr('加密包从零计数需要升级下载器固件。', 'Update the probe firmware to start a new encrypted batch.') }}</p>
+            <p v-if="serialEnabled" class="security-reason">{{ tr('重新部署原始固件后，序列号从起始值重新分配。新批次需要连续编号时，请先修改起始值。', 'Redeploying the source image restarts serial numbers at the configured start. Adjust it for consecutive batches.') }}</p>
             <template v-if="finiteQuota && secureQuotaCapable">
               <p v-if="!quotaStagingSupported" class="warning">{{ tr('请升级下载器固件，以支持激活 .TMP 限次包。', 'Update the probe firmware to activate a staged quota package.') }}</p>
               <p v-else-if="!localIssuer" class="warning">{{ tr('请在制包电脑本机连接下载器后选择凭据。', 'Connect the probe directly to the issuing computer to select the credential.') }}</p>
@@ -1649,10 +1661,11 @@ onBeforeUnmount(() => {
                     <input type="file" accept=".mkkey" data-testid="offline-issuer-file" :disabled="savingCredential" :aria-describedby="guiId('issuer-status')" @change="selectIssuerCredential">
                   </label>
                   <span :id="guiId('issuer-status')" class="issuer-status" role="status" data-testid="offline-issuer-status">{{ issuerCredential ? tr('当前凭据：', 'Current credential: ') + issuerCredential.name : tr('尚未选择凭据', 'No credential selected') }}</span>
+                  <button v-if="issuerCredential || issuerError" type="button" class="btn" @click="issuerCredential = null; issuerError = ''">{{ tr('清除选择', 'Clear selection') }}</button>
                   <span v-if="issuerError" class="warning" role="alert">{{ issuerError }}</span>
                 </div>
                 <button type="button" class="btn" :disabled="savingCredential || operationBusy" @click="createIssuerCredential">{{ tr('生成并保存新凭据', 'Create and save a credential') }}</button>
-                <p class="security-reason">{{ tr('首次部署会将未配对的下载器绑定到此凭据。修改额度时请提供原始固件和原凭据。只将 .MKP 交给工位。', 'First deployment pairs an unpaired probe with this credential. Keep the original firmware and credential to change the limit. Give the operator only the .MKP.') }}</p>
+                <p class="security-reason">{{ tr('首次部署会将未配对的下载器绑定到此凭据。用原始 HEX/BIN 和同一凭据重新部署后，计数从 0 开始，此授权的旧包失效。只将 .MKP 交给工位。', 'First deployment pairs an unpaired probe with this credential. Redeploying the original HEX/BIN with the same credential resets the count and invalidates earlier packages for this job. Give the operator only the .MKP.') }}</p>
               </template>
             </template>
           </template>
@@ -1784,9 +1797,9 @@ onBeforeUnmount(() => {
         <p v-if="ispMode && ispOtpPending" data-testid="offline-otp-summary">{{ ispOfflineOtp ? tr(`镜像 + OTP（${ispOfflineOtp.words.length} 个字）将一起部署`, `Images + OTP (${ispOfflineOtp.words.length} words) will be deployed together`) : tr('OTP 配置尚未确认，请在 OTP 操作中检查并确认。', 'Review and confirm the OTP configuration in OTP operations.') }}</p>
         <p v-if="!ispMode && hpmOtpPending" data-testid="offline-jtag-otp-summary">{{ hpmOfflineOtp ? tr('镜像校验成功后执行已确认的用户 OTP 配置。', 'Apply the confirmed user OTP configuration after image verification succeeds.') : tr('OTP 配置尚未确认，请在 OTP 操作中检查并确认。', 'Review and confirm the OTP configuration in OTP operations.') }}</p>
         <div class="deploy-actions">
-          <button v-if="(nativePackage || hpmBinary) && !finiteQuota" class="btn" data-testid="offline-export"
+          <button v-if="(nativePackage || hpmBinary) && !protectedBatch" class="btn" data-testid="offline-export"
             :disabled="operationBusy || !canBuild || selectedAlgorithms.some(a => a.source_kind === 'existing')" @click="saveLocalPackage">{{ serialEnabled ? tr('保存序列号作业（ZIP）', 'Save serial job (ZIP)') : tr('保存通用 .MKP 到电脑', 'Save portable .MKP') }}</button>
-          <button class="btn btn-primary" data-testid="offline-deploy" :disabled="operationBusy || !canBuild || !disk?.available || deploymentUncertain || needsHpmFilenameUpdate || (serialEnabled && !serialSupported) || (trackPackage && counterSupport !== true) || (registerRequested && registerSupport !== true) || (needsPowerCycleFeature && powerCycleSupport !== true) || (controlRequested && controlSupport !== true) || (directRequested && (directSupport !== true || !userWordReady)) || (pairRequested && pairSupport !== true) || (pairRdpRequested && pairRdpSupport !== true) || (securityRequested && securityCapability?.requires_flash_regions && regionsSupport !== true)" @click="deploy">{{ tr('部署到 U 盘', 'Deploy to USB Drive') }}</button>
+          <button class="btn btn-primary" data-testid="offline-deploy" :disabled="operationBusy || !canBuild || !disk?.available || deploymentUncertain || needsHpmFilenameUpdate || (serialEnabled && !serialSupported) || (useCounter && counterSupport !== true) || (registerRequested && registerSupport !== true) || (needsPowerCycleFeature && powerCycleSupport !== true) || (controlRequested && controlSupport !== true) || (directRequested && (directSupport !== true || !userWordReady)) || (pairRequested && pairSupport !== true) || (pairRdpRequested && pairRdpSupport !== true) || (securityRequested && securityCapability?.requires_flash_regions && regionsSupport !== true)" @click="deploy">{{ finiteQuota && !protectedBatch ? tr('部署普通包（不限次）', 'Deploy unlimited package') : tr('部署到 U 盘', 'Deploy to USB Drive') }}</button>
           <span v-if="needsHpmFilenameUpdate" class="warning" data-testid="offline-hpm-filename-update">{{ tr('请升级下载器固件，以部署同名 .MKP 烧录包。', 'Update the probe firmware to deploy HPM jobs with the .MKP filename.') }}</span>
           <span v-else-if="directoryJob && featurePage != null && !(featurePage & 8)" class="muted">{{ tr('当前固件需在下载器屏幕上启动此目录中的任务。', 'Start this folder’s job on the probe screen with this firmware.') }}</span>
           <span v-if="directoryJob && deployedScriptName" class="muted">{{ deployedScriptName }}</span>

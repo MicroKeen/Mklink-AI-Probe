@@ -1,5 +1,7 @@
+import json
 import os
 import stat
+from pathlib import Path
 from types import SimpleNamespace
 import struct
 import zlib
@@ -193,3 +195,71 @@ def test_mcp_lists_and_reads_through_the_bound_runtime():
         name, forwarded = functions['offline_download'](action, config=args)
         assert forwarded == args and name not in UART_CAPABILITIES
         assert CAPABILITIES[name] == ('POST', '/api/offline-download/'+endpoint)
+
+
+@pytest.mark.parametrize('source_index', [0, 1], ids=['BIN', 'HEX'])
+def test_deploy_source_over_existing_counter(probe, project, algorithm, monkeypatch, source_index):
+    bridge, link, root = probe
+    app, config, files = project
+    selected = config['firmwares'][source_index]
+    config.update(model='V4', package_directory='12345', max_success_count=3,
+                  firmwares=[{**selected, 'upload_index': 0}])
+    files = [files[source_index], files[-1]]
+    key = 'usb-counter'
+    row = {'probe_id': key, 'port': bridge._port, 'identity_stable': True}
+    monkeypatch.setattr('mklink.probes.select_probe', lambda _: row)
+    monkeypatch.setattr('mklink.probe_volumes.resolve_volume', lambda _: {'root': str(root)})
+    async def record(request_id, fingerprint, run):
+        return {'state': 'succeeded', 'result': await run(), 'job_id': 'job', 'request_id': request_id}
+    app.state.mklink_state['device'] = SimpleNamespace(connected=True, port=bridge._port, _bridge=bridge)
+    app.state.shared_runtime = SimpleNamespace(info=row, app=app, require_identity=lambda: None,
+                                              jobs=SimpleNamespace(record_deployment=record))
+    client = TestClient(app)
+    def deploy():
+        res = client.post('/api/offline-download/deploy', data={'config_json': json.dumps(config)}, files=files)
+        assert res.status_code == 200, res.text
+        return res.json()
+    result = deploy()
+    path = root / result['filename']
+    record_path = Path(str(path) + '.STA')
+    manifest = inspect_package(path.read_bytes())
+    assert result['used'] == result['max_success_count'] == 0
+    data = bytearray(record_path.read_bytes())
+    struct.pack_into('<I', data, 20, 7)
+    struct.pack_into('<I', data, 508, zlib.crc32(data[:508]))
+    with record_path.open('r+b') as out:
+        out.write(data)
+    assert counters.read_record(record_path, manifest) == (7, 0)
+    assert deploy()['used'] == 0
+    assert counters.read_record(record_path, manifest) == (0, 0)
+    del config['max_success_count']
+    deploy()
+    assert not record_path.exists() and 'max_success_count' not in inspect_package(path.read_bytes())
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from mklink import quota_package as quota
+    envelope = quota.seal(path.read_bytes(), uid=b'0000000000000001',
+                          public=quota.public_bytes(ec.derive_private_key(1, ec.SECP256R1())),
+                          key=b'k' * 32, source=b's' * 32, revision=1, maximum=4, new_batch=True)
+    path.write_bytes(envelope)
+    deploy()
+    assert path.read_bytes().startswith(b'MKP1') and not record_path.exists()
+    assert not any(op in (0x29, 0x1c) for op, _, _ in link.frames)
+
+
+def test_source_redeploy_restores_old_package_and_count_on_publish_error(probe, algorithm, monkeypatch):
+    bridge, _, root = probe
+    path = root / 'MKLINK.MKP'
+    state = Path(str(path) + '.STA')
+    options = dict(slot=1, from_sources=True)
+    jobs.deploy_job(bridge, package(algorithm, 0), **options)
+    previous = (path.read_bytes(), state.read_bytes())
+    replace = os.replace
+    def fail_publish(src, dest):
+        if Path(src).name.startswith('MKJ') and dest == path:
+            raise PermissionError('busy')
+        replace(src, dest)
+    monkeypatch.setattr(os, 'replace', fail_publish)
+    with pytest.raises(PermissionError, match='busy'):
+        jobs.deploy_job(bridge, package(algorithm, 0, b'changed'), **options)
+    assert (path.read_bytes(), state.read_bytes()) == previous
+    assert not list(root.glob('*.TMP'))

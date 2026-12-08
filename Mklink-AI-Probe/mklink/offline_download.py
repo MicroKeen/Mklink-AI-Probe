@@ -1444,6 +1444,15 @@ def deploy_offline_bundle(
             hpm_config=config)
     else:
         deployed = _transactional_copy(disk, plan, recovery_callback)
+    if config.native_hpm_job and config.firmwares:
+        from mklink.mkp_transport import bound_hpm_disk
+        if bound_hpm_disk(hpm_bridge)[1].resolve() != disk:
+            raise OfflineDownloadError('Selected HPM probe volume changed')
+        state_path = Path(str(disk / script_relative) + '.STA')
+        if state_path.exists():
+            state_path.unlink()
+            from mklink.file_content import sync_directory
+            sync_directory(state_path.parent)
     return {
         "status": "deployed",
         **({"task_format": "hpm_v1", "package_crc": zlib.crc32(script_bytes)} if config.native_hpm_job else {}),

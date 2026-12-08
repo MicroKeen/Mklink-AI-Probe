@@ -1588,6 +1588,9 @@ class Device:
         if not self.probe_connected:
             raise DeviceNotConnectedError("Probe not connected")
         config = parse_offline_config(project)
+        if config.max_success_count and issuer_credential is None and config.firmwares:
+            project = {**project, 'max_success_count': 0}
+            config = parse_offline_config(project)
         if not config.native_hpm_job or (config.hpm_isp is not None) != isp:
             raise ValueError('Select a matching native HPM project')
         if isp and config.hpm_isp_otp is not None:
@@ -1615,7 +1618,7 @@ class Device:
                     receipt = deploy_limited_job(self._bridge, data, **args, model='V4', source=firmware_identity(config, sources),
                                                  maximum=config.max_success_count, credential=issuer_credential)
                 else:
-                    receipt = deploy_job(self._bridge, data, slot=1, **args)
+                    receipt = deploy_job(self._bridge, data, slot=1, from_sources=True, **args)
             return {**receipt, 'model': 'V4', 'task_format': 'hpm_v1', 'status': 'deployed',
                     'script_name': receipt['filename'], 'files': [receipt['filename']]}
         with self._bridge._native_command_slot(NATIVE_JOB_COMMAND):

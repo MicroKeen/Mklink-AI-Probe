@@ -7,6 +7,7 @@ import re
 import stat
 import struct
 import sys
+import tempfile
 import zlib
 
 from mklink.file_content import sha256_file, sync_directory, sync_file
@@ -111,6 +112,87 @@ def hide_record(path):
         raise OSError('FAT Hidden attributes are unavailable on this host')
     if not hidden:
         raise OSError('Failed to verify FAT Hidden on the counter file')
+
+
+def check_batch_files(path, record):
+    if os.path.lexists(path):
+        if path.is_symlink() or not path.is_file():
+            raise ValueError('无效的作业文件。')
+        with path.open('rb') as stream:
+            prefix = stream.read(8)
+        if not (prefix.startswith((b'MKE1', b'MKP1', b'HPM1')) or hpm_recipe_header(prefix)):
+            raise ValueError('所选位置已有无法识别的文件，请选择其他位置。')
+    if os.path.lexists(record):
+        if record.is_symlink() or not record.is_file():
+            raise ValueError('无效的计数文件。')
+        with record.open('rb') as stream:
+            if stream.read(8) != struct.pack('<4sHH', b'MKST', 1, 512):
+                raise ValueError('同名 .STA 文件不是作业计数记录。')
+
+
+def _hold_batch_file(path):
+    if not path.exists():
+        return None
+    with tempfile.NamedTemporaryFile(dir=path.parent, prefix='MKB', suffix='.TMP', delete=False) as out:
+        backup = Path(out.name)
+    try:
+        os.replace(path, backup)
+    except OSError:
+        backup.unlink(missing_ok=True)
+        raise
+    return backup
+
+
+def publish_source_job(path, package_temp, manifest, check_volume):
+    """Only expose the new job after its counter is durable. Keep the old pair for rollback."""
+    state = Path(str(path) + '.STA')
+    temporary = old_package = old_state = None
+    installed_state = False
+    try:
+        if manifest is not None:
+            with tempfile.NamedTemporaryFile(dir=path.parent, prefix='MKC', suffix='.TMP', delete=False) as out:
+                temporary = Path(out.name)
+                out.write(initial_record(manifest))
+                sync_file(out)
+            hide_record(temporary)
+            read_record(temporary, manifest)
+        check_volume()
+        check_batch_files(path, state)
+        if temporary is not None or state.exists():
+            old_package = _hold_batch_file(path)
+            try:
+                sync_directory(path.parent)
+                old_state = _hold_batch_file(state)
+                if temporary is not None:
+                    os.replace(temporary, state)
+                    temporary = None
+                    installed_state = True
+                    read_record(state, manifest)
+                sync_directory(path.parent)
+                check_volume()
+                os.replace(package_temp, path)
+            except Exception:
+                check_volume()
+                if old_state:
+                    os.replace(old_state, state)
+                elif installed_state:
+                    state.unlink()
+                if old_package:
+                    os.replace(old_package, path)
+                sync_directory(path.parent)
+                raise
+        else:
+            os.replace(package_temp, path)
+        sync_directory(path.parent)
+        check_volume()
+        for backup in (old_state, old_package):
+            if backup:
+                backup.unlink()
+        sync_directory(path.parent)
+    finally:
+        if temporary is not None:
+            check_volume()
+            temporary.unlink(missing_ok=True)
 
 
 def create_record(path, manifest):

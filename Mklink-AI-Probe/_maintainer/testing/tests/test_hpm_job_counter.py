@@ -58,17 +58,15 @@ def test_counted_sdk_deploy_redeploy_and_named_trigger(setup_job):
     sent = [data[8:] for op, _, data in link.frames if op == 0x1c]
     assert sent == [struct.pack('<BBHI', 2, 1, 15, crc) + b'/Line A/app.MKP']
     source.write_bytes(b'changed')
-    with pytest.raises(ValueError, match='其他任务'):
-        deploy()
-    assert state.read_bytes() == before and path.read_bytes() == script
+    assert deploy()['used'] == 0
+    assert state.read_bytes() != before and path.read_bytes() != script
     source.write_bytes(image.read_bytes())
     image.write_bytes(b'corrupt')
     with pytest.raises(ValueError, match='镜像内容'):
         deploy()
     image.unlink()
-    with pytest.raises(ValueError, match='镜像缺失'):
-        deploy()
-    assert not image.exists() and state.read_bytes() == before
+    assert deploy()['used'] == 0
+    assert image.is_file() and state.read_bytes() == before
 
 
 def test_missing_corrupt_and_old_firmware(setup_job, monkeypatch):
@@ -84,14 +82,14 @@ def test_missing_corrupt_and_old_firmware(setup_job, monkeypatch):
     state = root / (deploy()['script_name'] + '.STA')
     saved = state.read_bytes()
     state.unlink()
-    with pytest.raises(ValueError, match='缺失'):
-        deploy()
-    state.write_bytes(saved[:-1] + bytes([saved[-1] ^ 1]))
-    with pytest.raises(ValueError, match='损坏'):
-        deploy()
+    assert deploy()['used'] == 0
+    assert state.read_bytes() == saved
+    with state.open('r+b') as f:
+        f.write(saved[:-1] + bytes([saved[-1] ^ 1]))
+    assert deploy()['used'] == 0
     raw.pop('max_success_count')
-    with pytest.raises(ValueError, match='计数任务'):
-        deploy()
+    deploy()
+    assert not state.exists()
 
 
 @pytest.mark.parametrize('isp', [False, True])
@@ -156,10 +154,7 @@ def test_failed_counter_creation_never_publishes_recipe(setup_job, monkeypatch):
     with pytest.raises(OSError, match='hide record'):
         Device.deploy_hpm_jtag_job(device, raw)
     path = root / 'Line A' / 'app.MKP'
-    assert not path.exists() and path.with_suffix('.MKP.STA').exists()
-    with pytest.raises(ValueError, match='计数记录'):
-        Device.deploy_hpm_jtag_job(device, raw)
-    assert not path.exists()
+    assert not path.exists() and not path.with_suffix('.MKP.STA').exists()
 
 
 def test_named_trigger_uses_entire_crlf_recipe_for_crc(setup_job):
@@ -185,16 +180,12 @@ def test_uart_counted_bundle_stable_identity_and_independent_capability(setup_jo
     device, link, root, source, raw = setup_job
     raw.update(programming_protocol='hpm_rom_isp_uart', hpm_isp={}, automatic_programming=automatic,
                max_success_count=maximum)
-    if maximum:
-        with pytest.raises(ValueError, match='限次加密包'):
-            Device.deploy_hpm_isp_job(device, raw)
-        assert not (root / 'Line A').exists()
-        return
     with pytest.raises(ValueError, match='不支持'):
         Device.deploy_hpm_isp_job(device, raw)
     assert not (root / 'Line A').exists()
     monkeypatch.setattr(device._bridge, 'read_feature_page1', lambda: 0x148)
-    preview = generate_offline_script(parse_offline_config(raw))
+    preview = generate_offline_script(parse_offline_config(dict(raw,max_success_count=0)))
+    maximum = 0  # No issuer credential supplied.
     assert preview.splitlines()[0] == f'HPMJOB4 ISP {maximum}' + (' AUTO' if automatic else '')
     assert len(preview.splitlines()) == 3
     name = 'I' + hashlib.sha256(source.read_bytes()).hexdigest()[:24] + '.bin'
@@ -209,8 +200,7 @@ def test_uart_counted_bundle_stable_identity_and_independent_capability(setup_jo
     assert Device.read_offline_job_counter(device, '/Line A/app.MKP')['used'] == 1
     assert Device.deploy_hpm_isp_job(device, raw) == result
     source.write_bytes(b'new image')
-    with pytest.raises(ValueError, match='其他任务'):
-        Device.deploy_hpm_isp_job(device, raw)
+    assert Device.deploy_hpm_isp_job(device, raw)['used'] == 0
     monkeypatch.setattr(device._bridge, 'read_feature_page1', lambda: 0x138)
     with pytest.raises(JobNotStarted, match='不支持'):
         run_deployed_job(device._bridge, crc, slot=1, job_path='Line A/app.MKP')

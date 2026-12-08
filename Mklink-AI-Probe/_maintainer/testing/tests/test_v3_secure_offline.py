@@ -68,7 +68,8 @@ def test_v3_fixed_slot_and_recovery(algorithm, tmp_path, monkeypatch):
                 assert manifest['crc32'] == led['pin']
             else:
                 assert revision == led['revision'] + 1
-                led.update(revision=revision, maximum=manifest['max_success_count'], pin=manifest['crc32'])
+                assert manifest['new_batch']
+                led.update(used=0, revision=revision, maximum=manifest['max_success_count'], pin=manifest['crc32'])
             if lose_ack:
                 lose_ack = False
                 raise OSError('ack lost')
@@ -90,7 +91,7 @@ def test_v3_fixed_slot_and_recovery(algorithm, tmp_path, monkeypatch):
 
     with pytest.raises(ValueError, match='升级'):
         issue()
-    features |= 0x800
+    features |= 0x10800
     for options in (dict(model='V4'), dict(directory='dir'), dict(filename='x.MKP')):
         with pytest.raises(jobs.JobNotStarted):
             issue(**options)
@@ -118,9 +119,13 @@ def test_v3_fixed_slot_and_recovery(algorithm, tmp_path, monkeypatch):
         issue(4)
     assert quota.inspect_envelope(stage.read_bytes())['revision'] == 2
     assert quota.inspect_envelope(path.read_bytes())['revision'] == 1
+    led['used'] = 1
+    restored = issue(4)
+    assert restored['recovered_previous'] and restored['used'] == 1 and restored['revision'] == 2
+    assert led['revision'] == 2 and led['used'] == 1
+    assert quota.inspect_envelope(path.read_bytes())['crc32'] == led['pin']
     recovered = issue(4)
-    assert recovered['used'] == 2 and recovered['revision'] == 3
-    assert quota.inspect_envelope(path.read_bytes())['crc32'] == recovered['package_crc']
+    assert recovered['used'] == 0 and recovered['revision'] == 3
     assert not stage.exists() and not list(tmp_path.glob('*.STA'))
     with pytest.raises(jobs.DeployedJobChanged, match='固定槽'):
         jobs.run_deployed_job(bridge, first['package_crc'], slot=1, probe_id='p')

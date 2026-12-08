@@ -15,7 +15,7 @@ from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 from mklink.file_content import sha256_file
 from mklink.mux import SECURE_JOB_COMMAND
 from mklink.offline_download import OfflineDownloadError
-from mklink.probe_info import SECURE_OFFLINE_PACKAGE, SECURE_OFFLINE_TMP_ACTIVATION
+from mklink.probe_info import SECURE_OFFLINE_NEW_BATCH, SECURE_OFFLINE_PACKAGE, SECURE_OFFLINE_TMP_ACTIVATION
 
 MAGIC = b'MKE1'
 CHUNK = 4096
@@ -49,13 +49,13 @@ def public_bytes(private):
     return private.public_key().public_bytes(serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint)[1:]
 
 
-def seal(inner, *, uid, public, key, source, revision, maximum, generation=0):
+def seal(inner, *, uid, public, key, source, revision, maximum, generation=0, new_batch=False):
     from mklink.mkp import inspect_offline_package
     manifest = inspect_offline_package(inner, secure_inner=True)
     encoded_length = 256 + len(inner) + 16 * ((len(inner) + CHUNK - 1) // CHUNK)
     if ('max_success_count' in manifest or encoded_length > 0xffffffff
             or not 1 <= maximum <= 999999 or not 1 <= revision <= 0xffffffff
-            or type(generation) is not int or not 0 <= generation <= 0xffffffff
+            or type(new_batch) is not bool or type(generation) is not int or not 0 <= generation <= 0xffffffff
             or len(source) != 32 or len(key) != 32 or not re.fullmatch(b'[0-9A-F]{16}', uid)):
         raise OfflineDownloadError('加密限次包的授权参数无效。')
     if manifest.get('serial_number'):
@@ -64,7 +64,7 @@ def seal(inner, *, uid, public, key, source, revision, maximum, generation=0):
     receiver = ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP256R1(), b'\x04' + public)
     sender = ec.generate_private_key(ec.SECP256R1())
     salt = os.urandom(16)
-    prefix = _PREFIX.pack(MAGIC, 1, 256, 0, len(inner), revision, maximum, CHUNK, 0, uid, source,
+    prefix = _PREFIX.pack(MAGIC, 1, 256, int(new_batch), len(inner), revision, maximum, CHUNK, 0, uid, source,
                           job_id(key, source), public_bytes(sender), salt, generation)
     digest = hashlib.sha256(prefix).digest()
     aes = AESCCM(_hkdf(sender.exchange(ec.ECDH(), receiver), salt, b'MKLink/MKE1/ccm' + digest, 16))
@@ -80,7 +80,7 @@ def inspect_envelope(data, *, key=None):
     if not 256 <= len(data) <= 0xffffffff:
         raise OfflineDownloadError('加密包头不完整。')
     magic, version, size, flags, length, rev, maximum, chunk, reserved, uid, source, job, public, salt, generation = _PREFIX.unpack_from(data)
-    if (magic != MAGIC or version != 1 or size != 256 or flags or reserved or any(data[180:192])
+    if (magic != MAGIC or version != 1 or size != 256 or flags & ~1 or reserved or any(data[180:192])
             or not rev or not 1 <= maximum <= 999999 or chunk != CHUNK or length < 32
             or len(data) != size + length + 16 * ((length + chunk - 1) // chunk)
             or not re.fullmatch(b'[0-9A-F]{16}', uid)
@@ -90,7 +90,7 @@ def inspect_envelope(data, *, key=None):
                             or not hmac.compare_digest(job_id(key, source), job)):
         raise OfflineDownloadError('此包与所选制包方凭据不匹配。')
     return dict(format='MKE1', sha256=hashlib.sha256(data).hexdigest(), size=len(data),
-                crc32=int.from_bytes(data[224:228], 'little'), revision=rev, max_success_count=maximum,
+                crc32=int.from_bytes(data[224:228], 'little'), revision=rev, max_success_count=maximum, new_batch=bool(flags & 1),
                 uid=uid.decode('ascii'), job_id=job.hex(), source_identity=source.hex(), generation=generation)
 
 
@@ -100,6 +100,8 @@ def require_device(bridge, *, staged=False):
         raise OfflineDownloadError('此下载器不支持加密限次包，请使用配套的普通 V3/V4 固件。')
     if staged and not features & SECURE_OFFLINE_TMP_ACTIVATION:
         raise OfflineDownloadError('请升级下载器固件，以支持激活 .TMP 限次包。')
+    if staged and not features & SECURE_OFFLINE_NEW_BATCH:
+        raise OfflineDownloadError('请升级下载器固件，以支持从原始固件重新部署并从零计数。')
     return features
 
 
