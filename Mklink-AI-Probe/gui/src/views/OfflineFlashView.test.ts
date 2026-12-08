@@ -69,6 +69,8 @@ describe('OfflineFlashView', () => {
       const verify = wrapper.get<HTMLInputElement>('[data-testid="offline-verify"]')
       expect(verify.element.checked && verify.element.disabled).toBe(true)
       const button = wrapper.get('[data-testid="offline-export"]')
+      expect(button.text()).toBe('下载到电脑')
+      expect(wrapper.find('[data-testid="offline-deploy"]').exists()).toBe(false)
       expect(button.attributes('disabled')).toBeDefined()
       await wrapper.get('[data-testid="serial-address"]').setValue('0x080000FE')
       await wrapper.get('[data-testid="serial-encoding"]').setValue('ascii_decimal')
@@ -131,10 +133,10 @@ describe('OfflineFlashView', () => {
       await wrapper.get('[data-testid="offline-protocol"]').setValue(protocol)
       await wrapper.get('[data-testid="offline-serial"]').setValue(true)
       expect(wrapper.find('[data-testid="serial-address"]').exists()).toBe(true)
-      expect(wrapper.find('[data-testid="offline-export"]').exists()).toBe(true)
+      expect(wrapper.get('[data-testid="offline-deploy"]').text()).toBe('部署到下载器')
       await wrapper.get('[data-testid="offline-count-limit"]').setValue('3')
       expect(wrapper.find('[data-testid="offline-issuer-file"]').exists()).toBe(true)
-      expect(wrapper.find('[data-testid="offline-export"]').exists()).toBe(true)
+      expect(wrapper.find('[data-testid="offline-export"]').exists()).toBe(false)
       await wrapper.get('[data-testid="offline-protocol"]').setValue(protocol === 'debug' ? 'hpm_rom_isp_uart' : 'debug')
       expect(wrapper.find('[data-testid="offline-issuer-file"]').exists()).toBe(false)
       wrapper.unmount()
@@ -151,7 +153,7 @@ describe('OfflineFlashView', () => {
     expect(offlineMocks.packageCapability.mock.calls.at(-1)?.at(-1)).toBe(true)
     expect(wrapper.find('[data-testid="offline-issuer-file"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="offline-job-folder"]').exists()).toBe(false)
-    expect(wrapper.find('[data-testid="offline-export"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="offline-export"]').exists()).toBe(false)
   })
 
   it('prepares a tracked V4 offline and validates the cumulative limit independently of the batch size', async () => {
@@ -189,7 +191,7 @@ describe('OfflineFlashView', () => {
     expect(offlineMocks.deploy).not.toHaveBeenCalled()
   })
 
-  it('names a V4 package after its first image and offers a portable export', async () => {
+  it('names a V4 package after its first image and shows a single deployment action', async () => {
     offlineMocks.getStatus.mockResolvedValue({ available: true, model: 'V4', probe_id: 'model-v4', mkp_v1: true, counter_v1: true })
     const wrapper = mount(OfflineFlashView)
     try {
@@ -203,7 +205,7 @@ describe('OfflineFlashView', () => {
       expect(wrapper.get('.status-strip').text()).toContain('Line A/Demo.v1.MKP')
       await wrapper.get('button[title="下移"]').trigger('click')
       expect(wrapper.get('.status-strip').text()).toContain('Line A/App 2.MKP')
-      expect(wrapper.get('.deploy-actions').findAll('button').map(button => button.text())).toEqual(['保存通用 .MKP 到电脑', '部署到 U 盘', '触发测试'])
+      expect(wrapper.get('.deploy-actions').findAll('button').map(button => button.text())).toEqual(['部署到下载器', '触发测试'])
       expect(wrapper.get('[data-testid="trigger-output"]').text()).toContain('等待触发测试')
       expect(wrapper.get('details.erase-disclosure').attributes('open')).toBeUndefined()
       expect(wrapper.get('details.erase-disclosure summary').text()).toContain('擦除与安全操作')
@@ -471,7 +473,7 @@ describe('OfflineFlashView', () => {
     expect(String(url)).toContain('/hpm-isp-otp/read')
     expect(JSON.parse(init!.body as string)).toEqual({ part_number: 'HPM5301XEGX', model: 'V4', extended: true })
     expect(wrapper.get('[data-testid="hpm-isp-otp"]').text()).toContain('0x0000007B')
-    expect(wrapper.get('[data-testid="offline-deploy"]').attributes('disabled')).toBeDefined()
+    expect(wrapper.get('[data-testid="offline-export"]').attributes('disabled')).toBeDefined()
     expect(wrapper.get('[data-testid="hpm-isp-otp"]').find('dialog').exists()).toBe(false)
     let finish!: (value: Response) => void
     vi.mocked(fetch).mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
@@ -588,7 +590,7 @@ describe('OfflineFlashView', () => {
     expect(wrapper.find('[data-testid="offline-export"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="offline-beep-duration"]').exists()).toBe(false)
     expect(wrapper.get('[data-testid="offline-program-settings"]').find('[data-testid="offline-count-limit"]').exists()).toBe(true)
-    expect(wrapper.get('[data-testid="offline-deploy"]').attributes('disabled')).toBeDefined()
+    expect(wrapper.get('[data-testid="offline-export"]').attributes('disabled')).toBeDefined()
   })
 
   it.each(['V2', 'V3', 'V4'])('detects %s from the connected probe instead of a saved model', async model => {
@@ -618,7 +620,7 @@ describe('OfflineFlashView', () => {
     expect(wrapper.find('[data-testid="offline-script-name"]').exists()).toBe(!supported)
     if (model === 'V3') expect(offlineMocks.packageCapability.mock.calls[0]?.at(-1)).toBe(true)
     if (model === 'V3') expect(wrapper.text().includes('offline_download.py')).toBe(!supported)
-    expect(wrapper.find('[data-testid="offline-export"]').exists()).toBe(supported)
+    expect(wrapper.find('[data-testid="offline-export"]').exists()).toBe(false)
     expect(offlineMocks.trigger).not.toHaveBeenCalled()
     expect(vi.mocked(fetch).mock.calls.some(([url]) => String(url).includes('/device/connect'))).toBe(false)
   })
@@ -661,6 +663,11 @@ describe('OfflineFlashView', () => {
     const wrapper = mount(OfflineFlashView)
     try {
       await flushPromises()
+      offlineMocks.getStatus.mockResolvedValue({ available: false, probes: [{ probe_id: 'a' }, { probe_id: 'b' }] })
+      await vi.advanceTimersByTimeAsync(3000)
+      await flushPromises()
+      expect(wrapper.get('[data-testid="offline-deploy"]').attributes('disabled')).toBeDefined()
+      expect(wrapper.find('[data-testid="offline-export"]').exists()).toBe(false)
       offlineMocks.getStatus.mockResolvedValue({ available: true, probe_id: 'probe-a', model: 'V4', version: 'V4.7.1' })
       await vi.advanceTimersByTimeAsync(3000)
       await flushPromises()
@@ -671,6 +678,8 @@ describe('OfflineFlashView', () => {
       expect(wrapper.get('[data-testid="offline-model"]').element).toHaveProperty('value', '')
       expect(wrapper.get('[data-testid="offline-model"]').attributes('disabled')).toBeUndefined()
       expect(wrapper.find('[data-testid="offline-detected-model"]').exists()).toBe(false)
+      expect(wrapper.get('[data-testid="offline-export"]').text()).toBe('下载到电脑')
+      expect(wrapper.find('[data-testid="offline-deploy"]').exists()).toBe(false)
       wrapper.unmount()
       const calls = offlineMocks.getStatus.mock.calls.length
       await vi.advanceTimersByTimeAsync(9000)
@@ -1583,7 +1592,7 @@ describe('OfflineFlashView', () => {
     await flushPromises()
     await field('count-limit').setValue(3)
     expect(field('deploy').attributes('disabled')).toBeUndefined()
-    expect(field('deploy').text()).toContain('普通包（不限次）')
+    expect(field('deploy').text()).toBe('部署到下载器')
     expect(wrapper.text()).not.toContain('限次包自动加密。请连接')
     expect(wrapper.text()).not.toContain('当前下载方式或固件不支持累计计数')
     expect(wrapper.find('[data-testid="offline-issuer-file"]').exists()).toBe(false)

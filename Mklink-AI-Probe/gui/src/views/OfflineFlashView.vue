@@ -85,6 +85,7 @@ const online = useOnlineFlashApi()
 const { message: confirmationMessage, confirm: confirmRisk, answer: answerConfirmation } = provideConfirmation()
 
 const disk = ref<OfflineDiskStatus | null>(null)
+const probePresent = computed(() => !!(disk.value?.available || disk.value?.probe_id || disk.value?.probes?.length))
 const diskProbe = ref('')
 const diskLoading = ref(false)
 let diskRequestInFlight = false
@@ -1660,7 +1661,7 @@ onBeforeUnmount(() => {
             <label class="setting-row"><span>{{ tr('累计成功上限（0 为不限）', 'Success limit (0 = unlimited)') }}</span>
               <input v-model.number="maxSuccessCount" :disabled="!trackPackage" @input="trackOverride = true" class="form-input" type="number" min="0" max="999999" step="1" data-testid="offline-count-limit"></label>
             <p v-if="!validCount" class="warning" role="alert">{{ tr('请输入 0 到 999999 的整数。', 'Enter a whole number from 0 to 999999.') }}</p>
-            <p v-if="finiteQuota && !issuerCredential && !issuerError" class="security-reason">{{ tr('未选凭据，部署普通包，本次不设成功次数上限。', 'No credential selected. This deployment has no success limit.') }}</p>
+            <p v-if="finiteQuota && !issuerCredential && !issuerError" class="security-reason">{{ tr('未选凭据，本次作业不限制成功次数。', 'No credential selected. This deployment has no success limit.') }}</p>
             <p v-if="finiteQuota && secureQuotaCapable && !newBatchSupported" class="warning">{{ tr('加密包从零计数需要升级下载器固件。', 'Update the probe firmware to start a new encrypted batch.') }}</p>
             <p v-if="serialEnabled" class="security-reason">{{ tr('重新部署原始固件后，序列号从起始值重新分配。新批次需要连续编号时，请先修改起始值。', 'Redeploying the source image restarts serial numbers at the configured start. Adjust it for consecutive batches.') }}</p>
             <template v-if="finiteQuota && secureQuotaCapable">
@@ -1809,9 +1810,9 @@ onBeforeUnmount(() => {
         <p v-if="ispMode && ispOtpPending" data-testid="offline-otp-summary">{{ ispOfflineOtp ? tr(`镜像 + OTP（${ispOfflineOtp.words.length} 个字）将一起部署`, `Images + OTP (${ispOfflineOtp.words.length} words) will be deployed together`) : tr('OTP 配置尚未确认，请在 OTP 操作中检查并确认。', 'Review and confirm the OTP configuration in OTP operations.') }}</p>
         <p v-if="!ispMode && hpmOtpPending" data-testid="offline-jtag-otp-summary">{{ hpmOfflineOtp ? tr('镜像校验成功后执行已确认的用户 OTP 配置。', 'Apply the confirmed user OTP configuration after image verification succeeds.') : tr('OTP 配置尚未确认，请在 OTP 操作中检查并确认。', 'Review and confirm the OTP configuration in OTP operations.') }}</p>
         <div class="deploy-actions">
-          <button v-if="(nativePackage || hpmBinary) && !protectedBatch" class="btn" data-testid="offline-export"
-            :disabled="operationBusy || !canBuild || selectedAlgorithms.some(a => a.source_kind === 'existing')" @click="saveLocalPackage">{{ serialEnabled ? tr('保存序列号作业（ZIP）', 'Save serial job (ZIP)') : tr('保存通用 .MKP 到电脑', 'Save portable .MKP') }}</button>
-          <button class="btn btn-primary" data-testid="offline-deploy" :disabled="operationBusy || !canBuild || !disk?.available || deploymentUncertain || needsHpmFilenameUpdate || (serialEnabled && !serialSupported) || (useCounter && counterSupport !== true) || (registerRequested && registerSupport !== true) || (needsPowerCycleFeature && powerCycleSupport !== true) || (controlRequested && controlSupport !== true) || (directRequested && (directSupport !== true || !userWordReady)) || (pairRequested && pairSupport !== true) || (pairRdpRequested && pairRdpSupport !== true) || (securityRequested && securityCapability?.requires_flash_regions && regionsSupport !== true)" @click="deploy">{{ finiteQuota && !protectedBatch ? tr('部署普通包（不限次）', 'Deploy unlimited package') : tr('部署到 U 盘', 'Deploy to USB Drive') }}</button>
+          <button v-if="!probePresent" class="btn btn-primary" data-testid="offline-export"
+            :disabled="!disk || operationBusy || !canBuild || !(nativePackage || hpmBinary) || protectedBatch || selectedAlgorithms.some(a => a.source_kind === 'existing')" @click="saveLocalPackage">{{ tr('下载到电脑', 'Download to computer') }}</button>
+          <button v-else class="btn btn-primary" data-testid="offline-deploy" :disabled="operationBusy || !canBuild || !disk?.available || deploymentUncertain || needsHpmFilenameUpdate || (serialEnabled && !serialSupported) || (useCounter && counterSupport !== true) || (registerRequested && registerSupport !== true) || (needsPowerCycleFeature && powerCycleSupport !== true) || (controlRequested && controlSupport !== true) || (directRequested && (directSupport !== true || !userWordReady)) || (pairRequested && pairSupport !== true) || (pairRdpRequested && pairRdpSupport !== true) || (securityRequested && securityCapability?.requires_flash_regions && regionsSupport !== true)" @click="deploy">{{ tr('部署到下载器', 'Deploy to probe') }}</button>
           <span v-if="needsHpmFilenameUpdate" class="warning" data-testid="offline-hpm-filename-update">{{ tr('请升级下载器固件，以部署同名 .MKP 烧录包。', 'Update the probe firmware to deploy HPM jobs with the .MKP filename.') }}</span>
           <span v-else-if="directoryJob && featurePage != null && !(featurePage & 8)" class="muted">{{ tr('当前固件需在下载器屏幕上启动此目录中的任务。', 'Start this folder’s job on the probe screen with this firmware.') }}</span>
           <span v-if="directoryJob && deployedScriptName" class="muted">{{ deployedScriptName }}</span>
