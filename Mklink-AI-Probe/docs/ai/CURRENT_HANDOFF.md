@@ -6,11 +6,11 @@
 
 - 更新时间：`2026-12-08`
 - 分支：`codex/v0.5.4-fixes`
-- HEAD：`Windows x64 加密限次与通用包导出测试版构建自 b1a4cfee。此前覆盖本机的桌面和 Skill 为 6efeaa49，已交付的 Linux 测试包为 3f524f99。`
+- HEAD：`Windows x64 本地测试版已从 7e7d6010 重新打包并原位安装。此前本机完整 Skill 为 6efeaa49，已交付的 Linux 测试包为 3f524f99。`
 - 远端 HEAD：`microkeen/main 基线 7595a0dd，开发分支跟踪 microkeen/codex/v0.5.4-fixes`
 - 工作树：主仓库 `E:/software/HPM5300/Mklink-AI-Probe` 保留在 `codex/v0.5.2-fixes` 的 `bbd6f053`。交接时有 455 个未跟踪文件和 3 条 stash。同名远端旧分支已清理；[PR #99](https://github.com/MicroKeen/Mklink-AI-Probe/pull/99) 保留同一提交。
-- 当前任务：0.5.4 脱机通用包本地导出和普通 V4 加密限次作业。
-- 状态：`已用 Windows 0.5.4 安装包和普通 V4 正式分区候选实测：同一作业从 2/3 改为 2/4，仅剩两次，重启后第五次被固件拒绝。普通包无设备导出已验证。`
+- 当前任务：0.5.4 脱机烧录界面精简算法选择，Windows 覆盖安装。
+- 状态：`安装版已从原快捷方式打开脱机烧录页。每个镜像只显示自己的下载算法下拉框，原本独立的已加载 FLM 列表已移除。`
 
 ## 里程碑
 
@@ -19,7 +19,7 @@
 
 ## 验证证据
 
-- **0.5.4 通用包导出和受保护累计额度**：无设备时浏览器导出独立 MKP1，同一包已烧录。普通 V4 隔离版与 STM32H743 完成 2/3 改为 2/4、4/4 拒绝、迁移目录、恢复旧文件和重启计数验证。独立 SWD 确认写入并核对还原后目标全片。同一 Windows NSIS 与正式分区候选另行验证 2/3 → 2/4 → 4/4，以及重启后第五次拒绝。[台架验收](../verification/v054-secure-offline.md)。 411 项相关回归通过。使用 Windows NSIS 包内的桌面后端和 CLI，分别用 PY32F032x8、STM32F407ZGTx、GD32W515PIQ6 的内置 FLM（页长 128、1024、4096 字节）和有页内、页间空洞的测试 HEX 制包。按扇区与全片擦除共六组的预览和导出 SHA-256 一致，逐字节核对了目标页和空洞。桌面健康、版本、脱机界面和冻结 MCP 检查通过。安装向导与三款实板待复测。[草稿 PR #107](https://github.com/MicroKeen/Mklink-AI-Probe/pull/107)。
+- **0.5.4 通用包导出和受保护累计额度**：无设备时浏览器导出独立 MKP1，同一包已烧录。普通 V4 隔离版与 STM32H743 完成 2/3 改为 2/4、4/4 拒绝、迁移目录、恢复旧文件和重启计数验证。独立 SWD 确认写入并核对还原后目标全片。同一 Windows NSIS 与正式分区候选另行验证 2/3 → 2/4 → 4/4，以及重启后第五次拒绝。[台架验收](../verification/v054-secure-offline.md)。 411 项相关回归通过。使用 Windows NSIS 包内的桌面后端和 CLI，分别用 PY32F032x8、STM32F407ZGTx、GD32W515PIQ6 的内置 FLM（页长 128、1024、4096 字节）和有页内、页间空洞的测试 HEX 制包。按扇区与全片擦除共六组的预览和导出 SHA-256 一致，逐字节核对了目标页和空洞。桌面健康、版本、脱机界面和冻结 MCP 检查通过。安装向导与三款实板待复测。[草稿 PR #107](https://github.com/MicroKeen/Mklink-AI-Probe/pull/107)。 Windows 界面精简后，在安装版桌面及 Web 选择 STM32H743IITx 的 FLM，导出的通用包与实板验收文件相同。覆盖安装记录见 F:/MKLink-Build/reports/v054-offline-algorithm-select/。
 - **0.5.4 Windows 和 Skill 本地覆盖安装**：6efeaa49 的未签名 NSIS 从 0.5.3 原位升级，3,835 个安装文件哈希逐项匹配。完整 Skill 的 2,824 个文件逐项匹配，沿用原有解释器，MCP 公布 63 个工具，录制文件保留了分组。已安装桌面和 Web 界面均加载 4,891 行实板日志，验证原分组、移动曲线和返回实时。包和校验清单位于 F:/MKLink-Build/artifacts/v054-local-6efeaa49/；安装验收位于 F:/MKLink-Build/reports/v054-local-6efeaa49/。
 - **SuperWatch 切页采样和回放分组**：普通 V4.8.1 + STM32H743，SWD 30 MHz，三通道、1 ms。停留、切到 RTT、切页并发送 15 字节、先停止再切页，共四种路径均从 0 s 开始；停止及缩放前后，选定一秒的 1001 组时间戳和三个通道原始值哈希一致。实录 4891 行的新 MKLOG 在上位机和独立查看器均按记录分组打开，验证同组叠加、回放内移动和旧日志分组。跨日文件及中断恢复用自动化测试覆盖。565 项后端、230 项前端检查通过，生产页面构建成功。原始报告：F:/MKLink-Build/reports/v054-superwatch-history-groups/result-fixed.json。
 - **Memory 读取结果和 SuperWatch 精度**：172 项相关前端测试通过。Chrome 加载生产页面并使用模拟读取结果，验证五种行宽、四种解析模式、字节序、64 位整数和尾部不足一组的显示。切换格式总计一次读取、零次写入。SuperWatch 用模拟浮点采样悬停显示 76.64930，与分组的七位有效数字规则一致。
