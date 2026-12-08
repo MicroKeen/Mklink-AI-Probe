@@ -95,11 +95,11 @@ def inspect_envelope(data, *, key=None):
 
 
 def require_device(bridge, *, staged=False):
-    features = bridge.read_feature_page1() if bridge._native_product_id == 2 else 0
+    features = bridge.read_feature_page1() if bridge._native_product_id in (1, 2) else 0
     if not features & SECURE_OFFLINE_PACKAGE:
-        raise OfflineDownloadError('此下载器不支持加密限次包，请使用配套普通 V4 固件。')
+        raise OfflineDownloadError('此下载器不支持加密限次包，请使用配套的普通 V3/V4 固件。')
     if staged and not features & SECURE_OFFLINE_TMP_ACTIVATION:
-        raise OfflineDownloadError('请升级普通 V4 下载器固件，以支持在作业目录中激活 .TMP 限次包。')
+        raise OfflineDownloadError('请升级下载器固件，以支持激活 .TMP 限次包。')
     return features
 
 
@@ -119,7 +119,7 @@ def check_status(code, accepted=(0,)):
         raise QuotaRejection(code)
 
 
-def paired_receiver(bridge, serial, credential):
+def paired_receiver(bridge, serial, credential, *, allow_enrollment=True):
     uid = serial.encode('ascii')
     key = device_key(credential, uid)
 
@@ -138,6 +138,8 @@ def paired_receiver(bridge, serial, credential):
 
     code, public = _request(bridge, b'\x00', identity)
     if code == 1:
+        if not allow_enrollment:
+            raise OfflineDownloadError('下载器尚未配对，固定槽中已有加密包或暂存文件，请先备份并移出原文件。')
         private = ec.generate_private_key(ec.SECP256R1())
         scalar = private.private_numbers().private_value.to_bytes(32, 'big')
         code, public = _request(bridge, b'\x01' + key + scalar, identity)
@@ -159,7 +161,13 @@ def ledger(bridge, operation, value):
     from mklink.job_counter import counter_path
     if operation in (2, 3):
         staged = operation == 3 and isinstance(value, str) and value.lower().endswith('.tmp')
-        value = counter_path(value, staged=staged).encode('ascii')
+        if bridge._native_product_id == 1:
+            expected = '/MKLINK.TMP' if staged else '/MKLINK.MKP'
+            if not isinstance(value, str) or not value.isascii() or value.upper() != expected:
+                raise ValueError('普通 V3 的加密作业使用根目录 MKLINK.MKP 和 MKLINK.TMP。')
+            value = expected.encode('ascii')
+        else:
+            value = counter_path(value, staged=staged).encode('ascii')
     elif operation != 4 or not isinstance(value, bytes) or len(value) != 16:
         raise ValueError('Invalid secure counter request')
 

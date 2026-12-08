@@ -104,6 +104,10 @@ def _decode_receipt(reply):
 def completion_timeout(manifest, *, single_board=False):
     """The first board waits for insertion, subsequent boards for removal and insertion."""
     from mklink.stm32h743_options import TIMEOUT_MS
+    if manifest.get('format') == 'MKE1':
+        # Both trigger protocols run one board. Its encrypted policy can request up to
+        # 600 s for insertion, 10 s for the beep, and unlock, field update and lock.
+        return FLM_LOAD_TIMEOUT + 600 + 10 + 5 + 3 * TIMEOUT_MS / 1000
     option_count = sum(row['kind'] == 'OPTION_REGISTER' or bool(row.get('power_reload')) for row in manifest.get('records', ()))
     per_board = FLM_LOAD_TIMEOUT + option_count * TIMEOUT_MS / 1000
     policy = manifest.get('policy')
@@ -235,13 +239,57 @@ class DeployedJobChanged(JobNotStarted):
     """The deployed file or its USB volume could not be verified."""
 
 
-def deploy_limited_job(bridge, inner, *, probe_id, directory, filename, source, maximum, credential):
+def _recover_fixed_stage(bridge, key, root, target, original, job, pairing_key, generation, current):
+    """Reconcile a V3 staging file left by an interrupted activation of this job."""
+    from mklink import quota_package as quota
+
+    stage = root / 'MKLINK.TMP'
+    if not os.path.lexists(stage):
+        return original
+    if stage.is_symlink() or not stage.is_file():
+        raise JobNotStarted('根目录 MKLINK.TMP 已被占用，请先移走该文件。')
+    data = stage.read_bytes()
+    try:
+        info = quota.inspect_envelope(data, key=pairing_key)
+    except ValueError as error:
+        raise JobNotStarted('根目录 MKLINK.TMP 不是本次作业的暂存包，请先移走该文件。') from error
+    if (info['job_id'] != job.hex() or info['generation'] != generation
+            or info['uid'] != bridge._command_usb_identity[2].upper()
+            or info['revision'] > current['stored'] + 1):
+        raise JobNotStarted('MKLINK.TMP 属于另一份授权或修订，请先备份并移出固定槽。')
+    committed = info['revision'] == current['stored']
+    if committed:
+        # 04 need not report a pin. 03 confirms this exact, already committed ciphertext.
+        state = quota.ledger(bridge, 3, '/MKLINK.TMP')
+        quota.check_status(state['code'], (0, 7, 8))
+        if state['job_id'] != job or state['stored'] != info['revision'] or state['pin'] != info['crc32']:
+            raise JobNotStarted('下载器未确认暂存包的修订和标识，请核查固定槽。')
+    if (bound_disk(bridge, key)[1] != root or stage.is_symlink() or sha256_file(stage) != info['sha256']
+            or target.is_symlink() or os.path.lexists(str(target) + '.STA')
+            or (target.read_bytes() if target.exists() else None) != original):
+        raise OSError('恢复暂存包期间下载器或固定槽已改变。')
+    if committed:
+        os.replace(stage, target)
+        original = data
+    else:
+        # Authenticated for this job, but never committed or superseded in the private ledger.
+        stage.unlink()
+    sync_directory(root)
+    return original
+
+
+def deploy_limited_job(bridge, inner, *, probe_id, directory, filename, source, maximum, credential, model=None):
     from mklink import quota_package as quota
     from mklink import probe_factory_reset
     from mklink.probe_info import FACTORY_RESET
     from mklink.mkp import inspect_package
     from mklink.offline_download import checked_job_folder, native_job_path, screen_package_name
-    if not directory:
+    fixed = bridge._native_product_id == 1
+    if model is not None and model != ('V3' if fixed else 'V4'):
+        raise JobNotStarted('作业型号与当前下载器不匹配。')
+    if fixed and (directory or filename != slot_name(1)):
+        raise JobNotStarted('普通 V3 使用根目录的 MKLINK.MKP 固定槽。')
+    if not fixed and not directory:
         raise JobNotStarted('请为加密限次包选择 V4 烧录目录。')
     name = native_job_path(directory, screen_package_name(filename))
     with bridge._native_command_slot(NATIVE_JOB_COMMAND):
@@ -257,26 +305,36 @@ def deploy_limited_job(bridge, inner, *, probe_id, directory, filename, source, 
         folder = checked_job_folder(root, directory)
         path = _active_file(folder, 1, filename)
         if os.path.lexists(str(path) + '.STA'):
+            if fixed:
+                raise JobNotStarted('请将原 MKLINK.MKP 与 .STA 计数文件一起备份并移出固定槽，再部署加密任务。')
             raise JobNotStarted('旧包的计数记录无法验证为加密额度，请保留旧任务并另选目录。')
         original = None
         if path.exists():
-            with path.open('rb') as stream:
-                if stream.read(4) != quota.MAGIC:
+            original = path.read_bytes()
+            if not original.startswith(quota.MAGIC):
+                if not fixed:
                     raise JobNotStarted('该位置已存在其他任务，请为加密包选择独立目录。')
-                original = quota.MAGIC + stream.read()
+                if 'max_success_count' in inspect_package(original):
+                    raise JobNotStarted('原计数作业的 .STA 缺失，请先核查并备份原作业。')
         try:
-            uid, public, pairing_key = quota.paired_receiver(bridge, bridge._command_usb_identity[2].upper(), credential)
+            occupied = fixed and (os.path.lexists(root / 'MKLINK.TMP') or (original or b'').startswith(quota.MAGIC))
+            uid, public, pairing_key = quota.paired_receiver(
+                bridge, bridge._command_usb_identity[2].upper(), credential, allow_enrollment=not occupied)
         except quota.QuotaRejection as error:
             if error.code in (1, 2, 4, 5):
                 raise JobNotStarted(str(error)) from error
             raise
         job = quota.job_id(pairing_key, source)
-        if original is not None and quota.inspect_envelope(original, key=pairing_key)['job_id'] != job.hex():
-            raise JobNotStarted('请选择首次制包时的原始 HEX/BIN 和制包方凭据。')
+        if original is not None and original.startswith(quota.MAGIC):
+            previous = quota.inspect_envelope(original, key=pairing_key)
+            if previous['uid'] != uid.decode('ascii') or (not fixed and previous['job_id'] != job.hex()):
+                raise JobNotStarted('请选择首次制包时的原始 HEX/BIN 和制包方凭据。')
         current = quota.ledger(bridge, 4, job)
         quota.check_status(current['code'], (0, 7, 8, 11))
         if current['used'] > maximum:
             raise JobNotStarted(f"累计成功上限不能低于已使用的 {current['used']} 次。")
+        if fixed:
+            original = _recover_fixed_stage(bridge, key, root, path, original, job, pairing_key, generation, current)
         revision = current['stored'] + 1
         package = quota.seal(inner, uid=uid, public=public, key=pairing_key, source=source, revision=revision,
                              maximum=maximum, generation=generation)
@@ -288,7 +346,7 @@ def deploy_limited_job(bridge, inner, *, probe_id, directory, filename, source, 
         activation_sent = False
         published = False
         try:
-            with _create_quota_stage(folder) as out:
+            with ((root / 'MKLINK.TMP').open('xb') if fixed else _create_quota_stage(folder)) as out:
                 stage = Path(out.name)
                 if out.write(package) != len(package):
                     raise OSError('加密包暂存不完整。')
@@ -328,7 +386,7 @@ def deploy_limited_job(bridge, inner, *, probe_id, directory, filename, source, 
             # Keep its exact ciphertext available for recovery.
             if stage is not None and not activation_sent and bound_disk(bridge, key)[1] == root:
                 stage.unlink(missing_ok=True)
-        return dict(probe_id=key, filename=name, slot=None, package_crc=manifest['crc32'], sha256=manifest['sha256'],
+        return dict(probe_id=key, filename=name, slot=1 if fixed else None, package_crc=manifest['crc32'], sha256=manifest['sha256'],
                     revision=revision, used=state['used'], max_success_count=maximum, pending=state['pending'], format='MKE1')
 
 
@@ -426,6 +484,15 @@ def deploy_job(bridge, payload: bytes, *, slot: int, execute=False, probe_id=Non
         return result
 
 
+def _encrypted_execution_manifest(bridge, data):
+    from mklink import quota_package as quota
+    quota.require_device(bridge)
+    manifest = quota.inspect_envelope(data)
+    if manifest['uid'] != bridge._command_usb_identity[2].upper():
+        raise JobNotStarted('此加密包绑定了其他下载器。')
+    return manifest
+
+
 def run_deployed_job(bridge, expected_crc: int, *, slot: int, probe_id=None, job_path=None, expected_hpm=None):
     from mklink.mkp import inspect_package
     from mklink.offline_download import checked_job_folder, deployed_native_path
@@ -440,9 +507,17 @@ def run_deployed_job(bridge, expected_crc: int, *, slot: int, probe_id=None, job
     with bridge._native_command_slot(NATIVE_JOB_COMMAND):
         if job_path is None:
             key, root = bound_disk(bridge, probe_id)
-            manifest = inspect_package(_active_file(root, slot).read_bytes())
-            _check_job_capabilities(bridge, manifest, slot)
+            data = _active_file(root, slot).read_bytes()
+            if data.startswith(b'MKE1'):
+                if slot != 1 or bridge._native_product_id != 1:
+                    raise JobNotStarted('此加密包需要普通 V3 的脱机固定槽或普通 V4 的作业目录。')
+                manifest = _encrypted_execution_manifest(bridge, data)
+            else:
+                manifest = inspect_package(data)
+                _check_job_capabilities(bridge, manifest, slot)
             if manifest['crc32'] != expected_crc or bound_disk(bridge, key)[1] != root:
+                if manifest.get('format') == 'MKE1':
+                    raise DeployedJobChanged('固定槽中的加密包或下载器已改变，请重新核对后触发。')
                 raise MuxError('Native job file or volume changed before execution')
             receipt = _submit(bridge, manifest, slot)
         else:
@@ -477,11 +552,7 @@ def run_deployed_job(bridge, expected_crc: int, *, slot: int, probe_id=None, job
                             raise JobNotStarted('当前下载器固件不支持指定脱机 JTAG 时钟。')
                     manifest = {'crc32': zlib.crc32(recipe)}
                 elif header.startswith(b'MKE1'):
-                    from mklink import quota_package as quota
-                    quota.require_device(bridge)
-                    manifest = quota.inspect_envelope(path.read_bytes())
-                    if manifest['uid'] != bridge._command_usb_identity[2].upper():
-                        raise JobNotStarted('此加密包绑定了其他下载器。')
+                    manifest = _encrypted_execution_manifest(bridge, path.read_bytes())
                 else:
                     manifest = inspect_package(path.read_bytes())
                     _check_job_capabilities(bridge, manifest, slot)

@@ -1208,13 +1208,13 @@ def create_offline_download_router(
                 need_user = payload.get('option_user_word') is True and live_feature(bridge, OPTION_DIRECT_WORD)
                 need_directory = (payload.get('directory_jobs') is True and (supported or enabled(bridge))
                                   and bridge._native_product_id in (2, 3))
-                need_serial = (payload.get('serial_number') is True and supported
+                need_arm = ((payload.get('arm_features') is True or payload.get('serial_number') is True) and supported
                                and bridge._native_product_id in (1, 2))
-                page1 = bridge.read_feature_page1() if need_pairs or need_user or need_directory or need_serial else 0
+                page1 = bridge.read_feature_page1() if need_pairs or need_user or need_directory or need_arm else 0
                 return {
                     'probe_id': probe_id, 'mkp_v1': supported, 'hpm_v1': enabled(bridge),
                     'counter_v1': job_counter.supported(bridge),
-                    **({'option_feature_page1': page1} if payload.get('option_user_word') is True or need_directory or need_serial else {}),
+                    **({'option_feature_page1': page1} if payload.get('option_user_word') is True or need_directory or need_arm else {}),
                     'option_register_v1': supports_register_options(bridge),
                     'option_flash_regions_v1': live_feature(bridge, OPTION_FLASH_REGIONS),
                     'option_pair_reload_v1': live_feature(bridge, OPTION_PAIR_RELOAD),
@@ -1498,7 +1498,7 @@ def create_offline_download_router(
                             try:
                                 if credential is not None:
                                     from mklink.mkp_transport import deploy_limited_job
-                                    receipt = deploy_limited_job(bridge, package, probe_id=probe_id, directory=config.package_directory,
+                                    receipt = deploy_limited_job(bridge, package, probe_id=probe_id, model=config.model, directory=config.package_directory,
                                         filename=config.package_name, source=source_id, maximum=config.max_success_count, credential=credential)
                                 else:
                                     receipt = deploy_job(bridge, package, slot=1, probe_id=probe_id, **options)

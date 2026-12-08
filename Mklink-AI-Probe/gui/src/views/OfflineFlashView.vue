@@ -324,7 +324,7 @@ watch(serialEnabled, enabled => {
     if (disk.value?.available && featurePage.value == null) void checkPackageCapability()
   }
 })
-const secureQuotaCapable = computed(() => nativePackage.value && effectiveModel.value === 'V4'
+const secureQuotaCapable = computed(() => nativePackage.value
   && !!(Number(featurePage.value) & 0x400))
 const quotaStagingSupported = computed(() => !!(Number(featurePage.value) & 0x800))
 const localIssuer = computed(() => !IS_REMOTE && ['127.0.0.1', 'localhost', '[::1]'].includes(new URL(API_BASE || '.', window.location.href).hostname))
@@ -460,6 +460,10 @@ watch(
   { deep: true },
 )
 
+watch(finiteQuota, enabled => {
+  if (enabled && effectiveModel.value === 'V3' && disk.value?.available && featurePage.value == null)
+    void checkPackageCapability()
+})
 watch([model, scriptName, packageDirectory, idcodeTimeout, swdClock, jtagClock, verifyAfterDownload, () => ispConfig.value.baud_rate], () => {
   if (validIspBaud(ispConfig.value.baud_rate)) savedIspBaud = ispConfig.value.baud_rate
   localStorage.setItem(OFFLINE_STORAGE_KEY, JSON.stringify({
@@ -588,7 +592,7 @@ async function refreshDisk(quiet = false, force = false): Promise<void> {
     if (detected && ['V2', 'V3', 'V4'].includes(detected)) {
       if (model.value !== detected) { model.value = detected; modelChanged() }
       if ((force || (previous?.probe_id !== status.probe_id && currentFormatSupport.value === true)) && packageModel.value && (currentFormatSupport.value == null ||
-        currentFormatSupport.value && (effectiveModel.value === 'V4' || serialEnabled.value || pairRdpRequested.value || userWordPage.value) && featurePage.value == null)) {
+        currentFormatSupport.value && (effectiveModel.value === 'V4' || finiteQuota.value || serialEnabled.value || pairRdpRequested.value || userWordPage.value) && featurePage.value == null)) {
         void checkPackageCapability()
       }
     } else if (previous?.model) {
@@ -626,7 +630,7 @@ async function checkPackageCapability() {
     const requestedPairRdp = pairRdpRequested.value
     const result = effectiveModel.value === 'V4'
       ? await offline.packageCapability(probeId, identityHeaders, requestedPairRdp, !!userWordPage.value, true)
-      : serialEnabled.value ? await offline.packageCapability(probeId, identityHeaders, requestedPairRdp, !!userWordPage.value, false, true)
+      : finiteQuota.value || serialEnabled.value ? await offline.packageCapability(probeId, identityHeaders, requestedPairRdp, !!userWordPage.value, false, true)
       : userWordPage.value ? await offline.packageCapability(probeId, identityHeaders, requestedPairRdp, true)
       : requestedPairRdp
       ? await offline.packageCapability(probeId, identityHeaders, true)
@@ -1622,7 +1626,7 @@ onBeforeUnmount(() => {
               <input v-model.number="maxSuccessCount" :disabled="!trackPackage" @input="trackOverride = true" class="form-input" type="number" min="0" max="999999" step="1" data-testid="offline-count-limit"></label>
             <p v-if="!validCount" class="warning" role="alert">{{ tr('请输入 0 到 999999 的整数。', 'Enter a whole number from 0 to 999999.') }}</p>
             <template v-if="finiteQuota && secureQuotaCapable">
-              <p v-if="!quotaStagingSupported" class="warning">{{ tr('请升级普通 V4 下载器固件，以支持在作业目录中激活 .TMP 限次包。', 'Update the V4 probe firmware to activate a .TMP quota package in the job folder.') }}</p>
+              <p v-if="!quotaStagingSupported" class="warning">{{ tr('请升级下载器固件，以支持激活 .TMP 限次包。', 'Update the probe firmware to activate a staged quota package.') }}</p>
               <p v-else-if="!localIssuer" class="warning">{{ tr('请在制包电脑本机连接下载器后选择凭据。', 'Connect the probe directly to the issuing computer to select the credential.') }}</p>
               <template v-else>
                 <div class="setting-row">

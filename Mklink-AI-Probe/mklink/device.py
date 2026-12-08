@@ -1612,7 +1612,7 @@ class Device:
                                          algorithm_sources={}, hpm_bridge=self._bridge)
 
     def read_offline_job_counter(self, path: str) -> dict:
-        """Read the selected V4 offline package's on-device production count."""
+        """Read the fixed V3 or selected V4 job's on-device production count."""
         if not self.probe_connected:
             raise DeviceNotConnectedError("Probe not connected")
         return self._bridge.read_offline_job_counter(path)

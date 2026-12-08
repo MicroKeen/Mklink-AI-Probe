@@ -89,8 +89,8 @@ describe('OfflineFlashView', () => {
     } finally { save.mockRestore() }
   })
 
-  it('shows one current credential after selection, re-selection and cancel', async () => {
-    offlineMocks.getStatus.mockResolvedValue({ available: true, model: 'V4', probe_id: 'p',
+  it.each(['V3','V4'])('shows one current credential on capable %s after selection, re-selection and cancel', async model => {
+    offlineMocks.getStatus.mockResolvedValue({ available: true, model, probe_id: 'p',
       mkp_v1: true, counter_v1: true, option_feature_page1: 0xc00 })
     const wrapper = mount(OfflineFlashView)
     await flushPromises()
@@ -114,6 +114,19 @@ describe('OfflineFlashView', () => {
     expect(wrapper.text()).toContain('32 字节')
     await select([file])
     expect(wrapper.text()).not.toContain('32 字节')
+  })
+
+  it('requests V3 extended capabilities when a positive limit is entered', async () => {
+    offlineMocks.getStatus.mockResolvedValue({ available: true, model: 'V3', probe_id:'p', mkp_v1:true, counter_v1:true })
+    offlineMocks.packageCapability.mockResolvedValue({ probe_id:'p', mkp_v1:true, counter_v1:true, option_feature_page1:0xc00 })
+    const wrapper = mount(OfflineFlashView)
+    await flushPromises()
+    await wrapper.get('[data-testid="offline-count-limit"]').setValue('3')
+    await flushPromises()
+    expect(offlineMocks.packageCapability.mock.calls.at(-1)?.at(-1)).toBe(true)
+    expect(wrapper.find('[data-testid="offline-issuer-file"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="offline-job-folder"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="offline-export"]').exists()).toBe(false)
   })
 
   it('prepares a tracked V4 offline and validates the cumulative limit independently of the batch size', async () => {
