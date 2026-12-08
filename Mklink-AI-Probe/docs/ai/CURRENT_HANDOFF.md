@@ -9,8 +9,8 @@
 - HEAD：`Windows 上位机和完整 Skill 的 0.5.4 测试包均已从 0990da77 本地覆盖安装。Linux 测试包为 3f524f99。`
 - 远端 HEAD：`microkeen/main 基线 7595a0dd，开发分支跟踪 microkeen/codex/v0.5.4-fixes`
 - 工作树：主仓库 `E:/software/HPM5300/Mklink-AI-Probe` 保留在 `codex/v0.5.2-fixes` 的 `bbd6f053`。交接时有 455 个未跟踪文件和 3 条 stash。同名远端旧分支已清理；[PR #99](https://github.com/MicroKeen/Mklink-AI-Probe/pull/99) 保留同一提交。
-- 当前任务：原始 HEX/BIN 重新部署开启新批次，验证普通同路径覆盖和带凭据的限次部署。HPM5301 UART ISP 真机测试等待切换接线。
-- 状态：`上位机按原始输入重新制包，普通计数文件从零开始。加密新批次检查扩展页 1 bit 16，使用 MKE1 flags bit 0，保持同一授权标识。旧包复制和部署回执重试保留当前批次。新批次已通过普通 V3 与 H743 的上位机 HTTP 入口实测。普通 V4 完成固件模型验证。`
+- 当前任务：在普通 V3、V4 上实现可回收的外置加密作业账本，配套上位机通过原始 HEX/BIN 发布和恢复作业。HPM5301 UART ISP 实板仍待切换接线。
+- 状态：`扩展页 1 bit 17 的上位机分支读取外置介质状态，按全机批号认证新包，使用同基名 TMP、MKP 与 MKS 两步发布。253 项相关回归通过，八份真实 HTTP 入口生成的公开样包已交固件交叉验证。内部紧凑账本的历史实测与外置候选分别记录。`
 
 ## 里程碑
 

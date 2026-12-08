@@ -70,6 +70,27 @@ def test_authenticated_envelope_and_device_key(algorithm, generation):
         decrypt(ec.generate_private_key(ec.SECP256R1()))
 
 
+def test_device_wide_batch_number_is_authenticated(algorithm):
+    raw = build_offline_job(algorithm, [(BASE, b'firmware')])
+    uid = b'0000000000000001'
+    key = quota.device_key(b'K' * 32, uid)
+    args = dict(uid=uid, public=quota.public_bytes(ec.generate_private_key(ec.SECP256R1())),
+                key=key, source=hashlib.sha256(raw).digest(), revision=1, maximum=4, generation=5)
+    batch_id = (1 << 63) + 9
+    package = quota.seal(raw, **args, new_batch=True, batch_id=batch_id)
+    assert package[176:192] == struct.pack('<IQ4x', 5, batch_id)
+    assert quota.inspect_envelope(package, key=key)['batch_id'] == batch_id
+    tampered = bytearray(package)
+    tampered[180] ^= 1
+    with pytest.raises(ValueError):
+        quota.inspect_envelope(tampered, key=key)
+    for batch in (-1, 1 << 64, True):
+        with pytest.raises(ValueError):
+            quota.seal(raw, **args, new_batch=True, batch_id=batch)
+    with pytest.raises(ValueError):
+        quota.seal(raw, **args, batch_id=batch_id)
+
+
 @pytest.mark.parametrize('transport', ['arm', 'jtag', 'isp'])
 def test_authenticated_reissue_starts_new_batch_and_keeps_credentials_off_media(algorithm, tmp_path, tmp_path_factory, monkeypatch, transport):
     uid = b'0000000000000001'

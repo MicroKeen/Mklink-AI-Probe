@@ -1515,7 +1515,7 @@ def create_offline_download_router(
                             except JobNotStarted as error:
                                 raise HTTPException(422, str(error)) from error
                             return {**receipt, 'model': config.model, 'task_format': payload['task_format'], 'status': 'deployed',
-                                    'script_name': receipt['filename'], 'files': [receipt['filename']]}
+                                    'script_name': receipt['filename'], 'files': receipt.get('files', [receipt['filename']])}
                         return await asyncio.to_thread(native_operation, runtime, install)
                     try:
                         firmware_capability = await _check_script_capability(config, runtime, disk_root)

@@ -19,15 +19,18 @@ from mklink.probe_info import SECURE_OFFLINE_NEW_BATCH, SECURE_OFFLINE_PACKAGE, 
 
 MAGIC = b'MKE1'
 CHUNK = 4096
-_PREFIX = struct.Struct('<4sHH6I16s32s16s64s16sI12x')
+_PREFIX = struct.Struct('<4sHH6I16s32s16s64s16sIQ4x')
+_NEW_BATCH = 1
+_EXTERNAL_LEDGER = 2
 _STATE = struct.Struct('<I16s6I')
+_MEDIA = struct.Struct('<4IQ')
 _ERRORS = {
     1: '该下载器尚未配对。', 2: '请使用首次配对的制包方凭据。',
     3: '加密包格式无效。', 4: '此包绑定了其他下载器。',
     5: '凭据或烧录包认证失败。', 6: '包修订号过期或有冲突，请重新制包。',
     7: '已达到累计成功上限。', 8: '上次烧录结果待核查。',
     9: '下载器内的受保护计数存储已满。', 10: '下载器无法确认密钥或计数存储状态。',
-    11: '此作业尚未部署。', 12: '需要激活此修订。',
+    11: '此作业尚未部署。', 12: '需要激活此修订。', 13: '外置作业已暂存，等待确认正式包和计数文件。',
 }
 
 
@@ -49,13 +52,14 @@ def public_bytes(private):
     return private.public_key().public_bytes(serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint)[1:]
 
 
-def seal(inner, *, uid, public, key, source, revision, maximum, generation=0, new_batch=False):
+def seal(inner, *, uid, public, key, source, revision, maximum, generation=0, new_batch=False, batch_id=0):
     from mklink.mkp import inspect_offline_package
     manifest = inspect_offline_package(inner, secure_inner=True)
     encoded_length = 256 + len(inner) + 16 * ((len(inner) + CHUNK - 1) // CHUNK)
     if ('max_success_count' in manifest or encoded_length > 0xffffffff
             or not 1 <= maximum <= 999999 or not 1 <= revision <= 0xffffffff
             or type(new_batch) is not bool or type(generation) is not int or not 0 <= generation <= 0xffffffff
+            or type(batch_id) is not int or not 0 <= batch_id <= 0xffffffffffffffff or (batch_id and not new_batch)
             or len(source) != 32 or len(key) != 32 or not re.fullmatch(b'[0-9A-F]{16}', uid)):
         raise OfflineDownloadError('加密限次包的授权参数无效。')
     if manifest.get('serial_number'):
@@ -64,8 +68,9 @@ def seal(inner, *, uid, public, key, source, revision, maximum, generation=0, ne
     receiver = ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP256R1(), b'\x04' + public)
     sender = ec.generate_private_key(ec.SECP256R1())
     salt = os.urandom(16)
-    prefix = _PREFIX.pack(MAGIC, 1, 256, int(new_batch), len(inner), revision, maximum, CHUNK, 0, uid, source,
-                          job_id(key, source), public_bytes(sender), salt, generation)
+    flags = (_NEW_BATCH if new_batch else 0) | (_EXTERNAL_LEDGER if batch_id else 0)
+    prefix = _PREFIX.pack(MAGIC, 1, 256, flags, len(inner), revision, maximum, CHUNK, 0, uid, source,
+                          job_id(key, source), public_bytes(sender), salt, generation, batch_id)
     digest = hashlib.sha256(prefix).digest()
     aes = AESCCM(_hkdf(sender.exchange(ec.ECDH(), receiver), salt, b'MKLink/MKE1/ccm' + digest, 16))
     stream = bytearray()
@@ -79,8 +84,9 @@ def seal(inner, *, uid, public, key, source, revision, maximum, generation=0, ne
 def inspect_envelope(data, *, key=None):
     if not 256 <= len(data) <= 0xffffffff:
         raise OfflineDownloadError('加密包头不完整。')
-    magic, version, size, flags, length, rev, maximum, chunk, reserved, uid, source, job, public, salt, generation = _PREFIX.unpack_from(data)
-    if (magic != MAGIC or version != 1 or size != 256 or flags & ~1 or reserved or any(data[180:192])
+    magic, version, size, flags, length, rev, maximum, chunk, reserved, uid, source, job, public, salt, generation, batch_id = _PREFIX.unpack_from(data)
+    if (magic != MAGIC or version != 1 or size != 256 or flags not in (0, _NEW_BATCH, _NEW_BATCH | _EXTERNAL_LEDGER)
+            or bool(flags & _EXTERNAL_LEDGER) != bool(batch_id) or reserved or any(data[188:192])
             or not rev or not 1 <= maximum <= 999999 or chunk != CHUNK or length < 32
             or len(data) != size + length + 16 * ((length + chunk - 1) // chunk)
             or not re.fullmatch(b'[0-9A-F]{16}', uid)
@@ -91,7 +97,8 @@ def inspect_envelope(data, *, key=None):
         raise OfflineDownloadError('此包与所选制包方凭据不匹配。')
     return dict(format='MKE1', sha256=hashlib.sha256(data).hexdigest(), size=len(data),
                 crc32=int.from_bytes(data[224:228], 'little'), revision=rev, max_success_count=maximum, new_batch=bool(flags & 1),
-                uid=uid.decode('ascii'), job_id=job.hex(), source_identity=source.hex(), generation=generation)
+                uid=uid.decode('ascii'), job_id=job.hex(), source_identity=source.hex(), generation=generation,
+                batch_id=batch_id)
 
 
 def require_device(bridge, *, staged=False):
@@ -159,9 +166,26 @@ def paired_receiver(bridge, serial, credential, *, allow_enrollment=True):
     return uid, public, key
 
 
+def external_media(bridge):
+    def decode(data):
+        if len(data) != _MEDIA.size:
+            raise OfflineDownloadError('外置账本状态响应长度无效。')
+        result, capacity, active, media_state, last_batch = _MEDIA.unpack(data)
+        if media_state == 2:
+            raise OfflineDownloadError('当前用户卷占用了外置账本预留区。请先备份并迁移该卷。')
+        if media_state == 3:
+            raise OfflineDownloadError('外置账本介质未就绪或校验失败。请检查下载器存储。')
+        check_status(result)
+        if media_state not in (0, 1) or not capacity or active > capacity or (media_state == 1 and (active or last_batch)):
+            raise OfflineDownloadError('下载器报告的外置账本状态无效。')
+        return dict(capacity=capacity, active=active, last_batch=last_batch, media_state=media_state)
+
+    return _request(bridge, b'\x06', decode)
+
+
 def ledger(bridge, operation, value):
     from mklink.job_counter import counter_path
-    if operation in (2, 3):
+    if operation in (2, 3, 7):
         staged = operation == 3 and isinstance(value, str) and value.lower().endswith('.tmp')
         if bridge._native_product_id == 1:
             expected = '/MKLINK.TMP' if staged else '/MKLINK.MKP'
@@ -177,7 +201,7 @@ def ledger(bridge, operation, value):
         if len(data) != _STATE.size:
             raise OfflineDownloadError('下载器计数响应长度无效。')
         code, job, revision, stored, used, maximum, pending, pin = _STATE.unpack(data)
-        check_status(code, (0, 6, 7, 8, 11, 12))
+        check_status(code, (0, 6, 7, 8, 11, 12, 13))
         if maximum > 999999 or pending > 1 or (operation == 4 and job != value):
             raise OfflineDownloadError('下载器计数状态无效。')
         return dict(code=code, job_id=job, revision=revision, stored=stored, used=used,

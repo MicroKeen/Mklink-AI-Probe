@@ -299,7 +299,7 @@ def _recover_fixed_stage(bridge, key, root, target, original, job, pairing_key, 
 def deploy_limited_job(bridge, inner, *, probe_id, directory, filename, source, maximum, credential, model=None):
     from mklink import quota_package as quota
     from mklink import probe_factory_reset
-    from mklink.probe_info import FACTORY_RESET
+    from mklink.probe_info import FACTORY_RESET, SECURE_OFFLINE_EXTERNAL_LEDGER
     from mklink.mkp import inspect_offline_package as inspect_package
     from mklink.offline_download import checked_job_folder, native_job_path, screen_package_name
     fixed = bridge._native_product_id == 1
@@ -316,6 +316,12 @@ def deploy_limited_job(bridge, inner, *, probe_id, directory, filename, source, 
             features = quota.require_device(bridge, staged=True)
         except ValueError as error:
             raise JobNotStarted(str(error)) from error
+        external = None
+        if features & SECURE_OFFLINE_EXTERNAL_LEDGER:
+            try:
+                external = quota.external_media(bridge)
+            except ValueError as error:
+                raise JobNotStarted(str(error)) from error
         generation = 0
         if features & FACTORY_RESET:
             reset = probe_factory_reset.read_status(bridge, bridge._command_usb_identity[2].upper())
@@ -332,7 +338,11 @@ def deploy_limited_job(bridge, inner, *, probe_id, directory, filename, source, 
             if not job_counter.hpm_recipe_header(original[:8]):
                 inspect_package(original)
         try:
-            occupied = fixed and (os.path.lexists(root / 'MKLINK.TMP') or (original or b'').startswith(quota.MAGIC))
+            stage_path = path.with_suffix('.TMP')
+            occupied = (fixed or external is not None) and (
+                os.path.lexists(stage_path) or (original or b'').startswith(quota.MAGIC))
+            if external is not None and os.path.lexists(path.with_suffix('.MKS')):
+                occupied = True
             uid, public, pairing_key = quota.paired_receiver(
                 bridge, bridge._command_usb_identity[2].upper(), credential, allow_enrollment=not occupied)
         except quota.QuotaRejection as error:
@@ -345,6 +355,10 @@ def deploy_limited_job(bridge, inner, *, probe_id, directory, filename, source, 
             if previous['uid'] != uid.decode('ascii'):
                 raise JobNotStarted('请选择首次制包时的原始 HEX/BIN 和制包方凭据。')
         current = quota.ledger(bridge, 4, job)
+        if external is not None:
+            from mklink.external_quota import publish
+            return publish(bridge, key, root, path, original, current, external, inner=inner, uid=uid, public=public,
+                           pairing_key=pairing_key, source=source, maximum=maximum, generation=generation)
         quota.check_status(current['code'], (0, 7, 8, 11))
         if fixed:
             recovered = _recover_fixed_stage(bridge, key, root, path, original, job, pairing_key, generation, current)
