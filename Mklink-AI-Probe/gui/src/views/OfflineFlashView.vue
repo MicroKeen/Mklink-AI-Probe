@@ -1586,9 +1586,8 @@ onBeforeUnmount(() => {
             <label class="setting-row"><span>{{ tr('累计成功上限（0 为不限）', 'Success limit (0 = unlimited)') }}</span>
               <input v-model.number="maxSuccessCount" :disabled="!trackPackage" @input="trackOverride = true" class="form-input" type="number" min="0" max="999999" step="1" data-testid="offline-count-limit"></label>
             <p v-if="!validCount" class="warning" role="alert">{{ tr('请输入 0 到 999999 的整数。', 'Enter a whole number from 0 to 999999.') }}</p>
-            <template v-if="finiteQuota">
-              <p v-if="!secureQuotaCapable" class="warning">{{ tr('限次包自动加密。请连接支持加密限次包的普通 V4，选择 ARM/SWD。', 'Limited packages are encrypted. Select ARM/SWD on a compatible MKLink V4.') }}</p>
-              <p v-else-if="!quotaStagingSupported" class="warning">{{ tr('请升级普通 V4 下载器固件，以支持在作业目录中激活 .TMP 限次包。', 'Update the V4 probe firmware to activate a .TMP quota package in the job folder.') }}</p>
+            <template v-if="finiteQuota && secureQuotaCapable">
+              <p v-if="!quotaStagingSupported" class="warning">{{ tr('请升级普通 V4 下载器固件，以支持在作业目录中激活 .TMP 限次包。', 'Update the V4 probe firmware to activate a .TMP quota package in the job folder.') }}</p>
               <p v-else-if="!localIssuer" class="warning">{{ tr('请在制包电脑本机连接下载器后选择凭据。', 'Connect the probe directly to the issuing computer to select the credential.') }}</p>
               <template v-else>
                 <div class="setting-row">
@@ -1603,7 +1602,6 @@ onBeforeUnmount(() => {
                 <p class="security-reason">{{ tr('首次部署会将未配对的下载器绑定到此凭据。修改额度时请提供原始固件和原凭据。只将 .MKP 交给工位。', 'First deployment pairs an unpaired probe with this credential. Keep the original firmware and credential to change the limit. Give the operator only the .MKP.') }}</p>
               </template>
             </template>
-            <p v-if="!counterEligible || counterSupport === false" class="warning">{{ tr('当前下载方式或固件不支持累计计数。', 'Counting is unavailable for this programming mode or firmware.') }}</p>
           </template>
           <OfflinePackageCounter v-if="disk?.available && disk.probe_id && counterSupport"
             :key="disk.probe_id" :probe-id="disk.probe_id" :preferred="deployedScriptName" />
