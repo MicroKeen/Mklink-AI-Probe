@@ -616,6 +616,7 @@ describe('OfflineFlashView', () => {
     await flushPromises()
     expect(offlineMocks.packageCapability).toHaveBeenCalledTimes(1)
     expect(wrapper.find('[data-testid="offline-script-name"]').exists()).toBe(!supported)
+    if (model === 'V3') expect(offlineMocks.packageCapability.mock.calls[0]?.at(-1)).toBe(true)
     if (model === 'V3') expect(wrapper.text().includes('offline_download.py')).toBe(!supported)
     expect(wrapper.find('[data-testid="offline-export"]').exists()).toBe(supported)
     expect(offlineMocks.trigger).not.toHaveBeenCalled()
@@ -624,7 +625,7 @@ describe('OfflineFlashView', () => {
 
   it('keeps a confirmed native format on the same probe and forgets it after the volume is lost', async () => {
     const probe = { available: true, probe_id: 'a', model: 'V3', version: 'V3.7.3' }
-    offlineMocks.getStatus.mockResolvedValue({ ...probe, mkp_v1: true })
+    offlineMocks.getStatus.mockResolvedValue({ ...probe, mkp_v1: true, option_feature_page1: 0 })
     const wrapper = mount(OfflineFlashView)
     await flushPromises()
     const refresh = async () => { await wrapper.get('[data-testid="offline-refresh-probe"]').trigger('click'); await flushPromises() }

@@ -613,7 +613,7 @@ async function refreshDisk(quiet = false, force = false): Promise<void> {
     if (detected && ['V2', 'V3', 'V4'].includes(detected)) {
       if (model.value !== detected) { model.value = detected; modelChanged() }
       if ((force || (previous?.probe_id !== status.probe_id && currentFormatSupport.value === true)) && packageModel.value && (currentFormatSupport.value == null ||
-        currentFormatSupport.value && (effectiveModel.value === 'V4' || finiteQuota.value || serialEnabled.value || pairRdpRequested.value || userWordPage.value) && featurePage.value == null)) {
+        currentFormatSupport.value && (force || effectiveModel.value === 'V4' || finiteQuota.value || serialEnabled.value || pairRdpRequested.value || userWordPage.value) && featurePage.value == null)) {
         void checkPackageCapability()
       }
     } else if (previous?.model) {
@@ -651,7 +651,7 @@ async function checkPackageCapability() {
     const requestedPairRdp = pairRdpRequested.value
     const result = effectiveModel.value === 'V4'
       ? await offline.packageCapability(probeId, identityHeaders, requestedPairRdp, !!userWordPage.value, true)
-      : finiteQuota.value || serialEnabled.value ? await offline.packageCapability(probeId, identityHeaders, requestedPairRdp, !!userWordPage.value, false, true)
+      : effectiveModel.value === 'V3' || finiteQuota.value || serialEnabled.value ? await offline.packageCapability(probeId, identityHeaders, requestedPairRdp, !!userWordPage.value, false, true)
       : userWordPage.value ? await offline.packageCapability(probeId, identityHeaders, requestedPairRdp, true)
       : requestedPairRdp
       ? await offline.packageCapability(probeId, identityHeaders, true)
