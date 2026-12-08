@@ -258,6 +258,19 @@ fn write_file(path: String, contents: Vec<u8>) -> Result<(), String> {
     std::fs::write(&target, contents).map_err(|error| error.to_string())
 }
 
+// Large exports use binary IPC to avoid expanding each byte into a JSON number.
+#[tauri::command(async)]
+fn write_file_raw(request: tauri::ipc::Request<'_>) -> Result<(), String> {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    let name = request.headers().get("x-mklink-path").ok_or("Missing output path")?;
+    let path = STANDARD.decode(name.as_bytes()).map_err(|e| e.to_string())?;
+    let path = String::from_utf8(path).map_err(|e| e.to_string())?;
+    match request.body() {
+        tauri::ipc::InvokeBody::Raw(bytes) => std::fs::write(path, bytes).map_err(|e| e.to_string()),
+        _ => Err("Expected binary file data".into()),
+    }
+}
+
 #[tauri::command]
 async fn copy_systemview_log(source: String, destination: String) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
@@ -1073,6 +1086,7 @@ pub fn run() {
             site_agent_stcp_credentials_configure,
             site_agent_bind_addresses,
             write_file,
+            write_file_raw,
             copy_systemview_log,
             clipboard_read_text,
             clipboard_write_text,

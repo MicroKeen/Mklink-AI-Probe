@@ -4068,6 +4068,32 @@ if (typeof window !== 'undefined') {
   binaryViewer.getFormulas = function() { return binaryChannelNames.map(function(name) { return signalStyle(name).formula || ''; }); };
   binaryViewer.beginReplay = beginReplay;
   binaryViewer.recordingWorkspace = recordingWorkspace;
+  binaryViewer.cacheExportContext = function() {
+    var context = { originSeconds: binaryTimeOrigin || 0, workspace: recordingWorkspace() };
+    if (!singleTriggerCaptureFrozen) return context;
+    // Single-shot mode replaces the displayed history with per-channel trigger rings.
+    var names = Object.keys(FIELDS).filter(function(name) {
+      return !FIELDS[name].isArraySnapshot && FIELDS[name].ringBuf.count;
+    });
+    var stamps = new Set();
+    names.forEach(function(name) {
+      var ring = FIELDS[name].ringBuf;
+      for (var i = 0; i < ring.count; i++) stamps.add(ring.timeAt(i));
+    });
+    var ordered = Array.from(stamps).sort(function(a, b) { return a - b; });
+    var values = new Float32Array(ordered.length * names.length).fill(NaN);
+    names.forEach(function(name, column) {
+      var ring = FIELDS[name].ringBuf, i = 0;
+      ordered.forEach(function(time, row) {
+        if (i < ring.count && ring.timeAt(i) === time) values[row * names.length + column] = ring.valueAt(i++);
+      });
+    });
+    context.originSeconds = 0;
+    context.snapshot = { itemCount: ordered.length, names: names,
+      times: Float64Array.from(ordered, function(time) { return time * 1000; }).buffer,
+      values: values.buffer, boundaries: new Uint8Array(ordered.length).buffer };
+    return context;
+  };
   binaryViewer.replayGroups = replayGroups;
   binaryViewer.setReplayPosition = setReplayPosition;
   binaryViewer.renderReplayView = renderReplayView;

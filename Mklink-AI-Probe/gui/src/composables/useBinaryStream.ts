@@ -326,6 +326,9 @@ export function useBinaryStream(
     waveformBatch: readonly(waveformBatch),
     waveformSummary: readonly(waveformSummary),
     historySnapshot: readonly(historySnapshot),
+    releaseHistorySnapshot(id: number) {
+      if (historySnapshot.value?.requestId === id) historySnapshot.value = null
+    },
     rttLines: readonly(rttLines),
     rttTerminal: readonly(rttTerminal),
     superwatchMetadata: readonly(superwatchMetadata),

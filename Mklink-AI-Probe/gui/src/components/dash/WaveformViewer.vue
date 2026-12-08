@@ -2,8 +2,19 @@
   <div
     ref="container"
     class="waveform-viewer"
+    @contextmenu="openCacheMenu"
     :class="{ 'superwatch-desktop': props.mode === 'SuperWatch' }"
   ></div>
+  <Teleport to="body"><div v-if="menuAt" ref="cacheMenu" class="waveform-cache-menu" role="menu" :style="menuAt"
+    @keydown.esc.prevent="closeCacheMenu" @focusout="leaveCacheMenu">
+    <button role="menuitem" type="button" @click="menuPng">{{ tr('导出 PNG', 'Export PNG') }}</button>
+    <button role="menuitem" type="button" :disabled="cacheBusy || getViewer()?.isReplaying?.()" @click="exportCache">
+      {{ tr('导出缓存（Excel + 回放）', 'Export buffer (Excel + replay)') }}
+    </button>
+  </div></Teleport>
+  <div v-if="cacheNotice" class="waveform-cache-notice" role="status">{{ cacheNotice }}
+    <button v-if="!cacheBusy" type="button" :aria-label="tr('关闭', 'Close')" @click="cacheNotice = ''">×</button>
+  </div>
   <Teleport v-if="recordHost" :to="recordHost"><SuperWatchRecording ref="recordingControl" :get-workspace="() => getViewer()?.recordingWorkspace?.()" @state="updateRecordingLabel" /></Teleport>
   <Teleport v-if="actionsHost" :to="actionsHost"><slot name="actions" /></Teleport>
 </template>
@@ -13,7 +24,7 @@ import { requestError } from '../../lib/requestError'
 import type { SemanticExecutionContext } from '../../lib/frontendControl'
 import { mountDetailsMenu } from '../../lib/detailsMenu'
 
-import { ref, onMounted, onUnmounted, watch } from 'vue'
+import { ref, nextTick, onMounted, onUnmounted, watch } from 'vue'
 import { useBinaryStream } from '../../composables/useBinaryStream'
 import { RenderScheduler } from '../../lib/stream/renderScheduler'
 import type { WorkerOutput } from '../../workers/streamDecoder.worker'
@@ -23,10 +34,10 @@ import viewerUrl from '../../assets/rtt_viewer.js?url'
 import { DESKTOP_SETTINGS_STORAGE_KEY } from '../../lib/desktopSettings'
 import { signalFormula, compileSignalFormula } from '../../lib/signalFormula'
 import { formatWatchValue } from '../../lib/formatWatchValue'
-import { language } from '../../composables/useLanguage'
+import { language, tr } from '../../composables/useLanguage'
 import { API_BASE } from '../../lib/runtimeEndpoint'
 import { useGuiPanel } from '../../lib/guiAutomation'
-import { saveTextFile, saveImageFile } from '../../lib/downloadTextFile'
+import { saveTextFile, saveImageFile, saveBlobFile } from '../../lib/downloadTextFile'
 import { mountReplayButton, type ReplayControl } from '../../../../mklink/static/superwatch_replay.js'
 import '../../../../mklink/static/superwatch_replay.css'
 import SuperWatchRecording from './SuperWatchRecording.vue'
@@ -94,6 +105,82 @@ let vofaChannelSignature: string | null = null
 let pendingBatch: Extract<WorkerOutput, { type: 'waveform-batch' }> | null = null
 let visibleRequestId = 0
 let historyRequestId = 0
+type CacheSnapshot = Pick<Extract<WorkerOutput, { type: 'history-snapshot' }>, 'itemCount' | 'times' | 'values' | 'boundaries'> & { names: readonly string[] }
+let waitingCache: { id: number; resolve: (snapshot: CacheSnapshot) => void; reject: (error: Error) => void } | undefined
+const cacheBusy = ref(false)
+const cacheNotice = ref('')
+const cacheMenu = ref<HTMLElement>()
+const menuAt = ref<{ left: string; top: string }>()
+let cacheRequest: AbortController | undefined
+
+async function openCacheMenu(event: MouseEvent) {
+  if (props.mode !== 'SuperWatch' || !(event.target instanceof Element) || !event.target.closest('#chart-wrap')) return
+  event.preventDefault()
+  menuAt.value = { left: event.clientX + 'px', top: event.clientY + 'px' }
+  await nextTick()
+  const menu = cacheMenu.value
+  if (!menu) return
+  menuAt.value = { left: Math.max(0, Math.min(event.clientX, window.innerWidth - menu.offsetWidth)) + 'px',
+    top: Math.max(0, Math.min(event.clientY, window.innerHeight - menu.offsetHeight)) + 'px' }
+  menu.querySelector('button')?.focus()
+}
+function closeCacheMenu() { menuAt.value = undefined }
+function dismissOutside(event: PointerEvent) {
+  if (cacheMenu.value && !cacheMenu.value.contains(event.target as Node)) closeCacheMenu()
+}
+watch(() => !!menuAt.value, open => {
+  if (open) document.addEventListener('pointerdown', dismissOutside, true)
+  else document.removeEventListener('pointerdown', dismissOutside, true)
+})
+function leaveCacheMenu(event: FocusEvent) {
+  if (!cacheMenu.value?.contains(event.relatedTarget as Node | null)) closeCacheMenu()
+}
+function menuPng() {
+  closeCacheMenu()
+  container.value?.querySelector<HTMLButtonElement>('#btn-export-png')?.click()
+}
+async function cacheSnapshot(): Promise<CacheSnapshot> {
+  const id = ++historyRequestId
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    return await new Promise<CacheSnapshot>((resolve, reject) => {
+      waitingCache = { id, resolve, reject }
+      timer = setTimeout(() => reject(new Error(tr('读取缓存超时', 'Buffer snapshot timed out'))), 15000)
+      binary.requestHistorySnapshot(id)
+    })
+  } finally {
+    clearTimeout(timer)
+    waitingCache = undefined
+  }
+}
+async function exportCache() {
+  closeCacheMenu()
+  const viewer = getViewer()
+  if (cacheBusy.value || !viewer || viewer.isReplaying?.()) return
+  cacheBusy.value = true
+  cacheNotice.value = tr('正在导出缓存…', 'Exporting buffer…')
+  cacheRequest = new AbortController()
+  try {
+    const context = viewer.cacheExportContext()
+    const data: CacheSnapshot = context.snapshot || await cacheSnapshot()
+    if (!data.itemCount) throw new Error(tr('当前缓存没有采样数据', 'No samples in the current buffer'))
+    const form = new FormData()
+    form.set('metadata', JSON.stringify({ rows: data.itemCount, names: data.names,
+      originSeconds: context.originSeconds, workspace: context.workspace }))
+    for (const key of ['times', 'values', 'boundaries'] as const) form.set(key, new Blob([data[key]]), key)
+    const response = await fetch(`${API_BASE}/api/dash/superwatch/cache/export`, {
+      method: 'POST', body: form, signal: cacheRequest.signal,
+    })
+    if (!response.ok) throw new Error(requestError((await response.json().catch(() => ({}))).detail, response.status, tr('导出缓存', 'Export buffer')))
+    const archive = await response.blob()
+    if (disposed) return
+    const filename = 'SuperWatch-' + new Date().toISOString().replace(/[:.]/g, '-') + '.zip'
+    const saved = await saveBlobFile(filename, archive)
+    const count = response.headers.get('X-MKLink-Samples') || data.itemCount
+    cacheNotice.value = saved ? tr(`已导出 ${count} 条采样`, `Exported ${count} samples`) : ''
+  } catch (error) { if (!disposed) cacheNotice.value = error instanceof Error ? error.message : String(error) }
+  finally { cacheRequest = undefined; cacheBusy.value = false }
+}
 let visibleRequestInFlight: number | null = null
 let visibleRangePending = false
 let visibleRangePendingInteractive = false
@@ -383,6 +470,11 @@ watch(() => binary.waveformSummary?.value, summary => {
 
 watch(() => binary.historySnapshot?.value, snapshot => {
   if (!snapshot || props.mode !== 'SuperWatch') return
+  if (waitingCache?.id === snapshot.requestId) {
+    waitingCache.resolve(snapshot)
+    binary.releaseHistorySnapshot?.(snapshot.requestId)
+    return
+  }
   ;getViewer()?.exportBinaryHistorySnapshot?.(snapshot)
 })
 
@@ -496,6 +588,9 @@ onUnmounted(() => {
   disposeReplay?.()
   disposeLogMenu?.()
   disposed = true
+  document.removeEventListener('pointerdown', dismissOutside, true)
+  cacheRequest?.abort()
+  waitingCache?.reject(new Error('Viewer closed'))
   replayFileRequests.forEach(controller => controller.abort())
   replayFileRequests.clear()
   stopVofaStatusPolling()
@@ -874,6 +969,18 @@ defineExpose({ catalog, read, readValues, validate, execute, restore, loadProfil
 </script>
 
 <style scoped>
+.waveform-cache-menu {
+  position: fixed; z-index: 1100; display: grid; padding: 4px;
+  background: var(--bg-secondary); color: var(--text-primary);
+  border: 1px solid var(--border); border-radius: 6px; box-shadow: 0 4px 12px #0003;
+}
+.waveform-cache-menu button {
+  border: 0; background: transparent; color: inherit; text-align: start; padding: 7px 12px;
+}
+.waveform-cache-menu button:enabled:hover, .waveform-cache-menu button:focus-visible { background: var(--bg-tertiary); }
+.waveform-cache-menu button:disabled { opacity: .5; }
+.waveform-cache-notice { font-size: 12px; padding: 4px 8px; color: var(--text-primary); }
+.waveform-cache-notice button { margin-inline-start: 6px; background: transparent; border: 0; color: inherit; }
 .waveform-viewer {
   width: 100%;
   height: 100%;

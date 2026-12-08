@@ -543,7 +543,9 @@ describe('StreamDecoder worker controller', () => {
     if (snapshot?.type !== 'history-snapshot') throw new Error('expected history snapshot')
     expect(snapshot).toMatchObject({ requestId: 7, itemCount: 3, channelCount: 1 })
     expect(Array.from(new Float32Array(snapshot.values))).toEqual([2, 3, 4])
-    expect(transfers[messages.indexOf(snapshot)]).toEqual([snapshot.times, snapshot.values])
+    expect(snapshot.names).toHaveLength(1)
+    expect(new Uint8Array(snapshot.boundaries)).toHaveLength(3)
+    expect(transfers[messages.indexOf(snapshot)]).toEqual([snapshot.times, snapshot.values, snapshot.boundaries])
 
     decoder.handle({ type: 'waveform-detail', enabled: true })
     send(4n, [5])

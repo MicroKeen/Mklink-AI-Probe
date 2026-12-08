@@ -13,6 +13,7 @@ export interface RingBufferSnapshot {
 export interface TypedRingBufferSnapshot {
   readonly times: Float64Array
   readonly values: Float32Array
+  readonly boundaries: Uint8Array
 }
 
 export interface NumericEnvelopeSelection {
@@ -391,16 +392,17 @@ export class TypedRingBuffer {
   copyAll(): TypedRingBufferSnapshot {
     const times = new Float64Array(this.sampleCount)
     const values = new Float32Array(this.sampleCount * this.channelCount)
-    for (let logical = 0; logical < this.sampleCount; logical += 1) {
-      const slot = (this.startSlot + logical) % this.capacity
-      times[logical] = this.timestamps[slot]
-      const sourceOffset = slot * this.channelCount
-      values.set(
-        this.values.subarray(sourceOffset, sourceOffset + this.channelCount),
-        logical * this.channelCount,
-      )
+    const boundaries = new Uint8Array(this.sampleCount)
+    // At most two contiguous spans, even when the history has wrapped.
+    let slot = this.startSlot
+    for (let offset = 0; offset < this.sampleCount; slot = 0) {
+      const length = Math.min(this.capacity - slot, this.sampleCount - offset)
+      times.set(this.timestamps.subarray(slot, slot + length), offset)
+      boundaries.set(this.boundaries.subarray(slot, slot + length), offset)
+      values.set(this.values.subarray(slot * this.channelCount, (slot + length) * this.channelCount), offset * this.channelCount)
+      offset += length
     }
-    return { times, values }
+    return { times, values, boundaries }
   }
 
   reset(): void {

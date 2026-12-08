@@ -1706,7 +1706,7 @@ describe('VOFA viewer hot path source guard', () => {
   it('uses the application language and does not inject a local language button', () => {
     const componentSource = fs.readFileSync('src/components/dash/WaveformViewer.vue', 'utf8')
 
-    expect(componentSource).toContain("import { language } from '../../composables/useLanguage'")
+    expect(componentSource).toMatch(/import \{[^}]*\blanguage\b[^}]*\} from '\.\.\/\.\.\/composables\/useLanguage'/)
     expect(componentSource).not.toContain('id="btn-lang-toggle"')
   })
 

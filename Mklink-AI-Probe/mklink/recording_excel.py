@@ -97,12 +97,13 @@ def _write_book(job, manifest, target, output):
         heading_id, time_id = heading._get_xf_index(), time_format._get_xf_index()
         info.set_column(0, 0, 24)
         info.set_column(1, 1, 100)
-        fields = [('MKLink SuperWatch', 'Excel export'), ('Recording started', _date(job['started_at'])),
+        cache = 'channels' in job
+        fields = [('MKLink SuperWatch', 'Excel export'), ('Cache exported' if cache else 'Recording started', _date(job['started_at'])),
                   ('Source', 'Complete' if job['complete'] else 'INCOMPLETE: ' + _safe(job['source_error'])),
                   ('Time (s)', 'Acquisition-relative seconds from JSONL _t.'),
-                  ('Values', 'Excel supports about 15 significant digits. Use JSONL for lossless replay.'),
+                  ('Values', 'Use the included MKLOG file for replay.' if cache else 'Excel supports about 15 significant digits. Use JSONL for lossless replay.'),
                   ('Sheets', 'Numbered sheets continue in order. Blank values mean unavailable; Event marks discontinuities.'),
-                  ('JSONL parts', str(job['parts']))]
+                  ('MKLOG files' if cache else 'JSONL parts', str(job['parts']))]
         for row, (label, value) in enumerate(fields):
             info.write_string(row, 0, label, heading if row == 0 else None)
             info.write_string(row, 1, value, heading if row == 0 else None)
@@ -113,9 +114,9 @@ def _write_book(job, manifest, target, output):
                 boundary = point.get('event') == 'discontinuity'
                 if sheet is None or sheet.count >= MAX_ROWS or (
                         not boundary and any(name != '_t' and name not in sheet.known_names for name in point)):
-                    names = [name for name in point if name != '_t']
+                    names = job.get('channels') or [name for name in point if name != '_t']
                     if boundary:
-                        names = sheet.names if sheet else []
+                        names = sheet.names if sheet else job.get('channels', [])
                     if sheet:
                         sheet.finish(archive, sheets)
                     sheets += 1
@@ -125,7 +126,8 @@ def _write_book(job, manifest, target, output):
                 if not boundary:
                     samples += 1
             job.update(export_parts=part, export_rows=samples)
-            _save_status(manifest, job)
+            if manifest is not None:
+                _save_status(manifest, job)
         if sheet:
             sheet.finish(archive, sheets)
         info.write_string(len(fields), 0, 'Samples')
@@ -137,6 +139,12 @@ def _write_book(job, manifest, target, output):
                     continue
                 archive.writestr(name, shell.read(name))
         return sheets
+
+
+def write_cache_excel(capture, target, channels, exported_at):
+    job = dict(sources=[capture], channels=channels, started_at=exported_at, complete=True, parts=1)
+    with target.open('xb') as output:
+        _write_book(job, None, target, output)
 
 
 def export_excel(manifest_path):

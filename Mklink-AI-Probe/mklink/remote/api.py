@@ -3490,6 +3490,9 @@ def create_app(
         )
         return {"status": "stopped"}
 
+    from mklink.remote.superwatch_cache_api import router as superwatch_cache_router
+    app.include_router(superwatch_cache_router)
+
     @app.get("/api/dash/superwatch/recording/status")
     async def superwatch_recording_status():
         return get_managers()["superwatch"].recording_status()

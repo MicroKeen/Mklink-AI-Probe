@@ -97,6 +97,8 @@ export type WorkerOutput =
   | {
       type: 'history-snapshot'
       requestId: number
+      names: string[]
+      boundaries: ArrayBuffer
       itemCount: number
       channelCount: number
       times: ArrayBuffer
@@ -786,7 +788,8 @@ export class StreamDecoder {
   private historySnapshot(requestId: number): void {
     const ring = this.frozenRing ?? this.ring
     if (!ring) {
-      this.post({ type: 'error', code: 'NOT_CONFIGURED', message: 'configure the worker before export' })
+      this.post({ type: 'history-snapshot', requestId, itemCount: 0, channelCount: 0, names: [],
+        times: new ArrayBuffer(0), values: new ArrayBuffer(0), boundaries: new ArrayBuffer(0) })
       return
     }
     if (!Number.isSafeInteger(requestId) || requestId <= 0) {
@@ -797,12 +800,14 @@ export class StreamDecoder {
     const output: Extract<WorkerOutput, { type: 'history-snapshot' }> = {
       type: 'history-snapshot',
       requestId,
+      names: this.historyChannels.map(channel => channel.name),
+      boundaries: snapshot.boundaries.buffer as ArrayBuffer,
       itemCount: snapshot.times.length,
       channelCount: ring.channelCount,
       times: snapshot.times.buffer as ArrayBuffer,
       values: snapshot.values.buffer as ArrayBuffer,
     }
-    this.post(output, [output.times, output.values])
+    this.post(output, [output.times, output.values, output.boundaries])
   }
 
   private acceptWaveformFrame(decoded: StreamFrame): void {

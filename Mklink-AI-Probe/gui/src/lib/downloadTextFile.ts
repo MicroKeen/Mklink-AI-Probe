@@ -80,8 +80,13 @@ export async function saveBlobFileName(filename: string, blob: Blob): Promise<st
   })
   if (!path) return null
   const { invoke } = await import('@tauri-apps/api/core')
-  const contents = Array.from(new Uint8Array(await blob.arrayBuffer()))
-  await invoke('write_file', { path, contents })
+  const bytes = new Uint8Array(await blob.arrayBuffer())
+  if (bytes.byteLength > 1024 * 1024) {
+    const encodedPath = btoa(String.fromCharCode(...new TextEncoder().encode(path)))
+    await invoke('write_file_raw', bytes, { headers: { 'x-mklink-path': encodedPath } })
+  } else {
+    await invoke('write_file', { path, contents: Array.from(bytes) })
+  }
   return path.split(/[\\/]/).pop() || filename
 }
 
