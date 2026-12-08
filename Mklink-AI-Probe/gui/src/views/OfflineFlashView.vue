@@ -1654,9 +1654,6 @@ onBeforeUnmount(() => {
           <p v-if="effectiveModel === 'V4' && !autoAvailable" class="warning">{{ ispMode && !ispUuidSupported(targetPart) ? tr('此型号尚未确认可用出厂 UUID 识别换板。', 'Board changes require a verified factory UUID for this target.') : tr('当前下载方式或固件不支持自动换板。', 'Automatic board changes are unavailable for this mode or firmware.') }}</p>
           <template v-if="packageModel">
             <label class="security-option count-toggle"><input v-model="trackPackage" :disabled="(!finiteQuota && (!counterEligible || counterSupport === false)) || (ispMode && effectiveAuto)" type="checkbox" data-testid="offline-count-track">{{ tr('限制成功次数（自动加密）', 'Limit successful runs (encrypt package)') }}</label>
-            <p v-if="ispMode && effectiveAuto" class="security-reason" data-testid="isp-auto-rearm">
-            {{ tr('下载器持续监测 ROM，保持在线只烧一次。新版固件确认离线后，同一块板重新上线也可再烧；早期固件需要换另一块板。每次成功都计入上限。', 'The probe monitors the ROM and programs it once while it stays online. New firmware can program the same board after a confirmed disconnect and reconnect. Earlier firmware requires a different board. Each success counts toward the limit.') }}
-          </p>
             <label class="setting-row"><span>{{ tr('累计成功上限（0 为不限）', 'Success limit (0 = unlimited)') }}</span>
               <input v-model.number="maxSuccessCount" :disabled="!trackPackage" @input="trackOverride = true" class="form-input" type="number" min="0" max="999999" step="1" data-testid="offline-count-limit"></label>
             <p v-if="!validCount" class="warning" role="alert">{{ tr('请输入 0 到 999999 的整数。', 'Enter a whole number from 0 to 999999.') }}</p>
