@@ -51,13 +51,16 @@ def public_bytes(private):
 
 def seal(inner, *, uid, public, key, source, revision, maximum, generation=0):
     from mklink.mkp import inspect_package
-    manifest = inspect_package(inner)
+    manifest = inspect_package(inner, secure_inner=True)
     encoded_length = 256 + len(inner) + 16 * ((len(inner) + CHUNK - 1) // CHUNK)
     if ('max_success_count' in manifest or encoded_length > 0xffffffff
             or not 1 <= maximum <= 999999 or not 1 <= revision <= 0xffffffff
             or type(generation) is not int or not 0 <= generation <= 0xffffffff
             or len(source) != 32 or len(key) != 32 or not re.fullmatch(b'[0-9A-F]{16}', uid)):
         raise OfflineDownloadError('加密限次包的授权参数无效。')
+    if manifest.get('serial_number'):
+        from mklink.offline_serial import SerialNumber
+        SerialNumber.from_config(manifest['serial_number'], maximum)
     receiver = ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP256R1(), b'\x04' + public)
     sender = ec.generate_private_key(ec.SECP256R1())
     salt = os.urandom(16)

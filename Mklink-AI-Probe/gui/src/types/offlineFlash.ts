@@ -107,7 +107,16 @@ export interface HpmIspOfflineOtp {
   confirm_irreversible: true
 }
 
+export interface OfflineSerialNumber {
+  address: string
+  encoding: 'binary_le' | 'binary_be' | 'ascii_decimal' | 'ascii_hex'
+  width: number
+  start: number
+  step: number
+}
+
 export interface OfflineConfigPayload {
+  serial_number?: OfflineSerialNumber
   package_directory?: string
   connect_under_reset?: boolean
   confirm_restore_voltage_mv?: number

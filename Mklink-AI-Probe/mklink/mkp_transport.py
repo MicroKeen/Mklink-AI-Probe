@@ -150,8 +150,11 @@ def _submit(bridge, manifest, slot, *, path=None, hpm=False):
 
 
 def _check_job_capabilities(bridge, manifest, slot):
-    from mklink.probe_info import OPTION_POWER_CYCLE_MASK, OPTION_POWER_CYCLE, PREPARE_VECTRESET, live_feature
+    from mklink.probe_info import FLASH_SERIAL_NUMBER, OPTION_POWER_CYCLE_MASK, OPTION_POWER_CYCLE, PREPARE_VECTRESET, live_feature
     required = manifest.get('required_features', 0)
+    if manifest.get('serial_number'):
+        if slot != 1 or getattr(bridge, '_native_product_id', None) not in (1, 2):
+            raise JobNotStarted('写入序列号需要支持该功能的普通 V3/V4 脱机烧录固件。')
     if manifest.get('preparation_reset') == 'vectreset' and (slot != 1 or bridge._native_product_id != 1):
         raise JobNotStarted('当前 VECTRESET 准备复位仅支持 MKLink V3 的脱机任务。')
     if manifest.get('g474_protection'):
@@ -167,6 +170,8 @@ def _check_job_capabilities(bridge, manifest, slot):
     page1 = manifest.get('required_feature_page1', 0)
     if page1:
         supported = bridge.read_feature_page1()
+        if manifest.get('serial_number') and not supported & FLASH_SERIAL_NUMBER:
+            raise JobNotStarted('写入序列号需要支持该功能的普通 V3/V4 脱机烧录固件。')
         if manifest.get('preparation_reset') == 'vectreset' and not supported & PREPARE_VECTRESET:
             raise JobNotStarted('当前下载器固件不支持烧录前内核复位 VECTRESET（PROBE_INFO 第 1 页 bit 9）。'
                                 '请使用支持此能力的固件后重新部署。')
@@ -248,7 +253,7 @@ def deploy_limited_job(bridge, inner, *, probe_id, directory, filename, source, 
             if reset['phase']:
                 raise JobNotStarted('下载器正在恢复出厂，请等待完成后制包。')
             generation = reset['generation']
-        _check_job_capabilities(bridge, inspect_package(inner), 1)
+        _check_job_capabilities(bridge, inspect_package(inner, secure_inner=True), 1)
         folder = checked_job_folder(root, directory)
         path = _active_file(folder, 1, filename)
         if os.path.lexists(str(path) + '.STA'):

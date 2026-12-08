@@ -6,12 +6,13 @@ import hashlib
 import struct
 import zlib
 from bisect import bisect_right
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from enum import IntEnum
 
 from .flm_compiler import decode_mkla
 from .mkp_options import validate_action
-from .probe_info import PACKAGE_V1_MASK, PREPARE_VECTRESET
+from .offline_serial import SerialNumber
+from .probe_info import FLASH_SERIAL_NUMBER, PACKAGE_COUNTER_MASK, PACKAGE_V1_MASK, PREPARE_VECTRESET
 
 _HEADER = struct.Struct('<4sHH6I')
 _RECORD = struct.Struct('<4I')
@@ -34,6 +35,7 @@ class Kind(IntEnum):
     JOB_POLICY = 9
     OPTION_REGISTER = 10
     REQUIRE_FEATURES = 11
+    SERIAL_NUMBER = 12
 
 
 @dataclass(frozen=True)
@@ -240,7 +242,7 @@ def _policy_record(policy, feature_page1=0):
 def build_offline_groups(groups, *, erase_mode='sector', clock_hz=0, verify=True, reset_run=True,
                          attach_profile=None, checks=(), before_actions=(), after_actions=(), connect_under_reset=False,
                          policy=None, uses_cm7_flash=False, max_success_count=None, required_features=None, required_feature_page1=0,
-                         page_fill_algorithms=(), preparation_reset=None):
+                         page_fill_algorithms=(), preparation_reset=None, serial_number=None, secure_inner=False):
     from .mux import encode_attach_profile
     rows = []
     if attach_profile is not None:
@@ -249,6 +251,12 @@ def build_offline_groups(groups, *, erase_mode='sector', clock_hz=0, verify=True
         raise ValueError('An extended REQUIRE_FEATURES word needs a valid base mask')
     if required_features is not None and (type(required_features) is not int or not 0 < required_features < _U32):
         raise ValueError('REQUIRE_FEATURES needs a nonzero uint32 mask')
+    if serial_number is not None:
+        if not secure_inner and max_success_count is None:
+            max_success_count = 0
+        serial_number.validate(max_success_count or 0)
+        required_features = (required_features or 0) | PACKAGE_COUNTER_MASK
+        required_feature_page1 |= FLASH_SERIAL_NUMBER
     if preparation_reset == 'vectreset':
         required_features = (required_features or 0) | PACKAGE_V1_MASK
         required_feature_page1 |= PREPARE_VECTRESET
@@ -257,6 +265,8 @@ def build_offline_groups(groups, *, erase_mode='sector', clock_hz=0, verify=True
         if required_feature_page1:
             mask += struct.pack('<I', required_feature_page1)
         rows.append(_data_record(Kind.REQUIRE_FEATURES, 0, mask))
+    if serial_number is not None:
+        rows.append(_data_record(Kind.SERIAL_NUMBER, serial_number.address, serial_number.payload()))
     rows.extend(_check_record(*check) for check in checks)
     if policy is not None:
         if reset_run:
@@ -278,20 +288,21 @@ def build_offline_groups(groups, *, erase_mode='sector', clock_hz=0, verify=True
     rows.extend(_action_records(after_actions, {1, 2}))
     result = _pack(rows, clock_hz, verify, reset_run, connect_under_reset, uses_cm7_flash, max_success_count,
                    preparation_reset)
-    inspect_package(result)
+    inspect_package(result, secure_inner=secure_inner)
     return result
 
 
 def build_offline_job(algorithm, segments, *, erase_mode='sector', clock_hz=0, verify=True,
                       reset_run=True, attach_profile=None, checks=(), option_algorithm=None, option_action=None,
-                      connect_under_reset=False, policy=None, uses_cm7_flash=False, max_success_count=None):
+                      connect_under_reset=False, policy=None, uses_cm7_flash=False, max_success_count=None, serial_number=None):
     if (option_algorithm is None) != (option_action is None):
         raise ValueError('An option operation requires its own algorithm and action')
     actions = () if option_action is None else ((option_algorithm, option_action),)
     return build_offline_groups([(algorithm, segments)], erase_mode=erase_mode, clock_hz=clock_hz,
                                 verify=verify, reset_run=reset_run, attach_profile=attach_profile,
                                 checks=checks, after_actions=actions, connect_under_reset=connect_under_reset,
-                                policy=policy, uses_cm7_flash=uses_cm7_flash, max_success_count=max_success_count)
+                                policy=policy, uses_cm7_flash=uses_cm7_flash, max_success_count=max_success_count,
+                                serial_number=serial_number)
 
 
 def build_online_job(algorithm, segments=(), *, action, address=None, clock_hz=0,
@@ -388,7 +399,7 @@ def _nonoverlapping(ranges, name):
         previous_end = end
 
 
-def inspect_package(payload):
+def inspect_package(payload, *, secure_inner=False):
     """Validate the complete record table and report exact, half-open flash ranges."""
     count, flags, clock, crc, maximum = _read_header(payload)
     manifest = {'format': 'MKP1', 'version': 1, 'size': len(payload), 'crc32': crc,
@@ -405,6 +416,7 @@ def inspect_package(payload):
     erased = {}
     last_erase = {}
     last_program = {}
+    serial = None
     active_id = None
     began_effects = False
     began_program = False
@@ -439,6 +451,13 @@ def inspect_package(payload):
             if not mask:
                 raise ValueError('REQUIRE_FEATURES cannot be empty')
             manifest['required_features'] = item['mask'] = mask
+        elif kind == Kind.SERIAL_NUMBER:
+            if (prior != Kind.REQUIRE_FEATURES or not manifest.get('required_features', 0) & PACKAGE_COUNTER_MASK
+                    or not manifest.get('required_feature_page1', 0) & FLASH_SERIAL_NUMBER
+                    or not flags & 1 or bool(flags & 0x10) == secure_inner):
+                raise ValueError('Serial number requires verified offline programming, a counter and its feature declaration')
+            serial = SerialNumber.from_record(address, data, maximum)
+            manifest['serial_number'] = asdict(serial)
         elif kind == Kind.JOB_POLICY:
             if address or algorithm is not None or began_effects or flags & 2 or 'policy' in manifest or length != _POLICY.size:
                 raise ValueError('Invalid job policy ordering, length, or competing reset')
@@ -559,6 +578,11 @@ def inspect_package(payload):
         manifest['preparation_reset'] = 'vectreset'
     _nonoverlapping(erase_ranges, 'erase')
     _nonoverlapping(program_ranges, 'program')
+    if serial is not None:
+        end = serial.address + serial.width
+        covered = sum(max(0, min(end, stop) - max(serial.address, start)) for start, stop in program_ranges)
+        if covered != serial.width:
+            raise ValueError('序列号写入范围须完整包含在 PROGRAM 数据中。')
     manifest['program_bytes'] = sum(end - start for start, end in program_ranges)
     manifest['erase_bytes'] = sum(end - start for start, end in erase_ranges)
     return manifest

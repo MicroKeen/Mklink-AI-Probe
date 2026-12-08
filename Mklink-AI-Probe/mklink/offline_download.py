@@ -13,6 +13,7 @@ import tempfile
 import zlib
 from typing import Callable, Mapping, Optional, Sequence, Union
 
+from mklink.offline_serial import SerialNumber
 from mklink.file_content import copy_verified
 from mklink.cmsis_dap.h7_dualcore import uses_cm7_flash
 from mklink.offline_security import OfflineSecurityPlan, resolve_offline_security
@@ -99,6 +100,7 @@ class OfflineDownloadConfig:
     jtag_clock_hz: Optional[int] = None
     max_success_count: Optional[int] = None
     package_directory: str = ""
+    serial_number: Optional[SerialNumber] = None
 
     def job_path(self, filename: str) -> str:
         return f"{self.package_directory}/{filename}" if self.package_directory else filename
@@ -549,6 +551,13 @@ def parse_offline_config(
             raise OfflineDownloadError('新建限次加密包需要支持该功能的普通 V4 和 ARM/SWD 任务。')
         if not ((native_arm and not hpm_target) or (native_hpm and hpm_target and not isp_otp and not hpm_user_otp)):
             raise OfflineDownloadError('成功次数跟踪需要 ARM 原生 MKP 或无 OTP 的 HPM 原生编程任务。')
+    serial = None
+    if 'serial_number' in payload:
+        if not native_arm or hpm_target or not firmwares or not verify_after_download:
+            raise OfflineDownloadError('写入序列号需要普通 V3/V4 ARM/SWD 镜像任务并启用烧录后校验。')
+        if maximum is None:
+            maximum = 0
+        serial = SerialNumber.from_config(payload['serial_number'], maximum)
     if native_hpm and (model != 'V4' or not hpm_target or hpm_user_otp or not firmwares):
         raise OfflineDownloadError('HPMJOB1 requires a V4 HPM target and firmware images. JTAG OTP is unavailable in this file format.')
     if native_hpm and any(key in payload for key in ('swd_clock_hz', 'wait_idcode_timeout_ms', 'beep_on_completion', 'beep_duration_ms')):
@@ -587,7 +596,7 @@ def parse_offline_config(
                 raise OfflineDownloadError('Native ISP image filenames must end in .bin or .BIN')
     return OfflineDownloadConfig(
         automatic_programming=automatic, native_hpm_job=native_hpm, jtag_clock_hz=jtag_clock, model=model, package_directory=directory,
-        max_success_count=maximum, requested_script_name=job_name,
+        max_success_count=maximum, serial_number=serial, requested_script_name=job_name,
         auto_download_count=count,
         wait_idcode_timeout_ms=timeout,
         swd_clock_hz=swd_clock,

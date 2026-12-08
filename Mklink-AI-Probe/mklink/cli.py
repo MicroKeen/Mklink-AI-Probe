@@ -2933,7 +2933,7 @@ def main():
     subparsers.add_parser('s3-workbench', help='Private stdio client for the S3 wireless workbench')
     offline_package = subparsers.add_parser('offline-package', help='Compile and inspect a V3 MKLINK.MKP without connecting hardware')
     offline_package.add_argument('project', help='UTF-8 offline configuration JSON; source_path is relative to this file')
-    offline_package.add_argument('--output', required=True, help='Output .MKP path')
+    offline_package.add_argument('--output', required=True, help='Output .MKP path, or .zip for a serial-number job with its initial counter')
     args = parser.parse_args()
     if args.command == 'offline-package':
         from mklink.remote.offline_download_api import export_local_project

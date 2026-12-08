@@ -608,7 +608,7 @@ def export_local_project(project, output):
     payload = json.loads(project.read_text(encoding='utf-8-sig'))
     if not isinstance(payload, dict) or not is_package_project(payload):
         raise OfflineDownloadError('Select model V3 or V4 and task_format mkp_v1')
-    if type(payload.get('max_success_count')) is int and payload['max_success_count'] == 0:
+    if 'serial_number' not in payload and type(payload.get('max_success_count')) is int and payload['max_success_count'] == 0:
         del payload['max_success_count']  # A local export must be usable without a probe-created .STA.
     for row in [*payload.get('algorithms', []), *payload.get('firmwares', [])]:
         if not isinstance(row, dict):
@@ -617,18 +617,40 @@ def export_local_project(project, output):
             row['source_path'] = str((project.parent / row['source_path']).resolve())
     package = local_package(payload)
     manifest = inspect_package(package)
-    write_local_package(output, package)
+    config = parse_offline_config(payload)
+    if config.serial_number:
+        package = serial_archive(package, config)
+    write_local_package(output, package, suffix='.zip' if config.serial_number else '.mkp')
     if payload.get("package_directory"):
         from mklink.offline_download import native_job_path
         manifest["probe_path"] = native_job_path(payload["package_directory"], parse_offline_config(payload).package_name)
     return manifest
 
 
-def write_local_package(output, package):
+def serial_archive(package, config):
+    """Distribute an unlimited job and its matching initial state for a new station."""
+    from io import BytesIO
+    from zipfile import ZipFile, ZipInfo
+    from mklink.job_counter import initial_record
+    from mklink.mkp import inspect_package
+
+    path = config.job_path(config.package_name)
+    stream = BytesIO()
+    with ZipFile(stream, 'w') as archive:
+        for name, data, attributes in ((path, package, 0x20),
+                                       (path + '.STA', initial_record(inspect_package(package)), 0x22)):
+            entry = ZipInfo(name)
+            entry.create_system = 0
+            entry.external_attr = attributes
+            archive.writestr(entry, data)
+    return stream.getvalue()
+
+
+def write_local_package(output, package, *, suffix='.mkp'):
     import os
     output = Path(output).expanduser().resolve()
-    if output.suffix.casefold() != '.mkp':
-        raise OfflineDownloadError('Output file must have a .MKP extension')
+    if output.suffix.casefold() != suffix:
+        raise OfflineDownloadError(f'Output file must have a {suffix.upper()} extension')
     with tempfile.NamedTemporaryFile(dir=output.parent, prefix='.' + output.name + '-', delete=False) as stream:
         temporary = Path(stream.name)
         try:
@@ -1186,11 +1208,13 @@ def create_offline_download_router(
                 need_user = payload.get('option_user_word') is True and live_feature(bridge, OPTION_DIRECT_WORD)
                 need_directory = (payload.get('directory_jobs') is True and (supported or enabled(bridge))
                                   and bridge._native_product_id in (2, 3))
-                page1 = bridge.read_feature_page1() if need_pairs or need_user or need_directory else 0
+                need_serial = (payload.get('serial_number') is True and supported
+                               and bridge._native_product_id in (1, 2))
+                page1 = bridge.read_feature_page1() if need_pairs or need_user or need_directory or need_serial else 0
                 return {
                     'probe_id': probe_id, 'mkp_v1': supported, 'hpm_v1': enabled(bridge),
                     'counter_v1': job_counter.supported(bridge),
-                    **({'option_feature_page1': page1} if payload.get('option_user_word') is True or need_directory else {}),
+                    **({'option_feature_page1': page1} if payload.get('option_user_word') is True or need_directory or need_serial else {}),
                     'option_register_v1': supports_register_options(bridge),
                     'option_flash_regions_v1': live_feature(bridge, OPTION_FLASH_REGIONS),
                     'option_pair_reload_v1': live_feature(bridge, OPTION_PAIR_RELOAD),
@@ -1278,9 +1302,13 @@ def create_offline_download_router(
             package = await asyncio.to_thread(compile_mkp, payload, config, *sources, for_use=download,
                                                limited_inner=bool(config.max_success_count) and not download)
         if download:
+            if host_only and config.serial_number:
+                name = Path(config.package_name).with_suffix('.zip').name
+                return Response(serial_archive(package, config), media_type='application/zip',
+                                headers={'Content-Disposition': f'attachment; filename="{name}"'})
             return Response(package, media_type='application/octet-stream',
                             headers={'Content-Disposition': f'attachment; filename="{config.package_name}"'})
-        manifest = inspect_package(package)
+        manifest = inspect_package(package, secure_inner=bool(config.max_success_count))
         if config.max_success_count:
             manifest.update(max_success_count=config.max_success_count, requires_encryption=True)
         return {'model': config.model, 'task_format': 'mkp_v1', 'script_name': config.job_path(config.package_name),
@@ -1299,7 +1327,7 @@ def create_offline_download_router(
             host_only = request.url.path.endswith('/export-host-package')
             if (download or host_only) and payload.get('max_success_count'):
                 raise OfflineDownloadError('请使用制包方凭据并选择指定下载器，生成加密限次包。')
-            if host_only and type(payload.get('max_success_count')) is int and payload['max_success_count'] == 0:
+            if host_only and 'serial_number' not in payload and type(payload.get('max_success_count')) is int and payload['max_success_count'] == 0:
                 del payload['max_success_count']  # A portable copy must run without a companion counter file.
             return await package_preview(request, payload, firmware_files, flm_files, download=download or host_only, host_only=host_only)
         except (ValueError, OSError, RuntimeError) as error:

@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs'
 import { h, KeepAlive, ref } from 'vue'
 import OfflineFlashView from './OfflineFlashView.vue'
 import DeviceConfigurationPanel from '../components/DeviceConfigurationPanel.vue'
+import * as downloads from '../lib/downloadTextFile'
 import router from '../router'
 import { notifyPacksChanged, publishOnlineTarget } from '../lib/targetSelection'
 
@@ -19,6 +20,7 @@ const offlineMocks = vi.hoisted(() => ({
   listAlgorithms: vi.fn(),
   getSecurityStatus: vi.fn(),
   preview: vi.fn(),
+  exportPackage: vi.fn(),
   deploy: vi.fn(),
   deploymentStatus: vi.fn(),
   trigger: vi.fn(),
@@ -46,6 +48,47 @@ vi.mock('../composables/useOnlineFlashApi', () => ({
 }))
 
 describe('OfflineFlashView', () => {
+  it.each(['V3', 'V4'])('exports an unlimited serial job offline with no credential on %s', async model => {
+    offlineMocks.getStatus.mockResolvedValue({ available: false })
+    pickerMocks.pickFlmFile.mockResolvedValue(new File(['algorithm'], 'Device.FLM'))
+    const archive = new Blob(['ZIP'])
+    offlineMocks.exportPackage.mockResolvedValue(archive)
+    const save = vi.spyOn(downloads, 'saveBlobFile').mockResolvedValue(true)
+    try {
+      const wrapper = mount(OfflineFlashView)
+      await flushPromises()
+      await wrapper.get('[data-testid="offline-model"]').setValue(model)
+      await wrapper.get('[data-testid="offline-add-flm"]').trigger('click')
+      await flushPromises()
+      const input = wrapper.get('[data-testid="offline-firmware-input"]')
+      Object.defineProperty(input.element, 'files', { value: [new File(['hex'], 'sample.hex')] })
+      await input.trigger('change')
+      await wrapper.get('[data-testid="offline-count-track"]').setValue(false)
+      await wrapper.get('[data-testid="offline-verify"]').setValue(false)
+      await wrapper.get('[data-testid="offline-serial"]').setValue(true)
+      const verify = wrapper.get<HTMLInputElement>('[data-testid="offline-verify"]')
+      expect(verify.element.checked && verify.element.disabled).toBe(true)
+      const button = wrapper.get('[data-testid="offline-export"]')
+      expect(button.attributes('disabled')).toBeDefined()
+      await wrapper.get('[data-testid="serial-address"]').setValue('0x080000FE')
+      await wrapper.get('[data-testid="serial-encoding"]').setValue('ascii_decimal')
+      await wrapper.get('[data-testid="serial-width"]').setValue('8')
+      await wrapper.get('[data-testid="serial-start"]').setValue('1234')
+      await wrapper.get('[data-testid="serial-step"]').setValue('7')
+      expect(wrapper.find('[data-testid="offline-issuer-file"]').exists()).toBe(false)
+      expect(button.attributes('disabled')).toBeUndefined()
+      await button.trigger('click')
+      await flushPromises()
+      const [payload] = offlineMocks.exportPackage.mock.calls[0]
+      expect(payload.serial_number).toEqual({address:'0x080000FE', encoding:'ascii_decimal', width:8, start:1234, step:7})
+      expect(payload.max_success_count).toBeUndefined()
+      expect(save).toHaveBeenCalledWith(model === 'V3' ? 'MKLINK.zip' : 'sample.zip', archive)
+      await wrapper.get('[data-testid="serial-step"]').setValue(0)
+      expect(button.attributes('disabled')).toBeDefined()
+      expect(offlineMocks.deploy).not.toHaveBeenCalled()
+    } finally { save.mockRestore() }
+  })
+
   it('shows one current credential after selection, re-selection and cancel', async () => {
     offlineMocks.getStatus.mockResolvedValue({ available: true, model: 'V4', probe_id: 'p',
       mkp_v1: true, counter_v1: true, option_feature_page1: 0xc00 })

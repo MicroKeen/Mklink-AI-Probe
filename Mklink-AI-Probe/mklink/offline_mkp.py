@@ -37,7 +37,7 @@ def is_host_package_preview(payload):
 
 def validate_project(payload, config):
     known = {
-        'task_format', 'model', 'target_part', 'board', 'port', 'script_name', 'package_directory', 'max_success_count',
+        'task_format', 'model', 'target_part', 'board', 'port', 'script_name', 'package_directory', 'max_success_count', 'serial_number',
         'automatic_programming', 'auto_download_count', 'wait_idcode_timeout_ms', 'swd_clock_hz',
         'erase_all_before_download', 'unlock_before_download', 'lock_after_download',
         'security_voltage_mv', 'option_bytes', 'programming_protocol', 'algorithms',
@@ -116,6 +116,7 @@ def compile_project(payload, config, firmware_sources, algorithm_sources, servic
         catalog = discover_flash_algorithms(target_part, paths=services.paths)
     groups = {}
     page_fill_algorithms = []
+    serial_groups = []
     algorithms = {item.id.casefold(): item for item in config.algorithms}
 
     def image_parts():
@@ -171,9 +172,12 @@ def compile_project(payload, config, firmware_sources, algorithm_sources, servic
                 if config.erase_all_before_download:
                     raise OfflineDownloadError('Chip erase exceeds the selected target or bank capacity')
                 algorithm = algorithm.limit_flash(selected.flash_base, limit - selected.flash_base)
-            if algorithm.min_program_unit is None and _can_fill_flash_pages(
-                    algorithm, selected.file_name, records, regions, board_external):
-                page_fill_algorithms.append(algorithm)
+            if _can_fill_flash_pages(algorithm, selected.file_name, records, regions, board_external):
+                if algorithm.min_program_unit is None:
+                    page_fill_algorithms.append(algorithm)
+                serial = config.serial_number
+                if serial and selected.flash_base <= serial.address and serial.address + serial.width <= limit:
+                    serial_groups.append(selected.id)
             groups[selected.id] = (algorithm, [], limit)
         algorithm, segments, limit = groups[selected.id]
         for address, data in additions:
@@ -184,6 +188,15 @@ def compile_project(payload, config, firmware_sources, algorithm_sources, servic
             if first < algorithm.flash_base or last > limit:
                 raise OfflineDownloadError(f'Physical erase range exceeds the selected part or bank: {firmware.file_name}')
             segments.append((address, data))
+    if config.serial_number:
+        if len(serial_groups) != 1:
+            raise OfflineDownloadError('序列号地址和完整宽度须位于唯一的已选普通 Flash 算法范围内。')
+        algorithm, segments, limit = groups[serial_groups[0]]
+        serial = config.serial_number
+        if (algorithm.sector_bounds(serial.address)[0] < algorithm.flash_base
+                or algorithm.sector_bounds(serial.address + serial.width - 1)[1] > limit):
+            raise OfflineDownloadError('序列号所在擦除扇区超出所选 Flash 范围。')
+        serial.reserve_gaps(segments, algorithm.erased_value)
     if config.erase_all_before_download and len(groups) > 1:
         raise OfflineDownloadError('Select a single Flash bank for chip erase, or use sector erase')
     before, after = [], []
@@ -307,6 +320,7 @@ def compile_project(payload, config, firmware_sources, algorithm_sources, servic
         reset_run=False, attach_profile=profile, checks=checks, policy=policy,
         required_features=required or None, required_feature_page1=required_page1, page_fill_algorithms=page_fill_algorithms,
         preparation_reset=preparation.reset if preparation else None,
+        serial_number=config.serial_number, secure_inner=limited_inner,
         before_actions=before, after_actions=after, uses_cm7_flash=uses_cm7_flash(target_part),
         connect_under_reset=payload.get('connect_under_reset', False),
         max_success_count=None if limited_inner else config.max_success_count,

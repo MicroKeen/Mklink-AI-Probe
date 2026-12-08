@@ -22,7 +22,7 @@ import type { HpmIspOtpChange, HpmIspOtpBatchPlan, HpmIspOtpSnapshot } from '../
 import { API_BASE, IS_REMOTE } from '../lib/runtimeEndpoint'
 import { saveBlobFile, saveBlobFileName } from '../lib/downloadTextFile'
 import { flashClocks, formatFlashClock } from '../lib/flashClocks'
-import type { HpmOfflineOtp, HpmIspConfig, HpmIspOfflineOtp } from '../types/offlineFlash'
+import type { OfflineSerialNumber, HpmOfflineOtp, HpmIspConfig, HpmIspOfflineOtp } from '../types/offlineFlash'
 import { HPM_ISP_BAUD_RATES } from '../types/offlineFlash'
 import { provideConfirmation } from '../composables/useConfirmation'
 import { OfflineFlashApiError, useOfflineFlashApi } from '../composables/useOfflineFlashApi'
@@ -298,6 +298,32 @@ const validCount = computed(() => !trackPackage.value || (typeof maxSuccessCount
   && Number.isInteger(maxSuccessCount.value) && maxSuccessCount.value >= 0 && maxSuccessCount.value <= 999999))
 const nativeHpmJob = computed(() => effectiveModel.value === 'V4' && taskFormat.value === 'hpm_v1')
 const finiteQuota = computed(() => trackPackage.value && Number(maxSuccessCount.value) > 0)
+const serialEnabled = ref(false)
+const serial = ref<OfflineSerialNumber>({ address: '', encoding: 'binary_le', width: 4, start: 1, step: 1 })
+const serialMode = computed(() => nativePackage.value && !hpmMode.value && !ispMode.value)
+const serialSupported = computed(() => armCounterSupport.value === true && !!(Number(featurePage.value) & 0x2000))
+const serialError = computed(() => {
+  if (!serialEnabled.value) return ''
+  const { address, encoding, width, start, step } = serial.value
+  if (!/^0x[0-9a-f]{1,8}$/i.test(address) || Number(address) + width > 0x100000000)
+    return tr('请输入有效的 Flash 地址，例如 0x08001000。', 'Enter a Flash address such as 0x08001000.')
+  const binary = encoding.startsWith('binary')
+  if (!Number.isInteger(width) || width < 1 || width > (binary ? 4 : 32))
+    return tr('二进制宽度为 1–4 字节，ASCII 宽度为 1–32 字节。', 'Use 1–4 bytes for binary or 1–32 bytes for ASCII.')
+  if (!Number.isInteger(start) || start < 0 || !Number.isInteger(step) || step < 1 || step > 0xffffffff)
+    return tr('起始值须为非负整数，步长须为正的 32 位整数。', 'Use a nonnegative integer start and a positive 32-bit integer step.')
+  const radix = binary ? 256 : encoding === 'ascii_decimal' ? 10 : 16
+  const largest = Math.min(0xffffffff, radix ** width - 1)
+  if (start > largest || (finiteQuota.value && Number(maxSuccessCount.value) - 1 > Math.floor((largest - start) / step)))
+    return tr('序列号超出所选宽度或 32 位范围。', 'The serial number exceeds the selected width or the 32-bit range.')
+  return ''
+})
+watch(serialEnabled, enabled => {
+  if (enabled) {
+    verifyAfterDownload.value = true
+    if (disk.value?.available && featurePage.value == null) void checkPackageCapability()
+  }
+})
 const secureQuotaCapable = computed(() => nativePackage.value && effectiveModel.value === 'V4'
   && !!(Number(featurePage.value) & 0x400))
 const quotaStagingSupported = computed(() => !!(Number(featurePage.value) & 0x800))
@@ -392,7 +418,8 @@ const canBuild = computed(() => (
   && (nativeHpmJob.value || ispMode.value || offlineClocks.value.includes(swdClock.value))
   && (directoryJob.value || nativePackage.value || !!disk.value?.available)
   && (!selectedJtagClock.value || offlineClocks.value.includes(selectedJtagClock.value))
-  && validCount.value && !folderError.value
+  && validCount.value && !folderError.value && !serialError.value
+  && (!serialEnabled.value || (serialMode.value && verifyAfterDownload.value && firmwares.value.length > 0))
   && (!finiteQuota.value || (localIssuer.value && secureQuotaCapable.value && quotaStagingSupported.value && !!issuerCredential.value && firmwares.value.length > 0))
   && securityReady.value && (!lockAfterDownload.value || verifyAfterDownload.value)
   && (!ispMode.value || !ispOtpPending.value || !!ispOfflineOtp.value)
@@ -423,7 +450,7 @@ const canTrigger = computed(() => (
 ))
 
 watch(
-  [model, taskFormat, trackPackage, maxSuccessCount, connectUnderReset, scriptName, packageDirectory, automaticProgramming, automaticCount, idcodeTimeout, swdClock, jtagClock, targetPart, hpmWords, algorithms, firmwares, eraseAllBeforeDownload, unlockBeforeDownload, lockAfterDownload, securityVoltageMv, optionByteChanges, hpmOfflineOtp, hpmOtpPending, programmingProtocol, ispConfig, beepOnCompletion, beepDurationMs, resetAfterDownload, resetMode, resetVoltageMv, verifyAfterDownload],
+  [model, taskFormat, serialEnabled, serial, trackPackage, maxSuccessCount, connectUnderReset, scriptName, packageDirectory, automaticProgramming, automaticCount, idcodeTimeout, swdClock, jtagClock, targetPart, hpmWords, algorithms, firmwares, eraseAllBeforeDownload, unlockBeforeDownload, lockAfterDownload, securityVoltageMv, optionByteChanges, hpmOfflineOtp, hpmOtpPending, programmingProtocol, ispConfig, beepOnCompletion, beepDurationMs, resetAfterDownload, resetMode, resetVoltageMv, verifyAfterDownload],
   () => {
     deployedScriptName.value = ''
     deployedModel.value = ''
@@ -561,7 +588,7 @@ async function refreshDisk(quiet = false, force = false): Promise<void> {
     if (detected && ['V2', 'V3', 'V4'].includes(detected)) {
       if (model.value !== detected) { model.value = detected; modelChanged() }
       if ((force || (previous?.probe_id !== status.probe_id && currentFormatSupport.value === true)) && packageModel.value && (currentFormatSupport.value == null ||
-        currentFormatSupport.value && (effectiveModel.value === 'V4' || pairRdpRequested.value || userWordPage.value) && featurePage.value == null)) {
+        currentFormatSupport.value && (effectiveModel.value === 'V4' || serialEnabled.value || pairRdpRequested.value || userWordPage.value) && featurePage.value == null)) {
         void checkPackageCapability()
       }
     } else if (previous?.model) {
@@ -599,6 +626,7 @@ async function checkPackageCapability() {
     const requestedPairRdp = pairRdpRequested.value
     const result = effectiveModel.value === 'V4'
       ? await offline.packageCapability(probeId, identityHeaders, requestedPairRdp, !!userWordPage.value, true)
+      : serialEnabled.value ? await offline.packageCapability(probeId, identityHeaders, requestedPairRdp, !!userWordPage.value, false, true)
       : userWordPage.value ? await offline.packageCapability(probeId, identityHeaders, requestedPairRdp, true)
       : requestedPairRdp
       ? await offline.packageCapability(probeId, identityHeaders, true)
@@ -1148,6 +1176,9 @@ function buildRequest(): {
       || (selectedJtagClock.value && !offlineClocks.value.includes(selectedJtagClock.value))) {
     throw new Error(tr('请重新选择下载器支持的时钟档位。', 'Select a clock supported by the probe.'))
   }
+  if (serialEnabled.value && (!serialMode.value || serialError.value || !verifyAfterDownload.value)) {
+    throw new Error(serialError.value || tr('写入序列号需要普通 V3/V4 的 ARM/SWD 烧录和校验。', 'Serial numbers require a verified ARM/SWD job on a standard V3 or V4.'))
+  }
   const flmFiles: File[] = []
   const names = new Set<string>()
   const algorithmPayload: OfflineAlgorithmConfig[] = algorithms.value
@@ -1195,6 +1226,7 @@ function buildRequest(): {
       task_format: taskFormat.value,
       ...(nativePackage.value ? { connect_under_reset: connectUnderReset.value } : {}),
       ...(trackPackage.value && typeof maxSuccessCount.value === "number" ? { max_success_count: maxSuccessCount.value } : {}),
+      ...(serialEnabled.value ? { serial_number: { ...serial.value } } : {}),
       programming_protocol: programmingProtocol.value,
       verify_after_download: hpmMode.value ? true : verifyAfterDownload.value,
       ...(ispMode.value ? { hpm_isp: ispConfig.value, hpm_isp_otp: ispOfflineOtp.value } : {}),
@@ -1317,8 +1349,11 @@ async function saveLocalPackage(): Promise<void> {
     const request = buildRequest()
     if (!await confirmPackageVoltage(request.payload)) return
     const file = await offline.exportPackage(request.payload, request.firmwareFiles, request.flmFiles)
-    if (await saveBlobFile(directoryJob.value ? packageFilename.value : 'MKLINK.MKP', file))
-      notice.value = tr('已导出普通烧录包，可用于支持该任务的下载器。', 'Portable package exported for compatible probes.')
+    const name = directoryJob.value ? packageFilename.value : 'MKLINK.MKP'
+    if (await saveBlobFile(serialEnabled.value ? name.replace(/\.mkp$/i, '.zip') : name, file))
+      notice.value = serialEnabled.value
+        ? tr('已导出 .MKP 和初始计数文件。仅在新工位首次部署时解压，已有任务请保留原计数文件。', 'Extract the package and initial counter once at a new station. Keep the existing counter when redeploying.')
+        : tr('已导出普通烧录包，可用于支持该任务的下载器。', 'Portable package exported for compatible probes.')
   } catch (error) { setError(error) }
   finally { operationBusy.value = false }
 }
@@ -1563,7 +1598,7 @@ onBeforeUnmount(() => {
         <div class="security-settings" data-testid="offline-program-settings">
           <HpmIspSettings v-if="ispMode" v-model="ispConfig" />
           <template v-else>
-            <label v-if="!hpmMode" class="security-option"><input v-model="verifyAfterDownload" data-testid="offline-verify" type="checkbox" />{{ tr('烧录后校验', 'Verify after programming') }}</label>
+            <label v-if="!hpmMode" class="security-option"><input v-model="verifyAfterDownload" data-testid="offline-verify" :disabled="serialEnabled" type="checkbox" />{{ tr('烧录后校验', 'Verify after programming') }}</label>
             <p v-if="!hpmMode && !verifyAfterDownload" class="muted">{{ tr('仍会检查 HEX 格式。部署时将确认下载器是否支持跳过 Flash 内容校验。', 'HEX format checks remain active. Deployment checks whether the probe supports skipping Flash content verification.') }}</p>
             <label v-if="!nativeHpmJob && effectiveModel !== 'V3'" class="security-option"><input v-model="beepOnCompletion" type="checkbox" />{{ tr('下载完成响蜂鸣器', 'Beep on completion') }}</label>
             <label v-if="!nativeHpmJob && effectiveModel !== 'V3'" class="setting-row"><span>{{ tr('蜂鸣时长（ms）', 'Beep duration (ms)') }}</span><input v-model.number="beepDurationMs" data-testid="offline-beep-duration" type="number" min="1" max="10000" step="1" class="form-input" :disabled="!beepOnCompletion" /></label>
@@ -1601,6 +1636,29 @@ onBeforeUnmount(() => {
                 <button type="button" class="btn" :disabled="savingCredential || operationBusy" @click="createIssuerCredential">{{ tr('生成并保存新凭据', 'Create and save a credential') }}</button>
                 <p class="security-reason">{{ tr('首次部署会将未配对的下载器绑定到此凭据。修改额度时请提供原始固件和原凭据。只将 .MKP 交给工位。', 'First deployment pairs an unpaired probe with this credential. Keep the original firmware and credential to change the limit. Give the operator only the .MKP.') }}</p>
               </template>
+            </template>
+          </template>
+          <template v-if="serialMode || serialEnabled">
+            <label class="security-option"><input v-model="serialEnabled" type="checkbox" data-testid="offline-serial">{{ tr('写入目标序列号', 'Write target serial number') }}</label>
+            <template v-if="serialEnabled">
+              <label class="setting-row"><span>{{ tr('Flash 写入地址', 'Flash address') }}</span>
+                <input v-model.trim="serial.address" class="form-input" placeholder="0x08001000" data-testid="serial-address"></label>
+              <label class="setting-row"><span>{{ tr('编码', 'Encoding') }}</span>
+                <select v-model="serial.encoding" class="form-select" data-testid="serial-encoding">
+                  <option value="binary_le">{{ tr('二进制（小端）', 'Binary (little-endian)') }}</option>
+                  <option value="binary_be">{{ tr('二进制（大端）', 'Binary (big-endian)') }}</option>
+                  <option value="ascii_decimal">{{ tr('ASCII 十进制', 'ASCII decimal') }}</option>
+                  <option value="ascii_hex">{{ tr('ASCII 十六进制（大写）', 'ASCII hexadecimal (uppercase)') }}</option>
+                </select></label>
+              <label class="setting-row"><span>{{ tr('宽度（字节）', 'Width (bytes)') }}</span>
+                <input v-model.number="serial.width" class="form-input" type="number" min="1" :max="serial.encoding.startsWith('binary') ? 4 : 32" data-testid="serial-width"></label>
+              <label class="setting-row"><span>{{ tr('起始值', 'Starting value') }}</span>
+                <input v-model.number="serial.start" class="form-input" type="number" min="0" max="4294967295" data-testid="serial-start"></label>
+              <label class="setting-row"><span>{{ tr('步长', 'Increment') }}</span>
+                <input v-model.number="serial.step" class="form-input" type="number" min="1" max="4294967295" data-testid="serial-step"></label>
+              <p class="security-reason">{{ tr('请预留此 Flash 字段，其所在扇区会被擦除。每成功烧录并校验一次，下一个序列号增加一个步长。', 'Reserve this Flash field. Its sector will be erased. Each successful, verified run advances the next serial number by one increment.') }}</p>
+              <p v-if="serialError" class="warning" role="alert">{{ serialError }}</p>
+              <p v-if="!serialMode || (disk?.available && !serialSupported)" class="warning">{{ tr('部署序列号任务需要支持写入序列号的普通 V3/V4 固件。', 'Deployment requires V3/V4 firmware with serial number support.') }}</p>
             </template>
           </template>
           <OfflinePackageCounter v-if="disk?.available && disk.probe_id && counterSupport"
@@ -1706,8 +1764,8 @@ onBeforeUnmount(() => {
         <p v-if="!ispMode && hpmOtpPending" data-testid="offline-jtag-otp-summary">{{ hpmOfflineOtp ? tr('镜像校验成功后执行已确认的用户 OTP 配置。', 'Apply the confirmed user OTP configuration after image verification succeeds.') : tr('OTP 配置尚未确认，请在 OTP 操作中检查并确认。', 'Review and confirm the OTP configuration in OTP operations.') }}</p>
         <div class="deploy-actions">
           <button v-if="nativePackage && !finiteQuota" class="btn" data-testid="offline-export"
-            :disabled="operationBusy || !canBuild || selectedAlgorithms.some(a => a.source_kind === 'existing')" @click="saveLocalPackage">{{ tr('保存通用 .MKP 到电脑', 'Save portable .MKP') }}</button>
-          <button class="btn btn-primary" data-testid="offline-deploy" :disabled="operationBusy || !canBuild || !disk?.available || deploymentUncertain || needsHpmFilenameUpdate || (trackPackage && counterSupport !== true) || (registerRequested && registerSupport !== true) || (needsPowerCycleFeature && powerCycleSupport !== true) || (controlRequested && controlSupport !== true) || (directRequested && (directSupport !== true || !userWordReady)) || (pairRequested && pairSupport !== true) || (pairRdpRequested && pairRdpSupport !== true) || (securityRequested && securityCapability?.requires_flash_regions && regionsSupport !== true)" @click="deploy">{{ tr('部署到 U 盘', 'Deploy to USB Drive') }}</button>
+            :disabled="operationBusy || !canBuild || selectedAlgorithms.some(a => a.source_kind === 'existing')" @click="saveLocalPackage">{{ serialEnabled ? tr('保存序列号作业（ZIP）', 'Save serial job (ZIP)') : tr('保存通用 .MKP 到电脑', 'Save portable .MKP') }}</button>
+          <button class="btn btn-primary" data-testid="offline-deploy" :disabled="operationBusy || !canBuild || !disk?.available || deploymentUncertain || needsHpmFilenameUpdate || (serialEnabled && !serialSupported) || (trackPackage && counterSupport !== true) || (registerRequested && registerSupport !== true) || (needsPowerCycleFeature && powerCycleSupport !== true) || (controlRequested && controlSupport !== true) || (directRequested && (directSupport !== true || !userWordReady)) || (pairRequested && pairSupport !== true) || (pairRdpRequested && pairRdpSupport !== true) || (securityRequested && securityCapability?.requires_flash_regions && regionsSupport !== true)" @click="deploy">{{ tr('部署到 U 盘', 'Deploy to USB Drive') }}</button>
           <span v-if="needsHpmFilenameUpdate" class="warning" data-testid="offline-hpm-filename-update">{{ tr('请升级下载器固件，以部署同名 .MKP 烧录包。', 'Update the probe firmware to deploy HPM jobs with the .MKP filename.') }}</span>
           <span v-else-if="directoryJob && featurePage != null && !(featurePage & 8)" class="muted">{{ tr('当前固件需在下载器屏幕上启动此目录中的任务。', 'Start this folder’s job on the probe screen with this firmware.') }}</span>
           <span v-if="directoryJob && deployedScriptName" class="muted">{{ deployedScriptName }}</span>
