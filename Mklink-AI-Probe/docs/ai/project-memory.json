@@ -5,7 +5,7 @@
     "url": "https://github.com/MicroKeen/Mklink-AI-Probe",
     "project_root": "Mklink-AI-Probe",
     "branch": "codex/v0.5.4-fixes",
-    "head": "Windows 0.5.4 普通 V3 加密限次候选源码为 f07a77ed，上一次本地覆盖安装为 6c24d20f。完整 Skill 为 6efeaa49，Linux 测试包为 3f524f99。",
+    "head": "Windows 上位机和完整 Skill 的 0.5.4 测试包均已从 0d7993b9 本地覆盖安装。Linux 测试包为 3f524f99。",
     "remote_head": "microkeen/main 基线 7595a0dd，开发分支跟踪 microkeen/codex/v0.5.4-fixes",
     "working_tree": "主仓库 `E:/software/HPM5300/Mklink-AI-Probe` 保留在 `codex/v0.5.2-fixes` 的 `bbd6f053`。交接时有 455 个未跟踪文件和 3 条 stash。同名远端旧分支已清理；[PR #99](https://github.com/MicroKeen/Mklink-AI-Probe/pull/99) 保留同一提交。"
   },
@@ -13,8 +13,8 @@
     "product": "维护 MKLink 烧录、调试、桌面/Web、Skill/CLI/MCP。"
   },
   "current_session": {
-    "current_task": "普通 V3 在根目录固定槽部署设备绑定的加密限次包，普通序列号作业独立计数。",
-    "status": "普通 V3 + STM32H743 真机从 2/3 调至 2/4，再到 4/4。重启后的第 5 次、旧包、异机包与改动的密文均被拒绝。最终固件另实烧普通包两次，目标 2 MiB 恢复后逐字节一致。[V3 实测](../verification/v054-secure-offline.md#普通-v3-固定槽加密限次)。"
+    "current_task": "Windows 上位机和完整 Skill 本地覆盖安装，补齐 0.5.4 版本更新说明。",
+    "status": "原安装目录与快捷方式已核对，桌面已打开脱机烧录。桌面和 Web 均验证了中英文更新记录；完整 Skill 内含同版页面和离线说明，MCP 入口已验证。[版本说明](../releases/v0.5.4.md)。"
   },
   "milestones": [
     {
@@ -35,7 +35,7 @@
     },
     {
       "area": "0.5.4 Windows 和 Skill 本地覆盖安装",
-      "result": "6efeaa49 的未签名 NSIS 从 0.5.3 原位升级，3,835 个安装文件哈希逐项匹配。完整 Skill 的 2,824 个文件逐项匹配，沿用原有解释器，MCP 公布 63 个工具，录制文件保留了分组。已安装桌面和 Web 界面均加载 4,891 行实板日志，验证原分组、移动曲线和返回实时。包和校验清单位于 F:/MKLink-Build/artifacts/v054-local-6efeaa49/；安装验收位于 F:/MKLink-Build/reports/v054-local-6efeaa49/。"
+      "result": "6efeaa49 的未签名 NSIS 从 0.5.3 原位升级，3,835 个安装文件哈希逐项匹配。完整 Skill 的 2,824 个文件逐项匹配，沿用原有解释器，MCP 公布 63 个工具，录制文件保留了分组。已安装桌面和 Web 界面均加载 4,891 行实板日志，验证原分组、移动曲线和返回实时。包和校验清单位于 F:/MKLink-Build/artifacts/v054-local-6efeaa49/；安装验收位于 F:/MKLink-Build/reports/v054-local-6efeaa49/。 0d7993b9 上位机覆盖安装逐项比对 3838 个文件，完整 Skill 比对 2828 个文件，既有配置保留。桌面及 Web 的 0.5.4 六项中英文更新记录已实际打开核对，Skill 的既有解释器成功调用 MCP。验收及截图见 F:/MKLink-Build/reports/v054-notes-0d7993b9/。"
     },
     {
       "area": "SuperWatch 切页采样和回放分组",
@@ -72,7 +72,7 @@
     "HPM6E80": "OTP Word 72 的既有永久写入授权已使用，永久写入继续暂停。"
   },
   "next_actions": [
-    "可用 Windows f07a77ed 候选与配套普通 V3/V4 固件做客户试用。正式发布另行授权。",
+    "可用 Windows 0d7993b9 候选与配套普通 V3/V4 固件做客户试用。正式发布另行授权。",
     "用候选 V3 固件及含 XMC4800 制包修复的上位机，复测 XMC4800-E196x2048 的首次擦除、实际写入、回读与完成复位。联调用 MKP 为合成测试数据，仅用于模型。",
     "待用户用原始 HEX 和相同 FLM 在 V4 上复测部署到 U 盘、脱机烧录及校验。",
     "后续 0.5.4 修复沿用当前开发分支。MCXA154 的复位反馈由下载器固件另行跟踪。"
