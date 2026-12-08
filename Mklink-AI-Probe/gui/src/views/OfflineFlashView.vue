@@ -1632,7 +1632,6 @@ onBeforeUnmount(() => {
           </select>
         </label>
         <label v-if="!ispMode && !nativeHpmJob" class="setting-row clock-row"><span>{{ hpmMode ? 'JTAG' : 'SWD' }} {{ tr('时钟', 'clock') }}</span><select :value="offlineClocks.includes(swdClock) ? swdClock : ''" class="form-select" data-testid="offline-clock" @change="swdClock = Number(($event.target as HTMLSelectElement).value)"><option v-if="!offlineClocks.includes(swdClock)" value="" disabled>{{ formatFlashClock(swdClock) }} — {{ tr('请重新选择', 'Choose again') }}</option><option v-for="hz in offlineClocks" :key="hz" :value="hz">{{ formatFlashClock(hz) }}</option></select></label>
-        <p v-if="!ispMode && !nativeHpmJob" class="muted">{{ tr('部署前会核验下载器是否支持所选时钟。', 'Deployment checks whether the probe supports the selected clock.') }}</p>
         <p v-if="!ispMode && !nativeHpmJob && hpmMode && disk?.available && !disk.flash_clocks_hz?.JTAG" class="muted">{{ tr('配置候选；连接所选探针可核对支持的 JTAG 档位。', 'Configuration choices. Connect the selected probe to confirm supported JTAG rates.') }}</p>
         <p v-if="effectiveModel === 'V2' && swdClock > 10000000" class="muted">{{ tr('V2 使用 20/30 MHz 需要固件支持高速时序。', 'V2 requires high-speed timing support for 20/30 MHz.') }}</p>
         <div class="security-settings" data-testid="offline-program-settings">
@@ -1661,26 +1660,27 @@ onBeforeUnmount(() => {
             <label class="setting-row"><span>{{ tr('累计成功上限（0 为不限）', 'Success limit (0 = unlimited)') }}</span>
               <input v-model.number="maxSuccessCount" :disabled="!trackPackage" @input="trackOverride = true" class="form-input" type="number" min="0" max="999999" step="1" data-testid="offline-count-limit"></label>
             <p v-if="!validCount" class="warning" role="alert">{{ tr('请输入 0 到 999999 的整数。', 'Enter a whole number from 0 to 999999.') }}</p>
-            <p v-if="finiteQuota && !issuerCredential && !issuerError" class="security-reason">{{ tr('未选凭据，本次作业不限制成功次数。', 'No credential selected. This deployment has no success limit.') }}</p>
             <p v-if="finiteQuota && secureQuotaCapable && !newBatchSupported" class="warning">{{ tr('加密包从零计数需要升级下载器固件。', 'Update the probe firmware to start a new encrypted batch.') }}</p>
             <p v-if="serialEnabled" class="security-reason">{{ tr('重新部署原始固件后，序列号从起始值重新分配。新批次需要连续编号时，请先修改起始值。', 'Redeploying the source image restarts serial numbers at the configured start. Adjust it for consecutive batches.') }}</p>
-            <template v-if="finiteQuota && secureQuotaCapable">
-              <p v-if="!quotaStagingSupported" class="warning">{{ tr('请升级下载器固件，以支持激活 .TMP 限次包。', 'Update the probe firmware to activate a staged quota package.') }}</p>
-              <p v-else-if="!localIssuer" class="warning">{{ tr('请在制包电脑本机连接下载器后选择凭据。', 'Connect the probe directly to the issuing computer to select the credential.') }}</p>
-              <template v-else>
-                <div class="setting-row">
-                  <span>{{ tr('制包方凭据', 'Issuer credential') }}</span>
-                  <label class="btn issuer-picker">{{ tr('选择凭据', 'Select credential') }}
-                    <input type="file" accept=".mkkey" data-testid="offline-issuer-file" :disabled="savingCredential" :aria-describedby="guiId('issuer-status')" @change="selectIssuerCredential">
-                  </label>
-                  <span :id="guiId('issuer-status')" class="issuer-status" role="status" data-testid="offline-issuer-status">{{ issuerCredential ? tr('当前凭据：', 'Current credential: ') + issuerCredential.name : tr('尚未选择凭据', 'No credential selected') }}</span>
-                  <button v-if="issuerCredential || issuerError" type="button" class="btn" @click="issuerCredential = null; issuerError = ''">{{ tr('清除选择', 'Clear selection') }}</button>
-                  <span v-if="issuerError" class="warning" role="alert">{{ issuerError }}</span>
+            <div v-if="finiteQuota" class="issuer-field">
+              <template v-if="secureQuotaCapable && quotaStagingSupported && localIssuer">
+                <div class="issuer-heading">
+                  <span :id="guiId('issuer-label')">{{ tr('制包方凭据', 'Issuer credential') }}</span>
+                  <button v-if="issuerCredential || issuerError" type="button" class="issuer-clear" :disabled="savingCredential || operationBusy"
+                    :aria-label="tr('清除凭据选择', 'Clear credential selection')" @click="issuerCredential = null; issuerError = ''">{{ tr('清除', 'Clear') }}</button>
                 </div>
-                <button type="button" class="btn" :disabled="savingCredential || operationBusy" @click="createIssuerCredential">{{ tr('生成并保存新凭据', 'Create and save a credential') }}</button>
-                <p class="security-reason">{{ tr('首次部署会将未配对的下载器绑定到此凭据。用原始 HEX/BIN 和同一凭据重新部署后，计数从 0 开始，此授权的旧包失效。只将 .MKP 交给工位。', 'First deployment pairs an unpaired probe with this credential. Redeploying the original HEX/BIN with the same credential resets the count and invalidates earlier packages for this job. Give the operator only the .MKP.') }}</p>
+                <div class="issuer-actions" role="group" :aria-labelledby="guiId('issuer-label')">
+                  <label class="btn issuer-picker">{{ tr('选择凭据', 'Select credential') }}
+                    <input type="file" accept=".mkkey" data-testid="offline-issuer-file" :disabled="savingCredential || operationBusy" :aria-describedby="guiId('issuer-status')" @change="selectIssuerCredential">
+                  </label>
+                  <button type="button" class="btn" :disabled="savingCredential || operationBusy" @click="createIssuerCredential">{{ tr('生成凭据', 'Create credential') }}</button>
+                </div>
               </template>
-            </template>
+              <p v-else-if="secureQuotaCapable && !quotaStagingSupported" class="warning">{{ tr('请升级下载器固件以部署限次包。', 'Update the probe firmware to deploy quota packages.') }}</p>
+              <p v-else-if="secureQuotaCapable && !localIssuer" class="warning">{{ tr('请在制包电脑上连接下载器并选择凭据。', 'Connect the probe to the issuing computer to select a credential.') }}</p>
+              <p :id="guiId('issuer-status')" class="issuer-status" :class="{ warning: issuerError }" :role="issuerError ? 'alert' : 'status'"
+                data-testid="offline-issuer-status" :title="issuerCredential?.name">{{ issuerError || issuerCredential?.name || tr('未选凭据，本次不限次。', 'No credential selected. Runs are unlimited.') }}</p>
+            </div>
           </template>
           <p v-if="hpmBinary && disk?.available && featurePage != null && !hpmTransportSupport" class="warning">
             {{ tr('请升级普通 V4 固件，以支持当前 HPM 下载方式的加密限次和序列号。', 'Update the V4 probe firmware for quota and serial support on this HPM interface.') }}
@@ -1842,10 +1842,25 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-.issuer-picker { position: relative; justify-self: start; cursor: pointer; }
+.security-option.count-toggle { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--border-subtle); }
+.issuer-field {
+  display: grid;
+  gap: 7px;
+  min-width: 0;
+  margin: 0 0 12px;
+}
+.issuer-heading { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; color: var(--muted); font-size: 12px; }
+.issuer-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+.issuer-actions .btn { display: flex; align-items: center; justify-content: center; min-height: 30px; padding: 4px 6px; box-sizing: border-box; text-align: center; }
+.issuer-picker { position: relative; min-width: 0; overflow: hidden; cursor: pointer; }
 .issuer-picker input[type="file"] { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
-.issuer-picker:focus-within { outline: 2px solid currentColor; outline-offset: 2px; }
-.issuer-status { overflow-wrap: anywhere; }
+.issuer-picker:focus-within { outline: 2px solid var(--accent); outline-offset: 2px; }
+.issuer-clear { padding: 1px 3px; border: 0; background: transparent; color: var(--accent); font: inherit; cursor: pointer; }
+.issuer-clear:hover { text-decoration: underline; }
+.issuer-field p { margin: 0; }
+.issuer-status { min-width: 0; overflow-wrap: anywhere; font-size: 11px; line-height: 1.45; }
+.issuer-status:not(.warning) { color: var(--muted); }
+.issuer-status[title]:not(.warning) { color: var(--fg); }
 .erase-disclosure { margin: 8px 0 0; padding: 0; }
 .erase-heading { cursor: pointer; color: var(--fg); font-size: 12px; font-weight: 600; }
 .erase-heading::marker { color: var(--muted); }

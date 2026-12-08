@@ -104,7 +104,7 @@ describe('OfflineFlashView', () => {
       await input.trigger('change')
     }
     const file = new File([new Uint8Array(32)], 'bench.mkkey')
-    expect(status.text()).toContain('尚未选择凭据')
+    expect(status.text()).toBe('未选凭据，本次不限次。')
     await select([file])
     expect(wrapper.find('[data-testid="offline-export"]').exists()).toBe(false)
     expect(status.text()).toContain('bench.mkkey')
@@ -113,10 +113,13 @@ describe('OfflineFlashView', () => {
     await select([file])
     expect(status.text()).toContain('bench.mkkey')
     await select([new File(['bad'], 'bad.mkkey')])
-    expect(status.text()).toContain('尚未选择凭据')
+    expect(status.attributes('role')).toBe('alert')
     expect(wrapper.text()).toContain('32 字节')
     await select([file])
     expect(wrapper.text()).not.toContain('32 字节')
+    expect(status.text()).toBe('bench.mkkey')
+    await wrapper.get('button[aria-label="清除凭据选择"]').trigger('click')
+    expect(status.text()).toBe('未选凭据，本次不限次。')
   })
 
   it.each([['debug', 0x4000], ['hpm_rom_isp_uart', 0x8000]] as const)(
