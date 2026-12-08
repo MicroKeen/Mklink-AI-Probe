@@ -3012,7 +3012,7 @@ class SuperWatchStreamManager:
                     self._layout_boundary_pending = True
                 self._metadata_version += 1
                 self._config_generation += 1
-            payload = encode_superwatch_metadata(self._metadata_version, channels,
+            payload = encode_superwatch_metadata(self._metadata_version, channels, sample_period_ms=self._interval * 1000,
                 continues_from=self._metadata_version - 1 if changed and continuation else None)
             self._published_metadata_signature = signature
             self._metadata_cache = (
@@ -3273,6 +3273,8 @@ class SuperWatchStreamManager:
         normalized = normalize_superwatch_interval(interval)
         with self._read_lock:
             self._interval = normalized
+            if self._running:
+                self._rebuild_metadata_cache_locked(publish=True)
             self._rate_timestamps.clear()
             self._actual_rate = 0.0
         self._dump_restart.set()

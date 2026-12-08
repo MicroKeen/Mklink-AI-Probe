@@ -416,10 +416,12 @@ def decode_rtt_lines(payload: bytes, item_count: int) -> tuple[RttLine, ...]:
     return tuple(lines)
 
 
-def encode_superwatch_metadata(version: int, channels, *, continues_from=None) -> bytes:
+def encode_superwatch_metadata(version: int, channels, *, continues_from=None, sample_period_ms=None) -> bytes:
     if isinstance(version, bool) or not isinstance(version, int) or version <= 0:
         raise ValueError("SuperWatch metadata version must be positive")
     document = {"version": version, "channels": list(channels)}
+    if sample_period_ms is not None:
+        document["sample_period_ms"] = sample_period_ms
     if continues_from is not None:
         document["continues_from"] = continues_from
     return json.dumps(document, ensure_ascii=False, separators=(",", ":")).encode("utf-8")

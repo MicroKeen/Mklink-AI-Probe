@@ -2485,6 +2485,33 @@ describe('VOFA viewer hot path source guard', () => {
     }
   })
 
+  it('orders hover values by visible pane and signal order after group moves or hiding a trace', async () => {
+    const runtime = await loadRttViewerRuntime('SuperWatch', 1024)
+    try {
+      const names = ['C','D','A','B']
+      const panes = [{id:'top', name:'电流', height:200}, {id:'bottom', name:'角度', height:200}]
+      const workspace = {version:2, defaultGroup:'top', groups:panes, panes,
+        signals:{A:{pane:'top', order:2}, D:{pane:'top', order:1}, B:{pane:'bottom'}, C:{pane:'bottom'}}}
+      runtime.viewer.configureBinaryChannels(names.map(name => ({name})))
+      runtime.viewer.setWorkspace(workspace)
+      runtime.viewer.acceptBinaryBatch({sequence:1n, timestampNs:600_000_000n, itemCount:601, channelCount:4,
+        layout:'sample-major-float32', times:Float64Array.from({length:601}, (_,i)=>i).buffer,
+        values:new Float32Array(601*4).fill(1).buffer})
+      runtime.viewer.renderBinaryFrame()
+      runtime.probe.hover.active = true
+      const readout = () => {
+        document.getElementById('chart')!.dispatchEvent(new MouseEvent('mousemove',{clientX:400,clientY:100}))
+        return [...document.querySelectorAll('#tooltip .tooltip-group,#tooltip .tooltip-label')].map(el=>el.textContent)
+      }
+      expect(readout()).toEqual(['电流','D:','A:','角度','C:','B:'])
+      runtime.viewer.setWorkspace({...workspace, panes:[...panes].reverse()})
+      runtime.viewer.setHiddenChannels(['C'])
+      expect(readout()).toEqual(['角度','B:','电流','D:','A:'])
+      runtime.viewer.setHiddenChannels(['B','C'])
+      expect(readout()).toEqual(['D:','A:'])
+    } finally { runtime.cleanup() }
+  })
+
   it('toggles the SuperWatch hover probe with a plain-left plot click', async () => {
     mocks.binary.waveformBatch = shallowRef(null)
     mocks.binary.envelope = shallowRef(null)

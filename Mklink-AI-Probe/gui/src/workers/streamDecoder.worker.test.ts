@@ -187,6 +187,27 @@ describe('StreamDecoder worker controller', () => {
     expect(messages.at(-1)).not.toHaveProperty('sampleTiming')
   })
 
+  it('keeps unmarked timestamp gaps across batches and frozen zoom without reporting data loss', () => {
+    const { decoder, messages } = setup()
+    decoder.handle({type: 'configure', capacity: 20, channelCount: 1})
+    const send = (seq: number, payload: Uint8Array, count: number, flags: number) => decoder.handle({
+      type: 'frame', buffer: frame(BigInt(seq), count, payload, StreamType.SUPERWATCH, 1n, flags),
+      connectionGeneration: 1, frameTicket: seq,
+    })
+    send(1, new TextEncoder().encode(JSON.stringify({version: 1, channels: [{name: 'tick'}], sample_period_ms: .04})), 0, 2)
+    send(2, continuitySamples(0n, [0, .10, .20, .30, .40, .75]), 6, 4)
+    send(3, continuitySamples(6n, [2.55, 2.65]), 2, 4)
+    decoder.handle({type: 'waveform-freeze', frozen: true})
+    for (const [start, end] of [[0, 3], [1, 2]]) {
+      decoder.handle({type: 'visible-range', requestId: 1, start, end, pixelWidth: 200, gapThresholdMs: .08})
+      const msg = messages.at(-1)
+      if (msg?.type !== 'render-envelope') throw new Error('no envelope')
+      expect([...msg.sampleTiming!.emptyIntervals!]).toEqual([.75, 2.55])
+      expect(msg.sampleTiming!.gapCount).toBe(0)
+      expect(new Uint8Array(msg.sampleTiming!.columns).some(Boolean)).toBe(false)
+      expect([...new Uint32Array(msg.sampleTiming!.segmentIds)]).toEqual(start === 0 ? [0,0,0,0,0,0,1,1] : [])
+    }
+  })
   it('never reports estimated legacy timestamps as observed sample gaps', () => {
     const { decoder, messages } = setup()
     decoder.handle({ type: 'configure', capacity: 8, channelCount: 1 })

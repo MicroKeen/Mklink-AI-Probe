@@ -1,3 +1,4 @@
+import { SampleCadence, TIME_GAP } from './sample_cadence.js';
 import { openRecording } from './recording_file.js';
 import { lowerBound } from './superwatch_replay_data.js';
 import { signalFormula } from './signal_formula.js';
@@ -64,15 +65,30 @@ export async function indexedWaveform(file) {
   const tracks = new Map(), cache = new Map();
   const ends = blocks.map(b => b.end);
   let rows = 0, values = 0;
+  // Opening/scrolling the overview must not inflate all payloads. Indexed
+  // start/end stamps cover block boundaries, including runs of one-row blocks.
+  let previousPeriod = 0, indexCadence = new SampleCadence();
   for (const [index, block] of blocks.entries()) {
+    const period = block.rows > 1 ? (block.end - block.start) / (block.rows - 1) : previousPeriod;
+    block.period = previousPeriod || period;
+    const timeGap = indexCadence.observe(block.start, period);
+    if (block.rows > 1 && period > 0) {
+      indexCadence = new SampleCadence(period);
+      indexCadence.observe(block.end);
+      previousPeriod = period;
+    }
     rows += block.rows;
     block.entries = [];
     for (const [name, track] of Object.entries(block.tracks)) {
       if (!tracks.has(name)) tracks.set(name, { entries: [], gaps: [], count: 0 });
       const channel = tracks.get(name), previous = channel.entries.at(-1);
-      const gap = previous ? block.gap || (previous.index + 1 < index ? 2 : 0) : 0;
+      let gap = previous ? block.gap : 0;
+      if (previous && !gap) {
+        if (previous.index + 1 < index) gap = 2;
+        else if (timeGap) gap = TIME_GAP;
+      }
       const entry = { name, index, block, track, segment: (previous?.segment || 0) + Number(!!gap) };
-      if (gap & 1) channel.gaps.push([previous.track[7], track[1]]);
+      if (gap) channel.gaps.push([previous.track[7], track[1], gap]);
       channel.entries.push(entry);
       block.entries.push(entry);
       channel.count += track[0]; values += track[0];
@@ -86,6 +102,7 @@ export async function indexedWaveform(file) {
       name, { times: new Float64Array(track[0]), values: new Float64Array(track[0]), count: 0 },
     ]));
     const text = await (await recording.payload(block)).text();
+    const cadence = new SampleCadence(block.period), breaks = [];
     let rows = 0, previous = block.start;
     for (const line of text.split('\n')) {
       if (!line) continue;
@@ -93,6 +110,7 @@ export async function indexedWaveform(file) {
       if (row.event === 'discontinuity') continue;
       if (!Number.isFinite(row._t) || row._t < previous || row._t > block.end)
         throw new Error('Sample timestamp does not match the block index');
+      if (cadence.observe(row._t)) breaks.push([previous, row._t]);
       previous = row._t; rows++;
       for (const [name, value] of Object.entries(row)) {
         if (name === '_t') continue;
@@ -106,7 +124,7 @@ export async function indexedWaveform(file) {
     if (block.rows !== rows || [...channels.values()].some(c => c.count !== c.times.length))
       throw new Error('Sample count does not match the block index');
     if (cache.size >= 4) cache.delete(cache.keys().next().value);
-    const data = { origin: block.start, channels };
+    const data = { origin: block.start, channels, breaks };
     cache.set(block, data);
     return data;
   }
@@ -118,7 +136,7 @@ export async function indexedWaveform(file) {
     for (const name of names) {
       if (!tracks.has(name)) continue;
       const formula = Object.hasOwn(formulas, name) ? formulas[name] : '';
-      selected.set(name, { formula, bins: envelope(width, start, span, formula) });
+      selected.set(name, { formula, bins: envelope(width, start, span, formula), breaks: [], interiorCount: 0 });
     }
     // Read each intersecting block at most once for all selected signals.
     for (let i = lowerBound(ends, left); i < blocks.length && blocks[i].start <= right; i++) {
@@ -131,7 +149,7 @@ export async function indexedWaveform(file) {
         if (overview || (!out.formula && t[1] >= left && t[7] <= right && samePixel)) {
           let last = null;
           for (const j of [1, 3, 5, 7].sort((a,b) => t[a]-t[b])) {
-            if (t[j] !== last && t[j] >= left && t[j] <= right) out.bins.add(t[j]-origin, t[j+1], segment);
+            if (t[j] !== last && t[j] >= left && t[j] <= right) out.bins.add(t[j]-origin, t[j+1], segment + out.interiorCount);
             last = t[j];
           }
         } else {
@@ -139,7 +157,13 @@ export async function indexedWaveform(file) {
           const c = data.channels.get(name);
           if (!c) throw new Error('Channel missing from indexed block');
           const from = lowerBound(c.times, left - data.origin), to = lowerBound(c.times, right - data.origin, true);
-          for (let j = from; j < to; j++) out.bins.add(c.times[j] + (data.origin-origin), c.values[j], segment);
+          let boundary = 0;
+          for (let j = from; j < to; j++) {
+            while (boundary < data.breaks.length && c.times[j] >= data.breaks[boundary][1] - data.origin) boundary++;
+            out.bins.add(c.times[j] + (data.origin-origin), c.values[j], segment + out.interiorCount + boundary);
+          }
+          out.interiorCount += data.breaks.length;
+          for (const b of data.breaks) if (b[1] > left && b[0] < right) out.breaks.push(b);
         }
       }
     }
@@ -147,9 +171,11 @@ export async function indexedWaveform(file) {
     for (const [name, out] of selected) {
       const { entries, gaps } = tracks.get(name);
       const columns = new Uint8Array(width);
-      for (const [before, after] of gaps) {
+      for (const [before, after, reason] of gaps) {
         if (before >= right) break;
         if (after <= left) continue;
+        out.breaks.push([before, after]);
+        if (!(reason & 1)) continue;
         const x = Math.max(0, Math.floor((before-left)/span*width));
         columns.fill(1, x, Math.min(width, Math.max(x+1, Math.ceil((after-left)/span*width))));
       }
@@ -163,7 +189,8 @@ export async function indexedWaveform(file) {
           if (i >= 0) latest = c.values[i];
         }
       }
-      channels.push({ name, ...out.bins.finish(), columns, latest });
+      const emptyIntervals = out.breaks.sort((a,b) => a[0]-b[0]).flatMap(b => [b[0]-origin, b[1]-origin]);
+      channels.push({ name, ...out.bins.finish(), columns, emptyIntervals, latest });
     }
     return { start, end, position, width, channels };
   }

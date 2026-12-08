@@ -271,7 +271,8 @@ function channelDefaultColor(name, color) {
 var hiddenChannelNames = {};
 var FIELD_ORDER = [];
 var fieldOrderDirty = true;
-function markFieldOrderDirty() { fieldOrderDirty = true; }
+var workspaceFieldOrder = null;
+function markFieldOrderDirty() { fieldOrderDirty = true; workspaceFieldOrder = null; }
 function sortedFieldNames() {
   if (fieldOrderDirty) {
     FIELD_ORDER = Object.keys(FIELDS);
@@ -504,6 +505,7 @@ function applyWorkspace(value) {
   if (signature === workspaceSignature) return;
   workspaceSignature=signature;
   watchWorkspace = value;
+  workspaceFieldOrder = null;
   panelStyleCache = Object.create(null);
   Object.keys(FIELDS).forEach(function(name) {
     if (/^#[0-9a-fA-F]{6}$/.test(signalStyle(name).color || '')) FIELDS[name].color = signalStyle(name).color;
@@ -727,24 +729,27 @@ function hideChartLegend() { setChartLegendVisible(false); }
 function showChartLegend() { setChartLegendVisible(true); }
 function revealChartLegendAfterAction() { showChartLegend(); }
 
-function visibleChartChannelNames(includeHidden) {
-  var names = [];
-  var sorted = sortedFieldNames();
-  for (var i = 0; i < sorted.length; i++) {
-    var name = sorted[i];
-    var meta = FIELDS[name];
-    if (!meta || (!includeHidden && !meta.visible) || (CHANNEL_METADATA[name] && CHANNEL_METADATA[name].source === 'struct')) continue;
-    names.push(name);
-  }
-  if (IS_SUPERWATCH_MODE && watchWorkspace) {
-    var groups = new Map((watchWorkspace.groups || []).map(function(group, index) { return [group.id, index]; }));
-    names.sort(function(a, b) {
-      var sa = signalStyle(a), sb = signalStyle(b);
-      return (groups.get(sa.group || watchWorkspace.defaultGroup) ?? 0) - (groups.get(sb.group || watchWorkspace.defaultGroup) ?? 0)
-        || (sa.order ?? Infinity) - (sb.order ?? Infinity);
+function chartFieldOrder() {
+  if (!IS_SUPERWATCH_MODE || !watchWorkspace) return sortedFieldNames();
+  if (!workspaceFieldOrder) {
+    // Match the visible plot stack. A stable sort retains the sidebar's channel
+    // order for signals that have never been dragged to an explicit position.
+    var panes = new Map(watchWorkspace.panes.map(function(pane, i) { return [pane.id, i]; }));
+    var names = new Set(binaryChannelNames || []);
+    Object.keys(FIELDS).forEach(function(name) { names.add(name); });
+    workspaceFieldOrder = Array.from(names).filter(function(name) { return Object.hasOwn(FIELDS, name); });
+    workspaceFieldOrder.sort(function(a,b) {
+      return (panes.get(assignedPane(watchWorkspace,a)) ?? 0) - (panes.get(assignedPane(watchWorkspace,b)) ?? 0)
+        || (signalStyle(a).order ?? Infinity) - (signalStyle(b).order ?? Infinity);
     });
   }
-  return names;
+  return workspaceFieldOrder;
+}
+
+function visibleChartChannelNames(includeHidden) {
+  return chartFieldOrder().filter(function(name) {
+    return (includeHidden || FIELDS[name].visible) && CHANNEL_METADATA[name]?.source !== 'struct';
+  });
 }
 
 function updateChartLegend() {
@@ -3375,6 +3380,7 @@ function configureBinaryChannels(channels, continuing) {
   if (continuing && IS_SUPERWATCH_MODE) {
     nextNames.forEach(function(name) { delete _removedChannels[name]; });
     binaryChannelNames = nextNames;
+    workspaceFieldOrder = null;
     binaryChannelIndex = Object.fromEntries(nextNames.map(function(name, i) { return [name, i]; }));
     binaryChannelSignature = nextSignature;
     binaryEnvelope = null;
@@ -3432,6 +3438,7 @@ function configureBinaryChannels(channels, continuing) {
   if (cursorMode) cursorMode.style.display = 'none';
 
   binaryChannelNames = nextNames;
+  workspaceFieldOrder = null;
   binaryChannelIndex = {};
   for (var channelIndex = 0; channelIndex < nextNames.length; channelIndex++) {
     binaryChannelIndex[nextNames[channelIndex]] = channelIndex;
@@ -3678,7 +3685,8 @@ function parseBinaryEnvelope(envelope) {
         columns.length !== envelope.pixelWidth || segments.length !== envelope.pointCount) return null;
     timing = { startMs: supplied.startMs, endMs: supplied.endMs, thresholdMs: supplied.thresholdMs,
       maxIntervalMs: supplied.maxIntervalMs, intervalCount: supplied.intervalCount, gapCount: supplied.gapCount,
-      columns: columns, segmentIds: segments };
+      columns: columns, segmentIds: segments, emptyIntervals: supplied.emptyIntervals,
+      channelIntervals: supplied.channelIntervals };
   }
   return { times: times, timeIndices: timeIndices, values: values, offsets: offsets, sampleTiming: timing };
 }
@@ -3702,24 +3710,40 @@ function getBinaryEnvelopeChannelRange(name) {
     : null;
 }
 
+// Bounds come from original neighbours, also when both fall outside the viewport.
+function emptyIntervalMs(channel, targetMs) {
+  var timing = binaryEnvelope.sampleTiming;
+  var bounds = timing && (timing.channelIntervals ? timing.channelIntervals[channel] : timing.emptyIntervals);
+  if (!bounds || !bounds.length) return 0;
+  var lo = 0, hi = bounds.length / 2;
+  while (lo < hi) {
+    var mid = (lo + hi) >>> 1;
+    if (bounds[mid * 2 + 1] <= targetMs) lo = mid + 1;
+    else hi = mid;
+  }
+  return bounds[lo * 2] < targetMs && targetMs < bounds[lo * 2 + 1]
+    ? bounds[lo * 2 + 1] - bounds[lo * 2] : 0;
+}
+
 function nearestBinaryEnvelopeSample(name, viewTime) {
   if (!IS_SUPERWATCH_MODE || !binaryEnvelope || binaryTimeOrigin === null) return null;
   var channel = binaryChannelIndex[name];
   if (channel === undefined) return null;
   var targetMs = (binaryTimeOrigin + viewTime) * 1000;
+  if (emptyIntervalMs(channel, targetMs)) return null;
   var start = binaryEnvelope.offsets[channel];
   var end = binaryEnvelope.offsets[channel + 1];
-  var best = null;
-  var bestDistance = Infinity;
-  for (var point = start; point < end; point++) {
-    var timeMs = binaryEnvelope.times[binaryEnvelope.timeIndices[point]];
-    var distance = Math.abs(timeMs - targetMs) / 1000;
-    if (distance < bestDistance) {
-      bestDistance = distance;
-      best = { value: binaryEnvelope.values[point], distance: distance };
-    }
+  if (start === end) return null;
+  var lo = start, hi = end;
+  var times = binaryEnvelope.times, indices = binaryEnvelope.timeIndices;
+  while (lo < hi) {
+    var mid = (lo + hi) >>> 1;
+    if (times[indices[mid]] < targetMs) lo = mid + 1;
+    else hi = mid;
   }
-  return best;
+  var point = lo;
+  if (lo === end || (lo > start && targetMs - times[indices[lo - 1]] <= times[indices[lo]] - targetMs)) point--;
+  return { value: binaryEnvelope.values[point], distance: Math.abs(times[indices[point]] - targetMs) / 1000 };
 }
 
 function renderBinaryEnvelope(envelope, renderWhilePaused) {
@@ -3916,7 +3940,7 @@ function beginReplay(metadata, control) {
   setHiddenChannels([]);
   replayLiveChannels = liveChannels;
   replaySession = {control: control, playing: false, duration: Math.max(.001, metadata.duration), liveHidden: liveHidden, liveSpan: liveSpan, liveSignals: liveSignals, liveSignalsOverride: liveSignalsOverride, liveWorkspace: liveWorkspace, liveY: liveY,
-    overview: Object.fromEntries((metadata.overview || []).map(function(channel) { return [channel.name, channel.points]; }))};
+    overview: Object.fromEntries((metadata.overview || []).map(function(channel) { return [channel.name, channel.points.map(function(p, i) { return [p[0], p[1], channel.segments?.[i] || 0]; })]; }))};
   binaryTimeOrigin = 0;
   binaryBufferStart = 0;
   binaryBufferEnd = replaySession.duration;
@@ -3970,6 +3994,7 @@ function renderReplayView(view) {
     times: new Float64Array(times).buffer, timeIndices: new Uint32Array(indices).buffer,
     values: new Float64Array(values).buffer, channelOffsets: new Uint32Array(offsets).buffer,
     sampleTiming: { thresholdMs: .020, maxIntervalMs: null, intervalCount: 0, gapCount: 0,
+      channelIntervals: view.channels.map(function(c) { return (c.emptyIntervals || []).map(function(s) { return s * 1000; }); }),
       startMs: view.start * 1000, endMs: view.end * 1000, columns: columns.buffer, segmentIds: new Uint32Array(segments).buffer }}, true);
   updateUI(); updateWatchTable();
 }
@@ -5114,13 +5139,19 @@ function drawChart() {
     }
     var hoverT = tMin + (mx - ml) / pw * (tMax - tMin);
     var lines = ['<span class="tooltip-row" style="color:var(--dim);font-size:11px">' + escapeHtml(formatTimeAxisValue(hoverT)) + '</span>'];
-    for (var k in FIELDS) {
+    var emptyDuration = 0, lastPane = null;
+    var hoverNames = IS_SUPERWATCH_MODE ? chartFieldOrder() : Object.keys(FIELDS);
+    for (var hoverIndex = 0; hoverIndex < hoverNames.length; hoverIndex++) {
+      var k = hoverNames[hoverIndex];
       if (focusedCurve && k !== focusedCurve) continue;
       var hoverRing = FIELDS[k].ringBuf;
       if (!FIELDS[k].visible || (hoverRing.count < 1 && !binaryEnvelope)) continue;
       var hoverSample = IS_SUPERWATCH_MODE && binaryEnvelope
         ? nearestBinaryEnvelopeSample(k, hoverT)
         : hoverRing.nearestSample(hoverT);
+      if (!hoverSample && IS_SUPERWATCH_MODE && binaryEnvelope && binaryTimeOrigin !== null) {
+        emptyDuration = Math.max(emptyDuration, emptyIntervalMs(binaryChannelIndex[k], (binaryTimeOrigin + hoverT) * 1000));
+      }
       var bestY = hoverSample ? hoverSample.value : null;
       var bestDist = hoverSample ? hoverSample.distance : Infinity;
       if (bestY !== null && bestDist < (tMax - tMin) / pw * 15) {
@@ -5135,6 +5166,13 @@ function drawChart() {
         }
         var enumName = _resolveEnumName(k, bestY);
         if (enumName) tipVal = enumName + ' (' + tipVal + ')';
+        if (!focusedCurve && workspacePanels && workspacePanels.length > 1) {
+          var hoverPane = panelForSignal(k);
+          if (hoverPane !== lastPane) {
+            lines.push('<strong class="tooltip-group">' + escapeHtml(hoverPane.name) + '</strong>');
+            lastPane = hoverPane;
+          }
+        }
         lines.push(
           '<span class="tooltip-row">' +
           '<span class="tooltip-swatch" style="background:' + FIELDS[k].color + '"></span>' +
@@ -5143,6 +5181,10 @@ function drawChart() {
           '</span>'
         );
       }
+    }
+    if (lines.length === 1 && emptyDuration > 0) {
+      lines.push('<span class="tooltip-row">' + (CONFIG.lang === 'en' ? 'No samples' : '此段无采样')
+        + ' · ' + formatSampleInterval(emptyDuration) + '</span>');
     }
     if (lines.length) {
       tooltip.innerHTML = lines.join('');
@@ -5663,14 +5705,14 @@ function drawMinimap() {
   for (var ni = 0; ni < names.length; ni++) {
     var meta = FIELDS[names[ni]];
     var replayOverview = replaySession && replaySession.overview[names[ni]];
-    if (replayOverview && signalStyle(names[ni]).formula) replayOverview = replayOverview.map(function(point) { return [point[0], calculatedValue(names[ni], point[1])]; }).filter(function(point) { return Number.isFinite(point[1]); });
+    if (replayOverview && signalStyle(names[ni]).formula) replayOverview = replayOverview.map(function(point) { return [point[0], calculatedValue(names[ni], point[1]), point[2]]; }).filter(function(point) { return Number.isFinite(point[1]); });
     if (meta.visible && replayOverview && replayOverview.length) {
       var overviewMin = Infinity, overviewMax = -Infinity;
       replayOverview.forEach(function(point) { overviewMin = Math.min(overviewMin, point[1]); overviewMax = Math.max(overviewMax, point[1]); });
       minimapCtx.strokeStyle = meta.color; minimapCtx.lineWidth = 1; minimapCtx.beginPath();
       replayOverview.forEach(function(point, index) {
         var x = mtx(point[0]), y = H - (point[1] - overviewMin) / (overviewMax - overviewMin || 1) * (H - 4) - 2;
-        if (index === 0) minimapCtx.moveTo(x, y); else minimapCtx.lineTo(x, y);
+        if (index === 0 || point[2] !== replayOverview[index - 1][2]) minimapCtx.moveTo(x, y); else minimapCtx.lineTo(x, y);
       });
       minimapCtx.stroke(); continue;
     }
@@ -5704,6 +5746,8 @@ function drawMinimap() {
       var minimapStart = binaryEnvelope.offsets[minimapChannel];
       var minimapEnd = binaryEnvelope.offsets[minimapChannel + 1];
       for (var minimapPoint = minimapStart; minimapPoint < minimapEnd; minimapPoint++) {
+        var ids = binaryEnvelope.sampleTiming && binaryEnvelope.sampleTiming.segmentIds;
+        if (ids && ids[minimapPoint] !== ids[minimapPoint - 1]) started = false;
         var minimapTimeIndex = binaryEnvelope.timeIndices[minimapPoint];
         var minimapTime = binaryEnvelope.times[minimapTimeIndex] / 1000 - binaryTimeOrigin;
         var envelopePx = mtx(minimapTime);

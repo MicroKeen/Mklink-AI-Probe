@@ -43,6 +43,24 @@ describe('indexed capture playback', () => {
     expect(view.channels[0].columns[0]).toBe(1)
     expect(slices.mock.calls.filter(c => payloads.includes(c[0]!)).map(c=>c[0])).toEqual([payloads[1]])
   })
+  it('breaks both tracks inside and between unmarked blocks, including a viewport wholly inside a gap', async () => {
+    const { file } = capture('superwatch', [[0,1,2,3,4,25,26,27,28], [80,81,82,83,84]].map(ts => ({
+      meta: {start:ts[0], end:ts.at(-1), rows:ts.length, gap:0, loss:false, tracks:Object.fromEntries(
+        ['a','b'].map(name => [name, [ts.length,ts[0],0,ts[0],0,ts.at(-1),1,ts.at(-1),1]]))},
+      rows: ts.map((_t,i) => ({_t, a:i, b:-i})),
+    })))
+    const reader = await indexedWaveform(file)
+    for (const channel of (await reader.range(0,84,84,240,['a','b'],false)).channels) {
+      expect(channel.segments).toEqual([0,0,0,0,0,1,1,1,1,2,2,2,2,2])
+      expect(channel.emptyIntervals).toEqual([4,25,28,80])
+      expect(channel.columns.some(Boolean)).toBe(false)
+    }
+    for (const [start, end, before, after] of [[8,12,4,25],[40,44,28,80]]) {
+      const [channel] = (await reader.range(start,end,end,100,['a'],false)).channels
+      expect(channel.points).toEqual([])
+      expect(channel.emptyIntervals).toEqual([before,after])
+    }
+  })
   it.each([false, true])('reads recorded groups and late channel membership (interrupted=%s)', async interrupted => {
     const layout = {groups: [{name:'Main', height:240}, {name:'Pair', height:200}], defaultGroup:0}
     const { file } = capture('superwatch', ['a', 'b'].map((name, i) => ({

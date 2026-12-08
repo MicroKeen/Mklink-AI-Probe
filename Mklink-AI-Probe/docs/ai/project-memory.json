@@ -13,8 +13,8 @@
     "product": "维护 MKLink 烧录、调试、桌面/Web、Skill/CLI/MCP。"
   },
   "current_session": {
-    "current_task": "适配普通 V4 的 HPM JTAG 和 UART ISP 脱机加密限次、随程序写入序列号。",
-    "status": "HPM1 上位机代码、365 项相关后端测试、94 项脱机界面测试和 Edge 两协议界面检查通过。真实制包入口已提供双协议普通包、STA 和公开密封向量。Windows 候选 eb8fa7b8 已在 F13E 与 HPM5301 上实测 JTAG 普通、加密序列号及限次，详见[验证记录](../verification/v054-secure-offline.md#hpm5301)。UART ISP 等待现场切线。"
+    "current_task": "修复 SuperWatch 采样空档跨段连线，按波形分组显示悬停读数。HPM5301 的 UART ISP 实测等待用户切换接线。",
+    "status": "普通 V3 与 STM32H743 的双通道采集及历史 MKLog 回放均已在候选生产页面验证。已确认空档提示、按组排序及隐藏变量，并与已安装版比较绘图耗时。见[显示验证](../verification/v054-superwatch-display.md)。HPM5301 的 JTAG 验收与 UART ISP 待办见[脱机验证](../verification/v054-secure-offline.md#hpm5301)。"
   },
   "milestones": [
     {
@@ -39,7 +39,7 @@
     },
     {
       "area": "SuperWatch 切页采样和回放分组",
-      "result": "普通 V4.8.1 + STM32H743，SWD 30 MHz，三通道、1 ms。停留、切到 RTT、切页并发送 15 字节、先停止再切页，共四种路径均从 0 s 开始；停止及缩放前后，选定一秒的 1001 组时间戳和三个通道原始值哈希一致。实录 4891 行的新 MKLOG 在上位机和独立查看器均按记录分组打开，验证同组叠加、回放内移动和旧日志分组。跨日文件及中断恢复用自动化测试覆盖。565 项后端、230 项前端检查通过，生产页面构建成功。原始报告：F:/MKLink-Build/reports/v054-superwatch-history-groups/result-fixed.json。"
+      "result": "普通 V4.8.1 + STM32H743，SWD 30 MHz，三通道、1 ms。停留、切到 RTT、切页并发送 15 字节、先停止再切页，共四种路径均从 0 s 开始；停止及缩放前后，选定一秒的 1001 组时间戳和三个通道原始值哈希一致。实录 4891 行的新 MKLOG 在上位机和独立查看器均按记录分组打开，验证同组叠加、回放内移动和旧日志分组。跨日文件及中断恢复用自动化测试覆盖。565 项后端、230 项前端检查通过，生产页面构建成功。原始报告：F:/MKLink-Build/reports/v054-superwatch-history-groups/result-fixed.json。 0.5.4 的采样空档分段、分组读数及绘图性能见[显示验证](../verification/v054-superwatch-display.md)。"
     },
     {
       "area": "Memory 读取结果和 SuperWatch 精度",
