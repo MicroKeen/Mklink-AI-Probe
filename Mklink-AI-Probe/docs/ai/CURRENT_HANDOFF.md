@@ -10,7 +10,7 @@
 - 远端 HEAD：`microkeen/main 基线 7595a0dd，开发分支跟踪 microkeen/codex/v0.5.4-fixes`
 - 工作树：主仓库 `E:/software/HPM5300/Mklink-AI-Probe` 保留在 `codex/v0.5.2-fixes` 的 `bbd6f053`。交接时有 455 个未跟踪文件和 3 条 stash。同名远端旧分支已清理；[PR #99](https://github.com/MicroKeen/Mklink-AI-Probe/pull/99) 保留同一提交。
 - 当前任务：原始 HEX/BIN 重新部署开启新批次，验证普通同路径覆盖和带凭据的限次部署。HPM5301 UART ISP 真机测试等待切换接线。
-- 状态：`上位机按原始输入重新制包，普通计数文件从零开始。加密新批次检查扩展页 1 bit 16，使用 MKE1 flags bit 0，保持同一授权标识。旧包复制和部署回执重试保留当前批次。新语义已通过浏览器、上位机与固件 C 模型验证，待配套版本实机验收。`
+- 状态：`上位机按原始输入重新制包，普通计数文件从零开始。加密新批次检查扩展页 1 bit 16，使用 MKE1 flags bit 0，保持同一授权标识。旧包复制和部署回执重试保留当前批次。新批次已通过普通 V3 与 H743 的上位机 HTTP 入口实测。普通 V4 完成固件模型验证。`
 
 ## 里程碑
 
@@ -19,7 +19,7 @@
 
 ## 验证证据
 
-- **0.5.4 原始固件重新部署与早期候选验收**：上位机 238 项相关回归通过，覆盖同目录普通包覆盖与计数重新初始化、回执重试、错误凭据及发布失败回滚。在 Edge 中验证凭据选择与兼容性，在 Chrome 中无设备导出普通 MKP。固件侧用上位机公开样包通过普通 V3/V4 生产 C 模型验证：2/3 重新部署为 0/4，同修订重试保持当前计数，旧修订拒绝；普通 V4 的 HPM JTAG 与 UART ISP 也在模型中验证。证据目录 F:/MKLink-Build/reports/v054-source-redeploy 和 F:/MKLink-Build/mke1-new-batch-20261208。新规则待配套上位机和下载器真机验收。 早期固件的累计额度、同目录暂存、恢复出厂、序列号与 HPM JTAG 验收见[历史台架记录](../verification/v054-secure-offline.md)。0.5.4 早期安装版另用 PY32F032x8、STM32F407ZGTx、GD32W515PIQ6 三种 FLM 核对了稀疏 HEX 的整页补齐。
+- **0.5.4 原始固件重新部署与早期候选验收**：上位机 238 项相关回归通过，覆盖同目录普通包覆盖与计数重新初始化、回执重试、错误凭据及发布失败回滚。在 Edge 中验证凭据选择与兼容性，在 Chrome 中无设备导出普通 MKP。固件侧用上位机公开样包通过普通 V3/V4 生产 C 模型验证：2/3 重新部署为 0/4，同修订重试保持当前计数，旧修订拒绝；普通 V4 的 HPM JTAG 与 UART ISP 也在模型中验证。证据目录 F:/MKLink-Build/reports/v054-source-redeploy 和 F:/MKLink-Build/mke1-new-batch-20261208。紧凑账本候选在普通 V3 与 H743 实测：同源 BIN 2/4 重发为 0/4，旧包拒绝且末扇区逐字节相同，新批首板为 1/4，序列号重新从 00046000 开始。V3/V4 的 HEX、BIN 均通过生产 C 模型；30 个作业轮流成功烧录 600 板，两个内部扇区合计擦除由 1199 次降为 54 次。见[紧凑账本验收](../verification/v054-secure-offline.md#从原始固件重新部署加密限次包)。早期固件的累计额度、同目录暂存、恢复出厂、序列号与 HPM JTAG 验收见[历史台架记录](../verification/v054-secure-offline.md)。0.5.4 早期安装版另用 PY32F032x8、STM32F407ZGTx、GD32W515PIQ6 三种 FLM 核对了稀疏 HEX 的整页补齐。
 - **0.5.4 Windows 和 Skill 本地覆盖安装**：6efeaa49 的未签名 NSIS 从 0.5.3 原位升级，3,835 个安装文件哈希逐项匹配。完整 Skill 的 2,824 个文件逐项匹配，沿用原有解释器，MCP 公布 63 个工具，录制文件保留了分组。已安装桌面和 Web 界面均加载 4,891 行实板日志，验证原分组、移动曲线和返回实时。包和校验清单位于 F:/MKLink-Build/artifacts/v054-local-6efeaa49/；安装验收位于 F:/MKLink-Build/reports/v054-local-6efeaa49/。 0d7993b9 上位机覆盖安装逐项比对 3838 个文件，完整 Skill 比对 2828 个文件，既有配置保留。桌面及 Web 的 0.5.4 六项中英文更新记录已实际打开核对，Skill 的既有解释器成功调用 MCP。验收及截图见 F:/MKLink-Build/reports/v054-notes-0d7993b9/。
 - **SuperWatch 切页采样和回放分组**：普通 V4.8.1 + STM32H743，SWD 30 MHz，三通道、1 ms。停留、切到 RTT、切页并发送 15 字节、先停止再切页，共四种路径均从 0 s 开始；停止及缩放前后，选定一秒的 1001 组时间戳和三个通道原始值哈希一致。实录 4891 行的新 MKLOG 在上位机和独立查看器均按记录分组打开，验证同组叠加、回放内移动和旧日志分组。跨日文件及中断恢复用自动化测试覆盖。565 项后端、230 项前端检查通过，生产页面构建成功。原始报告：F:/MKLink-Build/reports/v054-superwatch-history-groups/result-fixed.json。 0.5.4 的采样空档分段、分组读数及绘图性能见[显示验证](../verification/v054-superwatch-display.md)。
 - **Memory 读取结果和 SuperWatch 精度**：172 项相关前端测试通过。Chrome 加载生产页面并使用模拟读取结果，验证五种行宽、四种解析模式、字节序、64 位整数和尾部不足一组的显示。切换格式总计一次读取、零次写入。SuperWatch 用模拟浮点采样悬停显示 76.64930，与分组的七位有效数字规则一致。

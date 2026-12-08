@@ -14,7 +14,7 @@
   },
   "current_session": {
     "current_task": "原始 HEX/BIN 重新部署开启新批次，验证普通同路径覆盖和带凭据的限次部署。HPM5301 UART ISP 真机测试等待切换接线。",
-    "status": "上位机按原始输入重新制包，普通计数文件从零开始。加密新批次检查扩展页 1 bit 16，使用 MKE1 flags bit 0，保持同一授权标识。旧包复制和部署回执重试保留当前批次。新语义已通过浏览器、上位机与固件 C 模型验证，待配套版本实机验收。"
+    "status": "上位机按原始输入重新制包，普通计数文件从零开始。加密新批次检查扩展页 1 bit 16，使用 MKE1 flags bit 0，保持同一授权标识。旧包复制和部署回执重试保留当前批次。新批次已通过普通 V3 与 H743 的上位机 HTTP 入口实测。普通 V4 完成固件模型验证。"
   },
   "milestones": [
     {
@@ -31,7 +31,7 @@
   "verification": [
     {
       "area": "0.5.4 原始固件重新部署与早期候选验收",
-      "result": "上位机 238 项相关回归通过，覆盖同目录普通包覆盖与计数重新初始化、回执重试、错误凭据及发布失败回滚。在 Edge 中验证凭据选择与兼容性，在 Chrome 中无设备导出普通 MKP。固件侧用上位机公开样包通过普通 V3/V4 生产 C 模型验证：2/3 重新部署为 0/4，同修订重试保持当前计数，旧修订拒绝；普通 V4 的 HPM JTAG 与 UART ISP 也在模型中验证。证据目录 F:/MKLink-Build/reports/v054-source-redeploy 和 F:/MKLink-Build/mke1-new-batch-20261208。新规则待配套上位机和下载器真机验收。 早期固件的累计额度、同目录暂存、恢复出厂、序列号与 HPM JTAG 验收见[历史台架记录](../verification/v054-secure-offline.md)。0.5.4 早期安装版另用 PY32F032x8、STM32F407ZGTx、GD32W515PIQ6 三种 FLM 核对了稀疏 HEX 的整页补齐。"
+      "result": "上位机 238 项相关回归通过，覆盖同目录普通包覆盖与计数重新初始化、回执重试、错误凭据及发布失败回滚。在 Edge 中验证凭据选择与兼容性，在 Chrome 中无设备导出普通 MKP。固件侧用上位机公开样包通过普通 V3/V4 生产 C 模型验证：2/3 重新部署为 0/4，同修订重试保持当前计数，旧修订拒绝；普通 V4 的 HPM JTAG 与 UART ISP 也在模型中验证。证据目录 F:/MKLink-Build/reports/v054-source-redeploy 和 F:/MKLink-Build/mke1-new-batch-20261208。紧凑账本候选在普通 V3 与 H743 实测：同源 BIN 2/4 重发为 0/4，旧包拒绝且末扇区逐字节相同，新批首板为 1/4，序列号重新从 00046000 开始。V3/V4 的 HEX、BIN 均通过生产 C 模型；30 个作业轮流成功烧录 600 板，两个内部扇区合计擦除由 1199 次降为 54 次。见[紧凑账本验收](../verification/v054-secure-offline.md#从原始固件重新部署加密限次包)。早期固件的累计额度、同目录暂存、恢复出厂、序列号与 HPM JTAG 验收见[历史台架记录](../verification/v054-secure-offline.md)。0.5.4 早期安装版另用 PY32F032x8、STM32F407ZGTx、GD32W515PIQ6 三种 FLM 核对了稀疏 HEX 的整页补齐。"
     },
     {
       "area": "0.5.4 Windows 和 Skill 本地覆盖安装",
