@@ -28,6 +28,8 @@ class UnderResetDelegate:
             # ResetHardwareAssert can release nRESET and let the app reclaim SWD.
             connector = import_pyocd_attr("pyocd.coresight.dap", "ProbeConnector")
             connector(probe).connect()
+            if probe.wire_protocol != probe.Protocol.SWD:
+                raise FlashError(FlashErrorCode.CONNECT_FAIL, "the probe could not select SWD")
             self._reset_probe = probe
 
         def check_reset_pin():
@@ -38,9 +40,13 @@ class UnderResetDelegate:
                                  "nRESET did not stay low; check the reset wire and target supply")
 
         def check_reset_catch():
-            self._reset_probe = None  # post_connect has released nRESET
             core = target.selected_core_or_raise
             deadline = time.monotonic() + 0.5
+            while probe.is_reset_asserted():
+                if time.monotonic() >= deadline:
+                    raise FlashError(FlashErrorCode.CONNECT_FAIL, "nRESET stayed low after release")
+                time.sleep(0.01)
+            self._reset_probe = None
             while not core.is_halted():
                 if time.monotonic() >= deadline:
                     raise FlashError(FlashErrorCode.CONNECT_FAIL,

@@ -1,6 +1,8 @@
-"""Exercise the HC32F4A0 target init sequence with an application that reclaims SWD."""
+"""Exercise the shared SWD reset sequence with an application that reclaims the pins."""
+from pathlib import Path
 from types import SimpleNamespace
 
+import mklink
 import pytest
 
 from mklink.cmsis_dap.backend import PyOcdBackend
@@ -9,6 +11,8 @@ from mklink.cmsis_dap.errors import FlashError
 from pyocd.core import exceptions
 from pyocd.coresight.coresight_target import CoreSightTarget
 from pyocd.probe.debug_probe import DebugProbe
+from pyocd.coresight.ap import APv1Address
+from pyocd.utility.sequencer import CallSequence
 
 
 class ResetSensitiveProbe(DebugProbe):
@@ -49,7 +53,7 @@ class ResetSensitiveProbe(DebugProbe):
 
     def assert_reset(self, asserted):
         self.events.append(("reset", asserted))
-        self.asserted = asserted and self.fault != "wire"
+        self.asserted = (asserted and self.fault != "wire") or self.fault == "release"
 
     def is_reset_asserted(self):
         return self.asserted
@@ -65,8 +69,12 @@ class ResetSensitiveProbe(DebugProbe):
         return 0x2BA01477
 
 
-@pytest.mark.parametrize("fault", [None, "wire", "dp", "catch"])
-def test_hc32_under_reset_connection(monkeypatch, fault):
+@pytest.mark.parametrize(("target_name", "fault"), [
+    ("hc32f4a0", None), ("stm32f103rc", None), ("lpc1768", None),
+    ("MM32SPIN0280D6PV", None), ("MH2203CBT6", None),
+    ("hc32f4a0", "wire"), ("stm32f103rc", "dp"), ("lpc1768", "catch"), ("stm32f103rc", "release"),
+])
+def test_swd_under_reset_connection(monkeypatch, target_name, fault):
     probe = ResetSensitiveProbe(fault)
     original_sequence = CoreSightTarget.create_init_sequence
 
@@ -75,7 +83,8 @@ def test_hc32_under_reset_connection(monkeypatch, fault):
         probe.events.append(("catch", reset_type.name))
         probe.caught = fault != "catch"
 
-    core = SimpleNamespace(set_reset_catch=set_catch, clear_reset_catch=lambda _: None,
+    core = SimpleNamespace(node_name="Cortex-M", name="Cortex-M", ap=SimpleNamespace(address=APv1Address(0)),
+                           set_reset_catch=set_catch, clear_reset_catch=lambda _: None,
                            is_halted=lambda: probe.caught, core_registers=SimpleNamespace(by_name={"xpsr": 0}),
                            disconnect=lambda resume: None)
 
@@ -87,18 +96,22 @@ def test_hc32_under_reset_connection(monkeypatch, fault):
 
     def sequence(target):
         seq = original_sequence(target)
-        # Use the installed pyOCD Session, HC32 target, DP connector and reset
+        # Use the installed pyOCD Session, vendor target, DP connector and reset
         # tasks. Only the on-silicon AP discovery, memory and Flash are modelled.
         seq.replace_task("dp_init", target.dp._connect)
-        seq.replace_task("discovery", lambda: discover(target))
+        seq.replace_task("discovery", lambda: CallSequence(("create_cores", lambda: discover(target))))
         for task in ("load_svd", "create_discoverer", "create_flash", "post_connect_hook"):
-            seq.remove_task(task)
+            seq.replace_task(task, lambda: None)
         return seq
 
     monkeypatch.setattr(CoreSightTarget, "create_init_sequence", sequence)
     backend = PyOcdBackend()
+    pack_name = {"MM32SPIN0280D6PV": "MindMotion.MM32SPIN0280_DFP.1.0.4.pack",
+                 "MH2203CBT6": "Megahunt.MH22xx_DFP.1.0.4.pack"}.get(target_name)
+    pack = str(Path(mklink.__file__).parent / "vendor_packs" / pack_name) if pack_name else None
+
     def connect():
-        backend.connect(probe, "hc32f4a0", 30_000_000, connect_mode="under-reset", reset_mode="hardware")
+        backend.connect(probe, target_name, 30_000_000, pack=pack, connect_mode="under-reset", reset_mode="hardware")
 
     if fault is None:
         connect()
@@ -106,10 +119,11 @@ def test_hc32_under_reset_connection(monkeypatch, fault):
         backend._session.options["resume_on_disconnect"] = False
         backend.disconnect()
     else:
-        with pytest.raises(FlashError, match={"wire": "nRESET", "dp": "No ACK", "catch": "halt"}[fault]):
+        with pytest.raises(FlashError, match={"wire": "nRESET", "dp": "No ACK", "catch": "halt",
+                                              "release": "nRESET stayed low"}[fault]):
             connect()
 
-    assert not probe.asserted and not probe.is_open
+    assert probe.asserted == (fault == "release") and not probe.is_open
     events = [event for event in probe.events if event[0] != "flush"]
     assert events[:3] == [("clock", 1_000_000), ("connect", "SWD"), ("reset", True)]
     if fault == "wire":
@@ -119,5 +133,6 @@ def test_hc32_under_reset_connection(monkeypatch, fault):
         assert events[3:-1] and events[-1] == ("reset", False)
     else:
         assert events[3:7] == [("dpidr", True), ("discover",), ("catch", "HARDWARE"), ("reset", False)]
-        assert events[7:] == ([("clock", 30_000_000)] if fault is None else [])
+        expected_tail = {None: [("clock", 30_000_000)], "catch": [], "release": [("reset", False)]}
+        assert events[7:] == expected_tail[fault]
         assert ("flush",) in probe.events[probe.events.index(("catch", "HARDWARE")):probe.events.index(("reset", False))]
