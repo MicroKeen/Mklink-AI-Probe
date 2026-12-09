@@ -13,8 +13,8 @@
     "product": "维护 MKLink 烧录、调试、桌面/Web、Skill/CLI/MCP。"
   },
   "current_session": {
-    "current_task": "交付内置兆讯原厂 Pack、Memory 自动刷新的 0.5.4 桌面测试包和完整 Skill，并精简版本更新说明。",
-    "status": "已覆盖本机，桌面已打开 Memory 页。已核对桌面和 Skill 中的 30 个兆讯完整料号，用模拟读数验证安装版前端的刷新和变色，并检查中英文更新说明。"
+    "current_task": "把 0.5.4 版本更新弹窗改为每项一句的简短说明。",
+    "status": "5540f95b 已精简中英文概览，随 Skill 提供的说明保留可展开的使用细节。5 项弹窗测试通过，中文每条不超过 30 字。按要求仅更新源码，本机继续使用 32f3785b 测试包。"
   },
   "milestones": [
     {

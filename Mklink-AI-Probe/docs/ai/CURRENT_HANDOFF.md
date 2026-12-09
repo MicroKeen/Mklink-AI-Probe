@@ -9,8 +9,8 @@
 - HEAD：`Windows 上位机和完整 Skill 0.5.4 已从 32f3785b 本地覆盖安装。Linux 测试包为 3f524f99。`
 - 远端 HEAD：`microkeen/main 基线 7595a0dd，开发分支跟踪 microkeen/codex/v0.5.4-fixes`
 - 工作树：主仓库 `E:/software/HPM5300/Mklink-AI-Probe` 保留在 `codex/v0.5.2-fixes` 的 `bbd6f053`。交接时有 455 个未跟踪文件和 3 条 stash。同名远端旧分支已清理；[PR #99](https://github.com/MicroKeen/Mklink-AI-Probe/pull/99) 保留同一提交。
-- 当前任务：交付内置兆讯原厂 Pack、Memory 自动刷新的 0.5.4 桌面测试包和完整 Skill，并精简版本更新说明。
-- 状态：`已覆盖本机，桌面已打开 Memory 页。已核对桌面和 Skill 中的 30 个兆讯完整料号，用模拟读数验证安装版前端的刷新和变色，并检查中英文更新说明。`
+- 当前任务：把 0.5.4 版本更新弹窗改为每项一句的简短说明。
+- 状态：`5540f95b 已精简中英文概览，随 Skill 提供的说明保留可展开的使用细节。5 项弹窗测试通过，中文每条不超过 30 字。按要求仅更新源码，本机继续使用 32f3785b 测试包。`
 
 ## 里程碑
 
