@@ -36,7 +36,7 @@ def prepared_job(config, sources):
             else:
                 shutil.copyfile(source_paths[fw.id], path)
             digest = sha256_file(path)
-            name = f'I{digest[:24]}.{fw.format}'
+            name = f'I{digest[:24]}.{fw.format}' if config.max_success_count is not None else fw.file_name
             native_job_path(config.package_directory, name)
             if name in images and images[name][1] != digest:
                 raise OfflineDownloadError('Image filename digest collision')

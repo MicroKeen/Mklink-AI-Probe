@@ -14,6 +14,21 @@ from test_shared_runtime import runtime
 from test_offline_download import _configure_offline_target_metadata
 
 
+def test_local_v2_archive_contains_script_firmware_and_algorithm(project):
+    import io
+    from zipfile import ZipFile
+    app, config, files = project
+    config.pop('task_format')
+    config['model'] = 'V2'
+    response = TestClient(app).post('/api/offline-download/export-host-package',
+                                     data={'config_json': json.dumps(config)}, files=files)
+    assert response.status_code == 200, response.text[:120] if not response.is_success else ''
+    with ZipFile(io.BytesIO(response.content)) as archive:
+        assert set(archive.namelist()) == {'python/offline_download.py', 'FLM/chip.FLM', 'boot.bin', 'app.hex'}
+        assert archive.read('boot.bin') == b'boot1234'
+        assert archive.read('FLM/chip.FLM') == files[-1][1][1]
+
+
 @pytest.fixture
 def dual_flash(project):
     app, config, _ = project

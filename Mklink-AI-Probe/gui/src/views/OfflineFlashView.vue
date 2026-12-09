@@ -229,7 +229,7 @@ const nativeClockAvailable = computed(() => !!(Number(featurePage.value) & 128))
 const autoAvailable = computed(() => {
   if (!directoryJob.value) return false
   if (ispMode.value) return !ispOfflineOtp.value && !ispOtpPending.value && ispUuidSupported(targetPart.value)
-    && ispCounterSupport.value
+    && ispCounterSupport.value === true
   return !hpmOfflineOtp.value && !!(Number(featurePage.value) & 16)
 })
 const userWordReady = computed(() => (Number(featurePage.value) & userWordPage.value) === userWordPage.value)
@@ -279,7 +279,7 @@ const hpmCounterSupport = computed(() => featurePage.value == null ? null : !!(f
 const counterSupport = computed(() => ispMode.value ? ispCounterSupport.value : hpmMode.value ? hpmCounterSupport.value : armCounterSupport.value)
 const counterEligible = computed(() => (nativePackage.value && !hpmMode.value)
   || (nativeHpmJob.value && !hpmOfflineOtp.value && !ispOfflineOtp.value && !ispOtpPending.value
-    && counterSupport.value))
+    && counterSupport.value === true))
 const effectiveAuto = computed(() => automaticProgramming.value && autoAvailable.value)
 const trackPackage = computed({
   get() {

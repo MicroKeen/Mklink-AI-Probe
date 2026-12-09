@@ -685,7 +685,7 @@ describe('OfflineFlashView', () => {
     expect(wrapper.text()).toContain('MKLINK.MKP')
   })
 
-  it('detects a newly inserted probe and clears its inferred model after unplugging', async () => {
+  it('drops live probe capabilities and retains the selected model for host export after unplugging', async () => {
     vi.useFakeTimers()
     const wrapper = mount(OfflineFlashView)
     try {
@@ -702,7 +702,7 @@ describe('OfflineFlashView', () => {
       offlineMocks.getStatus.mockResolvedValue({ available: false, probes: [] })
       await vi.advanceTimersByTimeAsync(3000)
       await flushPromises()
-      expect(wrapper.get('[data-testid="offline-model"]').element).toHaveProperty('value', '')
+      expect(wrapper.get('[data-testid="offline-model"]').element).toHaveProperty('value', 'V4')
       expect(wrapper.get('[data-testid="offline-model"]').attributes('disabled')).toBeUndefined()
       expect(wrapper.find('[data-testid="offline-detected-model"]').exists()).toBe(false)
       expect(wrapper.get('[data-testid="offline-export"]').text()).toBe('下载到电脑')
