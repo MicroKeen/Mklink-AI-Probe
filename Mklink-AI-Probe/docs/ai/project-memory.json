@@ -5,7 +5,7 @@
     "url": "https://github.com/MicroKeen/Mklink-AI-Probe",
     "project_root": "Mklink-AI-Probe",
     "branch": "codex/v0.5.4-fixes",
-    "head": "Windows 上位机和完整 Skill 0.5.4 已从 e093f1ca 本地覆盖安装。Linux 测试包为 3f524f99。",
+    "head": "Windows 上位机和完整 Skill 0.5.4 已从 675a7aae 本地覆盖安装。Linux 测试包为 3f524f99。",
     "remote_head": "microkeen/main 基线 7595a0dd，开发分支跟踪 microkeen/codex/v0.5.4-fixes",
     "working_tree": "主仓库 `E:/software/HPM5300/Mklink-AI-Probe` 保留在 `codex/v0.5.2-fixes` 的 `bbd6f053`。交接时有 455 个未跟踪文件和 3 条 stash。同名远端旧分支已清理；[PR #99](https://github.com/MicroKeen/Mklink-AI-Probe/pull/99) 保留同一提交。"
   },
@@ -13,8 +13,8 @@
     "product": "维护 MKLink 烧录、调试、桌面/Web、Skill/CLI/MCP。"
   },
   "current_session": {
-    "current_task": "修复 Skill 和 MCP 全功能审核发现的问题，并覆盖安装 Windows 上位机与完整 Skill。",
-    "status": "已安装 e093f1ca，桌面已聚焦脱机烧录页。审核与验证记录见 F:/MKLink-Build/reports/v054-skill-mcp-fixes-20261209/。"
+    "current_task": "修复 MM32SPIN0280 外设解析，内置厂家 Pack，并支持 SuperWatch 按寄存器原始宽度采样。",
+    "status": "Windows 与完整 Skill 已覆盖安装。桌面已打开 SuperWatch 芯片外设页并匹配 MM32SPIN0280D6PV。验收见 F:/MKLink-Build/svd-mm32spin0280/验证.md。"
   },
   "milestones": [
     {
@@ -39,7 +39,7 @@
     },
     {
       "area": "SuperWatch 切页采样和回放分组",
-      "result": "普通 V4.8.1 + STM32H743，SWD 30 MHz，三通道、1 ms。停留、切到 RTT、切页并发送 15 字节、先停止再切页，共四种路径均从 0 s 开始；停止及缩放前后，选定一秒的 1001 组时间戳和三个通道原始值哈希一致。实录 4891 行的新 MKLOG 在上位机和独立查看器均按记录分组打开，验证同组叠加、回放内移动和旧日志分组。跨日文件及中断恢复用自动化测试覆盖。565 项后端、230 项前端检查通过，生产页面构建成功。原始报告：F:/MKLink-Build/reports/v054-superwatch-history-groups/result-fixed.json。 0.5.4 的采样空档分段、分组读数及绘图性能见[显示验证](../verification/v054-superwatch-display.md)。 9ba53276 在波形右键菜单导出同一份缓存的 XLSX 和 MKLOG。Edge 在日志关闭时输入 50,032 个双通道模拟采样点，缓存保留 50,000 点，停止、缩放后全部导出，两份文件逐行比对通过，MKLOG 保留分组并可重新加载。Windows 安装包的独立后台已通过未连接设备时的导出检查。另已移除 UART ISP 自动烧录的长说明。证据位于 F:/MKLink-Build/reports/v054-cache-export/。"
+      "result": "普通 V4.8.1 + STM32H743，SWD 30 MHz，三通道、1 ms。停留、切到 RTT、切页并发送 15 字节、先停止再切页，共四种路径均从 0 s 开始；停止及缩放前后，选定一秒的 1001 组时间戳和三个通道原始值哈希一致。实录 4891 行的新 MKLOG 在上位机和独立查看器均按记录分组打开，验证同组叠加、回放内移动和旧日志分组。跨日文件及中断恢复用自动化测试覆盖。565 项后端、230 项前端检查通过，生产页面构建成功。原始报告：F:/MKLink-Build/reports/v054-superwatch-history-groups/result-fixed.json。 0.5.4 的采样空档分段、分组读数及绘图性能见[显示验证](../verification/v054-superwatch-display.md)。 9ba53276 在波形右键菜单导出同一份缓存的 XLSX 和 MKLOG。Edge 在日志关闭时输入 50,032 个双通道模拟采样点，缓存保留 50,000 点，停止、缩放后全部导出，两份文件逐行比对通过，MKLOG 保留分组并可重新加载。Windows 安装包的独立后台已通过未连接设备时的导出检查。另已移除 UART ISP 自动烧录的长说明。证据位于 F:/MKLink-Build/reports/v054-cache-export/。 两端内置 MindMotion.MM32SPIN0280_DFP 1.0.4，十个型号均可解析。普通 V3 配合 STM32H743 实测 16/32 位混采，四寄存器由每秒 3927 组增至 6857 组，四路 RAM 变量维持每秒约 14748 组。V4 完成固件模型验证。见 F:/MKLink-Build/svd-mm32spin0280/验证.md。"
     },
     {
       "area": "Memory 读取结果和 SuperWatch 精度",
