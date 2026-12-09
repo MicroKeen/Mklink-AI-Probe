@@ -1,6 +1,6 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { ref } from 'vue'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import MemoryTab from './MemoryTab.vue'
 
 const api = vi.hoisted(() => ({ readMemory: vi.fn(), writeMemory: vi.fn() }))
@@ -17,6 +17,72 @@ beforeEach(() => {
   vi.resetAllMocks()
   status.value = { probe_id: 'a', device_generation: 1 }
   api.readMemory.mockImplementation(async (address: string, size: number) => response(address, size))
+})
+describe('Memory auto-refresh', () => {
+  beforeEach(() => vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] }))
+  afterEach(() => vi.useRealTimers())
+
+  it('accepts fractional seconds down to 1 ms and clears highlights on the next identical sample', async () => {
+    const w = mount(MemoryTab, { props: { deviceConnected: true } })
+    const interval = w.get('[data-testid="memory-refresh-interval"]')
+    const toggle = w.get<HTMLInputElement>('[data-testid="memory-auto-refresh"]')
+    await interval.setValue('0.0009')
+    expect(toggle.element.disabled).toBe(true)
+    await interval.setValue('0.001')
+    api.readMemory.mockResolvedValueOnce(response('0x20000000', 4, '41424344'))
+      .mockResolvedValue(response('0x20000000', 4, '41004344'))
+    await toggle.setValue(true)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(w.findAll('.changed')).toHaveLength(0)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(w.get('.hex-byte.changed').text()).toBe('00')
+    expect(w.get('.hex-ascii .changed').text()).toBe('.')
+    await w.findAll('select')[0]!.setValue('1')
+    await w.findAll('select')[1]!.setValue('unsigned')
+    await w.findAll('select')[2]!.setValue('2')
+    expect(w.findAll('.decoded .changed').map(cell => cell.text())).toEqual(['65'])
+    await vi.advanceTimersByTimeAsync(1)
+    expect(w.findAll('.changed')).toHaveLength(0)
+    expect(api.readMemory).toHaveBeenCalledTimes(3)
+    await interval.setValue('0.025')
+    await vi.advanceTimersByTimeAsync(24)
+    expect(api.readMemory).toHaveBeenCalledTimes(3)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(api.readMemory).toHaveBeenCalledTimes(4)
+    await toggle.setValue(false)
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(api.readMemory).toHaveBeenCalledTimes(4)
+    w.unmount()
+  })
+
+  it('serializes slow reads, pauses on hidden panels and stops on error or device change', async () => {
+    const w = mount(MemoryTab, { props: { deviceConnected: true } })
+    const toggle = w.get<HTMLInputElement>('[data-testid="memory-auto-refresh"]')
+    let finish!: (value: ReturnType<typeof response>) => void
+    api.readMemory.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    await w.get('[data-testid="memory-refresh-interval"]').setValue('0.005')
+    await toggle.setValue(true)
+    await vi.advanceTimersByTimeAsync(50)
+    expect(api.readMemory).toHaveBeenCalledTimes(1)
+    await w.setProps({ visible: false })
+    finish(response('0x20000000', 4, '41424344'))
+    await vi.advanceTimersByTimeAsync(100)
+    expect(api.readMemory).toHaveBeenCalledTimes(1)
+    api.readMemory.mockRejectedValueOnce(new Error('SWD timeout'))
+    await w.setProps({ visible: true })
+    await vi.advanceTimersByTimeAsync(50)
+    expect(api.readMemory).toHaveBeenCalledTimes(2)
+    expect(toggle.element.checked).toBe(false)
+    expect(w.get('.decoded.hex-ascii').text()).toBe('ABCD')
+    await toggle.setValue(true)
+    await vi.advanceTimersByTimeAsync(1)
+    status.value = { probe_id: 'b', device_generation: 2 }
+    await vi.advanceTimersByTimeAsync(50)
+    expect(toggle.element.checked).toBe(false)
+    expect(w.find('.mem-write').exists()).toBe(false)
+    expect(api.readMemory).toHaveBeenCalledTimes(3)
+    w.unmount()
+  })
 })
 describe('Memory addresses', () => {
   it('reflows cached bytes and decodes one selected numeric type at a time', async () => {

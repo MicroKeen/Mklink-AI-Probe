@@ -19,7 +19,7 @@ const componentProps = computed(() => {
   if (['symbols', 'hardfault'].includes(props.tool)) return { deviceConnected: props.deviceConnected, symbolLoaded: props.symbolLoaded, symbolError: props.symbolError }
   if (props.tool === 'rtt') return { deviceConnected: props.deviceConnected, panelId: props.panelId, active: props.active }
   if (props.tool === 'trace') return { deviceConnected: props.deviceConnected, active: props.active ?? true }
-  if (props.tool === 'memory') return { deviceConnected: props.deviceConnected }
+  if (props.tool === 'memory') return { deviceConnected: props.deviceConnected, visible: props.active }
   return {}
 })
 defineExpose({

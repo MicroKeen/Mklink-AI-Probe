@@ -36,9 +36,11 @@
     </div>
     <div v-for="row in rows" :key="row.addr" class="hex-row">
       <span class="hex-addr">{{ row.addr }}</span>
-      <span v-for="(byte, i) in row.bytes" :key="i" class="hex-byte" :class="{ zero: byte === 0 }">{{ hexByte(byte) }}</span>
+      <span v-for="(byte, i) in row.bytes" :key="i" class="hex-byte"
+        :class="{ zero: byte === 0, changed: changedBytes?.[row.offset + i] }">{{ hexByte(byte) }}</span>
       <span class="decoded" :class="{ 'hex-ascii': mode === 'ascii' }">
-        <span v-for="(value, i) in row.values" :key="i" :title="value === '…' ? tr('末尾字节不足一个数值', 'Incomplete trailing value') : undefined">{{ value }}</span>
+        <span v-for="(value, i) in row.values" :key="i" :class="{ changed: value.changed }"
+          :title="value.text === '…' ? tr('末尾字节不足一个数值', 'Incomplete trailing value') : undefined">{{ value.text }}</span>
       </span>
     </div>
   </div>
@@ -48,7 +50,7 @@
 import { computed, ref } from 'vue'
 import { tr } from '../../composables/useLanguage'
 
-const props = defineProps<{ dataHex: string; baseAddress?: string | number }>()
+const props = defineProps<{ dataHex: string; previousHex?: string; baseAddress?: string | number }>()
 const rowWidth = ref(16)
 const mode = ref<'ascii' | 'signed' | 'unsigned' | 'float'>('ascii')
 const integerWidth = ref<1 | 2 | 4 | 8>(1)
@@ -60,6 +62,16 @@ const formatName = computed(() => mode.value === 'ascii' ? 'ASCII'
 
 const hexByte = (value: number) => value.toString(16).toUpperCase().padStart(2, '0')
 const snapshot = computed(() => Uint8Array.from(props.dataHex.match(/../g) ?? [], byte => parseInt(byte, 16)))
+const changedBytes = computed(() => {
+  if (!props.previousHex || props.previousHex === props.dataHex) return null
+  const count = Math.min(snapshot.value.length, Math.floor(props.previousHex.length / 2))
+  const changes = new Uint8Array(count)
+  for (let i = 0; i < count; i++) {
+    const previous = parseInt(props.previousHex.slice(2 * i, 2 * i + 2), 16)
+    if (snapshot.value[i] !== previous) changes[i] = 1
+  }
+  return changes
+})
 
 function decode(view: DataView, offset: number): string {
   const le = littleEndian.value
@@ -83,18 +95,28 @@ const rows = computed(() => {
   const result = []
   for (let offset = 0; offset < data.length; offset += rowWidth.value) {
     const bytes = data.subarray(offset, offset + rowWidth.value)
-    const values: string[] = []
+    const values: { text: string; changed: boolean }[] = []
     if (mode.value === 'ascii') {
-      values.push(Array.from(bytes, b => b >= 32 && b < 127 ? String.fromCharCode(b) : '.').join(''))
+      for (let i = 0; i < bytes.length; i++) {
+        const byte = bytes[i]!
+        const text = byte >= 32 && byte < 127 ? String.fromCharCode(byte) : '.'
+        const changed = !!changedBytes.value?.[offset + i]
+        const last = values.at(-1)
+        if (last && last.changed === changed) last.text += text
+        else values.push({ text, changed })
+      }
     } else {
       // Show each value beside its first byte, even when it spans multiple rows.
       const first = Math.ceil(offset / width.value) * width.value
       for (let i = first; i < offset + bytes.length; i += width.value) {
-        values.push(i + width.value <= data.length ? decode(view, i) : '…')
+        values.push({
+          text: i + width.value <= data.length ? decode(view, i) : '…',
+          changed: !!changedBytes.value?.subarray(i, i + width.value).includes(1),
+        })
       }
     }
     const addr = (base + offset).toString(16).toUpperCase().padStart(8, '0')
-    result.push({ addr, bytes, values })
+    result.push({ addr, offset, bytes, values })
   }
   return result
 })
@@ -111,4 +133,6 @@ const rows = computed(() => {
 .hex-byte, .hex-byte-hdr { text-align: center; }
 .hex-byte.zero { color: var(--dim); }
 .decoded { grid-column: -2; margin-left: 8px; display: flex; gap: 2ch; white-space: pre; color: var(--muted); }
+.decoded.hex-ascii { gap: 0; }
+.hex-byte.changed, .decoded .changed { color: var(--danger); }
 </style>

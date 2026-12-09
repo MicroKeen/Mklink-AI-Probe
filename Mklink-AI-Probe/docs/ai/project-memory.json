@@ -13,8 +13,8 @@
     "product": "维护 MKLink 烧录、调试、桌面/Web、Skill/CLI/MCP。"
   },
   "current_session": {
-    "current_task": "修复 MM32SPIN0280 外设解析，内置厂家 Pack，并支持 SuperWatch 按寄存器原始宽度采样。",
-    "status": "Windows 与完整 Skill 已覆盖安装。桌面已打开 SuperWatch 芯片外设页并匹配 MM32SPIN0280D6PV。验收见 F:/MKLink-Build/svd-mm32spin0280/验证.md。"
+    "current_task": "内置兆讯 MH2030B / MH21xx / MH22xx 原厂 Pack，并在 Memory 页支持按秒定时刷新和逐字节变化标记。",
+    "status": "两项改动已在开发分支验证。按用户要求暂停安装包和 Skill 打包，本机仍使用 675a7aae。"
   },
   "milestones": [
     {
@@ -43,7 +43,7 @@
     },
     {
       "area": "Memory 读取结果和 SuperWatch 精度",
-      "result": "172 项相关前端测试通过。Chrome 加载生产页面并使用模拟读取结果，验证五种行宽、四种解析模式、字节序、64 位整数和尾部不足一组的显示。切换格式总计一次读取、零次写入。SuperWatch 用模拟浮点采样悬停显示 76.64930，与分组的七位有效数字规则一致。"
+      "result": "172 项相关前端测试通过。Chrome 加载生产页面并使用模拟读取结果，验证五种行宽、四种解析模式、字节序、64 位整数和尾部不足一组的显示。切换格式总计一次读取、零次写入。SuperWatch 用模拟浮点采样悬停显示 76.64930，与分组的七位有效数字规则一致。 本次 Memory 定时刷新默认 1 秒、最短 0.001 秒。49 项组件测试通过；Chrome 用模拟数据验证变化标红和恢复原色、切页暂停，详见 F:/MKLink-Build/reports/v054-memory-refresh/。兆讯三份原厂 Pack 共 30 个完整料号，在线烧录的算法和扇区布局及 SVD 验证见 F:/MKLink-Build/megahunt-dfp-v054/catalog.json。"
     },
     {
       "area": "V3 脱机编程准备复位",
