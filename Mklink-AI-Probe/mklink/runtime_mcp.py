@@ -717,7 +717,8 @@ def build_server():
         recording_start accepts directory (existing absolute path on the backend computer).
         recording_status/recording_stop inspect or drain the same single-file indexed recorder as GUI.
         recording_export explicitly converts the closed recording to Excel; pass path from recording_status.
-        Stopping never converts automatically. Read export_state/export_path for the separate job result.
+        For a live unlogged buffer, use Export buffer (Excel + replay) in the original waveform window.
+        Read export_state/export_path for the separate recording conversion result.
         profile/profile_save, workspace/workspace_save and pins/pins_save share the AXF/ELF-adjacent
         configuration with Web/CLI. Read first; save with the returned section revision.
         profile_save accepts section (viewer/layout), value, revision; it saves display settings.
@@ -757,7 +758,7 @@ def build_server():
         request_id, the request's current revision and reply. Replies do not execute user intents.
         ping lists names. rtt_history/status and superwatch_snapshot/status reuse GUI acquisition.
         rtt_recording_export takes path from rtt_recording_status and channel (0..7) to manually
-        convert closed RTT JSONL parts to TXT. Read export_state/export_path for progress/result.
+        convert closed RTT recording parts (.mklog or legacy JSONL) to TXT. Read export_state/export_path for progress/result.
         Acquisition start with {} subscribes if already running; new settings require an idle manager.
         Stop requires ownership and no other subscriber. A sole subscriber may recover
         control after the original owner detaches/expires or all GUI owners leave.
@@ -867,7 +868,7 @@ def build_server():
 
     @server.tool()
     def job_status(job_id: str | None = None, probe: str | None = None) -> dict:
-        """Read retained exclusive-job results without touching hardware. Unknown is never success."""
+        """Read retained jobs without touching hardware. With only a request_id, list by probe and match request_id."""
         from mklink.runtime import job_status as query_jobs, selected_runtime
         current = holder.get('client')
         info = selected_runtime(probe) if probe else (current.info if current else holder.get('last_info'))

@@ -1359,6 +1359,8 @@ def deploy_offline_bundle(
             sync_directory(state_path.parent)
     return {
         "status": "deployed",
+        "format": script_bytes.split(None, 1)[0].decode('ascii') if config.native_hpm_job else 'script',
+        "max_success_count": 0,
         **({"task_format": "hpm_v1", "package_crc": zlib.crc32(script_bytes)} if config.native_hpm_job else {}),
         "model": config.model,
         "script_name": script_relative.as_posix() if config.native_hpm_job else config.script_name,

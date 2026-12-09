@@ -579,7 +579,7 @@ python -m mklink runtime jobs --probe "电机板"
 python -m mklink runtime jobs --probe "电机板" --job <任务ID>
 ```
 
-MCP `start_job(action, request_id, confirm=true, arguments)` 接受 `flash`、`erase`、
+MCP `start_job(action, request_id, confirm=true, arguments)` 接受 `flash`、`erase`、`erase_sector`、
 `reset`；flash 参数为 `firmware`、`verify`、`reset_after`。调用前仍须按用户授权
 确认具体目标和操作。提交后用 `job_status(job_id, probe)` 查询；查询不连接硬件，
 可按原设备 ID 查询拔下后的已有后台。CLI 打印请求 ID 和任务 ID，`--request-id`
@@ -591,8 +591,9 @@ MCP `start_job(action, request_id, confirm=true, arguments)` 接受 `flash`、`e
 
 每台后台保留最近 64 个任务及其去重记录，管理页显示最近 8 个。记录淘汰后不再
 提供去重保证，找不到旧任务不能解释为任务失败。CLI 的 Ctrl+C 只结束等待，任务
-可能仍在执行。当前任务记录覆盖原生 CDC flash/erase/reset；CMSIS-DAP 继续使用
-原有在线任务页面，脱机流式触发保持现有输出接口，不属于这份持久任务历史。
+可能仍在执行。共享后台还记录保护操作、MCP 的 `offline_download(action="trigger")`、经共享后台部署的作业和 FLM，以及由共享后台协调启动的在线烧录。在线任务的详细进度仍可在在线烧录页查看。
+
+已有 `job_id` 时调用 `job_status(job_id=..., probe=...)`。只保存了 `request_id` 时，用 `job_status(probe=...)` 列出同一下载器的保留记录，按 `request_id` 匹配并取出任务号。记录缺失或状态为 `unknown` 时先核对设备和作业，不能据此再次提交。
 
 
 ## SystemView 分析与报告

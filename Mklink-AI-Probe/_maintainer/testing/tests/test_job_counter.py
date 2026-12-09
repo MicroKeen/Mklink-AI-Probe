@@ -219,7 +219,25 @@ def test_deploy_source_over_existing_counter(probe, project, algorithm, monkeypa
         res = client.post('/api/offline-download/deploy', data={'config_json': json.dumps(config)}, files=files)
         assert res.status_code == 200, res.text
         return res.json()
+    rejected = client.post('/api/offline-download/deploy', data={'config_json': json.dumps(config)}, files=files)
+    assert rejected.status_code == 422 and '凭据' in rejected.json()['detail']
+    assert not (root / '12345').exists()
+    def accept_protected(submitted_bridge, inner, *, source, maximum, credential, **options):
+        assert submitted_bridge is bridge and maximum == 3 and credential == bytes(range(32))
+        assert inner.startswith(b'MKP1') and len(source) == 32
+        return dict(format='MKE1', filename='12345/test.MKP', max_success_count=maximum, used=0)
+    with monkeypatch.context() as scoped:
+        scoped.setattr(jobs, 'deploy_limited_job', accept_protected)
+        local = TestClient(app, base_url='http://127.0.0.1', client=('127.0.0.1', 50000))
+        form = {'config_json': json.dumps(config), 'request_id': 'limited'}
+        protected = local.post('/api/offline-download/deploy', data=form,
+                               files=[*files, ('issuer_credential', ('issuer.mkkey', bytes(range(32))))])
+        assert protected.status_code == 200, protected.text
+        assert protected.json()['format'] == 'MKE1' and protected.json()['max_success_count'] == 3
+        assert protected.json()['request_id'] == 'limited'
+    config['max_success_count'] = 0  # The desktop explicitly requests ordinary deployment.
     result = deploy()
+    assert result['format'] == 'MKP1'
     path = root / result['filename']
     record_path = Path(str(path) + '.STA')
     manifest = inspect_package(path.read_bytes())

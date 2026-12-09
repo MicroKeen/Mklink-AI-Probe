@@ -26,6 +26,8 @@ def test_v3_quota_preview_and_host_export(project):
     assert preview.status_code == 200, preview.text
     assert preview.json()['script_name'] == 'MKLINK.MKP'
     assert preview.json()['manifest']['requires_encryption']
+    deploy = client.post('/api/offline-download/deploy', **form)
+    assert deploy.status_code == 422 and '凭据' in deploy.json()['detail']
     assert client.post('/api/offline-download/export-host-package', **form).status_code == 422
 
 

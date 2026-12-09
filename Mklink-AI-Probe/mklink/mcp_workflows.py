@@ -65,13 +65,15 @@ def register_workflow_tools(server, client):
     @server.tool()
     def offline_download(action: Literal['status', 'preview', 'deploy', 'trigger', 'counter-packages', 'counter'],
                          config: dict | None = None, request_id: str | None = None,
-                         confirm: StrictBool = False) -> dict:
+                         confirm: StrictBool = False, issuer_credential_path: str | None = None) -> dict:
         """Use the GUI offline/ROM-UART-ISP pipeline on the bound downloader.
 
         See references/probe-workflows.md for payloads. preview/deploy use the same
         configuration as GUI; source_path refers to backend-local firmware/FLM.
         For a V3 or V4 native SWD package set task_format='mkp_v1' in the preview/deploy
-        config. On counter-capable V3/V4 ARM and V4 HPM JTAG jobs max_success_count=0 tracks without a limit; 1..999999 caps successes.
+        config. A positive max_success_count (1..999999) requests an encrypted MKE1 on a capable probe.
+        For deploy supply the absolute local .mkkey filename in issuer_credential_path, never its contents.
+        A zero maximum is unlimited. V4 HPM JTAG and UART ISP use task_format='hpm_v1'.
         To list deployed MKP files use counter-packages with config={probe_id}. For the on-device count use
         counter with config={probe_id, path}, using the absolute MKP path from the list.
         The preview uses real image and algorithm bytes. Trigger that package
@@ -82,6 +84,8 @@ def register_workflow_tools(server, client):
         request_id kept BEFORE submission. Trigger returns a job; poll job_status.
         Query original job after an uncertain reply, never blindly resubmit.
         """
+        if issuer_credential_path is not None and action != 'deploy':
+            raise ValueError('Issuer credentials apply only to protected deployment')
         if action == 'status':
             if config is not None or request_id is not None or confirm:
                 raise ValueError('status takes no configuration or confirmation')
@@ -98,6 +102,16 @@ def register_workflow_tools(server, client):
         if confirm is not True or not isinstance(request_id, str) or not 1 <= len(request_id) <= 128:
             raise ValueError('Keep a stable request_id and confirm this deployment/trigger first')
         if action == 'deploy':
+            maximum = config.get('max_success_count', 0)
+            if type(maximum) is not int or not 0 <= maximum <= 999999:
+                raise ValueError('max_success_count must be an integer from 0 to 999999')
+            if maximum:
+                from mklink.offline_mkp import is_package_project
+                if not is_package_project(config) or not issuer_credential_path:
+                    raise ValueError('限次部署需要原生作业格式及本机制包方凭据 issuer_credential_path。')
+                return client().deploy_protected(config, request_id, issuer_credential_path)
+            if issuer_credential_path is not None:
+                raise ValueError('制包方凭据仅用于加密限次包。')
             return client().call('offline_deploy', dict(config=config, request_id=request_id, confirm=confirm))
         return client().start_job('offline_trigger', request_id=request_id, confirm=confirm, arguments=config)
 

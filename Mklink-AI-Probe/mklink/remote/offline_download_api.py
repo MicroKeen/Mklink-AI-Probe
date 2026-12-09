@@ -1522,14 +1522,15 @@ def create_offline_download_router(
             if not isinstance(payload, Mapping):
                 raise OfflineDownloadError("offline config must be an object")
             config = parse_offline_config(payload)
-            if config.max_success_count and issuer_credential is None and config.firmwares:
-                payload = {**payload, 'max_success_count': 0}
-                config = parse_offline_config(payload)
             if issuer_credential is not None and not config.max_success_count:
                 raise OfflineDownloadError('制包方凭据仅用于加密限次包。')
             native = is_package_project(payload)
             credential = None
             if config.max_success_count:
+                if not native or not config.firmwares:
+                    raise OfflineDownloadError('加密限次部署需要原始固件及原生作业格式。')
+                if issuer_credential is None:
+                    raise OfflineDownloadError('请提供制包方凭据和原始固件。')
                 from ipaddress import ip_address
                 try:
                     local = request.client and ip_address(request.client.host).is_loopback
@@ -1543,8 +1544,6 @@ def create_offline_download_router(
                         or '/remote-windows/' in request.url.path
                         or any(name in request.headers for name in ('forwarded', 'x-forwarded-for', 'x-forwarded-host'))):
                     raise HTTPException(403, '限次制包需要在可信电脑上直接连接所选下载器。')
-                if issuer_credential is None:
-                    raise OfflineDownloadError('请提供制包方凭据和原始固件。')
                 credential = await issuer_credential.read(33)
                 if len(credential) != 32:
                     raise OfflineDownloadError('制包方凭据须为 32 字节。')
@@ -1610,7 +1609,8 @@ def create_offline_download_router(
                                     receipt = deploy_job(bridge, package, slot=1, probe_id=probe_id, from_sources=bool(config.firmwares), **options)
                             except JobNotStarted as error:
                                 raise HTTPException(422, str(error)) from error
-                            return {**receipt, 'model': config.model, 'task_format': payload['task_format'], 'status': 'deployed',
+                            return {'format': package[:4].decode('ascii'), 'max_success_count': 0, **receipt,
+                                    'model': config.model, 'task_format': payload['task_format'], 'status': 'deployed',
                                     'script_name': receipt['filename'], 'files': receipt.get('files', [receipt['filename']])}
                         return await asyncio.to_thread(native_operation, runtime, install)
                     try:

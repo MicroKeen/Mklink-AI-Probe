@@ -23,7 +23,7 @@ CLI `--baud`、共享 MCP/SDK 的 `baudrate` 以及远程串口交换均允许�
 ## 串口调试
 
 通用 UART 串口调试工具，可独立于目标 MCU 使用。0.3.0 的 `send`、`log`、`monitor` 和 `open`
-通过共享后台通信；独立 Dashboard 命令仍在迁移中。
+通过共享后台通信；独立 Dashboard 同样复用共享后台。
 
 共享 MCP/SDK 可用 `gui_call("serial_history", {})` 从当前尾部开始读取；后续传
 `session`、`after=next_seq` 和可选 `limit`（1–256）。返回原始字节批次的 `hex`、

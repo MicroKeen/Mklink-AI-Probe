@@ -146,6 +146,7 @@ def deploy_tracked(config, root, sources, bridge):
             if sha256_file(path) != manifest['sha256']:
                 raise OSError('HPM recipe readback failed')
             return dict(status='deployed', model=config.model, task_format='hpm_v1', probe_id=key,
+                        format=recipe.split(None, 1)[0].decode('ascii'),
                         script_name=name, package_crc=manifest['crc32'], sha256=manifest['sha256'],
                         max_success_count=config.max_success_count, **({'used': 0} if fresh else {}),
                         files=[*(config.job_path(f) for f in images), name + '.STA', name])

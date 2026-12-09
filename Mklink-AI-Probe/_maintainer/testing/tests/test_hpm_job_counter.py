@@ -180,12 +180,17 @@ def test_uart_counted_bundle_stable_identity_and_independent_capability(setup_jo
     device, link, root, source, raw = setup_job
     raw.update(programming_protocol='hpm_rom_isp_uart', hpm_isp={}, automatic_programming=automatic,
                max_success_count=maximum)
+    if maximum:
+        with pytest.raises(ValueError, match='凭据'):
+            Device.deploy_hpm_isp_job(device, raw)
+        assert not (root / 'Line A').exists()
+    raw['max_success_count'] = 0
     with pytest.raises(ValueError, match='不支持'):
         Device.deploy_hpm_isp_job(device, raw)
     assert not (root / 'Line A').exists()
     monkeypatch.setattr(device._bridge, 'read_feature_page1', lambda: 0x148)
     preview = generate_offline_script(parse_offline_config(dict(raw,max_success_count=0)))
-    maximum = 0  # No issuer credential supplied.
+    maximum = raw['max_success_count']
     assert preview.splitlines()[0] == f'HPMJOB4 ISP {maximum}' + (' AUTO' if automatic else '')
     assert len(preview.splitlines()) == 3
     name = 'I' + hashlib.sha256(source.read_bytes()).hexdigest()[:24] + '.bin'

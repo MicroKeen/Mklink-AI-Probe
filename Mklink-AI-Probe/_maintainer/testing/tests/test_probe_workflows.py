@@ -230,10 +230,84 @@ def test_offline_mcp_deploy_form_and_jtag_otp_validation(shared, monkeypatch, tm
             config = {'model': 'V4', 'firmwares': [{'source_path': 'local.bin'}]}
             assert (await mcp.call_tool('offline_download', {'action': 'deploy', 'config': config,
                                     'request_id': 'once', 'confirm': True})).data['status'] == 'deployed'
+            limited = dict(config, task_format='mkp_v1', max_success_count=3)
+            blocked = await mcp.call_tool('offline_download', {'action': 'deploy', 'config': limited,
+                                          'request_id': 'limited', 'confirm': True}, raise_on_error=False)
+            assert blocked.is_error and 'issuer_credential_path' in str(blocked.content)
             assert (await mcp.call_tool('hpm_otp', {'transport': 'jtag', 'action': 'batch-plan',
                                                   'arguments': {}}, raise_on_error=False)).is_error
     asyncio.run(scenario())
     assert seen == [({'model': 'V4', 'firmwares': [{'source_path': 'local.bin'}]}, 'once')]
+
+
+def test_protected_mcp_deploy_uses_bound_local_multipart(tmp_path):
+    from email.parser import BytesParser
+    from email.policy import default
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    import threading
+    from fastmcp import FastMCP
+    from mklink.mcp_workflows import register_workflow_tools
+    from mklink.runtime import RuntimeClient
+
+    path = tmp_path / 'fixture.mkkey'
+    path.write_bytes(bytes(range(32)))
+    config = dict(task_format='mkp_v1', model='V4', max_success_count=4)
+    received = []
+
+    class Receiver(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_POST(self):
+            raw = self.rfile.read(int(self.headers['Content-Length']))
+            parts = BytesParser(policy=default).parsebytes(
+                f"Content-Type: {self.headers['Content-Type']}\r\n\r\n".encode() + raw)
+            fields = {p.get_param('name', header='content-disposition'): p.get_payload(decode=True)
+                      for p in parts.iter_parts()}
+            received.append((self.path, self.headers, fields))
+            receipt = {'format': 'MKE1', 'max_success_count': 4, 'status': 'deployed',
+                       'request_id': fields['request_id'].decode()}
+            if len(received) == 2:
+                receipt.update(max_success_count=3, recovered_previous=True)
+            elif len(received) == 3:
+                receipt.update(format='MKP1', max_success_count=0)
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(json.dumps(receipt).encode())
+
+    with HTTPServer(('127.0.0.1', 0), Receiver) as http:
+        worker = threading.Thread(target=http.serve_forever, daemon=True)
+        worker.start()
+        runtime = RuntimeClient(info=dict(port=http.server_port, probe_id='test-probe', token='test-token'))
+        runtime.session_id = 'test-session'
+        server = FastMCP()
+        register_workflow_tools(server, lambda: runtime)
+
+        async def scenario():
+            async with Client(server) as mcp:
+                args = dict(action='deploy', config=config, request_id='request1',
+                            confirm=True, issuer_credential_path=str(path))
+                assert (await mcp.call_tool('offline_download', args)).data['max_success_count'] == 4
+                recovered = (await mcp.call_tool('offline_download', dict(args, request_id='request2'))).data
+                assert recovered['recovered_previous'] and recovered['max_success_count'] == 3
+                mismatch = await mcp.call_tool('offline_download', dict(args, request_id='request3'), raise_on_error=False)
+                assert mismatch.is_error and 'not confirmed' in str(mismatch.content)
+                path.write_bytes(bytes(33))
+                invalid = await mcp.call_tool('offline_download', args, raise_on_error=False)
+                assert invalid.is_error and '32 bytes' in str(invalid.content)
+        try:
+            asyncio.run(scenario())
+        finally:
+            http.shutdown()
+            worker.join()
+    assert len(received) == 3
+    for index, (target, headers, fields) in enumerate(received, start=1):
+        assert target == '/api/offline-download/deploy'
+        assert headers['X-MKLink-Probe'] == 'test-probe' and headers['X-MKLink-Session'] == 'test-session'
+        assert headers['X-Auth-Token'] == 'test-token'
+        assert headers['X-MKLink-Request-Id'] == fields['request_id'].decode() == f'request{index}'
+        assert fields['issuer_credential'] == bytes(range(32))
+        assert json.loads(fields['config_json']) == config
 
 
 @pytest.mark.parametrize('status,state', [('complete', 'succeeded'), ('failed', 'failed'), ('unknown', 'unknown')])

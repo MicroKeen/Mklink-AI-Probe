@@ -51,6 +51,8 @@ def test_real_preview_export_and_deploy(project, probe, monkeypatch):
         response = client.post('/api/offline-download/package', data={'config_json': json.dumps(limited)})
         assert response.status_code == 200
         assert response.json()['manifest']['requires_encryption']
+        rejected = client.post('/api/offline-download/deploy', data={'config_json': json.dumps(limited)})
+        assert rejected.status_code == 422 and '凭据' in rejected.json()['detail']
         assert client.post('/api/offline-download/package?download=true', data={'config_json': json.dumps(limited)}).status_code == 422
     bridge, link, root = probe
     monkeypatch.setattr('mklink.native_hpm.enabled', lambda _: True)

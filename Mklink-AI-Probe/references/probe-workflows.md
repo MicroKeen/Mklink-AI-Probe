@@ -65,8 +65,7 @@ ISP link probe 仅观察连接丢失/恢复；成功不等于烧录成功。不�
 按 `offline_download(action="status")` → `preview` → `deploy` → `trigger` 执行。
 预览列出作业内容和擦除范围。部署把作业写入所选下载器，触发或按键启动才会对目标执行作业。
 部署/触发各保存不同的唯一 `request_id`，明确授权后传 `confirm=true`。
-触发返回后台 job，使用 `job_status(job_id=...)` 查终态。响应丢失先按 request_id 查
-保留任务；未知或已不在最近 64 项中都不允许盲目重放。
+触发返回后台 job，使用 `job_status(job_id=...)` 查终态。响应丢失时用 `job_status(probe=...)` 列出该设备的保留任务，匹配原 request_id；未知或已不在最近 64 项中都不允许盲目重放。
 
 在桌面或 Web 的「脱机烧录」中选择 V3 或 V4、准确的 ARM 目标料号、本地 FLM 及原始 BIN 或 HEX。BIN 需填写装载基址，HEX 使用文件中的地址。未连接下载器时，取消「限制成功次数」，点击「下载到电脑」即可导出普通包。接收方只需这个文件和支持包内烧录功能的下载器。V3 的按键作业使用卷根目录的 `MKLINK.MKP`，V4 可用作业目录和自选文件名。部署前核对擦除扇区，特别是启动区、校准区与应用共用的扇区。
 
@@ -78,9 +77,11 @@ python -m mklink offline-package project.json --output MKLINK.MKP
 
 工程使用 UTF-8 JSON，设置 `model` 为 `V3` 或 `V4`、`task_format` 为 `mkp_v1`，并提供 `target_part`。本地 `source_path` 相对于工程文件，`firmwares[].algorithm_id` 对应 `algorithms[].id`。普通包省略 `max_success_count`。板数是单次生产运行的换板次数。
 
-可部署的按键作业位于设备根目录 `MKLINK.MKP`。在线 SDK 使用独立的 `MKLJOB.MKP`。每次原生触发都核对目标下载器和包 CRC；收到结果未知时，先查询原作业记录。
+V3 按键作业使用设备根目录 `MKLINK.MKP`，V4 使用部署回执中的作业路径。在线 SDK 使用独立的 `MKLJOB.MKP`。每次原生触发都核对目标下载器和包 CRC；收到结果未知时，先查询原作业记录。
 
-在可信制包电脑上连接支持加密新批次的普通 V3/V4（PROBE_INFO 扩展页 1 bit 10、11、16），在 ARM/SWD 作业中设置 1 到 999999 的累计成功上限。首次生成并保存制包方凭据，然后点击「部署到下载器」。首次部署会配对这台下载器。制包方保存原始固件和凭据备份，只把加密的 `.MKP` 交给工位。下载器能独立解密和计数。丢失凭据会失去修改该设备额度的能力。
+在可信制包电脑上连接支持加密新批次的普通 V3/V4（PROBE_INFO 扩展页 1 bit 10、11、16），在 ARM/SWD 作业中设置 1 到 999999 的累计成功上限。首次生成并保存制包方凭据，然后点击「部署到下载器」。首次部署会配对这台下载器。制包方保存原始固件和凭据备份，把已部署好作业的下载器交给工位；启用外置账本的设备需保留原路径的 `.MKP` 和同名 `.MKS`。下载器能独立解密和计数。丢失凭据会失去修改该设备额度的能力。
+
+共享 MCP 部署限次包时，在 `config` 中设置 `max_success_count`，并给 `offline_download(action="deploy", ...)` 的顶层参数 `issuer_credential_path` 传可信制包电脑上所选 `.mkkey` 的绝对路径。保留本次 `request_id`，确认操作后传 `confirm=true`。凭据内容不要填入参数或配置。核对回执的 `format=MKE1`、`max_success_count` 和 `used`。若 `recovered_previous=true`，返回的是刚恢复的上一笔部署和它的实际额度。
 
 用原始 HEX/BIN 和配对凭据主动重新部署即开启新批次。上一批为 2/3 时，以 4 为上限重新部署会显示 0/4，可再成功烧录四次。复制已签发的加密包、重启下载器或重试同一部署请求都保留当前批次的计数。新批次激活后，旧修订失效。上一批如有结果未确认的板，请单独核查那块板。
 
@@ -97,7 +98,7 @@ python -m mklink offline-package project.json --output MKLINK.MKP
 
 HPM JTAG 和 UART ISP 的加密限次及目标序列号使用自包含的 HPM1 镜像，均需配套的普通 V4 固件。JTAG 检查 PROBE_INFO 扩展页 1 bit 14，UART ISP 检查 bit 15。加密部署还需要该设备的配对凭据、bit 10、同目录暂存 bit 11 和新批次 bit 16。两种方式使用同一授权标识，主动重新部署都会开始新批次。选择 UART ISP 时按目标板配置 NOR 参数并进入 ROM ISP。JTAG 板型没有内置几何信息时，填写实际 NOR 容量及擦除扇区字节数。
 
-用户可单独勾选「写入目标序列号」，将字段放在原始固件已使用的擦除扇区内。设置为不限次时，可离线导出 ZIP，内含 .MKP 和对应的初始 .STA。将 ZIP 中的作业目录完整交给新工位；恢复已有工位请保留其现有计数状态。正数上限使用设备的私有账本，工位只需加密的 .MKP。JTAG 支持 BIN、HEX，UART ISP 支持 BIN。
+用户可单独勾选「写入目标序列号」，将字段放在原始固件已使用的擦除扇区内。设置为不限次时，可离线导出 ZIP，内含 .MKP 和对应的初始 .STA。将 ZIP 中的作业目录完整交给新工位；恢复已有工位请保留其现有计数状态。正数上限以设备私有账本为准；外置账本设备还需保留原作业目录中的 .MKS。JTAG 支持 BIN、HEX，UART ISP 支持 BIN。
 
 HPM JTAG 预览/部署的 `config` 示例（替换为实际工程）：
 

@@ -285,6 +285,8 @@ def validate_arguments(capability, arguments):
                 not isinstance(arguments.get('config'), dict) or arguments.get('confirm') is not True or
                 not isinstance(arguments.get('request_id'), str) or not 1 <= len(arguments['request_id']) <= 128):
             raise HTTPException(422, 'Offline deployment requires config, stable request_id and confirm=true')
+        if arguments['config'].get('max_success_count'):
+            raise HTTPException(422, 'Use local offline_download with issuer_credential_path for a limited package')
     if capability.startswith('hpm_otp_jtag_'):
         action = capability.removeprefix('hpm_otp_jtag_')
         token_commit = action == 'program' and 'plan_id' in arguments
