@@ -1371,7 +1371,7 @@ def create_offline_download_router(
         from mklink.mkp import inspect_offline_package
         if not is_package_project(payload):
             raise OfflineDownloadError('Select MKP v1 package format')
-        config = parse_offline_config(payload)
+        config = parse_offline_config(payload, catalog_paths=online_services.paths)
         if host_only and any(a.source_kind == 'existing' for a in config.algorithms):
             raise OfflineDownloadError('保存到电脑需要本地 FLM 或已安装的器件包。')
         disk_root = None
@@ -1414,7 +1414,7 @@ def create_offline_download_router(
             if host_only:
                 payload = local_export_config(payload)
                 if not is_package_project(payload):
-                    config = parse_offline_config(payload)
+                    config = parse_offline_config(payload, catalog_paths=online_services.paths)
                     workspace = tempfile.TemporaryDirectory(prefix='mklink-job-archive-')
                     try:
                         temp = Path(workspace.name)
@@ -1438,7 +1438,7 @@ def create_offline_download_router(
                              flm_files: List[UploadFile] = File(default=[])):
         try:
             payload = json.loads(config_json)
-            config = parse_offline_config(payload)
+            config = parse_offline_config(payload, catalog_paths=online_services.paths)
             if config.hpm_binary:
                 return await package_preview(request=None, payload=payload,
                                              firmware_files=firmware_files, flm_files=flm_files)
@@ -1491,7 +1491,7 @@ def create_offline_download_router(
                     payload = {**payload, 'task_format': 'mkp_v1'}
             if is_package_project(payload):
                 return await package_preview(request, payload)
-            config = parse_offline_config(payload)
+            config = parse_offline_config(payload, catalog_paths=online_services.paths)
             if any(image.algorithm_ids for image in config.firmwares):
                 with tempfile.TemporaryDirectory(prefix='mklink-hex-') as temp:
                     sources, loaders = await asyncio.to_thread(_resolve_sources, config, (), (), Path(temp), None, online_services.paths)
@@ -1521,7 +1521,7 @@ def create_offline_download_router(
             payload = json.loads(config_json)
             if not isinstance(payload, Mapping):
                 raise OfflineDownloadError("offline config must be an object")
-            config = parse_offline_config(payload)
+            config = parse_offline_config(payload, catalog_paths=online_services.paths)
             if issuer_credential is not None and not config.max_success_count:
                 raise OfflineDownloadError('制包方凭据仅用于加密限次包。')
             native = is_package_project(payload)

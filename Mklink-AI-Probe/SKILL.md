@@ -82,7 +82,7 @@ description: 使用 MKLink/MicroLink 调试目标 MCU，通过实板信号和事
 | RAM、变量、VOFA/SuperWatch、AXF、HardFault | [内存与符号](references/commands-memory.md) |
 | SuperWatch 记录/回放 | [日志记录与回放](references/superwatch-replay.md) |
 | VCC 电压、电流、功率 | [供电测量](references/power-telemetry.md) |
-| flush-memory、多地址或分块写入 | [静默写边界](references/flush-memory.md) |
+| 旧 Pika REPL 固件批量写入 | [flush_memory](references/flush-memory.md)；带 `PIKA_FREE_V1` 的固件使用 `write_memory`。 |
 | Modbus、RS485、点表 | [Modbus](references/commands-modbus.md) |
 | UART、串口 profile | [串口](references/commands-serial.md) |
 | VPN/局域网 Site Agent | [直连远程](references/commands-remote.md) |

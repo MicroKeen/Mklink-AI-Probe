@@ -28,11 +28,12 @@ def is_host_package_preview(payload):
         return False
     def local_file(row):
         return isinstance(row.get('source_path'), str) and bool(row['source_path'].strip()) and row.get('upload_index') is None
+    from mklink.offline_download import is_catalog_algorithm
     for row in algorithms:
         if not isinstance(row, dict):
             return False
         kind = str(row.get('source_kind') or 'upload').casefold()
-        if not (kind == 'pack' or (kind == 'upload' and local_file(row))):
+        if not (kind == 'pack' or is_catalog_algorithm(row) or (kind == 'upload' and local_file(row))):
             return False
     return all(isinstance(row, dict) and local_file(row) for row in firmwares)
 

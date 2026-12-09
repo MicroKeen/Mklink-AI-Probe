@@ -7,6 +7,8 @@ description: |
 
 # flush-memory 边界约束
 
+`flush_memory` 仅适用于带 Pika REPL 的旧固件。带 `PIKA_FREE_V1` 的固件使用 `write_memory`。
+
 > 适用命令：`python -m mklink flush-memory`
 > 适用对象：MKLink 固件 PikaPython REPL 中的 `cmd.flush_memory` API
 > 返回索引：[SKILL.md](../SKILL.md) · [commands-memory.md](commands-memory.md)

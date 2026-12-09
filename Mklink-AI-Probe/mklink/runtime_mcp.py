@@ -321,7 +321,9 @@ def build_server():
 
     @server.tool()
     def flush_memory(writes: list[dict], verify: bool = True) -> dict:
-        """Write 1..8 regions (12 KiB total) through the shared backend.
+        """Legacy Pika REPL only. On PIKA_FREE_V1 firmware use write_memory.
+
+        Write 1..8 regions (12 KiB total) through the shared backend.
 
         Reads each batch back by default. Stops on the first error, never
         retries or interrupts GUI capture. Writes are ordered, not atomic;
@@ -733,7 +735,11 @@ def build_server():
 
     @server.tool()
     def systemview(action: str = 'status', arguments: dict | None = None) -> dict:
-        """Shared SystemView stream and JSONL recording. recording_stop finalizes or retries a pending summary."""
+        """SystemView capture and JSONL recording. history returns the latest 200 events by default.
+
+        Pass limit (1..500), then session and after=next_seq for subsequent events.
+        recording_start accepts an absolute directory or a project. recording_stop finalizes the summary.
+        """
         if action not in {'status', 'history', 'start', 'stop', 'pause', 'resume', 'recording_start', 'recording_stop'}:
             raise ValueError('Unsupported SystemView action')
         return client().call('systemview_'+action, arguments)

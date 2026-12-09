@@ -25,12 +25,14 @@ class SystemViewJsonlLogger:
         project_root: str,
         session_meta: dict,
         clock: Callable[[], datetime] | None = None,
+        *, directory=None,
     ) -> None:
         self._clock = clock or (lambda: datetime.now(timezone.utc))
         self.started_at = self._normalize_datetime(self._clock())
-        stamp = self.started_at.strftime("%Y%m%d-%H%M%S")
+        stamp = self.started_at.astimezone().strftime("%Y%m%d-%H%M%S")
         from mklink.work_files import capture_directory
-        log_dir = capture_directory(Path(project_root or ".") / ".mklink" / "logs" / "systemview")
+        log_dir = capture_directory(directory if directory is not None else
+                                    Path(project_root or ".") / ".mklink" / "logs" / "systemview")
         log_dir.mkdir(parents=True, exist_ok=True)
 
         self.path, self._fh = self._open_unique_trace(log_dir, stamp)

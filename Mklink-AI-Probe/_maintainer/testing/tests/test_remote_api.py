@@ -1117,7 +1117,15 @@ def test_symbol_typeinfo_accepts_flattened_catalog_path(tmp_path):
     }
 
 
-def test_symbol_search_and_typeinfo_expose_only_runtime_catalog_leaves(tmp_path):
+def test_systemview_recording_validates_destination_before_start(tmp_path):
+    with TestClient(create_app(auth_token=None, project_root=str(tmp_path))) as client:
+        route = "/api/dash/systemview/recording/start"
+        for data in ({"unknown": 1}, {"directory": "relative"}, {"directory": str(tmp_path), "project": str(tmp_path)}):
+            assert client.post(route, json=data).status_code == 422
+        assert client.post(route, json={"directory": str(tmp_path)}).status_code == 409
+
+
+def test_symbol_search_returns_leaves_and_typeinfo_describes_their_parent(tmp_path):
     device, _axf = _connected_symbol_device(tmp_path)
     app = create_app(auth_token=None, project_root=".")
 
@@ -1125,6 +1133,7 @@ def test_symbol_search_and_typeinfo_expose_only_runtime_catalog_leaves(tmp_path)
         assert client.post("/api/device/connect", json={}).status_code == 200
         search = client.get("/api/symbols/search?q=controller")
         root_type = client.get("/api/symbols/typeinfo?name=controller")
+        named_type = client.get("/api/symbols/typeinfo?name=Controller").json()
 
     assert search.status_code == 200
     assert [item["name"] for item in search.json()["results"]] == [
@@ -1132,7 +1141,10 @@ def test_symbol_search_and_typeinfo_expose_only_runtime_catalog_leaves(tmp_path)
         "controller.target",
     ]
     assert root_type.status_code == 200
-    assert root_type.json() == {"name": "controller", "found": False}
+    root = root_type.json()
+    assert root["found"] and root["kind"] == "struct" and root["address"] == 0x20000020
+    assert [(m["name"], m["offset"]) for m in root["members"]] == [("target", 0), ("enabled", 4)]
+    assert named_type["members"] == root["members"] and named_type["address"] is None
 
 
 def test_symbol_status_marks_changed_axf_stale(tmp_path):

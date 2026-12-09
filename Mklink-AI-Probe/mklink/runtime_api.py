@@ -561,9 +561,7 @@ class RuntimeControl:
             response = await client.request(method, path, headers=headers, **kwargs)
         if response.status_code >= 400:
             error = response.json()
-            if path == "/api/device/connect" and isinstance(error, dict) and isinstance(error.get("detail"), dict):
-                # Preserve the firmware diagnostic at the normal HTTP detail
-                # level for CLI, SDK and MCP clients of /_runtime/attach.
+            if isinstance(error, dict) and set(error) == {"detail"}:
                 error = error["detail"]
             raise HTTPException(response.status_code, error)
         return response.json()

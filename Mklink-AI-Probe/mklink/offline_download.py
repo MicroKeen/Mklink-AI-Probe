@@ -240,10 +240,17 @@ def offline_trigger_command(model: str, requested_name: str) -> str:
     return f'load.offline("Python/{name}")'
 
 
+def is_catalog_algorithm(row):
+    kind = str(row.get("source_kind") or "").casefold()
+    return kind in {"catalog", "builtin-pack", "installed-pack", "daplink-builtin", "custom-flm"} or (
+        not kind and bool(row.get("algorithm_id")))
+
+
 def parse_offline_config(
     payload: Mapping[str, object],
     *,
     resolved_model: Optional[str] = None,
+    catalog_paths=None,
 ) -> OfflineDownloadConfig:
     raw_model = str(payload.get("model") or "auto").upper()
     model = str(resolved_model or raw_model).upper()
@@ -402,9 +409,24 @@ def parse_offline_config(
     algorithms = []
     seen_algorithm_ids = set()
     seen_algorithm_names = set()
+    catalog = None
     for index, raw in enumerate(raw_algorithms):
         if not isinstance(raw, Mapping):
             raise OfflineDownloadError("FLM algorithm entry must be an object")
+        kind = str(raw.get("source_kind") or "").casefold()
+        if is_catalog_algorithm(raw):
+            from mklink.cmsis_dap.algorithm_catalog import discover_flash_algorithms
+            if not target_part:
+                raise OfflineDownloadError("A catalog FLM requires the selected target part")
+            if catalog is None:
+                catalog = {item.algorithm_id: item for item in discover_flash_algorithms(target_part, paths=catalog_paths)}
+            item = catalog.get(str(raw.get("algorithm_id") or ""))
+            if item is None or kind not in ("", "catalog", item.source_kind):
+                raise OfflineDownloadError("The selected catalog FLM is unavailable for this target")
+            if raw.get("source_token") not in (None, "", item.source_token):
+                raise OfflineDownloadError("Conflicting catalog FLM token")
+            raw = {"file_name": item.file_name, "flash_base": item.flash_start, "ram_base": item.ram_start,
+                   **raw, "source_kind": "pack", "source_token": item.source_token}
         algorithm_id = _identifier(raw.get("id") or f"algorithm-{index}", "algorithm id")
         if algorithm_id.casefold() in seen_algorithm_ids:
             raise OfflineDownloadError("algorithm ids must be unique")

@@ -936,6 +936,7 @@ class SystemViewStreamManager:
         self._pending_summary = None
         self._recording = None
         self._recording_path = ""
+        self._explicit_log_directory = None
         self._recording_summary_path = ""
         self._recording_error = ""
         self._recording_device = None
@@ -1027,6 +1028,7 @@ class SystemViewStreamManager:
             self._recording = None
             self._pending_summary = None
             self._recording_path = ""
+            self._explicit_log_directory = None
             self._recording_summary_path = ""
             self._recording_error = ""
             self._recording_device = device
@@ -1476,18 +1478,21 @@ class SystemViewStreamManager:
         self._history.trim(max_count=self._max_history,
                            window_us=self._history_buffer_us)
 
-    def _start_recording(self, device, extra_meta: dict | None = None, project=None) -> None:
+    def _start_recording(self, device, extra_meta: dict | None = None, project=None, *, directory=None) -> None:
         with self._recording_lock:
             try:
                 from mklink.systemview_logger import SystemViewJsonlLogger
                 from mklink.systemview_logs import capture_project
                 project_root = getattr(device, "_project_root", None) or "."
-                project_root = capture_project(project_root, getattr(device, "axf_path", None), project)
+                if directory is None:
+                    project_root = capture_project(project_root, getattr(device, "axf_path", None), project)
                 meta = {
                     **self._status_meta(),
                     **(extra_meta or {}),
                 }
-                self._recording = SystemViewJsonlLogger(project_root, meta)
+                options = {"directory": directory} if directory is not None else {}
+                self._recording = SystemViewJsonlLogger(project_root, meta, **options)
+                self._explicit_log_directory = directory
                 self._recording_path = str(self._recording.path)
                 self._saved_device = device
                 self._recording_source = getattr(device, "axf_path", None)
@@ -1504,18 +1509,28 @@ class SystemViewStreamManager:
             if (self._recording_path and device is self._saved_device and
                     getattr(device, 'axf_path', None) == self._recording_source):
                 from pathlib import Path
-                return Path(self._recording_path).parents[3]
+                return None if self._explicit_log_directory else Path(self._recording_path).parents[3]
         return None
 
-    def start_recording(self, project=None) -> dict:
+    def explicit_log_path(self, device):
+        with self._recording_lock:
+            if (self._explicit_log_directory and self._recording_path and device is self._saved_device
+                    and getattr(device, 'axf_path', None) == self._recording_source):
+                from pathlib import Path
+                return Path(self._recording_path)
+        return None
+
+    def start_recording(self, project=None, *, directory=None) -> dict:
         if not self.running:
             raise RuntimeError("SystemView stream is not running")
         with self._recording_lock:
+            if self._recording is not None and directory is not None and self._recording.path.parent != directory:
+                raise RuntimeError("Stop the active recording before changing its directory")
             if self._recording is None:
                 if self._recording_device is None:
                     raise RuntimeError("SystemView device is unavailable")
                 self._start_recording(
-                    self._recording_device, dict(self._recording_meta), project,
+                    self._recording_device, dict(self._recording_meta), project, directory=directory,
                 )
             if self._recording is None:
                 raise RuntimeError(
@@ -1815,7 +1830,7 @@ class SystemViewStreamManager:
         with self._history_lock:
             return [dict(event) for event in self._history]
 
-    def read_history(self, session=None, after=None, limit=500) -> dict:
+    def read_history(self, session=None, after=None, limit=500, *, latest=False) -> dict:
         """Read one bounded page without consuming another subscriber's events."""
         if type(limit) is not int or not 1 <= limit <= 500:
             raise ValueError("History limit must be an integer in 1..500")
@@ -1823,6 +1838,12 @@ class SystemViewStreamManager:
             raise ValueError("History continuation requires both session and after")
         with self._history_lock:
             if session is None:
+                if latest:
+                    from itertools import islice
+                    points = [dict(event) for event in islice(reversed(self._history), limit)]
+                    points.reverse()
+                    return {"session": self._history_session, "points": points, "next_seq": self._history_seq,
+                            "latest_seq": self._history_seq, "dropped": 0}
                 cursor = self._history_seq
             else:
                 if session != self._history_session:
