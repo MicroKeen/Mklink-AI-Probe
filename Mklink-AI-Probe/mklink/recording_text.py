@@ -271,7 +271,8 @@ class ManualExport:
             command = ([sys.executable, '--internal-recording-export'] if getattr(sys, 'frozen', False)
                        else [sys.executable, str(Path(__file__).resolve())])
             environment = dict(os.environ)
-            options = dict(cwd=str(path.parent), env=environment)
+            options = dict(cwd=str(path.parent), env=environment, stdin=subprocess.DEVNULL,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             if getattr(sys, 'frozen', False):
                 # This process may outlive the backend's onefile extraction.
                 environment.update(PYINSTALLER_RESET_ENVIRONMENT='1', TEMP=str(path.parent),
@@ -284,14 +285,24 @@ class ManualExport:
                     options['creationflags'] |= subprocess.CREATE_BREAKAWAY_FROM_JOB
             else:
                 options['start_new_session'] = True
-            process = subprocess.Popen([*command, str(manifest)], stdin=subprocess.DEVNULL,
-                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                       **options)
+            command.append(str(manifest))
+            try:
+                process = subprocess.Popen(command, **options)
+            except PermissionError as exc:
+                # An enclosing Windows job can forbid breakaway even when the
+                # desktop's own job permits it. Start under the same restrictions.
+                breakaway = getattr(subprocess, 'CREATE_BREAKAWAY_FROM_JOB', 0)
+                if getattr(exc, 'winerror', None) != 5 or not (options.get('creationflags', 0) & breakaway):
+                    raise
+                options['creationflags'] &= ~breakaway
+                process = subprocess.Popen(command, **options)
             threading.Thread(target=self._wait, args=(process, manifest, job),
                              name='recording-export-result', daemon=True).start()
         except Exception as exc:
             from mklink.work_files import file_error
-            self._failed(RuntimeError(file_error('启动日志转换', exc, recording.get('path'))),
+            message = (f'无法启动日志转换进程（{sys.executable}）：{exc}' if created else
+                       file_error('准备日志转换', exc, manifest or recording.get('path')))
+            self._failed(RuntimeError(message),
                          manifest if created else None, job)
 
     def _failed(self, exc, manifest, job):

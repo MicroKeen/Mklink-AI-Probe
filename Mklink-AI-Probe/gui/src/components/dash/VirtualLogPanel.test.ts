@@ -101,6 +101,38 @@ describe('VirtualLogPanel', () => {
     vi.advanceTimersByTime(100)
   })
 
+  it('uses the actual scrollbar position if a batch arrives before the scroll event', async () => {
+    vi.useFakeTimers()
+    const wrapper = mount(VirtualLogPanel)
+    const log = wrapper.vm as any
+    const panel = wrapper.get('[role="log"]').element as HTMLElement
+    let top = 0
+    Object.defineProperties(panel, {
+      clientHeight: { configurable: true, value: 220 },
+      scrollHeight: { configurable: true, get: () => log.retainedCount * 22 },
+      scrollTop: {
+        configurable: true, get: () => top,
+        set: (value: number) => { top = Math.max(0, Math.min(value, panel.scrollHeight - 220)) },
+      },
+    })
+    async function batch() {
+      log.append(Array.from({ length: 40 }, () => ({ time: 1, level: 'raw', text: 'row' })))
+      await vi.advanceTimersByTimeAsync(33)
+    }
+    await batch()
+    panel.scrollTop = 100
+    await batch()
+    expect(log.following).toBe(false)
+    expect(panel.scrollTop).toBe(100)
+
+    panel.scrollTop = panel.scrollHeight
+    await batch()
+    await wrapper.get('[role="log"]').trigger('scroll')
+    expect(log.following).toBe(true)
+    expect(panel.scrollTop).toBe(panel.scrollHeight - panel.clientHeight)
+    wrapper.unmount()
+  })
+
   it('keeps an accelerated 60-second 1 kHz stream bounded and virtualized', async () => {
     vi.useFakeTimers()
     const wrapper = mount(VirtualLogPanel)

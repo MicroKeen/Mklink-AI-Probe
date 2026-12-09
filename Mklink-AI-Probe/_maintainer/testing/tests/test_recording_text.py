@@ -1,6 +1,7 @@
 """Conversion is manual; JSONL stays the authoritative capture."""
 from array import array
 import json
+import os
 from pathlib import Path
 import time
 from types import SimpleNamespace
@@ -255,10 +256,44 @@ def test_worker_launch_failure_persists_failure_without_changing_source(tmp_path
     monkeypatch.setattr('mklink.recording_text.subprocess.Popen', fail)
     export = ManualExport('rtt')
     export.start(dict(path=str(source), parts=1, started_at=1700000000, state='completed'))
-    assert export.status()['export_state'] == 'failed'
+    status = export.status()
+    assert status['export_state'] == 'failed'
+    assert 'worker launch denied' in status['export_error']
+    assert str(source) not in status['export_error']
     manifest, = tmp_path.glob('*-export.json')
     assert json.loads(manifest.read_text(encoding='utf-8'))['export_state'] == 'failed'
     assert source.read_bytes() == b'original'
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='Windows job creation flags')
+@pytest.mark.parametrize('breakaway_requested', [True, False])
+def test_export_process_access_denied_retries_only_within_parent_job(tmp_path, monkeypatch, breakaway_requested):
+    import ctypes
+    from mklink import recording_text
+
+    recorder = TrafficRecorder(tmp_path, 'rtt')
+    recorder.append(0, b'packet received\n', 'RX', 'test')
+    source = Path(recorder.stop()['path'])
+    original = source.read_bytes()
+    calls = []
+    popen = recording_text.subprocess.Popen
+    def launch(command, **options):
+        calls.append(options['creationflags'])
+        if len(calls) == 1:
+            raise ctypes.WinError(5)
+        return popen(command, **options)
+    monkeypatch.setenv('MKLINK_PARENT_JOB_BREAKAWAY_OK', '1' if breakaway_requested else '0')
+    monkeypatch.setattr(recording_text.subprocess, 'Popen', launch)
+    status = exported(recorder)
+    if breakaway_requested:
+        flag = recording_text.subprocess.CREATE_BREAKAWAY_FROM_JOB
+        assert len(calls) == 2 and calls[0] & flag and calls[1] == (calls[0] & ~flag)
+        assert status['export_state'] == 'completed'
+        assert 'CH0 RX packet received' in Path(status['export_path']).read_text(encoding='utf-8')
+    else:
+        assert len(calls) == 1 and status['export_state'] == 'failed'
+        assert 'WinError 5' in status['export_error'] and str(source) not in status['export_error']
+    assert source.read_bytes() == original
 
 
 def test_frozen_export_launch_owns_environment_and_does_not_inherit_pipes(tmp_path, monkeypatch):
