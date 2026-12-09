@@ -10,7 +10,7 @@
 - 远端 HEAD：`microkeen/main 基线 7595a0dd，开发分支跟踪 microkeen/codex/v0.5.4-fixes`
 - 工作树：主仓库 `E:/software/HPM5300/Mklink-AI-Probe` 保留在 `codex/v0.5.2-fixes` 的 `bbd6f053`。交接时有 455 个未跟踪文件和 3 条 stash。同名远端旧分支已清理；[PR #99](https://github.com/MicroKeen/Mklink-AI-Probe/pull/99) 保留同一提交。
 - 当前任务：用烧录包和下载器 U 盘等名称改写 0.5.4 更新说明，突出脱机下载的加密限次与逐板序列号。
-- 状态：`2be1026d 已同步桌面和 Skill 源码中的 10 条更新说明，5 项弹窗测试通过。等待用户确认文案后打包，本机使用 32f3785b 测试包。`
+- 状态：`39b5cddd 已按用户要求删除更新摘要第 4 项。桌面中英文和 Skill 中文摘要均已核对为 9 条，等待用户确认后打包。本机使用 32f3785b 测试包。`
 
 ## 里程碑
 
