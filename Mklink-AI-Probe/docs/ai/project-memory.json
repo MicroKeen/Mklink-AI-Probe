@@ -5,7 +5,7 @@
     "url": "https://github.com/MicroKeen/Mklink-AI-Probe",
     "project_root": "Mklink-AI-Probe",
     "branch": "codex/v0.5.4-fixes",
-    "head": "Windows 上位机和完整 Skill 0.5.4 已从 32f3785b 本地覆盖安装。Linux 测试包为 3f524f99。",
+    "head": "Windows 上位机和完整 Skill 0.5.4 已从 f6257348 本地覆盖安装。Linux 测试包为 3f524f99。",
     "remote_head": "microkeen/main 基线 7595a0dd，开发分支跟踪 microkeen/codex/v0.5.4-fixes",
     "working_tree": "主仓库 `E:/software/HPM5300/Mklink-AI-Probe` 保留在 `codex/v0.5.2-fixes` 的 `bbd6f053`。交接时有 455 个未跟踪文件和 3 条 stash。同名远端旧分支已清理；[PR #99](https://github.com/MicroKeen/Mklink-AI-Probe/pull/99) 保留同一提交。"
   },
@@ -13,8 +13,8 @@
     "product": "维护 MKLink 烧录、调试、桌面/Web、Skill/CLI/MCP。"
   },
   "current_session": {
-    "current_task": "用烧录包和下载器 U 盘等名称改写 0.5.4 更新说明，突出脱机下载的加密限次与逐板序列号。",
-    "status": "39b5cddd 已按用户要求删除更新摘要第 4 项。桌面中英文和 Skill 中文摘要均已核对为 9 条，等待用户确认后打包。本机使用 32f3785b 测试包。"
+    "current_task": "按确认的 9 条更新说明重新生成并覆盖安装本地 0.5.4 Windows 上位机及完整 Skill。",
+    "status": "f6257348 测试包已在原路径覆盖安装，保留本机配置。安装版桌面弹窗和 Skill 摘要均与确认的 9 条逐项一致，中英文显示已核对。安装和 MCP 验收见 F:/MKLink-Build/reports/v054-approved-notes-20261209/，安装包见同名 artifacts 目录。"
   },
   "milestones": [
     {
