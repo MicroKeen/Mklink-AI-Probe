@@ -5,7 +5,7 @@
     "url": "https://github.com/MicroKeen/Mklink-AI-Probe",
     "project_root": "Mklink-AI-Probe",
     "branch": "codex/v0.5.4-fixes",
-    "head": "Windows 上位机和完整 Skill 0.5.4 已从 675a7aae 本地覆盖安装。Linux 测试包为 3f524f99。",
+    "head": "Windows 上位机和完整 Skill 0.5.4 已从 32f3785b 本地覆盖安装。Linux 测试包为 3f524f99。",
     "remote_head": "microkeen/main 基线 7595a0dd，开发分支跟踪 microkeen/codex/v0.5.4-fixes",
     "working_tree": "主仓库 `E:/software/HPM5300/Mklink-AI-Probe` 保留在 `codex/v0.5.2-fixes` 的 `bbd6f053`。交接时有 455 个未跟踪文件和 3 条 stash。同名远端旧分支已清理；[PR #99](https://github.com/MicroKeen/Mklink-AI-Probe/pull/99) 保留同一提交。"
   },
@@ -13,8 +13,8 @@
     "product": "维护 MKLink 烧录、调试、桌面/Web、Skill/CLI/MCP。"
   },
   "current_session": {
-    "current_task": "内置兆讯 MH2030B / MH21xx / MH22xx 原厂 Pack，并在 Memory 页支持按秒定时刷新和逐字节变化标记。",
-    "status": "两项改动已在开发分支验证。按用户要求暂停安装包和 Skill 打包，本机仍使用 675a7aae。"
+    "current_task": "交付内置兆讯原厂 Pack、Memory 自动刷新的 0.5.4 桌面测试包和完整 Skill，并精简版本更新说明。",
+    "status": "已覆盖本机，桌面已打开 Memory 页。已核对桌面和 Skill 中的 30 个兆讯完整料号，用模拟读数验证安装版前端的刷新和变色，并检查中英文更新说明。"
   },
   "milestones": [
     {
@@ -43,7 +43,7 @@
     },
     {
       "area": "Memory 读取结果和 SuperWatch 精度",
-      "result": "172 项相关前端测试通过。Chrome 加载生产页面并使用模拟读取结果，验证五种行宽、四种解析模式、字节序、64 位整数和尾部不足一组的显示。切换格式总计一次读取、零次写入。SuperWatch 用模拟浮点采样悬停显示 76.64930，与分组的七位有效数字规则一致。 本次 Memory 定时刷新默认 1 秒、最短 0.001 秒。49 项组件测试通过；Chrome 用模拟数据验证变化标红和恢复原色、切页暂停，详见 F:/MKLink-Build/reports/v054-memory-refresh/。兆讯三份原厂 Pack 共 30 个完整料号，在线烧录的算法和扇区布局及 SVD 验证见 F:/MKLink-Build/megahunt-dfp-v054/catalog.json。"
+      "result": "172 项相关前端测试通过。Chrome 加载生产页面并使用模拟读取结果，验证五种行宽、四种解析模式、字节序、64 位整数和尾部不足一组的显示。切换格式总计一次读取、零次写入。SuperWatch 用模拟浮点采样悬停显示 76.64930，与分组的七位有效数字规则一致。 本次 Memory 定时刷新默认 1 秒、最短 0.001 秒。49 项组件测试通过；Chrome 用模拟数据验证变化标红和恢复原色、切页暂停，详见 F:/MKLink-Build/reports/v054-memory-refresh/。兆讯三份原厂 Pack 共 30 个完整料号，在线烧录的算法和扇区布局及 SVD 验证见 F:/MKLink-Build/megahunt-dfp-v054/catalog.json。 32f3785b 测试包覆盖安装后，桌面 3850 个文件和完整 Skill 2840 个文件逐一与产物匹配。三个兆讯原厂 Pack 与原件一致，30 个料号已核对算法，Skill 逐个核对了扇区和 SVD，MCP 可查询 MH22D3RST6。用安装版前端与模拟内存核对 0.001 秒设置、红色变化标记、稳定时复原和切页暂停。中英文概览各 10 条，完整中文更新说明随 Skill 安装。证据 F:/MKLink-Build/reports/v054-megahunt-memory-20261209/。"
     },
     {
       "area": "V3 脱机编程准备复位",
