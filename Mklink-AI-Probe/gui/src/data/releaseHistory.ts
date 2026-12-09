@@ -14,6 +14,7 @@ export const releaseHistory: ReleaseHistoryEntry[] = [
     summaryEn: 'Offline flash quotas and serial numbers, SuperWatch replay and memory viewing',
     changes: [
       'SuperWatch 波形右键可将当前缓存同时导出为 Excel 和可回放的 MKLOG，即使采集时没有开启日志。',
+      '未连接下载器时，脱机烧录按所选型号的最新作业格式制包。Windows 保存位置默认是桌面，HPM 作业可连同固件镜像一起导出。',
       '配套普通 V3/V4 固件支持设备绑定的加密限次包。用原始 HEX/BIN 重新部署会开启新批次，从零计数。使用配对凭据可设置限次，未选凭据时部署普通包。普通 V4 的 HPM JTAG 和 UART ISP 均可设置加密限次并写入序列号。',
       '脱机烧录可将序列号写入目标 Flash，自定地址、编码、宽度、起始值和步长。序列号随程序写入固件使用的扇区，校验成功后递增。普通不限次包可无设备、无凭据导出。',
       '支持对本次擦除范围内不足整页的数据补齐后制包。每个镜像可直接选择下载算法。',
@@ -24,6 +25,7 @@ export const releaseHistory: ReleaseHistoryEntry[] = [
     ],
     changesEn: [
       'Right-click a SuperWatch plot to save its current buffer as an Excel workbook and a replayable MKLOG, even with logging off.',
+      'Without a probe, build offline jobs for the selected model’s latest supported format. Windows defaults to the Desktop, and HPM recipe exports include their firmware images.',
       'Compatible standard V3/V4 firmware supports device-bound encrypted packages with a cumulative success limit. Redeploying the original HEX/BIN starts a new batch at zero. Select the paired credential to set a limit, or deploy an unlimited package without it. Standard V4 also supports quotas and serial numbers for HPM JTAG and UART ISP.',
       'Write a serial number to target flash at a configurable address, encoding, width, start and step. Program the serial with the image in sectors it already uses. Advance it after successful verification. Export unlimited packages without a probe or credential.',
       'Package partial pages within the planned erase range. Select a flash algorithm directly for each image.',

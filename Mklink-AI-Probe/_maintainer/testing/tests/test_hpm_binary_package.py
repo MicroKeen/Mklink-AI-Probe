@@ -71,6 +71,30 @@ def test_real_preview_export_and_deploy(project, probe, monkeypatch):
     assert run['receipt'] == dict(hpm=True, pin=m['crc32'], path='Line/demo.MKP')
 
 
+@pytest.mark.parametrize('project', ['jtag', 'isp'], indirect=True)
+@pytest.mark.parametrize('counted', [False, True])
+def test_host_exports_complete_hpm_recipe_without_probe(project, counted, tmp_path, monkeypatch):
+    raw, sources = project
+    raw.pop('task_format')
+    raw.pop('serial_number')
+    if counted:
+        raw.update(max_success_count=0, automatic_programming=True)
+    monkeypatch.setattr('mklink.probe_volumes.resolve_volume', lambda *_: pytest.fail('host export used a probe'))
+    with TestClient(create_app()) as client:
+        response = client.post('/api/offline-download/export-host-package', data={'config_json': json.dumps(raw)})
+    assert response.status_code == 200, response.text[:100] if not response.is_success else ''
+    with ZipFile(io.BytesIO(response.content)) as archive:
+        recipe = archive.read('Line/demo.MKP')
+        image, = [name for name in archive.namelist() if name.endswith('.bin')]
+        assert image.encode() in recipe and archive.read(image) == sources['demo'].read_bytes()
+        assert (b'isp_program' if 'hpm_isp' in raw else b'program_verified') in recipe
+        assert ('Line/demo.MKP.STA' in archive.namelist()) == counted
+        if counted:
+            state = tmp_path / 'initial.STA'
+            state.write_bytes(archive.read('Line/demo.MKP.STA'))
+            assert job_counter.read_record(state, dict(crc32=zlib.crc32(recipe), size=len(recipe), max_success_count=0)) == (0, 0)
+
+
 def test_quota_source_is_stable_and_unlimited_jobs_require_serial(project):
     raw, sources = project
     raw.pop('serial_number')

@@ -60,6 +60,8 @@ ISP link probe 仅观察连接丢失/恢复；成功不等于烧录成功。不�
 
 ## 离线下载与 ROM UART ISP
 
+无下载器时，脱机页默认选择已保存的型号，首次使用选择 V4。Windows 的「下载到电脑」默认保存到桌面。普通 V3/V4 ARM 作业导出为 .MKP，带序列号的作业用 ZIP 一并交付初始 .STA。V4 的 HPM JTAG 和 UART ISP 普通作业导出为含 .MKP 与镜像的 ZIP，V2 交付脚本及其依赖。将 ZIP 解压到相应型号下载器的作业盘根目录。加密限次包需连接指定下载器并提供制包方凭据。
+
 按 `offline_download(action="status")` → `preview` → `deploy` → `trigger` 执行。
 预览列出作业内容和擦除范围。部署把作业写入所选下载器，触发或按键启动才会对目标执行作业。
 部署/触发各保存不同的唯一 `request_id`，明确授权后传 `confirm=true`。

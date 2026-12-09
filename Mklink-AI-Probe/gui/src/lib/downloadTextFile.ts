@@ -27,11 +27,11 @@ export function downloadBlobFile(filename: string, blob: Blob): void {
   }
 }
 
-export async function saveBlobFile(filename: string, blob: Blob): Promise<boolean> {
-  return (await saveBlobFileName(filename, blob)) !== null
+export async function saveBlobFile(filename: string, blob: Blob, startIn?: 'desktop'): Promise<boolean> {
+  return (await saveBlobFileName(filename, blob, startIn)) !== null
 }
 
-export async function saveBlobFileName(filename: string, blob: Blob): Promise<string | null> {
+export async function saveBlobFileName(filename: string, blob: Blob, startIn?: 'desktop'): Promise<string | null> {
   if (!isTauri()) {
     const picker = (window as Window & {
       showSaveFilePicker?: (options?: unknown) => Promise<{
@@ -51,6 +51,7 @@ export async function saveBlobFileName(filename: string, blob: Blob): Promise<st
         const extension = filename.match(/\.([A-Za-z0-9]+)$/)?.[1]?.toLowerCase() || 'bin'
         handle = await picker.call(window, {
           suggestedName: filename,
+          ...(startIn ? { startIn } : {}),
           types: [{
             description: 'MKLink Data',
             accept: { 'application/octet-stream': [`.${extension}`] },
@@ -74,8 +75,13 @@ export async function saveBlobFileName(filename: string, blob: Blob): Promise<st
   }
   const { save } = await import('@tauri-apps/plugin-dialog')
   const extension = filename.match(/\.([A-Za-z0-9]+)$/)?.[1]?.toLowerCase() || 'txt'
+  let defaultPath = filename
+  if (startIn === 'desktop') {
+    const { desktopDir, join } = await import('@tauri-apps/api/path')
+    defaultPath = await join(await desktopDir(), filename)
+  }
   const path = await save({
-    defaultPath: filename,
+    defaultPath,
     filters: [{ name: 'MKLink Data', extensions: [extension] }],
   })
   if (!path) return null

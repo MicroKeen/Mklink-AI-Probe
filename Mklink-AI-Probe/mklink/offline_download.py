@@ -1341,6 +1341,33 @@ def deploy_offline_bundle(
             return deploy_tracked(config, disk, firmware_sources, hpm_bridge)
         protect_existing(disk, config)
 
+    plan, script_relative, script_bytes = script_file_plan(config, firmware_sources, algorithm_sources, disk)
+    if config.is_hpm:
+        deployed = _transactional_copy(disk, plan, recovery_callback,
+            hpm_hex_files=frozenset(config.job_path(f.file_name).casefold() for f in config.firmwares if f.format == "hex"),
+            hpm_config=config)
+    else:
+        deployed = _transactional_copy(disk, plan, recovery_callback)
+    if config.native_hpm_job and config.firmwares:
+        from mklink.mkp_transport import bound_hpm_disk
+        if bound_hpm_disk(hpm_bridge)[1].resolve() != disk:
+            raise OfflineDownloadError('Selected HPM probe volume changed')
+        state_path = Path(str(disk / script_relative) + '.STA')
+        if state_path.exists():
+            state_path.unlink()
+            from mklink.file_content import sync_directory
+            sync_directory(state_path.parent)
+    return {
+        "status": "deployed",
+        **({"task_format": "hpm_v1", "package_crc": zlib.crc32(script_bytes)} if config.native_hpm_job else {}),
+        "model": config.model,
+        "script_name": script_relative.as_posix() if config.native_hpm_job else config.script_name,
+        "files": deployed,
+    }
+
+
+def script_file_plan(config, firmware_sources, algorithm_sources, disk=None):
+    """Prepare the same relative files for a device deployment or a local archive."""
     plan = []
     seen_destinations = set()
     for firmware in config.firmwares:
@@ -1360,7 +1387,7 @@ def deploy_offline_bundle(
     for algorithm in config.algorithms:
         relative = Path("FLM") / algorithm.file_name
         if algorithm.source_kind == "existing":
-            if not (disk / relative).is_file():
+            if disk is None or not (disk / relative).is_file():
                 raise OfflineDownloadError(f"existing FLM is missing: {algorithm.file_name}")
             continue
         source = _source_for(
@@ -1438,25 +1465,4 @@ def deploy_offline_bundle(
             raise OfflineDownloadError(str(error)) from error
     script_bytes = _render_offline_script(config).encode("utf-8")
     plan.append((script_relative, None, script_bytes))
-    if config.is_hpm:
-        deployed = _transactional_copy(disk, plan, recovery_callback,
-            hpm_hex_files=frozenset(config.job_path(f.file_name).casefold() for f in config.firmwares if f.format == "hex"),
-            hpm_config=config)
-    else:
-        deployed = _transactional_copy(disk, plan, recovery_callback)
-    if config.native_hpm_job and config.firmwares:
-        from mklink.mkp_transport import bound_hpm_disk
-        if bound_hpm_disk(hpm_bridge)[1].resolve() != disk:
-            raise OfflineDownloadError('Selected HPM probe volume changed')
-        state_path = Path(str(disk / script_relative) + '.STA')
-        if state_path.exists():
-            state_path.unlink()
-            from mklink.file_content import sync_directory
-            sync_directory(state_path.parent)
-    return {
-        "status": "deployed",
-        **({"task_format": "hpm_v1", "package_crc": zlib.crc32(script_bytes)} if config.native_hpm_job else {}),
-        "model": config.model,
-        "script_name": script_relative.as_posix() if config.native_hpm_job else config.script_name,
-        "files": deployed,
-    }
+    return plan, script_relative, script_bytes

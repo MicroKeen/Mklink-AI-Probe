@@ -88,6 +88,7 @@ const disk = ref<OfflineDiskStatus | null>(null)
 const probePresent = computed(() => !!(disk.value?.available || disk.value?.probe_id || disk.value?.probes?.length))
 const diskProbe = ref('')
 const diskLoading = ref(false)
+const diskStatusFailed = ref(false)
 let diskRequestInFlight = false
 let diskForceRefreshPending = false
 let requestedDiskProbe = ''
@@ -201,52 +202,40 @@ const automaticProgramming = ref(false)
 const hpmMode = computed(() => isHpmPart(targetPart.value))
 const checkedCapability = ref<{ probe_id: string; mkp_v1: boolean; hpm_v1?: boolean; counter_v1?: boolean; option_register_v1?: boolean; option_flash_regions_v1?: boolean; option_pair_reload_v1?: boolean; option_pair_rdp_v1?: boolean | null; option_feature_page1?: number | null; option_direct_word_v1?: boolean; option_control_v1?: boolean; option_power_cycle_v1?: boolean } | null>(null)
 let probeSelectionRevision = 0
-const currentPackageSupport = computed(() => disk.value?.mkp_v1 ?? (
-  disk.value?.probe_id && checkedCapability.value?.probe_id === disk.value.probe_id ? checkedCapability.value.mkp_v1 : null
-))
-const hpmSupport = computed(() => disk.value?.hpm_v1 ?? (
-  disk.value?.probe_id && checkedCapability.value?.probe_id === disk.value.probe_id ? checkedCapability.value.hpm_v1 ?? null : null
-))
-const armCounterSupport = computed(() => disk.value?.counter_v1 ?? (
-  disk.value?.probe_id && checkedCapability.value?.probe_id === disk.value.probe_id ? checkedCapability.value.counter_v1 ?? null : null
-))
-const registerSupport = computed(() => disk.value?.option_register_v1 ?? (
-  disk.value?.probe_id && checkedCapability.value?.probe_id === disk.value.probe_id ? checkedCapability.value.option_register_v1 ?? null : null
-))
-const regionsSupport = computed(() => disk.value?.option_flash_regions_v1 ?? (
-  disk.value?.probe_id && checkedCapability.value?.probe_id === disk.value.probe_id ? checkedCapability.value.option_flash_regions_v1 ?? null : null
-))
-const pairSupport = computed(() => disk.value?.option_pair_reload_v1 ?? (
-  disk.value?.probe_id && checkedCapability.value?.probe_id === disk.value.probe_id ? checkedCapability.value.option_pair_reload_v1 ?? null : null
-))
+// The host compiler targets the latest file format for the selected model only
+// after discovery reports no probe. These defaults never authorize device I/O.
+const hostMode = computed(() => !!disk.value && !probePresent.value && !diskStatusFailed.value)
+const hostNative = computed(() => hostMode.value && (model.value === 'V3' || model.value === 'V4'))
+type CapabilityKey = Exclude<keyof NonNullable<typeof checkedCapability.value>, 'probe_id'>
+function capability<K extends CapabilityKey>(key: K) {
+  const cached = disk.value?.probe_id && disk.value.probe_id === checkedCapability.value?.probe_id
+    ? checkedCapability.value : null
+  return disk.value?.[key] ?? cached?.[key] ?? null
+}
+const currentPackageSupport = computed(() => hostNative.value ? true : capability('mkp_v1'))
+const hpmSupport = computed(() => hostNative.value ? model.value === 'V4' : capability('hpm_v1'))
+const armCounterSupport = computed(() => hostNative.value ? true : capability('counter_v1'))
+const registerSupport = computed(() => hostNative.value ? true : capability('option_register_v1'))
+const regionsSupport = computed(() => hostNative.value ? true : capability('option_flash_regions_v1'))
+const pairSupport = computed(() => hostNative.value ? true : capability('option_pair_reload_v1'))
 const pairRdpRequested = computed(() => securityCapability.value?.apply_method === 'option-pairs' && securityRequested.value)
-const pairRdpSupport = computed(() => disk.value?.option_pair_rdp_v1 ?? (
-  disk.value?.probe_id && checkedCapability.value?.probe_id === disk.value.probe_id ? checkedCapability.value.option_pair_rdp_v1 ?? null : null
-))
+const pairRdpSupport = computed(() => hostNative.value ? true : capability('option_pair_rdp_v1'))
 const pairRequested = computed(() => pairRdpRequested.value || (securityCapability.value?.apply_method === 'option-pairs' && Object.keys(optionByteChanges.value).length > 0))
-const directSupport = computed(() => disk.value?.option_direct_word_v1 ?? (
-  disk.value?.probe_id && checkedCapability.value?.probe_id === disk.value.probe_id ? checkedCapability.value.option_direct_word_v1 ?? null : null
-))
+const directSupport = computed(() => hostNative.value ? true : capability('option_direct_word_v1'))
 const userWordPage = computed(() => Object.keys(optionByteChanges.value).length ? securityCapability.value?.field_page1 ?? 0 : 0)
-const featurePage = computed(() => disk.value?.option_feature_page1 ?? (
-  disk.value?.probe_id && checkedCapability.value?.probe_id === disk.value.probe_id ? checkedCapability.value.option_feature_page1 : null
-))
+const featurePage = computed(() => hostNative.value ? (model.value === 'V4' ? 0x7fdff : 0x73e07) : capability('option_feature_page1'))
 const ispCounterSupport = computed(() => featurePage.value == null ? null : !!(featurePage.value & 64))
-const nativeClockAvailable = computed(() => !disk.value?.available || !!(Number(featurePage.value) & 128))
+const nativeClockAvailable = computed(() => !!(Number(featurePage.value) & 128))
 const autoAvailable = computed(() => {
   if (!directoryJob.value) return false
   if (ispMode.value) return !ispOfflineOtp.value && !ispOtpPending.value && ispUuidSupported(targetPart.value)
-    && (ispCounterSupport.value ?? !disk.value?.available)
-  return !hpmOfflineOtp.value && (featurePage.value == null ? !disk.value?.available : !!(featurePage.value & 16))
+    && ispCounterSupport.value
+  return !hpmOfflineOtp.value && !!(Number(featurePage.value) & 16)
 })
 const userWordReady = computed(() => (Number(featurePage.value) & userWordPage.value) === userWordPage.value)
 const directRequested = computed(() => userWordPage.value > 0 || securityRequested.value && securityCapability.value?.apply_method === 'direct-word')
-const controlSupport = computed(() => disk.value?.option_control_v1 ?? (
-  disk.value?.probe_id && checkedCapability.value?.probe_id === disk.value.probe_id ? checkedCapability.value.option_control_v1 ?? null : null
-))
-const powerCycleSupport = computed(() => disk.value?.option_power_cycle_v1 ?? (
-  disk.value?.probe_id && checkedCapability.value?.probe_id === disk.value.probe_id ? checkedCapability.value.option_power_cycle_v1 ?? null : null
-))
+const controlSupport = computed(() => hostNative.value ? true : capability('option_control_v1'))
+const powerCycleSupport = computed(() => hostNative.value ? true : capability('option_power_cycle_v1'))
 const trackOverride = ref<boolean | null>(null)
 const maxSuccessCount = ref<number | ''>(0)
 const issuerCredential = ref<File | null>(null)
@@ -280,7 +269,7 @@ function selectIssuerCredential(event: Event) {
 const currentFormatSupport = computed(() => hpmMode.value ? hpmSupport.value : currentPackageSupport.value)
 const packageModel = computed(() => effectiveModel.value === 'V3' || effectiveModel.value === 'V4')
 const taskFormat = computed(() => {
-  const supported = currentFormatSupport.value ?? (!disk.value?.available && packageModel.value)
+  const supported = currentFormatSupport.value
   if (!supported) return 'script'
   if (!hpmMode.value) return 'mkp_v1'
   return effectiveModel.value === 'V4' ? 'hpm_v1' : 'script'
@@ -290,7 +279,7 @@ const hpmCounterSupport = computed(() => featurePage.value == null ? null : !!(f
 const counterSupport = computed(() => ispMode.value ? ispCounterSupport.value : hpmMode.value ? hpmCounterSupport.value : armCounterSupport.value)
 const counterEligible = computed(() => (nativePackage.value && !hpmMode.value)
   || (nativeHpmJob.value && !hpmOfflineOtp.value && !ispOfflineOtp.value && !ispOtpPending.value
-    && (counterSupport.value ?? !disk.value?.available)))
+    && counterSupport.value))
 const effectiveAuto = computed(() => automaticProgramming.value && autoAvailable.value)
 const trackPackage = computed({
   get() {
@@ -435,7 +424,7 @@ const securityReady = computed(() => (
 const canBuild = computed(() => (
   !!effectiveModel.value
   && (nativeHpmJob.value || ispMode.value || offlineClocks.value.includes(swdClock.value))
-  && (directoryJob.value || nativePackage.value || !!disk.value?.available)
+  && (directoryJob.value || nativePackage.value || !!disk.value?.available || (hostMode.value && model.value === 'V2' && !hpmMode.value))
   && (!selectedJtagClock.value || offlineClocks.value.includes(selectedJtagClock.value))
   && (!customGeometry.value || (Number(norSize.value) > 0 && Number(norSector.value) > 0))
   && validCount.value && !folderError.value && !serialError.value
@@ -588,6 +577,7 @@ async function refreshDisk(quiet = false, force = false): Promise<void> {
       status = await offline.getStatus()
     }
     if (revision !== diskRequestRevision || operationBusy.value) return
+    diskStatusFailed.value = false
     const previous = disk.value
     if (JSON.stringify(previous) !== JSON.stringify(status)) disk.value = status
     diskProbe.value = status.probe_id || ''
@@ -617,14 +607,14 @@ async function refreshDisk(quiet = false, force = false): Promise<void> {
         currentFormatSupport.value && (force || effectiveModel.value === 'V4' || finiteQuota.value || serialEnabled.value || pairRdpRequested.value || userWordPage.value) && featurePage.value == null)) {
         void checkPackageCapability()
       }
-    } else if (previous?.model) {
-      model.value = ''
+    } else if (hostMode.value && !model.value) {
+      model.value = 'V4'
       modelChanged()
     }
   }
   catch (value) {
     if (revision !== diskRequestRevision || operationBusy.value) return
-    if (disk.value?.model) { model.value = ''; modelChanged() }
+    diskStatusFailed.value = true
     probeSelectionRevision++
     checkedCapability.value = null
     deployedScriptName.value = ''
@@ -1368,7 +1358,7 @@ async function deploy(): Promise<void> {
 }
 
 async function saveLocalPackage(): Promise<void> {
-  if (operationBusy.value || protectedBatch.value) return
+  if (!hostMode.value || operationBusy.value || protectedBatch.value) return
   operationBusy.value = true
   clearError()
   notice.value = ''
@@ -1377,10 +1367,12 @@ async function saveLocalPackage(): Promise<void> {
     if (!await confirmPackageVoltage(request.payload)) return
     const file = await offline.exportPackage(request.payload, request.firmwareFiles, request.flmFiles)
     const name = directoryJob.value ? packageFilename.value : 'MKLINK.MKP'
-    if (await saveBlobFile(serialEnabled.value ? name.replace(/\.mkp$/i, '.zip') : name, file))
+    const archive = serialEnabled.value || !nativePackage.value
+    if (await saveBlobFile(archive ? name.replace(/\.mkp$/i, '.zip') : name, file, 'desktop'))
       notice.value = serialEnabled.value
         ? tr('已导出 .MKP 和初始计数文件。仅在新工位首次部署时解压，已有任务请保留原计数文件。', 'Extract the package and initial counter once at a new station. Keep the existing counter when redeploying.')
-        : tr('已导出普通烧录包，可用于支持该任务的下载器。', 'Portable package exported for compatible probes.')
+        : archive ? tr('解压到下载器作业盘根目录即可使用。', 'Extract to the root of the probe volume.')
+          : tr('已导出普通烧录包，可用于支持该任务的下载器。', 'Portable package exported for compatible probes.')
   } catch (error) { setError(error) }
   finally { operationBusy.value = false }
 }
@@ -1673,7 +1665,8 @@ onBeforeUnmount(() => {
                   <button type="button" class="btn" :disabled="savingCredential || operationBusy" @click="createIssuerCredential">{{ tr('生成凭据', 'Create credential') }}</button>
                 </div>
               </template>
-              <p v-else-if="secureQuotaCapable && !quotaStagingSupported" class="warning">{{ tr('请升级下载器固件以部署限次包。', 'Update the probe firmware to deploy quota packages.') }}</p>
+              <p v-if="hostMode && protectedBatch" class="warning">{{ tr('请连接已配对或待配对的下载器以生成加密限次包。', 'Connect the intended probe to issue an encrypted quota package.') }}</p>
+              <p v-if="secureQuotaCapable && !quotaStagingSupported" class="warning">{{ tr('请升级下载器固件以部署限次包。', 'Update the probe firmware to deploy quota packages.') }}</p>
               <p v-else-if="secureQuotaCapable && !localIssuer" class="warning">{{ tr('请在制包电脑上连接下载器并选择凭据。', 'Connect the probe to the issuing computer to select a credential.') }}</p>
               <p :id="guiId('issuer-status')" class="issuer-status" :class="{ warning: issuerError }" :role="issuerError ? 'alert' : 'status'"
                 data-testid="offline-issuer-status" :title="issuerCredential?.name">{{ issuerError || issuerCredential?.name || tr('未选凭据，本次不限次。', 'No credential selected. Runs are unlimited.') }}</p>
@@ -1808,7 +1801,7 @@ onBeforeUnmount(() => {
         <p v-if="!ispMode && hpmOtpPending" data-testid="offline-jtag-otp-summary">{{ hpmOfflineOtp ? tr('镜像校验成功后执行已确认的用户 OTP 配置。', 'Apply the confirmed user OTP configuration after image verification succeeds.') : tr('OTP 配置尚未确认，请在 OTP 操作中检查并确认。', 'Review and confirm the OTP configuration in OTP operations.') }}</p>
         <div class="deploy-actions">
           <button v-if="!probePresent" class="btn btn-primary" data-testid="offline-export"
-            :disabled="!disk || operationBusy || !canBuild || !(nativePackage || hpmBinary) || protectedBatch || selectedAlgorithms.some(a => a.source_kind === 'existing')" @click="saveLocalPackage">{{ tr('下载到电脑', 'Download to computer') }}</button>
+            :disabled="!hostMode || operationBusy || !canBuild || protectedBatch || selectedAlgorithms.some(a => a.source_kind === 'existing')" @click="saveLocalPackage">{{ tr('下载到电脑', 'Download to computer') }}</button>
           <button v-else class="btn btn-primary" data-testid="offline-deploy" :disabled="operationBusy || !canBuild || !disk?.available || deploymentUncertain || needsHpmFilenameUpdate || (serialEnabled && !serialSupported) || (useCounter && counterSupport !== true) || (registerRequested && registerSupport !== true) || (needsPowerCycleFeature && powerCycleSupport !== true) || (controlRequested && controlSupport !== true) || (directRequested && (directSupport !== true || !userWordReady)) || (pairRequested && pairSupport !== true) || (pairRdpRequested && pairRdpSupport !== true) || (securityRequested && securityCapability?.requires_flash_regions && regionsSupport !== true)" @click="deploy">{{ tr('部署到下载器', 'Deploy to probe') }}</button>
           <span v-if="needsHpmFilenameUpdate" class="warning" data-testid="offline-hpm-filename-update">{{ tr('请升级下载器固件，以部署同名 .MKP 烧录包。', 'Update the probe firmware to deploy HPM jobs with the .MKP filename.') }}</span>
           <span v-else-if="directoryJob && featurePage != null && !(featurePage & 8)" class="muted">{{ tr('当前固件需在下载器屏幕上启动此目录中的任务。', 'Start this folder’s job on the probe screen with this firmware.') }}</span>

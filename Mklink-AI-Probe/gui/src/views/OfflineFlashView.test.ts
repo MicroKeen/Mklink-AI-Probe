@@ -48,6 +48,30 @@ vi.mock('../composables/useOnlineFlashApi', () => ({
 }))
 
 describe('OfflineFlashView', () => {
+  it.each(['debug', 'hpm_rom_isp_uart'])('exports a V4 HPM image job offline using %s', async protocol => {
+    offlineMocks.getStatus.mockResolvedValue({ available: false })
+    onlineMocks.searchTargets.mockResolvedValue([{ part_number: 'HPM5301', vendor: 'HPMicro', installed: true, source: 'builtin' }])
+    const archive = new Blob(['ZIP'])
+    offlineMocks.exportPackage.mockResolvedValue(archive)
+    const save = vi.spyOn(downloads, 'saveBlobFile').mockResolvedValue(true)
+    try {
+      const wrapper = mount(OfflineFlashView)
+      await flushPromises()
+      expect(wrapper.get('[data-testid="offline-model"]').element).toHaveProperty('value', 'V4')
+      await wrapper.get('.target-result').trigger('click')
+      await flushPromises()
+      await wrapper.get('[data-testid="offline-protocol"]').setValue(protocol)
+      const input = wrapper.get('[data-testid="offline-firmware-input"]')
+      Object.defineProperty(input.element, 'files', { value: [new File(['data'], 'sample.bin')] })
+      await input.trigger('change')
+      await flushPromises()
+      await wrapper.get('[data-testid="offline-export"]').trigger('click')
+      await flushPromises()
+      expect(offlineMocks.exportPackage.mock.calls[0]?.[0]).toMatchObject({ task_format: 'hpm_v1', programming_protocol: protocol })
+      expect(save).toHaveBeenCalledWith('sample.zip', archive, 'desktop')
+      expect(offlineMocks.packageCapability).not.toHaveBeenCalled()
+    } finally { save.mockRestore() }
+  })
   it.each(['V3', 'V4'])('exports an unlimited serial job offline with no credential on %s', async model => {
     offlineMocks.getStatus.mockResolvedValue({ available: false })
     pickerMocks.pickFlmFile.mockResolvedValue(new File(['algorithm'], 'Device.FLM'))
@@ -84,7 +108,7 @@ describe('OfflineFlashView', () => {
       const [payload] = offlineMocks.exportPackage.mock.calls[0]
       expect(payload.serial_number).toEqual({address:'0x080000FE', encoding:'ascii_decimal', width:8, start:1234, step:7})
       expect(payload.max_success_count).toBeUndefined()
-      expect(save).toHaveBeenCalledWith(model === 'V3' ? 'MKLINK.zip' : 'sample.zip', archive)
+      expect(save).toHaveBeenCalledWith(model === 'V3' ? 'MKLINK.zip' : 'sample.zip', archive, 'desktop')
       await wrapper.get('[data-testid="serial-step"]').setValue(0)
       expect(button.attributes('disabled')).toBeDefined()
       expect(offlineMocks.deploy).not.toHaveBeenCalled()

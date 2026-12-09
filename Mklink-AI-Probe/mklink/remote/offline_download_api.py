@@ -13,7 +13,8 @@ from typing import Callable, Dict, List, Mapping, Optional
 import uuid
 
 from fastapi import APIRouter, Body, File, Form, HTTPException, Request, UploadFile
-from fastapi.responses import Response, StreamingResponse
+from fastapi.responses import FileResponse, Response, StreamingResponse
+from starlette.background import BackgroundTask
 
 from mklink.cmsis_dap.pyocd_runtime import import_pyocd_attr
 from mklink.offline_download import (
@@ -601,20 +602,102 @@ def _resolve_sources(config, firmware_files, flm_files, temp, disk_root, paths, 
     return firmware_sources, algorithm_sources
 
 
+def local_export_format(payload):
+    """Infer the latest portable format from the chosen product, without a USB query."""
+    from mklink.hpm_config import is_hpm_target
+    model = payload.get('model')
+    hpm = is_hpm_target(payload.get('target_part'))
+    if model == 'V2' and not hpm:
+        return 'script'
+    if model in ('V3', 'V4') and not hpm:
+        return 'mkp_v1'
+    if model == 'V4' and hpm:
+        return 'hpm_v1'
+    raise OfflineDownloadError('Select a compatible probe model and target for local export')
+
+
+def local_export_config(payload):
+    if not isinstance(payload, dict):
+        raise OfflineDownloadError('Offline project must be an object')
+    expected = local_export_format(payload)
+    if payload.get('task_format', expected) != expected:
+        raise OfflineDownloadError('Unsupported local package format for the selected probe and target')
+    if payload.get('max_success_count'):
+        raise OfflineDownloadError('请使用制包方凭据并连接指定下载器，生成加密限次包。')
+    payload = {**payload, 'task_format': expected}
+    if expected == 'mkp_v1' and 'serial_number' not in payload and type(payload.get('max_success_count')) is int and payload['max_success_count'] == 0:
+        del payload['max_success_count']  # A portable ARM image alone needs no counter file.
+    return payload
+
+
+def write_job_archive(config, firmware_files, flm_files, services, temp, destination):
+    """Write a self-contained recipe and its local inputs in the probe's directory layout."""
+    from zipfile import ZipFile, ZipInfo
+    from mklink.offline_download import _require_script_options, _relative_destination, script_file_plan
+    from mklink.hpm_job_counter import prepared_job
+    from mklink.job_counter import initial_record
+    import zlib
+
+    if any(a.source_kind == 'existing' for a in config.algorithms):
+        raise OfflineDownloadError('保存到电脑需要本地 FLM 或已安装的器件包。')
+    images, algorithms = _resolve_sources(config, firmware_files, flm_files, temp, None, services.paths)
+    with ZipFile(destination, 'w') as archive:
+        if config.native_hpm_job:
+            name = config.job_path(config.package_name)
+            with prepared_job(config, images) as (recipe, files):
+                archive.writestr(name, recipe)
+                for image, (source, _) in files.items():
+                    archive.write(source, config.job_path(image))
+                if config.max_success_count is not None:
+                    entry = ZipInfo(name + '.STA')
+                    entry.create_system, entry.external_attr = 0, 0x22
+                    archive.writestr(entry, initial_record(dict(crc32=zlib.crc32(recipe), size=len(recipe),
+                                                               max_success_count=0)))
+        else:
+            from mklink.offline_hex import expand_hex
+            _require_script_options(config)
+            if any(image.algorithm_ids for image in config.firmwares):
+                from mklink.cmsis_dap.algorithm_catalog import discover_flash_algorithms
+                catalog = discover_flash_algorithms(config.target_part, paths=services.paths)
+                config, images = expand_hex(config, images, algorithms, temp, catalog)
+            _validate_bin_firmware_ranges(config, services, images)
+            plan, script, _ = script_file_plan(config, images, algorithms)
+            name = script.as_posix()
+            for relative, source, content in plan:
+                relative = _relative_destination(relative)
+                if source is None:
+                    archive.writestr(relative.as_posix(), content)
+                else:
+                    archive.write(source, relative.as_posix())
+        return dict(probe_path=name, files=archive.namelist(), task_format='hpm_v1' if config.native_hpm_job else 'script')
+
+
 def export_local_project(project, output):
     """Compile explicitly selected local files without probing USB or reading any probe volume."""
     from mklink.mkp import inspect_offline_package
     project = Path(project).expanduser().resolve(strict=True)
-    payload = json.loads(project.read_text(encoding='utf-8-sig'))
-    if not isinstance(payload, dict) or not is_package_project(payload):
-        raise OfflineDownloadError('Select model V3 or V4 and task_format mkp_v1')
-    if 'serial_number' not in payload and type(payload.get('max_success_count')) is int and payload['max_success_count'] == 0:
-        del payload['max_success_count']  # A local export must be usable without a probe-created .STA.
+    payload = local_export_config(json.loads(project.read_text(encoding='utf-8-sig')))
     for row in [*payload.get('algorithms', []), *payload.get('firmwares', [])]:
         if not isinstance(row, dict):
             raise OfflineDownloadError('Expected an algorithm or firmware object')
         if row.get('source_path'):
             row['source_path'] = str((project.parent / row['source_path']).resolve())
+    if not is_package_project(payload):
+        from mklink.remote.online_flash_api import create_default_online_flash_services, shutdown_online_flash_services
+        from mklink.remote.resource_manager import ResourceManager
+        output = Path(output).expanduser().resolve()
+        if output.suffix.lower() != '.zip':
+            raise OfflineDownloadError('This job includes companion files and requires a .zip output')
+        services = create_default_online_flash_services(ResourceManager())
+        try:
+            with tempfile.TemporaryDirectory(dir=output.parent) as raw:
+                workspace = Path(raw)
+                bundle = workspace / 'job.zip'
+                result = write_job_archive(parse_offline_config(payload), [], [], services, workspace, bundle)
+                bundle.replace(output)
+                return result
+        finally:
+            shutdown_online_flash_services(services)
     package = local_package(payload)
     manifest = inspect_offline_package(package)
     config = parse_offline_config(payload)
@@ -1328,8 +1411,21 @@ def create_offline_download_router(
             host_only = request.url.path.endswith('/export-host-package')
             if (download or host_only) and payload.get('max_success_count'):
                 raise OfflineDownloadError('请使用制包方凭据并选择指定下载器，生成加密限次包。')
-            if host_only and 'serial_number' not in payload and type(payload.get('max_success_count')) is int and payload['max_success_count'] == 0:
-                del payload['max_success_count']  # A portable copy must run without a companion counter file.
+            if host_only:
+                payload = local_export_config(payload)
+                if not is_package_project(payload):
+                    config = parse_offline_config(payload)
+                    workspace = tempfile.TemporaryDirectory(prefix='mklink-job-archive-')
+                    try:
+                        temp = Path(workspace.name)
+                        archive = temp / 'job.zip'
+                        await asyncio.to_thread(write_job_archive, config, firmware_files, flm_files, online_services, temp, archive)
+                        name = Path(config.package_name).stem + '.zip' if config.native_hpm_job else 'MKLINK.zip'
+                        return FileResponse(archive, media_type='application/zip', filename=name,
+                                            background=BackgroundTask(workspace.cleanup))
+                    except BaseException:
+                        workspace.cleanup()
+                        raise
             return await package_preview(request, payload, firmware_files, flm_files, download=download or host_only, host_only=host_only)
         except (ValueError, OSError, RuntimeError) as error:
             raise HTTPException(422, str(error)) from error

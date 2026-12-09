@@ -2931,9 +2931,9 @@ def main():
         subparsers.choices[name].add_argument('--mcu', help=mcu_help)
     subparsers.add_parser('remote-mcp', help='Existing remote Site Agent MCP over stdio')
     subparsers.add_parser('s3-workbench', help='Private stdio client for the S3 wireless workbench')
-    offline_package = subparsers.add_parser('offline-package', help='Compile and inspect a V3 MKLINK.MKP without connecting hardware')
+    offline_package = subparsers.add_parser('offline-package', help='Export an offline job for the selected probe model without connecting hardware')
     offline_package.add_argument('project', help='UTF-8 offline configuration JSON; source_path is relative to this file')
-    offline_package.add_argument('--output', required=True, help='Output .MKP path, or .zip for a serial-number job with its initial counter')
+    offline_package.add_argument('--output', required=True, help='Output .MKP path, or .zip for jobs with companion files')
     args = parser.parse_args()
     if args.command == 'offline-package':
         from mklink.remote.offline_download_api import export_local_project
