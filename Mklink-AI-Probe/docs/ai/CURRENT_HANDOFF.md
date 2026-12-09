@@ -6,10 +6,10 @@
 
 - 更新时间：`2026-12-09`
 - 分支：`codex/v0.5.4-fixes`
-- HEAD：`Windows 上位机和完整 Skill 0.5.4 已从 f6257348 本地覆盖安装。Linux 测试包为 3f524f99。`
+- HEAD：`Windows 上位机和完整 Skill 0.5.4 的修复基线为 21b12a1c。Linux 测试包为 3f524f99。`
 - 远端 HEAD：`microkeen/main 基线 7595a0dd，开发分支跟踪 microkeen/codex/v0.5.4-fixes`
 - 工作树：主仓库 `E:/software/HPM5300/Mklink-AI-Probe` 保留在 `codex/v0.5.2-fixes` 的 `bbd6f053`。交接时有 455 个未跟踪文件和 3 条 stash。同名远端旧分支已清理；[PR #99](https://github.com/MicroKeen/Mklink-AI-Probe/pull/99) 保留同一提交。
-- 当前任务：验证 0.5.4 的 RTT 显示与 TXT 转换、在线 SWD 复位下连接，以及 12 月 9 日交接包的九项反馈。
+- 当前任务：将 RTT、SWD 复位下连接及交接包修复同步到 0.5.4 中英文更新说明，面向用户的版本说明仅按功能描述。安装与显示核验见 F:/MKLink-Build/reports/v054-fix-notes-20261209/。
 - 状态：`V4 F13E + STM32H743 实板：应用复用 SWD 引脚后普通连接失败；复位下连接可擦除、烧写和校验，RTT 工程 223656 字节独立读回一致。RTT 实时跟随、上翻定位、恢复跟随通过，353 行 MKLOG 与 TXT 逐条匹配。SystemView 超过 66000 个事件时 MCP 返回 50 条并可继续通信。已核对结构体、调试时钟、录制目录、算法预览、失败详情、原生烧录回执和旧固件工具说明。HC32 等其他型号覆盖软件回归。记录见 F:/MKLink-Build/reports/v054-v4-h743-handoff-20261209/。`
 
 ## 里程碑

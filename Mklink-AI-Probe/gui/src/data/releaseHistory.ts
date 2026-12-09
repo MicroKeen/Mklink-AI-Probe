@@ -22,6 +22,11 @@ export const releaseHistory: ReleaseHistoryEntry[] = [
       'Memory 支持自动刷新、变化标红和多种显示格式。',
       'SuperWatch 支持外设混采、分组回放和缓存导出，修复切换 RTT 后波形丢失，改进采样空档和分组提示。',
       'Skill 和 MCP 可部署加密烧录包并查看设定的次数上限。',
+      'RTT 日志滚到底后会自动跟随新消息，滚动条更醒目，修复了 Windows 下将 MKLOG 转为 TXT 时误报“拒绝访问”的问题。',
+      '修复了应用程序占用 SWD 引脚时在线烧录无法连接的问题，接好 RST 线后可用“复位下连接”擦除并重新烧录。',
+      'SystemView 修正了 CPU 占用率统计，历史事件可分页查看，录制文件按指定目录保存并用本地时间命名。',
+      'Skill 和 MCP 可查询结构体成员及偏移，脱机打包可直接使用器件查询返回的烧录算法。',
+      '修正调试时钟和烧录结果的显示，去除重复报错，并补充新版下载器固件的内存写入说明。',
     ],
     changesEn: [
       'Set a successful-flash limit with the paired credential to encrypt the package and bind it to one probe, which stops when the limit is reached.',
@@ -33,6 +38,11 @@ export const releaseHistory: ReleaseHistoryEntry[] = [
       'Memory can refresh automatically, highlight changes and show data in different formats.',
       'SuperWatch adds mixed-width sampling, grouped replay and buffer export, fixes waveform loss after switching to RTT, and improves the display of sampling gaps and grouped values.',
       'The Skill and MCP can deploy encrypted packages and report the configured flash limit.',
+      'RTT logs follow new messages when scrolled to the bottom. The scrollbar is easier to see, and MKLOG-to-TXT conversion no longer reports a spurious access denial on Windows.',
+      'Fixed SWD connect under reset for online flashing so users can recover targets whose application reconfigures the SWD pins when the reset line is connected.',
+      'SystemView now calculates CPU usage from trace events, pages through event history, and saves recordings in the selected directory with local time in the filename.',
+      'The Skill and MCP can look up structure members and their offsets, and offline packaging accepts the flash algorithm returned by device lookup.',
+      'Corrected the reported debug clock and flash result, removed duplicate error messages, and clarified how to write memory with current probe firmware.',
     ],
   },
   {
