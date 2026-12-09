@@ -69,6 +69,21 @@ class ResetSensitiveProbe(DebugProbe):
         return 0x2BA01477
 
 
+@pytest.mark.parametrize("fault", [None, "wire", "release"])
+def test_final_hardware_reset_checks_both_pin_levels_without_reading_swd(fault):
+    probe = ResetSensitiveProbe(fault)
+    backend = PyOcdBackend()
+    backend._session = SimpleNamespace(probe=probe, options={}, board=SimpleNamespace(
+        uninit=lambda: probe.events.append(("detach",))))
+    if fault:
+        with pytest.raises(FlashError):
+            backend.finish_under_reset_hardware_job()
+    else:
+        assert backend.finish_under_reset_hardware_job()
+    assert [e for e in probe.events if e[0] != "flush"] == [
+        ("detach",), ("reset", True), ("reset", False)]
+
+
 @pytest.mark.parametrize(("target_name", "fault"), [
     ("hc32f4a0", None), ("stm32f103rc", None), ("lpc1768", None),
     ("MM32SPIN0280D6PV", None), ("MH2203CBT6", None),

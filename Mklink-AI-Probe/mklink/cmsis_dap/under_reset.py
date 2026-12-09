@@ -10,12 +10,22 @@ from .pyocd_runtime import import_pyocd_attr
 
 
 class UnderResetDelegate:
-    def __init__(self, next_delegate):
+    def __init__(self, next_delegate, part=""):
         self._next_delegate = next_delegate
         self._reset_probe = None
+        self._part = part
+        self._early_catch = False
 
     def __getattr__(self, name):
         return getattr(self._next_delegate, name)
+
+    def start_debug_core(self, core):
+        if self._early_catch and core.is_halted():
+            # The default Pack DebugCoreStart writes DHCSR.C_DEBUGEN alone,
+            # releasing the core that was already halted before discovery.
+            return True
+        callback = getattr(self._next_delegate, "start_debug_core", None)
+        return callback(core=core) if callable(callback) else False
 
     def will_init_target(self, target, init_sequence):
         callback = getattr(self._next_delegate, "will_init_target", None)
@@ -55,6 +65,13 @@ class UnderResetDelegate:
 
         init_sequence.insert_before("pre_connect", ("mklink_select_swd", select_swd))
         init_sequence.insert_after("pre_connect", ("mklink_check_reset_pin", check_reset_pin))
+        # The H743 Pack supplies Flash geometry but does not inherit pyOCD's
+        # early reset catch. Its core cannot be discovered with nRESET held.
+        from .security import stm32h743_bundle_part
+        if stm32h743_bundle_part(self._part) and not init_sequence.has_task("safe_reset_and_halt"):
+            self._early_catch = True
+            h743 = import_pyocd_attr("pyocd.target.builtin.target_STM32H743xx", "STM32H743xx")
+            init_sequence.insert_after("dp_init", ("safe_reset_and_halt", lambda: h743.safe_reset_and_halt(target)))
         # Flush deferred reset-catch writes before pyOCD releases the reset pin.
         init_sequence.insert_before("post_connect", ("mklink_flush_reset_catch", probe.flush))
         init_sequence.insert_after("post_connect", ("mklink_check_reset_catch", check_reset_catch))

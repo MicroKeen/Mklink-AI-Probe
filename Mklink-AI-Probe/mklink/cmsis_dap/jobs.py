@@ -548,7 +548,12 @@ class OnlineFlashJobManager:
                                     with self._condition:
                                         self._emit_locked(job, "log", message=str(result))
                             elif action == "reset":
-                                backend.reset_run(job.request.reset_mode)
+                                finish = getattr(backend, "finish_under_reset_hardware_job", None)
+                                if not (job.request.connect_mode == "under-reset"
+                                        and job.request.reset_mode == "hardware"
+                                        and tuple(job.request.actions[-2:]) == ("reset", "disconnect")
+                                        and callable(finish) and finish()):
+                                    backend.reset_run(job.request.reset_mode)
                         except FlashError:
                             raise
                         except Exception as exc:
