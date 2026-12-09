@@ -5,7 +5,7 @@
     "url": "https://github.com/MicroKeen/Mklink-AI-Probe",
     "project_root": "Mklink-AI-Probe",
     "branch": "codex/v0.5.4-fixes",
-    "head": "Windows 上位机和完整 Skill 0.5.4 已从 1e70a40d 本地覆盖安装。Linux 测试包为 3f524f99。",
+    "head": "Windows 上位机和完整 Skill 0.5.4 已从 e093f1ca 本地覆盖安装。Linux 测试包为 3f524f99。",
     "remote_head": "microkeen/main 基线 7595a0dd，开发分支跟踪 microkeen/codex/v0.5.4-fixes",
     "working_tree": "主仓库 `E:/software/HPM5300/Mklink-AI-Probe` 保留在 `codex/v0.5.2-fixes` 的 `bbd6f053`。交接时有 455 个未跟踪文件和 3 条 stash。同名远端旧分支已清理；[PR #99](https://github.com/MicroKeen/Mklink-AI-Probe/pull/99) 保留同一提交。"
   },
@@ -13,8 +13,8 @@
     "product": "维护 MKLink 烧录、调试、桌面/Web、Skill/CLI/MCP。"
   },
   "current_session": {
-    "current_task": "未连接下载器时按所选型号的最新能力制包，同步本机 Windows 和完整 Skill。",
-    "status": "已安装 1e70a40d，桌面已打开脱机烧录页。无设备导出与安装验收见 F:/MKLink-Build/reports/v054-offline-defaults/。"
+    "current_task": "修复 Skill 和 MCP 全功能审核发现的问题，并覆盖安装 Windows 上位机与完整 Skill。",
+    "status": "已安装 e093f1ca，桌面已聚焦脱机烧录页。审核与验证记录见 F:/MKLink-Build/reports/v054-skill-mcp-fixes-20261209/。"
   },
   "milestones": [
     {
@@ -35,7 +35,7 @@
     },
     {
       "area": "0.5.4 Windows 和 Skill 本地覆盖安装",
-      "result": "6efeaa49 的未签名 NSIS 从 0.5.3 原位升级，3,835 个安装文件哈希逐项匹配。完整 Skill 的 2,824 个文件逐项匹配，沿用原有解释器，MCP 公布 63 个工具，录制文件保留了分组。已安装桌面和 Web 界面均加载 4,891 行实板日志，验证原分组、移动曲线和返回实时。包和校验清单位于 F:/MKLink-Build/artifacts/v054-local-6efeaa49/；安装验收位于 F:/MKLink-Build/reports/v054-local-6efeaa49/。 0d7993b9 上位机覆盖安装逐项比对 3838 个文件，完整 Skill 比对 2828 个文件，既有配置保留。桌面及 Web 的 0.5.4 六项中英文更新记录已实际打开核对，Skill 的既有解释器成功调用 MCP。验收及截图见 F:/MKLink-Build/reports/v054-notes-0d7993b9/。 1e70a40d 在 260 项后端、373 项相关前端测试中通过。模拟无设备的 Edge 页面经实际安装包后台导出 HPM5301 JTAG、UART ISP 作业，ZIP 内镜像逐字节一致；V3 序列号包也经安装包 CLI 与 HTTP 对照。Windows 安装文件 3845 项、Skill 文件 2835 项逐项匹配，已验证 MCP 和桌面脱机页。"
+      "result": "6efeaa49 的未签名 NSIS 从 0.5.3 原位升级，3,835 个安装文件哈希逐项匹配。完整 Skill 的 2,824 个文件逐项匹配，沿用原有解释器，MCP 公布 63 个工具，录制文件保留了分组。已安装桌面和 Web 界面均加载 4,891 行实板日志，验证原分组、移动曲线和返回实时。包和校验清单位于 F:/MKLink-Build/artifacts/v054-local-6efeaa49/；安装验收位于 F:/MKLink-Build/reports/v054-local-6efeaa49/。 0d7993b9 上位机覆盖安装逐项比对 3838 个文件，完整 Skill 比对 2828 个文件，既有配置保留。桌面及 Web 的 0.5.4 六项中英文更新记录已实际打开核对，Skill 的既有解释器成功调用 MCP。验收及截图见 F:/MKLink-Build/reports/v054-notes-0d7993b9/。 1e70a40d 在 260 项后端、373 项相关前端测试中通过。模拟无设备的 Edge 页面经实际安装包后台导出 HPM5301 JTAG、UART ISP 作业，ZIP 内镜像逐字节一致；V3 序列号包也经安装包 CLI 与 HTTP 对照。Windows 安装文件 3845 项、Skill 文件 2835 项逐项匹配，已验证 MCP 和桌面脱机页。 共享 MCP 和原生部署保留显式限次意图，可信本机可用凭据路径签发并核对实际格式及额度。同步任务恢复、RTT、SuperWatch、SystemView、Memory、串口和 HPM 作业交付指南，修复本机 CLI 启动器及 Site Agent 版本元数据。124 个测试文件共 3343 项通过、2 项缺可选 hil_core.observe 跳过；373 项前端通过。本机覆盖后核对桌面 3845 项、Skill 2835 项文件。独立 stdio 实列本地 63 和远程 8 个 MCP 工具。此次没有实物烧录。验收见 F:/MKLink-Build/reports/v054-skill-mcp-fixes-20261209/验证.md。"
     },
     {
       "area": "SuperWatch 切页采样和回放分组",
