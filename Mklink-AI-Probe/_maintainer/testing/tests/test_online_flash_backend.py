@@ -1304,10 +1304,12 @@ def test_connect_builds_supported_options_and_reconnect_closes_old(
 
     def factory(probe, options):
         calls.append((probe, options))
+        sessions[len(calls) - 1].options = options.copy()
         return sessions[len(calls) - 1]
 
     backend = PyOcdBackend(session_factory=factory)
-    first_probe, second_probe = object(), object()
+    first_probe, second_probe = FakeProbe("first"), FakeProbe("second")
+    first_probe.set_clock = lambda hz: None
     backend.connect(
         first_probe,
         "HPM5300",
@@ -1323,7 +1325,8 @@ def test_connect_builds_supported_options_and_reconnect_closes_old(
             first_probe,
             {
                 "target_override": "HPM5300",
-                "frequency": 2_000_000,
+                "frequency": 1_000_000,
+                "dap_protocol": "swd",
                 "connect_mode": "under-reset",
                 "auto_unlock": False,
                 "reset_type": "hardware",
@@ -1344,7 +1347,7 @@ def test_connect_builds_supported_options_and_reconnect_closes_old(
     backend.disconnect()
 
 
-@pytest.mark.parametrize("frequency", [2_000_000, 20_000_000, 30_000_000])
+@pytest.mark.parametrize("frequency", [500_000, 1_000_000, 2_000_000, 20_000_000, 30_000_000])
 def test_under_reset_initializes_before_restoring_requested_clock(frequency):
     events = []
     probe = SimpleNamespace(set_clock=lambda hz: events.append(("clock", hz)))
@@ -1358,8 +1361,8 @@ def test_under_reset_initializes_before_restoring_requested_clock(frequency):
 
     backend = PyOcdBackend(session_factory=factory)
     backend.connect(probe, "STM32F103RE", frequency, connect_mode="under-reset")
-    assert events == [("open", min(frequency, 4_000_000))] + (
-        [("clock", frequency)] if frequency > 4_000_000 else []
+    assert events == [("open", min(frequency, 1_000_000))] + (
+        [("clock", frequency)] if frequency > 1_000_000 else []
     )
     assert session.options["frequency"] == frequency
     backend.disconnect()

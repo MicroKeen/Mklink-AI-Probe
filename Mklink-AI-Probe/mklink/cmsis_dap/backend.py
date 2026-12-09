@@ -1243,13 +1243,15 @@ class PyOcdBackend:
                 # CoreSight enumeration runs while reset is asserted. Some
                 # targets cannot reliably acknowledge the normal high-speed
                 # clock in this state. Restore the requested rate after init.
-                connect_frequency = min(frequency, 4_000_000) if connect_mode == "under-reset" else frequency
+                connect_frequency = min(frequency, 1_000_000) if connect_mode == "under-reset" else frequency
                 options = {
                     "target_override": session_target,
                     "frequency": connect_frequency,
                     "connect_mode": connect_mode,
                     "auto_unlock": False,
                 }
+                if connect_mode == "under-reset":
+                    options["dap_protocol"] = "swd"
                 if profile is not None:
                     # Session loads project files and changes the process cwd before we install the delegate.
                     options.update(resume_on_disconnect=False, no_config=True,
@@ -1294,6 +1296,12 @@ class PyOcdBackend:
                         profile, delegate, observe_before_halt=profile.flash_prepare == "halt" and connect_mode == "halt",
                     )
                     delegate = profile_delegate
+                under_reset = None
+                if connect_mode == "under-reset":
+                    from .under_reset import UnderResetDelegate
+
+                    under_reset = UnderResetDelegate(delegate)
+                    delegate = under_reset
                 session.delegate = _TraceStateDelegate(delegate)
                 nrf54l_recovery_connect = (
                     security_family == "nrf54l15-ctrl-ap" and connect_mode == "attach"
@@ -1303,6 +1311,8 @@ class PyOcdBackend:
                     # debug port until the explicit unlock action is reached.
                     session.open(init_board=False)
                     session.target.dp.connect()
+                elif under_reset is not None:
+                    under_reset.open(session)
                 else:
                     session.open()
                 if uses_cm7_flash(target):
