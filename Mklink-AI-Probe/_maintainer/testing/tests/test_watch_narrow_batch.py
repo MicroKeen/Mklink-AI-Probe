@@ -44,7 +44,7 @@ def peer(*, caps=CAPS, ack=None, status=0, stop_status=0, first_event=b'', parti
             answer = struct.pack('<IHH', caps, 256, 1)
         elif op == 4:
             answer = payload
-        elif op in (0x32, 0x33):
+        elif op in (0x32, 0x33, 0x36):
             assert payload[:8] == transport.nonce
             if partial:
                 return len(request) - 1
@@ -53,9 +53,9 @@ def peer(*, caps=CAPS, ack=None, status=0, stop_status=0, first_event=b'', parti
                       if op == 0x33 or caps & (1 << 9) else b'')
         else:
             answer = b''
-        result = status if op in (0x32, 0x33) else stop_status if op == 0x31 else 0
+        result = status if op in (0x32, 0x33, 0x36) else stop_status if op == 0x31 else 0
         reply = wire(op | 0x80, bytes([result]) + answer, request=seq, epoch=epoch)
-        if op in (0x32, 0x33) and not result:
+        if op in (0x32, 0x33, 0x36) and not result:
             reply += first_event
         transport.feed(reply[:11])
         transport.feed(reply[11:])

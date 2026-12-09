@@ -2306,7 +2306,7 @@ def main():
     read_reg_parser.add_argument("register", nargs="?", help="寄存器名（如 SCB.CFSR）")
     read_reg_parser.add_argument("--port", help="COM 端口（默认自动检测）")
     read_reg_parser.add_argument("--addr", help="寄存器地址（如 0xE000ED28）")
-    read_reg_parser.add_argument("--width", type=int, choices=[8, 16, 32], default=32, help="位宽（默认 32）")
+    read_reg_parser.add_argument("--width", type=int, choices=[16, 32], help="命名外设使用 SVD 位宽，裸地址使用 32 位")
     read_reg_parser.add_argument("--count", type=int, default=1, help="连续读取数量（默认 1）")
     read_reg_parser.add_argument("--format", choices=["hex", "dec", "bin", "both"], default="both", help="显示格式")
     read_reg_parser.add_argument("--raw", action="store_true", help="输出解码后的十六进制字节（共享后台）")

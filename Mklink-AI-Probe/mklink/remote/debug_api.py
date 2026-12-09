@@ -28,8 +28,8 @@ def register_snapshot(device, body):
     _fields(body, {'register', 'address', 'width', 'count', 'raw'})
     name, address = body.get('register'), body.get('address')
     count, width, raw = body.get('count', 1), body.get('width', 32), body.get('raw', False)
-    if type(width) is not int or width != 32 or type(count) is not int or not 1 <= count <= 1024 or type(raw) is not bool:
-        raise ValueError("Register reads require width=32 and count=1..1024")
+    if type(width) is not int or width not in (16, 32) or type(count) is not int or not 1 <= count <= 1024 or type(raw) is not bool:
+        raise ValueError("Register reads require width=16 or 32 and count=1..1024")
     if bool(name) == (address is not None) or (name is not None and not isinstance(name, str)):
         raise ValueError("Specify exactly one register name or address")
     catalog = load_catalog(device._project_root)
@@ -37,8 +37,12 @@ def register_snapshot(device, body):
         if count != 1 or raw or address is not None:
             raise ValueError("Catalog reads take one named register/field; use read-ram for explicit raw memory")
         item = catalog.resolve(name)
+        if 'width' in body and width != item.size * 8:
+            raise ValueError("Requested width differs from the SVD register width")
         value = read_item(device, item)
-        return {'name': item.name, 'address': item.address, 'values': [value], 'data_hex': value.to_bytes(4, 'little').hex()}
+        return {'name': item.name, 'address': item.address, 'values': [value], 'data_hex': value.to_bytes(item.size, 'little').hex()}
+    if width != 32:
+        raise ValueError("16-bit reads require one named SVD register")
     reg = resolve_register(name if name else hex(_address(address, count * 4)))
     _address(reg.address, count * 4)
     if name and not name.strip().lower().startswith('0x'):
@@ -234,13 +238,13 @@ def memory_regions(device, body):
 
 
 def peripheral_read(device, body):
-    from mklink.peripheral_watch import load_catalog, read_item
+    from mklink.peripheral_watch import load_catalog, read_items
     names = _peripheral_names(body, {'names'})
     catalog = load_catalog(device._project_root)
     if catalog is None:
         raise ValueError('Select a peripheral catalog first')
     items = [catalog.resolve(name) for name in names]
-    return {'values': {item.name: read_item(device, item) for item in items}}
+    return {'values': read_items(device, items)}
 
 
 def _peripheral_names(body, allowed):

@@ -63,6 +63,10 @@ class ReadBlock:
     items: list[WatchItem]
 
 
+def peripheral_region_indices(blocks):
+    return tuple(i for i, block in enumerate(blocks) if block.items[0].source == "peripheral")
+
+
 @dataclass(frozen=True)
 class CompiledDecodeField:
     channel_index: int
@@ -187,7 +191,7 @@ def build_read_blocks(
 ) -> list[ReadBlock]:
     if not items:
         return []
-    sorted_items = sorted(items, key=lambda i: (i.source != "ram", i.address))
+    sorted_items = sorted(items, key=lambda i: (i.source != "ram", i.address, i.size if i.source == "peripheral" else 0))
     blocks: list[ReadBlock] = []
     current_items: list[WatchItem] = []
     current_start = 0
@@ -218,7 +222,7 @@ def build_read_blocks(
         if (
             current_items
             and item.source == current_source
-            and (item.source == "ram" or item.address == current_start)
+            and (item.source == "ram" or (item.address == current_start and item_end == current_end))
             and item_start <= current_end + max_gap
         ):
             current_items.append(item)
@@ -308,7 +312,11 @@ def sample_blocks(
     points: list[dict] = []
     current_origin = origin_us
     for block in blocks:
-        if bridge is not None:
+        if block.items[0].source == "peripheral" and block.size == 2:
+            from mklink.peripheral_watch import halfword_transport, read_halfword
+            _data = read_halfword(halfword_transport(bridge), block.address)
+            raw = ""
+        elif bridge is not None:
             _data, raw = _read_block_via_bridge(bridge, block.address, block.size)
         else:
             _data, raw = read_func(port, block.address, block.size)
@@ -424,6 +432,7 @@ def poll_blocks_dumpmem(
     origin_us = None
     try:
         session = DumpMemoryStreamSession(bridge, [(b.address, b.size) for b in blocks], period)
+        session.register_regions = peripheral_region_indices(blocks)
         session.start()
         start = clock()
         received = False
@@ -884,7 +893,7 @@ class SuperWatchRuntime:
 
     def inspect(self, name: str) -> dict | None:
         item = next((candidate for candidate in self.items if candidate.name == name), None)
-        if item is None or self.dwarf_info is None:
+        if item is None or item.source == "peripheral" or self.dwarf_info is None:
             return None
         with self.read_lock:
             data, raw = read_memory(self.port, item.address, item.size)
@@ -968,6 +977,7 @@ def _run_visualizer_stream(bridge, server, runtime, stop_event, reconfigure,
         period = server._interval
         decoder = compile_frame_decoder([item for block in blocks for item in block.items], blocks)
         session = DumpMemoryStreamSession(bridge, [(b.address, b.size) for b in blocks], period)
+        session.register_regions = peripheral_region_indices(blocks)
         last_valid = clock()
         fault = None
         stop_failed = False

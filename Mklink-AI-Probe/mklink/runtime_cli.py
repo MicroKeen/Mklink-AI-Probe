@@ -193,8 +193,8 @@ def run(args):
         except ValueError:
             raise SystemExit('Breakpoint slot must be a nonnegative integer')
     if args.command == 'read-reg':
-        if bool(args.register) == (args.addr is not None) or args.width != 32 or not 1 <= args.count <= 1024:
-            raise SystemExit('Specify one register or --addr, width=32, count=1..1024')
+        if bool(args.register) == (args.addr is not None) or not 1 <= args.count <= 1024 or (args.width == 16 and (not args.register or args.count != 1)):
+            raise SystemExit('Specify one named register or --addr. 16-bit reads require one named SVD register.')
     client = RuntimeClient(project_root=project or '.', kind='cli', name='CLI '+args.command)
     owned_stream = None
     try:
@@ -229,13 +229,16 @@ def run(args):
             return
         elif args.command == 'read-reg':
             result = client.call('register_snapshot', {'register': args.register, 'address': args.addr,
-                                'width': args.width, 'count': args.count, 'raw': args.raw})
+                                **({'width': args.width} if args.width is not None else {}),
+                                'count': args.count, 'raw': args.raw})
             if args.raw:
                 print(bytes.fromhex(result['data_hex']).hex(' '))
             else:
                 print(f"{result['name']} @ 0x{result['address']:08X}")
                 for index, value in enumerate(result['values']):
-                    display = {'hex': f'0x{value:08X}', 'dec': str(value), 'bin': f'0b{value:032b}'}.get(args.format, f'0x{value:08X} ({value})')
+                    bits = len(result['data_hex']) * 4 // len(result['values'])
+                    hexadecimal = f'0x{value:0{bits // 4}X}'
+                    display = {'hex': hexadecimal, 'dec': str(value), 'bin': f'0b{value:0{bits}b}'}.get(args.format, f'{hexadecimal} ({value})')
                     suffix = f'[{index}]' if args.count > 1 else ''
                     print(f"  {result['name']}{suffix} = {display}")
             return

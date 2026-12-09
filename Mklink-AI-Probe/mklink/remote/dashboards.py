@@ -2320,7 +2320,7 @@ class SuperWatchStreamManager:
                         from mklink.dump_memory import (
                             DumpMemoryStreamSession,
                         )
-                        from mklink.superwatch import compile_frame_decoder
+                        from mklink.superwatch import compile_frame_decoder, peripheral_region_indices
 
                         self._acquisition_mode = "dump-memory"
                         region_pairs = [
@@ -2333,6 +2333,7 @@ class SuperWatchStreamManager:
                             write_ranges=self._live_write_ranges,
                             wait_after_sample=True,
                         )
+                        session.register_regions = peripheral_region_indices(dump_blocks)
                         session.packed_frames = True
                         completed_integrity = dict(self._stream_integrity)
                         try:

@@ -910,6 +910,7 @@ class DumpMemoryStreamSession:
         self.period = float(period)
         self.write_ranges = tuple(write_ranges)
         self._wait_after_sample = wait_after_sample
+        self.register_regions = ()
         self.fastest = fastest
         validate_sampling_protocol(protocol)
         self.protocol = protocol
@@ -945,6 +946,13 @@ class DumpMemoryStreamSession:
         watch.transport = self.bridge.enable_multiplex()
         if watch.transport is None:
             raise DumpMemoryUnsupported('SuperWatch requires MUX sampling firmware')
+        if self.register_regions:
+            from mklink.capture_clock import active_clock_interface
+            from mklink.mux_watch import MuxWatchSession
+            if not isinstance(watch, MuxWatchSession):
+                raise ValueError("Peripheral sampling supports at most 15 MUX regions")
+            watch.register_regions = self.register_regions
+            watch.swd = active_clock_interface(self.bridge) == 'SWD'
         self._mux_watch = watch
         self._mux_drop_key = 'bulk_dropped_bytes' if getattr(watch, 'EVENT', None) == 0x42 else 'watch_dropped_bytes'
         self._mux_dropped_bytes_start = watch.transport.stats()[self._mux_drop_key]

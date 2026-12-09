@@ -357,10 +357,8 @@ def svd_watch_items(data: bytes, processor_endians: frozenset[str] = frozenset()
             description = " ".join(
                 [register.description or "", *(f.description or "" for f in fields)]
             )
-            # Current dump/read_ram transports cannot promise an atomic halfword
-            # transaction. Never widen a narrow MMIO read into its neighbours.
             if (
-                width != 32
+                width not in (16, 32)
                 or register.access not in ("read-only", "read-write", "read-writeOnce")
                 or register.read_action
                 or any(field.read_action for field in fields)
@@ -382,7 +380,7 @@ def svd_watch_items(data: bytes, processor_endians: frozenset[str] = frozenset()
                 continue
             address = peripheral.base_address + register.address_offset
             # Cortex-M SysTick COUNTFLAG and DHCSR sticky status clear on read.
-            if address in (0xE000E010, 0xE000EDF0):
+            if (address & ~3) in (0xE000E010, 0xE000EDF0):
                 skipped += 1
                 continue
             if not 0 <= address <= 0xFFFFFFFF - width // 8 + 1 or address % (
@@ -524,7 +522,7 @@ def load_catalog(project_root=".", *, target_id=None, chip=None, svd=None, targe
     items, skipped = svd_watch_items(data, target.processor_endians if target else frozenset())
     if not items:
         raise ValueError(
-            "Selected SVD has no supported, side-effect-free 32-bit registers"
+            "Selected SVD has no supported, side-effect-free 16- or 32-bit registers"
         )
     return PeripheralCatalog(selection, items, skipped)
 
@@ -543,20 +541,49 @@ def save_catalog_selection(project_root, catalog):
     temporary.replace(path)
 
 
+def halfword_transport(bridge):
+    from mklink.capture_clock import active_clock_interface
+    from mklink.mux_watch import REGISTER_BATCH_CAPABILITY
+
+    mux = None
+    if bridge is not None and active_clock_interface(bridge) == "SWD" and bridge.supports_multiplex():
+        mux = bridge.enable_multiplex()
+    if mux is None or not mux.capabilities & REGISTER_BATCH_CAPABILITY or mux.sleep_access:
+        raise ValueError("16-bit peripheral snapshots require mixed-register SWD firmware and normal debug access")
+    return mux
+
+
+def read_halfword(mux, address):
+    from struct import pack
+
+    # Block reads and atomic sleep reads do not guarantee a halfword AP transfer.
+    data = mux.request(0x11, pack("<IH", address, 2))
+    if len(data) != 2:
+        raise RuntimeError("Incomplete 16-bit peripheral snapshot")
+    return data
+
+
+def read_items(device, items):
+    if any(i.size not in (2, 4) or i.address % i.size for i in items):
+        raise ValueError("Expected a naturally aligned 16- or 32-bit peripheral")
+    mux = halfword_transport(getattr(device, "_bridge", None)) if any(i.size == 2 for i in items) else None
+    registers, values = {}, {}
+    for item in items:
+        key = item.address, item.size
+        if key not in registers:
+            data = read_halfword(mux, item.address) if item.size == 2 else device.read_memory(*key)
+            if len(data) != item.size:
+                raise RuntimeError(f"Incomplete register read: {item.name}")
+            registers[key] = int.from_bytes(data, "little")
+        value = registers[key]
+        if "bit_width" in item.metadata:
+            value = (value >> item.metadata["bit_offset"]) & ((1 << item.metadata["bit_width"]) - 1)
+        values[item.name] = value
+    return values
+
+
 def read_item(device, item):
-    if item.size != 4 or item.address % 4:
-        raise ValueError(
-            "Exact aligned 32-bit MMIO access required by current transport"
-        )
-    data = device.read_memory(item.address, item.size)
-    if len(data) != item.size:
-        raise RuntimeError(f"Incomplete register read: {item.name}")
-    value = int.from_bytes(data, "little")
-    if "bit_width" in item.metadata:
-        value = (value >> item.metadata["bit_offset"]) & (
-            (1 << item.metadata["bit_width"]) - 1
-        )
-    return value
+    return read_items(device, [item])[item.name]
 
 
 def capture_items(device, items, *, duration=1.0, period=0.01, cancelled=None):
@@ -570,10 +597,8 @@ def capture_items(device, items, *, duration=1.0, period=0.01, cancelled=None):
         raise ValueError("period must be positive")
     if len({i.name for i in items}) != len(items):
         raise ValueError("Capture channel names must be unique")
-    if any(i.size != 4 or i.address % 4 for i in items):
-        raise ValueError(
-            "Exact aligned 32-bit MMIO access required by current transport"
-        )
+    if any(i.size not in (2, 4) or i.address % i.size for i in items):
+        raise ValueError("Expected a naturally aligned 16- or 32-bit peripheral")
     blocks = build_read_blocks(items, max_gap=0)
     if not 1 <= len(blocks) <= 15:
         raise ValueError("Capture supports 1..15 register regions")
@@ -582,6 +607,7 @@ def capture_items(device, items, *, duration=1.0, period=0.01, cancelled=None):
     session = DumpMemoryStreamSession(
         device._bridge, [(b.address, b.size) for b in blocks], period
     )
+    session.register_regions = tuple(range(len(blocks)))
     rows = []
     invalid = 0
     try:
