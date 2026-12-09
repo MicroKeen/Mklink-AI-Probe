@@ -71,4 +71,4 @@ include = ["mklink*"]
 "" = "."
 
 [tool.setuptools.package-data]
-"mklink" = ["*.json", "*.ps1", "modbus/*.html", "modbus/profiles/*.json", "modbus/prompts/*.md", "hpm_svd/*.xml", "hpm_svd/*.json", "hpm_svd/*.txt", "c40_flm/*.json", "c40_flm/*.FLM"]
+"mklink" = ["*.json", "*.ps1", "modbus/*.html", "modbus/profiles/*.json", "modbus/prompts/*.md", "hpm_svd/*.xml", "hpm_svd/*.json", "hpm_svd/*.txt", "c40_flm/*.json", "c40_flm/*.FLM", "vendor_packs/*.json", "vendor_packs/*.pack"]

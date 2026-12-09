@@ -73,6 +73,7 @@ class SvdTarget:
     archive: bool = False
     series: str = ""
     sha256: str = ""
+    processor_endians: frozenset[str] = frozenset()
 
     def matches_chip(self, chip: str) -> bool:
         value = chip.strip().upper()
@@ -159,26 +160,42 @@ def pdsc_targets(
         pack += "@" + version.get("version", "")
     results = []
 
-    def visit(element, inherited):
+    def visit(element, inherited, inherited_endians):
         # CMSIS-Pack debug properties inherit per processor. A child can
         # override one core while retaining the other core's description.
         descriptions = inherited.copy()
+        endians = inherited_endians.copy()
+        for processor in element.findall("processor"):
+            core = processor.get("Pname", "")
+            if processor.get("Dendian"):
+                endians[core] = processor.get("Dendian").strip().casefold()
+            else:
+                endians.setdefault(core, None)
         for debug in element.findall("debug"):
             if debug.get("svd"):
                 descriptions[debug.get("Pname", "")] = debug.get("svd")
         target = element.get("Dvariant") or element.get("Dname")
         if target:
-            for svd in dict.fromkeys(descriptions.values()):
+            # An unqualified debug entry applies to the cores without their
+            # own entry. One SVD shared by cores may have ambiguous byte order.
+            cores = (endians.keys() | descriptions.keys()) - {""}
+            by_svd = {svd: set() for svd in descriptions.values()}
+            for core in cores or {""}:
+                svd = descriptions.get(core, descriptions.get(""))
+                if svd:
+                    by_svd[svd].add(endians.get(core) or endians.get("") or "")
+            for svd, modes in by_svd.items():
                 try:
                     member = PurePosixPath(_member(descriptor_member)).parent / _member(svd)
-                    results.append(SvdTarget(target, pack, source, str(member), archive))
+                    results.append(SvdTarget(target, pack, source, str(member), archive,
+                                             processor_endians=frozenset(modes)))
                 except ValueError:
                     continue
         for child in element:
             if child.tag in {"devices", "family", "subFamily", "device", "variant"}:
-                visit(child, descriptions)
+                visit(child, descriptions, endians)
 
-    visit(root, {})
+    visit(root, {}, {})
     return results
 
 
@@ -308,7 +325,7 @@ def discover_svd_targets(project_root: str) -> list[SvdTarget]:
 
 
 @lru_cache(maxsize=2)
-def svd_watch_items(data: bytes) -> tuple[dict[str, WatchItem], int]:
+def svd_watch_items(data: bytes, processor_endians: frozenset[str] = frozenset()) -> tuple[dict[str, WatchItem], int]:
     from .cmsis_dap.pyocd_runtime import import_pyocd_module
 
     SVDParser = import_pyocd_module("pyocd.debug.svd.parser").SVDParser
@@ -321,7 +338,12 @@ def svd_watch_items(data: bytes) -> tuple[dict[str, WatchItem], int]:
     root = normalize(root)
     if integer(root.findtext("addressUnitBits", "8")) != 8:
         raise ValueError("Only byte-addressed peripherals are supported")
-    if root.findtext("./cpu/endian", "little") != "little":
+    endian = root.findtext("./cpu/endian", "little").strip().casefold()
+    if endian == "selectable":
+        if processor_endians != {"little-endian"}:
+            raise ValueError("Selectable SVD byte order requires a Pack that specifies a little-endian processor")
+        endian = "little"
+    if endian != "little" or "big-endian" in processor_endians:
         raise ValueError("Only little-endian peripheral access is supported")
     device = SVDParser.for_xml_file(
         io.BytesIO(ET.tostring(root)), remove_reserved=True
@@ -499,7 +521,7 @@ def load_catalog(project_root=".", *, target_id=None, chip=None, svd=None, targe
             target = matches[0]
         data = target.read()
         selection = target.public()
-    items, skipped = svd_watch_items(data)
+    items, skipped = svd_watch_items(data, target.processor_endians if target else frozenset())
     if not items:
         raise ValueError(
             "Selected SVD has no supported, side-effect-free 32-bit registers"

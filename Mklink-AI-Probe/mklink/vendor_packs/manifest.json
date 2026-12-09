@@ -1,0 +1,65 @@
+{
+  "schema": 1,
+  "target_count": 10,
+  "packs": [
+    {
+      "pack_id": "MindMotion.MM32SPIN0280_DFP",
+      "version": "1.0.4",
+      "file": "MindMotion.MM32SPIN0280_DFP.1.0.4.pack",
+      "sha256": "a7b1c889def6a1a0da21d0737ef3d12be1561c9acc2fdc75481f7bb5cdcda553",
+      "provenance": "Original device family Pack supplied by MindMotion",
+      "targets": [
+        {
+          "part_number": "MM32SPIN0280D4P",
+          "vendor": "MindMotion",
+          "family": "MM32SPIN0280 Series"
+        },
+        {
+          "part_number": "MM32SPIN0280D4PV",
+          "vendor": "MindMotion",
+          "family": "MM32SPIN0280 Series"
+        },
+        {
+          "part_number": "MM32SPIN0280DAP",
+          "vendor": "MindMotion",
+          "family": "MM32SPIN0280 Series"
+        },
+        {
+          "part_number": "MM32SPIN0280D6P",
+          "vendor": "MindMotion",
+          "family": "MM32SPIN0280 Series"
+        },
+        {
+          "part_number": "MM32SPIN0280D6PV",
+          "vendor": "MindMotion",
+          "family": "MM32SPIN0280 Series"
+        },
+        {
+          "part_number": "MM32SPIN0280D6Q",
+          "vendor": "MindMotion",
+          "family": "MM32SPIN0280 Series"
+        },
+        {
+          "part_number": "MM32SPIN0280D6QV",
+          "vendor": "MindMotion",
+          "family": "MM32SPIN0280 Series"
+        },
+        {
+          "part_number": "MM32SPIN0280D7P",
+          "vendor": "MindMotion",
+          "family": "MM32SPIN0280 Series"
+        },
+        {
+          "part_number": "MM32SPIN0280D7PV",
+          "vendor": "MindMotion",
+          "family": "MM32SPIN0280 Series"
+        },
+        {
+          "part_number": "MM32SPINEBK",
+          "vendor": "MindMotion",
+          "family": "MM32SPIN0280 Series"
+        }
+      ]
+    }
+  ]
+}

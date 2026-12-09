@@ -70,9 +70,53 @@ def test_svd_loads_from_pack_without_extraction(tmp_path):
         SvdTarget('CHIP', 'bad', path, '../escape.svd', True).read()
 
 
+def test_selectable_svd_uses_selected_pack_processor_even_with_cached_xml(tmp_path):
+    from mklink.peripheral_watch import load_catalog
+
+    pdsc = b'''<package><devices><family><processor Dendian="Little-endian"/>
+    <debug svd="shared.svd"/><subFamily><device Dname="LITTLE"/>
+    <device Dname="BIG"><processor Dendian="Big-endian"/></device>
+    <device Dname="DUAL"><processor Pname="M0"/><processor Pname="M4" Dendian="Big-endian"/>
+    <variant Dvariant="SPLIT"><debug Pname="M4" svd="other.svd"/></variant></device>
+    </subFamily></family></devices></package>'''
+    selectable = SVD.replace(b"<width>", b"<cpu><endian>selectable</endian></cpu><width>")
+    path = tmp_path / "vendor.pack"
+    with ZipFile(path, "w") as archive:
+        for name in ("shared.svd", "other.svd"):
+            archive.writestr(name, selectable)
+    targets = {(t.target, t.svd): t for t in pdsc_targets(pdsc, path, archive=True)}
+    for chip in ("LITTLE", "SPLIT"):
+        catalog = load_catalog(target=targets[chip, "shared.svd"])
+        assert catalog.resolve("GPIOB.IDR").address == 0x40010C08
+    for key in (("BIG", "shared.svd"), ("DUAL", "shared.svd"), ("SPLIT", "other.svd")):
+        with pytest.raises(ValueError, match="little-endian"):
+            load_catalog(target=targets[key])
+    with pytest.raises(ValueError, match="little-endian"):
+        svd_watch_items(selectable)
+    with pytest.raises(ValueError, match="little-endian"):
+        svd_watch_items(selectable.replace(b"selectable", b"big"), frozenset({"little-endian"}))
+
+
 def test_svd_does_not_accept_entities():
     with pytest.raises(ValueError):
         svd_watch_items(b'<!DOCTYPE a [<!ENTITY x "value">]><device/>')
+
+
+def test_builtin_mm32spin0280_matches_vendor_devices_svd_and_flash():
+    from mklink.cmsis_dap.builtin_pack_bundle import load_builtin_pack_records
+    from mklink.peripheral_watch import load_catalog
+
+    records = [r for r in load_builtin_pack_records() if r.pack_id == "MindMotion.MM32SPIN0280_DFP"]
+    assert len(records) == 10 and {r.pack_version for r in records} == {"1.0.4"}
+    source = Path(records[0].pack_path)
+    with ZipFile(source) as archive:
+        descriptor = archive.read("MindMotion.MM32SPIN0280_DFP.pdsc")
+        assert archive.read("Flash/MM32SPIN0280_128.FLM").startswith(b"\x7fELF")
+    targets = pdsc_targets(descriptor, source, archive=True)
+    assert {r.part_number for r in records} == {t.target for t in targets}
+    catalog = load_catalog(target=next(t for t in targets if t.target == "MM32SPIN0280D6PV"))
+    assert catalog.resolve("GPIOA.IDR").address == 0x48000008
+    assert catalog.resolve("ADC1.ADDATA").address == 0x40012400
 
 
 def test_device_discovery_uses_pdsc_not_first_svd_in_directory(tmp_path, monkeypatch):
