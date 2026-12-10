@@ -27,7 +27,7 @@ export const releaseHistory: ReleaseHistoryEntry[] = [
       'SystemView 修正了 CPU 占用率统计，历史事件可分页查看，录制文件按指定目录保存并用本地时间命名。',
       'Skill 和 MCP 可查询结构体成员及偏移，脱机打包可直接使用器件查询返回的烧录算法。',
       '修正调试时钟和烧录结果的显示，去除重复报错，并补充新版下载器固件的内存写入说明。',
-      '在线烧录前会重新读取所选固件，编译后可直接烧录最新内容。浏览器上传的副本需重新选文件。',
+      '在线烧录前会重新读取所选固件，编译后可直接烧录最新内容。浏览器上传的副本需重新选文件。 V4.8.2 修复了通过 JTAG 烧录 HEX 时可能在擦除前失败的问题。',
     ],
     changesEn: [
       'Set a successful-flash limit with the paired credential to encrypt the package and bind it to one probe, which stops when the limit is reached.',
@@ -44,7 +44,7 @@ export const releaseHistory: ReleaseHistoryEntry[] = [
       'SystemView now calculates CPU usage from trace events, pages through event history, and saves recordings in the selected directory with local time in the filename.',
       'The Skill and MCP can look up structure members and their offsets, and offline packaging accepts the flash algorithm returned by device lookup.',
       'Corrected the reported debug clock and flash result, removed duplicate error messages, and clarified how to write memory with current probe firmware.',
-      'Online flashing rereads the selected firmware before programming. For an uploaded copy, the browser asks you to select the file again.',
+      'Online flashing rereads the selected firmware before programming. For an uploaded copy, the browser asks you to select the file again. V4.8.2 fixes a failure that could stop JTAG flashing of HEX files before erase.',
     ],
   },
   {
