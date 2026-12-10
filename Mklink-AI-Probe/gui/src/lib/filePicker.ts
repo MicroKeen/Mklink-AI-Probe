@@ -65,6 +65,10 @@ async function pickBrowserFile(filter: { name: string, extensions: string[] }): 
   return (await pickBrowserFiles(filter, false))[0] ?? null
 }
 
+export function repickFirmwareCopy(): Promise<File | null> {
+  return pickBrowserFile(FIRMWARE_FILTER)
+}
+
 async function pickFile(filter: { name: string, extensions: string[] }): Promise<PickedFile> {
   const selected = takeGuiFile()
   if (selected) return selected

@@ -21,6 +21,7 @@ import {
   isTrackedBrowserFirmwareFile,
   listenForFirmwarePathDrops,
   pickTrackedFirmwareFiles,
+  repickFirmwareCopy,
   type BrowserFirmwareFileHandle,
   type PickedFirmwareSource,
 } from '../lib/filePicker'
@@ -840,15 +841,15 @@ function stopNativeDrops(): void {
 async function pollFirmwareSource(): Promise<void> {
   const path = firmwarePath.value
   const handle = firmwareHandle
-  if ((!path && !handle) || disposed) return
+  if ((!path && !handle) || disposed || creatingJob.value) return
   try {
     const nextFile = handle ? await handle.getFile() : null
     const status = path ? await api.getImageSourceStatus(path) : null
-    if (path !== firmwarePath.value || handle !== firmwareHandle || disposed) return
+    if (path !== firmwarePath.value || handle !== firmwareHandle || disposed || creatingJob.value) return
     const fingerprint = status
       ? `${status.size}:${status.mtime_ns}:${status.sha256 ?? ''}`
       : await fileContentStamp(nextFile!)
-    if (path !== firmwarePath.value || handle !== firmwareHandle || disposed) return
+    if (path !== firmwarePath.value || handle !== firmwareHandle || disposed || creatingJob.value) return
     if (!sourceFingerprint) {
       sourceFingerprint = fingerprint
       if (!inspection.value) {
@@ -864,7 +865,7 @@ async function pollFirmwareSource(): Promise<void> {
       scheduleAutoInspection()
     }
   } catch (error) {
-    if (path !== firmwarePath.value || handle !== firmwareHandle || disposed) return
+    if (path !== firmwarePath.value || handle !== firmwareHandle || disposed || creatingJob.value) return
     sourceFingerprint = ''
     resetInspection()
     inspectError.value = tr(`固件路径不可用：${message(error)}`, `Firmware path is unavailable: ${message(error)}`)
@@ -906,9 +907,9 @@ function scheduleAutoInspection(): void {
   }, AUTO_INSPECT_DELAY_MS)
 }
 
-watch([firmware, firmwarePath, () => selectedTarget.value?.part_number, baseAddress], scheduleAutoInspection)
+watch([() => selectedTarget.value?.part_number, baseAddress], scheduleAutoInspection)
 
-async function inspectImage(): Promise<void> {
+async function inspectImage(sourceFile = firmware.value): Promise<ImageInspection | undefined> {
   if (!firmwareName.value || baseError.value) {
     inspectError.value = baseError.value || tr('请选择固件', 'Select firmware')
     return
@@ -921,7 +922,7 @@ async function inspectImage(): Promise<void> {
     const result = firmwarePath.value
       ? await api.inspectImagePath(firmwarePath.value, selectedTarget.value?.part_number || '', isBin.value ? parsedBase.value : null, controller.signal, selectedAlgorithmId.value, selectedAlgorithmIds.value, ...(hpmReferenceBoard.value ? [hpmReferenceBoard.value] : []))
       : await api.inspectImage(
-          firmware.value!,
+          sourceFile!,
           selectedTarget.value?.part_number || '',
           isBin.value ? parsedBase.value : null,
           controller.signal,
@@ -939,6 +940,7 @@ async function inspectImage(): Promise<void> {
       : []
     preview.setSource({ imageId: result.image_id, start: result.start, size: result.end - result.start })
     await loadVisible(0, 360)
+    if (!disposed && generation === inspectionGeneration && !controller.signal.aborted) return inspection.value
   } catch (error) {
     if (!disposed && generation === inspectionGeneration && !controller.signal.aborted && inspectionController === controller
       && !(error instanceof DOMException && error.name === 'AbortError')) {
@@ -947,6 +949,35 @@ async function inspectImage(): Promise<void> {
   } finally {
     if (inspectionController === controller) { inspectionController = null; inspectBusy.value = false }
   }
+}
+
+async function inspectForProgramming(): Promise<ImageInspection | undefined> {
+  const generation = inspectionGeneration
+  let file = firmware.value
+  if (firmwareHandle) {
+    try {
+      file = await firmwareHandle.getFile()
+    } catch (error) {
+      if (generation === inspectionGeneration) {
+        sourceFingerprint = ''
+        resetInspection()
+        inspectError.value = tr(`固件路径不可用：${message(error)}`, `Firmware path is unavailable: ${message(error)}`)
+      }
+      return
+    }
+  } else if (!firmwarePath.value && file && !capturedReadSource) {
+    // A browser upload has no persistent link to the file on disk.
+    const fresh = await repickFirmwareCopy()
+    if (!fresh) return
+    if (fresh.name !== file.name) throw new Error(tr(`请重新选择 ${file.name}`, `Select ${file.name} again`))
+    file = fresh
+  }
+  if (disposed || generation !== inspectionGeneration) return
+  if (file) firmware.value = file
+  if (autoInspectTimer !== null) { clearTimeout(autoInspectTimer); autoInspectTimer = null }
+  const checked = await inspectImage(file)
+  if (checked && firmwareHandle && firmware.value === file) sourceFingerprint = checked.sha256
+  return checked
 }
 
 async function loadVisible(scrollTop: number, height: number): Promise<void> {
@@ -1044,12 +1075,8 @@ watch([probeId, () => selectedTarget.value?.part_number, () => inspection.value?
 async function startJob(customActions = actions.value, sectorAddresses?: number[], eraseRange?: [number, number]): Promise<void> {
   if (confirmationMessage.value !== null || !validFrequency.value) return
   const orderedActions = canonicalActions(customActions)
-  if (creatingJob.value || recoveryBlocked.value || active.value || !probeId.value || !selectedTarget.value?.installed || !actionsAreValid(orderedActions) || (orderedActions.some(action => action === 'program' || action === 'verify') && !inspection.value)) return
-  const resolvedSectors = sectorAddresses ?? (
-    orderedActions.includes('erase') && inspection.value?.sector_operations_available
-      ? inspection.value.sectors.map(sector => sector.address)
-      : []
-  )
+  const needsImage = orderedActions.includes('program') || orderedActions.includes('verify')
+  if (creatingJob.value || recoveryBlocked.value || active.value || !probeId.value || !selectedTarget.value?.installed || !actionsAreValid(orderedActions) || (needsImage && !inspection.value)) return
   if (sectorAddresses === undefined && orderedActions.includes('erase') && !geometryReliable.value && !hpmMode.value) return
   if (orderedActions.includes('erase') && algorithmChoices.value.length && !selectedAlgorithmId.value && !selectedAlgorithmIds.value.length) return
   const prepareReset = canPrepareReset.value && (!!eraseRange || (selectedTarget.value.part_number === 'S32K344'
@@ -1068,6 +1095,17 @@ async function startJob(customActions = actions.value, sectorAddresses?: number[
       `The probe will disable VCC, wait 3 seconds, then restore ${(selectedResetVoltage / 1000).toFixed(selectedResetVoltage === 5000 ? 0 : 1)} V. Confirm that the target supports this voltage and is powered by probe VCC. Continue?`,
     ))) return
     if (!current()) return
+    let image = inspection.value
+    if (needsImage) {
+      image = await inspectForProgramming() ?? null
+      if (!current() || !image || image !== inspection.value || image.preview_only || !selectedTarget.value?.installed) return
+      if (orderedActions.includes('erase') && !geometryReliable.value && !hpmMode.value) return
+    }
+    const resolvedSectors = sectorAddresses ?? (
+      orderedActions.includes('erase') && image?.sector_operations_available
+        ? image.sectors.map(sector => sector.address)
+        : []
+    )
     loadPending()
     if (recoveryBlocked.value) return
     const requestId = crypto.randomUUID()
@@ -1078,7 +1116,8 @@ async function startJob(customActions = actions.value, sectorAddresses?: number[
     progressOwner.value = 'flash'
     jobId.value = ''; jobState.value = null
     logs.value = []; lastSequence.value = 0; totalProgress.value = 0
-    const result = await api.createJob({ actions: orderedActions, image_id: eraseRange ? undefined : inspection.value?.image_id, algorithm_id: eraseRange ? null : selectedAlgorithmId.value || null, algorithm_ids: eraseRange && eraseAlgorithm.value ? [eraseAlgorithm.value.algorithm_id] : [...selectedAlgorithmIds.value], algorithm_erase_range: eraseRange, flash_prepare_reset: prepareReset || undefined, probe_id: probeId.value, target_part: selectedTarget.value.part_number, frequency: frequency.value, connect_mode: connectMode.value, reset_mode: selectedResetMode, reset_voltage_mv: selectedResetVoltage, base_address: isBin.value ? parsedBase.value : null, sector_addresses: hpmMode.value ? [] : resolvedSectors, board: hpmMode.value ? hpmReferenceBoard.value || null : null, hpm_flash_cfg: hpmMode.value ? hpmFlashCfg.value : null }, requestId, current)
+    const selectionCurrent = () => current() && (!needsImage || inspection.value === image)
+    const result = await api.createJob({ actions: orderedActions, image_id: eraseRange ? undefined : image?.image_id, algorithm_id: eraseRange ? null : selectedAlgorithmId.value || null, algorithm_ids: eraseRange && eraseAlgorithm.value ? [eraseAlgorithm.value.algorithm_id] : [...selectedAlgorithmIds.value], algorithm_erase_range: eraseRange, flash_prepare_reset: prepareReset || undefined, probe_id: probeId.value, target_part: selectedTarget.value.part_number, frequency: frequency.value, connect_mode: connectMode.value, reset_mode: selectedResetMode, reset_voltage_mv: selectedResetVoltage, base_address: isBin.value ? parsedBase.value : null, sector_addresses: hpmMode.value ? [] : resolvedSectors, board: hpmMode.value ? hpmReferenceBoard.value || null : null, hpm_flash_cfg: hpmMode.value ? hpmFlashCfg.value : null }, requestId, selectionCurrent)
     if (!current() || pendingRequest.value !== requestId) return
     jobId.value = result.job_id; jobState.value = result.job.state
     jobRequestId = requestId
