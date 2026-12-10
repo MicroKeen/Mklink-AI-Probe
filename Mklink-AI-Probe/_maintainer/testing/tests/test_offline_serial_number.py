@@ -151,7 +151,8 @@ def test_serial_crosses_two_image_sectors(project):
 
 
 @pytest.mark.parametrize('product,slot,page,ok', [(1,1,0x2000,True), (2,1,0x2000,True),
-                                                 (1,1,0,False), (3,1,0x2000,False), (2,0,0x2000,False)])
+                                                 (3,1,0x2000,True), (1,1,0,False), (3,1,0,False),
+                                                 (2,0,0x2000,False), (3,0,0x2000,False)])
 def test_serial_probe_admission(product,slot,page,ok):
     bridge=SimpleNamespace(_native_product_id=product,live_connection_token=('test',),
                            _native_feature_snapshot=(('test',), PACKAGE_COUNTER_MASK),read_feature_page1=lambda:page)
