@@ -233,7 +233,7 @@ def test_local_window_confirms_only_current_shared_superwatch(runtime):
     assert call(client, sid, 'superwatch_start').json()['reused']
     assert call(client, sid, 'rtt_start').json()['reused']
     route = '/api/dash/superwatch/stop'
-    socket = '/api/runtime/control/view/operator?reader=reader&presentation=1'
+    socket = 'ws://127.0.0.1:8765/api/runtime/control/view/operator?reader=reader&presentation=1'
     with client.websocket_connect(socket, headers={'origin': 'http://127.0.0.1:8765'}) as ws:
         registered = ws.receive_json()
         headers = {'X-MKLink-Operator-View': 'operator', 'X-MKLink-Operator-Token': registered['operator_token']}

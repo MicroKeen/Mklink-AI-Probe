@@ -4478,6 +4478,7 @@ describe('independent semantic waveform panels', () => {
 
 it('asks before a local button stops shared sampling and keeps the paused view on cancel', async () => {
   const request = vi.fn(async (_url: string, options: RequestInit = {}) => {
+    if (!_url.endsWith('/stop')) return new Response(JSON.stringify({ running: true }))
     const ticket = new Headers(options.headers).get('X-MKLink-Stop-Ticket')
     return ticket === 'capture-ticket' ? new Response(JSON.stringify({ status: 'stopped' }))
       : new Response(JSON.stringify({ detail: { reason: 'confirm_shared_superwatch_stop', ticket: 'capture-ticket' } }), { status: 409 })
@@ -4486,6 +4487,7 @@ it('asks before a local button stops shared sampling and keeps the paused view o
   const confirm = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true)
   Object.assign((globalThis as any).CONFIG, { confirmSharedStop: confirm, superwatchOperatorHeaders: () => ({ 'X-MKLink-Operator-View': 'window' }) })
   try {
+    await flushPromises()
     runtime.probe.syncStatus({ running: true })
     document.getElementById('btn-pause')!.click()
     document.getElementById('btn-stop')!.click()
