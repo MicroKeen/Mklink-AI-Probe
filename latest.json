@@ -1,44 +1,44 @@
 {
-  "version": "0.5.3",
-  "notes": "- RTT \u53ef\u8fde\u7eed\u8bb0\u5f55\u8d85\u8fc7 24 \u5c0f\u65f6\u3002RTT\u3001\u4e32\u53e3\u548c SuperWatch \u65e5\u5fd7\u8de8\u5348\u591c\u81ea\u52a8\u6362\u6587\u4ef6\u3002\n- SuperWatch \u53d8\u91cf\u548c\u5916\u8bbe\u53ef\u4e00\u8d77\u5206\u7ec4\u3001\u6392\u5e8f\uff0c\u52fe\u9009\u65f6\u4fdd\u7559\u6ce2\u5f62\u5386\u53f2\u3002Memory \u53ef\u5207\u6362\u591a\u4e2a\u5730\u5740\u3002\n- \u8131\u673a\u70e7\u5f55\u53ef\u4e3a\u4e00\u4e2a HEX \u642d\u914d\u591a\u4e2a FLM\u3002\u652f\u6301\u7684\u4e0b\u8f7d\u5668\u53ef\u81ea\u52a8\u6362\u677f\u70e7\u5f55\uff0c\u5e76\u9650\u5236\u6210\u529f\u6b21\u6570\u3002\n- \u8865\u9f50 S32K3 \u4e0b\u8f7d\u7b97\u6cd5\uff0c\u6539\u8fdb\u5916\u8bbe\u641c\u7d22\uff0c\u5e76\u6269\u5c55 STM32 \u9009\u9879\u5b57\u8282\u652f\u6301\u3002\n- \u4e0b\u8f7d\u5668\u63e1\u624b\u540e\u5373\u663e\u793a\u5df2\u8fde\u63a5\u3002\u684c\u9762\u5347\u7ea7\u53ef\u9009\u7acb\u5373\u6216\u7a0d\u540e\uff0c\u5173\u95ed\u7a97\u53e3\u76f4\u63a5\u9000\u51fa\u5f53\u524d\u5b9e\u4f8b\u3002",
-  "pub_date": "2026-12-06T16:58:48Z",
+  "version": "0.5.5",
+  "notes": "# MKLink AI Probe 0.5.5 \u6b63\u5f0f\u7248\n\n\u5df2\u5b89\u88c5 0.5.4 \u6d4b\u8bd5\u7248\u7684\u7528\u6237\u53ef\u76f4\u63a5\u5347\u7ea7\u5230 0.5.5\u3002\u914d\u5957\u56fa\u4ef6\u4e3a\u666e\u901a V3.8.2\u3001\u666e\u901a V4.8.2 \u548c HPMLink V4.8.2\u3002\n\n2026 \u5e74 12 \u6708 10 \u65e5\u3002\u70b9\u51fb\u684c\u9762\u6216 Web \u754c\u9762\u53f3\u4e0b\u89d2\u7684\u7248\u672c\u53f7\u53ef\u67e5\u770b\u66f4\u65b0\u3002\n\n- \u8131\u673a\u4e0b\u8f7d\u65b0\u589e\u70e7\u5f55\u6b21\u6570\u9650\u5236\uff0c\u4f7f\u7528\u914d\u5bf9\u51ed\u636e\u8bbe\u9650\u540e\uff0c\u70e7\u5f55\u5305\u81ea\u52a8\u52a0\u5bc6\u5e76\u7ed1\u5b9a\u4e0b\u8f7d\u5668\uff0c\u6210\u529f\u6b21\u6570\u7528\u5b8c\u5373\u505c\u6b62\u3002\n- \u8131\u673a\u4e0b\u8f7d\u65b0\u589e\u9010\u677f\u5e8f\u5217\u53f7\uff0c\u53ef\u8bbe\u5199\u5165\u5730\u5740\u3001\u7f16\u7801\u3001\u8d77\u59cb\u503c\u548c\u6b65\u957f\uff0c\u5e8f\u5217\u53f7\u968f\u7a0b\u5e8f\u5199\u5165\u82af\u7247\uff0c\u6821\u9a8c\u6210\u529f\u540e\u9012\u589e\u3002\n- \u7528\u539f\u56fa\u4ef6\u548c\u540c\u4e00\u51ed\u636e\u91cd\u65b0\u8bbe\u7f6e\u6b21\u6570\u540e\uff0c\u65b0\u5305\u4ece\u96f6\u8ba1\u6570\uff0c\u539f\u52a0\u5bc6\u5305\u5931\u6548\u3002\n- \u6539\u8fdb\u56fa\u4ef6\u6253\u5305\u548c\u7b97\u6cd5\u9009\u62e9\uff0c\u666e\u901a\u70e7\u5f55\u5305\u53ef\u4fdd\u5b58\u5230\u7535\u8111\u6216\u8986\u76d6\u5199\u5165\u4e0b\u8f7d\u5668\u3002\n- \u4e0b\u8f7d\u5668\u652f\u6301 U \u76d8\u683c\u5f0f\u5316\u548c\u6062\u590d\u51fa\u5382\uff0c\u5220\u9664\u52a0\u5bc6\u5305\u5e76\u7531\u4e0b\u8f7d\u5668\u6e05\u9664\u8bb0\u5f55\u540e\uff0c\u62f7\u56de\u6587\u4ef6\u4e5f\u4e0d\u80fd\u518d\u70e7\u3002\n- \u589e\u52a0\u90e8\u5206\u539f\u5382\u5305\u3002\n- Memory \u652f\u6301\u81ea\u52a8\u5237\u65b0\u3001\u53d8\u5316\u6807\u7ea2\u548c\u591a\u79cd\u663e\u793a\u683c\u5f0f\u3002\n- SuperWatch \u652f\u6301\u5916\u8bbe\u6df7\u91c7\u3001\u5206\u7ec4\u56de\u653e\u548c\u7f13\u5b58\u5bfc\u51fa\uff0c\u4fee\u590d\u5207\u6362 RTT \u540e\u6ce2\u5f62\u4e22\u5931\uff0c\u6539\u8fdb\u91c7\u6837\u7a7a\u6863\u548c\u5206\u7ec4\u63d0\u793a\u3002\u672c\u5730\u786e\u8ba4\u505c\u6b62 SuperWatch \u540e\uff0c\u540e\u53f0\u4f1a\u901a\u77e5\u8ba2\u9605\u8005\uff0cRTT \u7b49\u5176\u4ed6\u91c7\u96c6\u548c\u8bbe\u5907\u8fde\u63a5\u7ee7\u7eed\u4fdd\u7559\u3002\n- Skill \u548c MCP \u53ef\u90e8\u7f72\u52a0\u5bc6\u70e7\u5f55\u5305\u5e76\u67e5\u770b\u8bbe\u5b9a\u7684\u6b21\u6570\u4e0a\u9650\u3002\n- RTT \u65e5\u5fd7\u6eda\u5230\u5e95\u540e\u4f1a\u81ea\u52a8\u8ddf\u968f\u65b0\u6d88\u606f\uff0c\u6eda\u52a8\u6761\u66f4\u9192\u76ee\uff0c\u4fee\u590d\u4e86 Windows \u4e0b\u5c06 MKLOG \u8f6c\u4e3a TXT \u65f6\u8bef\u62a5\u201c\u62d2\u7edd\u8bbf\u95ee\u201d\u7684\u95ee\u9898\u3002\n- \u4fee\u590d\u4e86\u5e94\u7528\u7a0b\u5e8f\u5360\u7528 SWD \u5f15\u811a\u65f6\u5728\u7ebf\u70e7\u5f55\u65e0\u6cd5\u8fde\u63a5\u7684\u95ee\u9898\uff0c\u63a5\u597d RST \u7ebf\u540e\u53ef\u7528\u201c\u590d\u4f4d\u4e0b\u8fde\u63a5\u201d\u64e6\u9664\u5e76\u91cd\u65b0\u70e7\u5f55\u3002\n- SystemView \u4fee\u6b63\u4e86 CPU \u5360\u7528\u7387\u7edf\u8ba1\uff0c\u5386\u53f2\u4e8b\u4ef6\u53ef\u5206\u9875\u67e5\u770b\uff0c\u5f55\u5236\u6587\u4ef6\u6309\u6307\u5b9a\u76ee\u5f55\u4fdd\u5b58\u5e76\u7528\u672c\u5730\u65f6\u95f4\u547d\u540d\u3002\n- Skill \u548c MCP \u53ef\u67e5\u8be2\u7ed3\u6784\u4f53\u6210\u5458\u53ca\u504f\u79fb\uff0c\u8131\u673a\u6253\u5305\u53ef\u76f4\u63a5\u4f7f\u7528\u5668\u4ef6\u67e5\u8be2\u8fd4\u56de\u7684\u70e7\u5f55\u7b97\u6cd5\u3002\n- \u4fee\u6b63\u8c03\u8bd5\u65f6\u949f\u548c\u70e7\u5f55\u7ed3\u679c\u7684\u663e\u793a\uff0c\u53bb\u9664\u91cd\u590d\u62a5\u9519\uff0c\u5e76\u8865\u5145\u65b0\u7248\u4e0b\u8f7d\u5668\u56fa\u4ef6\u7684\u5185\u5b58\u5199\u5165\u8bf4\u660e\u3002\n- \u5728\u7ebf\u70e7\u5f55\u524d\u4f1a\u91cd\u65b0\u8bfb\u53d6\u6240\u9009\u56fa\u4ef6\uff0c\u7f16\u8bd1\u540e\u53ef\u76f4\u63a5\u70e7\u5f55\u6700\u65b0\u5185\u5bb9\u3002\u6d4f\u89c8\u5668\u4e0a\u4f20\u7684\u526f\u672c\u9700\u91cd\u65b0\u9009\u6587\u4ef6\u3002 V4.8.2 \u4fee\u590d\u4e86\u901a\u8fc7 JTAG \u70e7\u5f55 HEX \u65f6\u53ef\u80fd\u5728\u64e6\u9664\u524d\u5931\u8d25\u7684\u95ee\u9898\u3002",
+  "pub_date": "2026-12-10T08:48:45Z",
   "platforms": {
     "windows-x86_64": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVTWkJ5dmZ4MnVLVWFXNDZnUWxBTkFJY3RMRysycDR1cE1PNXVBYVJUdzAwQml0K1B3WVZobGZSZDBRWUk2OVFCQ3VIeEVKTDBOY1FRTWtTRk1LQ3g1VE12WGxiYkt6WkFnPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2NTc0Njk4CWZpbGU6TWtsaW5rIEFJIFByb2JlXzAuNS4zX3g2NC1zZXR1cC5leGUKS2lnNENIQzJrVDVhMitUZHZtRUJJOHZGaHZDMVZTL3BTQnhEQnhXSkZ1UGpNYUdScDZJcTRVcDYyVkdTeWVtUDhDeVdOU2ZLWDJ0KzFxRUVNQVFFQXc9PQo=",
-      "url": "https://github.com/MicroKeen/Mklink-AI-Probe/releases/download/v0.5.3/Mklink-AI-Probe-v0.5.3-x64-Setup.exe",
-      "sha256": "a3642bd193338e6d4018a9428c3f6f87206058df3d572d64fb075a69d0fa269b",
-      "size": 158111467
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVTWkJ5dmZ4MnVLVVZoT1FFU2k1ZEt2VHI4bkxGcFRxNjBmK3YwRGkydjY2ci9PTGl6OVl3aTJjZjNKdHoyWEZiMEp3dXh0R0VSVnA4dUhyUmI0VTIwdklnQkNGV3RvNHdzPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2ODkwNzY1CWZpbGU6TWtsaW5rIEFJIFByb2JlXzAuNS41X3g2NC1zZXR1cC5leGUKRlJQQ3d6Y3hKQU1QdnRNOUJuUXRqOWc2RzJ3dDJZSGRPeUhGK0xoaG1XMTc1UVlXTzc4SDdBQU9vM0JsNkxaeUY2U1d3YWM2eVp0ampVY2xUcVVVRGc9PQo=",
+      "url": "https://github.com/MicroKeen/Mklink-AI-Probe/releases/download/v0.5.5/Mklink-AI-Probe-v0.5.5-x64-Setup.exe",
+      "sha256": "7e493a40b34a767854f134b6827a25a87cefffe0cee7e9076b4306a63ab8b95b",
+      "size": 159933602
     },
     "darwin-aarch64": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVTWkJ5dmZ4MnVLVVZKNFk3S25zZEd1RlJ3eU85bWNtMXg4eFVPNlVTTGt0TGh6ZEkydGF5Uk42NWVXRkFNQlFtUndiSVVXVmludWg0YmN0NjlwSnlUNmVlaUFBeG9zK0FJPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2NTc2MzEzCWZpbGU6TWtsaW5rLUFJLVByb2JlLXYwLjUuMy1hYXJjaDY0LWFwcGxlLWRhcndpbi5hcHAudGFyLmd6CnBqVGFjdnBJYXpiVHJVUThiOXhzbFpyZ1Q3UGRjMmVGc2Z4S2ZLdUVNdEd4YmJrOHBxOFN3emJ2SDRRYWRZVmpnRExGNEcyQWZmd2lCODQrZW1Ja0NnPT0K",
-      "url": "https://github.com/MicroKeen/Mklink-AI-Probe/releases/download/v0.5.3/Mklink-AI-Probe-v0.5.3-aarch64-apple-darwin.app.tar.gz",
-      "sha256": "8a5ddb1d53b28af5a289892346afc201aa4ad46b7c9fa1ac48a27b135ed515fb",
-      "size": 141290606
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVTWkJ5dmZ4MnVLVWR2aVp0d28vZCs1MXV3bjVibWdNZVJyb2l5NFZOeE9nU3Zic1pTTTJZRXBqSURBTVlDVks2Rjd5QUlCTGQrckh4Y3hSUFJtODBoQUJlODlVWnVuWEFjPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2ODkyNDgzCWZpbGU6TWtsaW5rLUFJLVByb2JlLXYwLjUuNS1hYXJjaDY0LWFwcGxlLWRhcndpbi5hcHAudGFyLmd6CjlFaVVzZVM3S2FreENtTkl5Y0sxYVpmRHBXUkVnTzZGcFVuaWNaVnFSc2VhZjJ2S3I5eENkRVFHV1I3NmpzUGZjVTJJb2xqY3R3M3ZlYXJ6RVcxbUJRPT0K",
+      "url": "https://github.com/MicroKeen/Mklink-AI-Probe/releases/download/v0.5.5/Mklink-AI-Probe-v0.5.5-aarch64-apple-darwin.app.tar.gz",
+      "sha256": "7c1b2e887229a4f55ae6edf3497bee1cde08eb3540c93896633be50712dd3046",
+      "size": 143143760
     },
     "darwin-x86_64": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVTWkJ5dmZ4MnVLVVRTNGl1Y2g4REFOSXNsdTNETzBpMFp0ei94MS9BVmsvNGtkajFucUZxTmhpTld6Rk9QcFRrZkw2cUxVNFVLSjRBSm03ZXBPd0ozVldkK0hFK01kc0FFPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2NTc2MzEzCWZpbGU6TWtsaW5rLUFJLVByb2JlLXYwLjUuMy14ODZfNjQtYXBwbGUtZGFyd2luLmFwcC50YXIuZ3oKUEhzdGg2TG94MjVWODZIc1VxelIrTk1obUswNzJtYk5HMVR6MDArTUhjdGppL0QzYVVXZFFDOEk2RGJZYVFuRlQrUWRIV3RoTU5USTFtd1g1TWFyQlE9PQo=",
-      "url": "https://github.com/MicroKeen/Mklink-AI-Probe/releases/download/v0.5.3/Mklink-AI-Probe-v0.5.3-x86_64-apple-darwin.app.tar.gz",
-      "sha256": "cb2af94e2e0d31492535bca8f19f338fb4675277b96fef469d24af922dc39f70",
-      "size": 141677341
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVTWkJ5dmZ4MnVLVWNWMjE4Q1F2Uy9lNjBxcEV1cENvNUowTTVLWjNhc1hkOVZCZFY2SVUwMDBPVWhQQWZNVllSWDA1b2oxK0lTcWd3MnZTZjNzaDB0clllSGpjTTNnK0FJPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2ODkyNDg0CWZpbGU6TWtsaW5rLUFJLVByb2JlLXYwLjUuNS14ODZfNjQtYXBwbGUtZGFyd2luLmFwcC50YXIuZ3oKakRoREplaUcweXhsWXJlbUFTejlnWEhFOFRKaDhGNzB3c2MydEpiZFV3bFFBb0tZZVhmbG55aGJCUUp5UDV5eEtNWlEvWGpxd3VHMStueUdqdWI3RHc9PQo=",
+      "url": "https://github.com/MicroKeen/Mklink-AI-Probe/releases/download/v0.5.5/Mklink-AI-Probe-v0.5.5-x86_64-apple-darwin.app.tar.gz",
+      "sha256": "61d233ef6d2728dc458cc87ffdfa643a1199766ec57a6401662e43dfda32f686",
+      "size": 143533439
     },
     "linux-x86_64-appimage": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVTWkJ5dmZ4MnVLVVlLRmtxYjlJOXp0UUhwZmY2UWVxaVVuT1RiS3dlandGcmhxdXhqTG5YNkNob0J2SU80NVM5RkxKUGhsUWJ0cCtRbjJrbXVUQ0tnTHhYQjhrTkQ2RGdvPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2NTc2MzE0CWZpbGU6TWtsaW5rLUFJLVByb2JlLXYwLjUuMy14ODZfNjQtdW5rbm93bi1saW51eC1nbnUuQXBwSW1hZ2UKblFvSFpxS2drVmdBV1V5Qk5DNldtVGxiMzZ0alhYSm5palRoUWkxbGt0TnhFaDBrbHNKVXF5RHV3RGdaKzA3YzZNMTBjZm0zbHRuRzNNUGxpNXJjREE9PQo=",
-      "url": "https://github.com/MicroKeen/Mklink-AI-Probe/releases/download/v0.5.3/Mklink-AI-Probe-v0.5.3-x86_64-unknown-linux-gnu.AppImage",
-      "sha256": "3646a24fdbd82130645a6c54ae1e9e885ba62d68942d24a5a7a0ceb405e19c17",
-      "size": 238111224
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVTWkJ5dmZ4MnVLVVVvV2s4RTJHU1YybHZ4MXVsR0gxbFU4bEFZVzhpcXYrTVlIWHA3Ukswa2hUeTVuY0NDYllUM2hrZzFzNnBGblVPWjdPNkVzMFFWRGFRL0M0dTEwZ2dnPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2ODkyNDg0CWZpbGU6TWtsaW5rLUFJLVByb2JlLXYwLjUuNS14ODZfNjQtdW5rbm93bi1saW51eC1nbnUuQXBwSW1hZ2UKQjBDbE5KcE84OHlScWNsOW1KeHV3b0duSlJSQmhQZWYzZEFOcXRpb0hzUmhvdDFibTZoV01kb2ttajlVRGZVZVIreTlqWFljVk1yNHBJaFJnMmRIQWc9PQo=",
+      "url": "https://github.com/MicroKeen/Mklink-AI-Probe/releases/download/v0.5.5/Mklink-AI-Probe-v0.5.5-x86_64-unknown-linux-gnu.AppImage",
+      "sha256": "7df9bc69eaad8cf376718b3a9aea5f0d2c5490017bb9020adad6769a41be8ac8",
+      "size": 239933944
     },
     "linux-x86_64-deb": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVTWkJ5dmZ4MnVLVWNKR3d0QVo4VmZHRnpYOUxZNS9IYkxhWFlVQi82QnNMUTFPRVRuQ3VtNUJhU0RteXI2VTJ6QW9aS1JtTWZ6MFl6Y1NaaG1Ib2xzc2tXaDJ6QzBodHd3PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2NTc2MzE0CWZpbGU6TWtsaW5rLUFJLVByb2JlLXYwLjUuMy14ODZfNjQtdW5rbm93bi1saW51eC1nbnUuZGViCm4yL0sybGlCbyt5dnNOUGF3YlRlUlBNN1lGWWlnaGVkSFJ6VU0veGZJdHJiZ2NmenVSdjlzNDRUZ1FETTk1aW4rei9tM1o5T29VMUVESVVtenBqY0FnPT0K",
-      "url": "https://github.com/MicroKeen/Mklink-AI-Probe/releases/download/v0.5.3/Mklink-AI-Probe-v0.5.3-x86_64-unknown-linux-gnu.deb",
-      "sha256": "6acb12a8689e2343c8216f931e3c517582fd1868e4f4a446ce512b4fbffd4985",
-      "size": 160289902
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVTWkJ5dmZ4MnVLVVpEck5BcjRLTHpsVTJaN2hRSjgzRWNrQ1J4RVZrckNyRjJ0Q1pKSjlwbno5NHlremF1aXRIZGVLTzhYV0xFOGpPZG1vc0RGSmlRTFlDR3FHUndGT2dNPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2ODkyNDg1CWZpbGU6TWtsaW5rLUFJLVByb2JlLXYwLjUuNS14ODZfNjQtdW5rbm93bi1saW51eC1nbnUuZGViCkZoMmJEN3BaTHBnUCs4eThibHYrNEViV3U1aW0yM3lUYmF3OXZLc09qVTlSQjd3Szc0NGU4bkNWcmdwTGwvLzJOU0FZK1hTR1k0YWZnRHA0eWxTOUF3PT0K",
+      "url": "https://github.com/MicroKeen/Mklink-AI-Probe/releases/download/v0.5.5/Mklink-AI-Probe-v0.5.5-x86_64-unknown-linux-gnu.deb",
+      "sha256": "e22832273a99aabf2d29846e4c7f6a97402bcb6a1bb9c74e21acf605cd566b0c",
+      "size": 162118820
     }
   },
   "skill": {
-    "version": "0.5.3",
-    "url": "https://github.com/MicroKeen/Mklink-AI-Probe/releases/download/v0.5.3/Mklink-AI-Probe-v0.5.3-Skill.zip",
-    "sha256": "d27bde6167360ffe05b21faea51d564c1a0309f027dba8481cdcbae4f476c861",
-    "size": 101162702,
-    "source_commit": "1f12602eeb104e2a9fc6765e98c4e20a7c7dee03"
+    "version": "0.5.5",
+    "url": "https://github.com/MicroKeen/Mklink-AI-Probe/releases/download/v0.5.5/Mklink-AI-Probe-v0.5.5-Skill.zip",
+    "sha256": "6473f208a77494b4d2e2f87cebbc66d7bb98b4556c4322a9bfc0bbe3c1b89fc8",
+    "size": 102916063,
+    "source_commit": "6541a90b4e81a24762bed12fb84e47231b8523c1"
   }
 }
