@@ -4477,11 +4477,15 @@ describe('independent semantic waveform panels', () => {
 
 
 it('asks before a local button stops shared sampling and keeps the paused view on cancel', async () => {
+  let running = true
   const request = vi.fn(async (_url: string, options: RequestInit = {}) => {
-    if (!_url.endsWith('/stop')) return new Response(JSON.stringify({ running: true }))
+    if (!_url.endsWith('/stop')) return new Response(JSON.stringify({ running }))
     const ticket = new Headers(options.headers).get('X-MKLink-Stop-Ticket')
-    return ticket === 'capture-ticket' ? new Response(JSON.stringify({ status: 'stopped' }))
-      : new Response(JSON.stringify({ detail: { reason: 'confirm_shared_superwatch_stop', ticket: 'capture-ticket' } }), { status: 409 })
+    if (ticket === 'capture-ticket') {
+      running = false
+      return new Response(JSON.stringify({ status: 'stopped' }))
+    }
+    return new Response(JSON.stringify({ detail: { reason: 'confirm_shared_superwatch_stop', ticket: 'capture-ticket' } }), { status: 409 })
   })
   const runtime = await loadRttViewerRuntime('SuperWatch', 32, request as any)
   const confirm = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true)
@@ -4493,11 +4497,13 @@ it('asks before a local button stops shared sampling and keeps the paused view o
     document.getElementById('btn-stop')!.click()
     await flushPromises()
     expect(confirm).toHaveBeenCalledTimes(1)
+    expect(running).toBe(true)
     expect(runtime.probe.collectionState().state).toBe('paused')
     document.getElementById('btn-stop')!.click()
     await flushPromises()
     expect(confirm).toHaveBeenCalledTimes(2)
-    expect(runtime.probe.collectionState().state).toBe('stopped')
+    await vi.waitFor(() => expect(runtime.probe.collectionState().state).toBe('stopped'))
+    expect(running).toBe(false)
   } finally { runtime.cleanup() }
 })
 
