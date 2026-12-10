@@ -2888,7 +2888,7 @@ describe('VOFA viewer hot path source guard', () => {
   })
 
   it('stops collection directly and surfaces stop failures inline', () => {
-    const stopHandler = viewerSource.match(/function stopCollection\(context\)[\s\S]*?\n}/)?.[0] ?? ''
+    const stopHandler = viewerSource.match(/function stopCollection\(context, manual\)[\s\S]*?\n}/)?.[0] ?? ''
     expect(stopHandler).not.toContain('confirm(')
     expect(stopHandler).toContain('showControlError')
   })

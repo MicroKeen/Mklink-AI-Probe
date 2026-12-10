@@ -1316,7 +1316,9 @@ async function stopCollection(context, manual) {
   var headers = manual && IS_SUPERWATCH_MODE && CONFIG.superwatchOperatorHeaders
     ? CONFIG.superwatchOperatorHeaders() : {};
   async function stopRequest() {
-    var response = await send(API_CTRL + 'stop', {method: 'POST', headers: headers});
+    var options = {method: 'POST'};
+    if (Object.keys(headers).length) options.headers = headers;
+    var response = await send(API_CTRL + 'stop', options);
     var result = await response.json().catch(function() { return {}; });
     return { response: response, result: result };
   }
