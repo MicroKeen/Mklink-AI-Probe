@@ -38,12 +38,13 @@ def test_register_batch_and_short_read(device):
 
 
 def test_catalog_exclusions_and_field_decoding_remain_authoritative(device,monkeypatch):
-    item=SimpleNamespace(name='GPIO.FIELD',address=0x40000000)
+    item=SimpleNamespace(name='GPIO.FIELD',address=0x40000000,size=4)
     catalog=SimpleNamespace(resolve=Mock(return_value=item))
     monkeypatch.setattr('mklink.peripheral_watch.load_catalog',lambda root:catalog)
     reader=Mock(return_value=3)
     monkeypatch.setattr('mklink.peripheral_watch.read_item',reader)
-    assert debug_api.register_snapshot(device,{'register':'GPIO.FIELD'})['values']==[3]
+    result=debug_api.register_snapshot(device,{'register':'GPIO.FIELD'})
+    assert result['values']==[3] and result['data_hex']=='03000000'
     reader.assert_called_once_with(device,item)
     for body in ({'address':'0'}, {'register':'GPIO.FIELD','raw':True}, {'register':'GPIO.FIELD','count':2}):
         with pytest.raises(ValueError):debug_api.register_snapshot(device,body)

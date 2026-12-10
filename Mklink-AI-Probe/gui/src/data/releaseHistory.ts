@@ -9,7 +9,7 @@ export interface ReleaseHistoryEntry {
 
 export const releaseHistory: ReleaseHistoryEntry[] = [
   {
-    version: '0.5.4', date: '2026-12-09',
+    version: '0.5.5', date: '2026-12-10',
     summary: '脱机下载新增加密限次和逐板序列号',
     summaryEn: 'Encrypted flash limits and per-board serial numbers',
     changes: [

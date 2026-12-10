@@ -9,6 +9,7 @@ from fastapi import HTTPException
 
 from test_shared_runtime import runtime
 from test_offline_download import _config, _legacy_probe_disk
+from mklink.cmsis_dap.paths import PackPaths
 from mklink.remote.offline_download_api import create_offline_download_router
 from mklink.runtime_jobs import RuntimeJobs
 
@@ -44,7 +45,7 @@ def deployment(runtime, tmp_path, monkeypatch):
     control.jobs.path = Path(control.info['jobs_path'])
     _legacy_probe_disk(monkeypatch, disk)
     monkeypatch.setattr('mklink.discovery.find_microkeen_disk', lambda: str(disk))
-    app.include_router(create_offline_download_router(SimpleNamespace(), app.state.mklink_state['resource_manager']))
+    app.include_router(create_offline_download_router(SimpleNamespace(paths=PackPaths(disk.parent / "catalog")), app.state.mklink_state['resource_manager']))
     config = _config()
     config['firmwares'] = [config['firmwares'][1]]
     config['firmwares'][0]['upload_index'] = 0
@@ -294,6 +295,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from mklink.runtime_api import install_runtime
 from mklink.remote.resource_manager import ResourceManager
+from mklink.cmsis_dap.paths import PackPaths
 from mklink.remote.offline_download_api import create_offline_download_router
 import mklink.probes, mklink.probe_volumes, mklink.discovery, mklink.remote.dashboards, mklink.bridge
 journal, disk, payload, marker = map(Path, sys.argv[1:])
@@ -307,7 +309,7 @@ app = FastAPI()
 app.state.mklink_state = {'device': SimpleNamespace(connected=True, port='COM9'),
                          'project_root': str(disk), 'resource_manager': ResourceManager()}
 control = install_runtime(app, {'port':8765, 'token':'fixture', 'instance_id':'child', 'jobs_path':str(journal)})
-app.include_router(create_offline_download_router(SimpleNamespace(), app.state.mklink_state['resource_manager']))
+app.include_router(create_offline_download_router(SimpleNamespace(paths=PackPaths(disk.parent / "catalog")), app.state.mklink_state['resource_manager']))
 import mklink.offline_download as offline
 original_copy = offline.copy_verified
 def copy_and_block(source, target, *args, **kwargs):
