@@ -17,6 +17,7 @@ import shutil
 import subprocess
 import sys
 import types
+import uuid
 import zipfile
 from pathlib import Path, PurePosixPath
 from typing import Iterable
@@ -581,6 +582,29 @@ def _remove_local_install_metadata(bundle: Path) -> list[str]:
             path.unlink()
             removed.append(relative.as_posix())
     return sorted(removed)
+
+
+def _normalize_cargo_sbom(bundle: Path) -> None:
+    """Keep the upstream dependency graph without its Cargo build-directory URIs."""
+    def reference(value: str) -> str:
+        if value.startswith("path+file:///"):
+            return uuid.uuid5(uuid.NAMESPACE_URL, value).urn
+        return value
+
+    def normalize(row: dict) -> dict:
+        for key in ("bom-ref", "ref"):
+            if isinstance(row.get(key), str):
+                row[key] = reference(row[key])
+        if "dependsOn" in row:
+            row["dependsOn"] = [reference(dep) for dep in row["dependsOn"]]
+        purl = row.get("purl")
+        if isinstance(purl, str) and purl.startswith("pkg:cargo/"):
+            row["purl"] = re.sub(r"\?download_url=file://[^&#]*(?=#|$)", "", purl)
+        return row
+
+    for path in bundle.glob("_internal/cryptography-*.dist-info/sboms/cryptography-rust.cyclonedx.json"):
+        data = json.loads(path.read_bytes(), object_hook=normalize)
+        path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
 
 def _record_hash(data: bytes) -> str:
@@ -1260,6 +1284,7 @@ def build(
     )
 
     removed_origin_metadata = _remove_local_install_metadata(bundle)
+    _normalize_cargo_sbom(bundle)
     normalized_distribution_records = _normalize_distribution_records(bundle)
     policy = _path_policy(
         (
