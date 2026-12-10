@@ -60,7 +60,7 @@ ISP link probe 仅观察连接丢失/恢复；成功不等于烧录成功。不�
 
 ## 离线下载与 ROM UART ISP
 
-无下载器时，脱机页默认选择已保存的型号，首次使用选择 V4。Windows 的「下载到电脑」默认保存到桌面。普通 V3/V4 ARM 作业导出为 .MKP，带序列号的作业用 ZIP 一并交付初始 .STA。V4 的 HPM JTAG 和 UART ISP 普通作业导出为含 .MKP 与镜像的 ZIP，V2 交付脚本及其依赖。将 ZIP 解压到相应型号下载器的作业盘根目录。加密限次包需连接指定下载器并提供制包方凭据。
+无下载器时，脱机页默认选择已保存的型号，首次使用选择 V4。Windows 的「下载到电脑」默认保存到桌面。V3、V4 和 HPMLink 的 ARM 作业导出为 .MKP，带序列号的作业用 ZIP 一并交付初始 .STA。V4 的 HPM JTAG 和 UART ISP 普通作业导出为含 .MKP 与镜像的 ZIP，V2 交付脚本及其依赖。将 ZIP 解压到相应型号下载器的作业盘根目录。加密限次包需连接指定下载器并提供制包方凭据。
 
 按 `offline_download(action="status")` → `preview` → `deploy` → `trigger` 执行。
 预览列出作业内容和擦除范围。部署把作业写入所选下载器，触发或按键启动才会对目标执行作业。
@@ -79,7 +79,7 @@ python -m mklink offline-package project.json --output MKLINK.MKP
 
 V3 按键作业使用设备根目录 `MKLINK.MKP`，V4 使用部署回执中的作业路径。在线 SDK 使用独立的 `MKLJOB.MKP`。每次原生触发都核对目标下载器和包 CRC；收到结果未知时，先查询原作业记录。
 
-在可信制包电脑上连接支持加密新批次的普通 V3/V4（PROBE_INFO 扩展页 1 bit 10、11、16），在 ARM/SWD 作业中设置 1 到 999999 的累计成功上限。首次生成并保存制包方凭据，然后点击「部署到下载器」。首次部署会配对这台下载器。制包方保存原始固件和凭据备份，把已部署好作业的下载器交给工位；启用外置账本的设备需保留原路径的 `.MKP` 和同名 `.MKS`。下载器能独立解密和计数。丢失凭据会失去修改该设备额度的能力。
+在可信制包电脑上连接支持加密新批次的 V3、V4 或 HPMLink（PROBE_INFO 扩展页 1 bit 10、11、16），在 ARM/SWD 作业中设置 1 到 999999 的累计成功上限。首次生成并保存制包方凭据，然后点击「部署到下载器」。首次部署会配对这台下载器。制包方保存原始固件和凭据备份，把已部署好作业的下载器交给工位；启用外置账本的设备需保留原路径的 `.MKP` 和同名 `.MKS`。下载器能独立解密和计数。丢失凭据会失去修改该设备额度的能力。
 
 共享 MCP 部署限次包时，在 `config` 中设置 `max_success_count`，并给 `offline_download(action="deploy", ...)` 的顶层参数 `issuer_credential_path` 传可信制包电脑上所选 `.mkkey` 的绝对路径。保留本次 `request_id`，确认操作后传 `confirm=true`。凭据内容不要填入参数或配置。核对回执的 `format=MKE1`、`max_success_count` 和 `used`。若 `recovered_previous=true`，返回的是刚恢复的上一笔部署和它的实际额度。
 

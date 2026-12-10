@@ -27,7 +27,7 @@ def probe():
     return bridge, calls
 
 
-@pytest.mark.parametrize('product', [1, 2])
+@pytest.mark.parametrize('product', [1, 2, 3])
 def test_read_then_submit_once(probe, product):
     bridge, calls = probe
     bridge._native_product_id = product
@@ -39,7 +39,7 @@ def test_read_then_submit_once(probe, product):
 @pytest.mark.parametrize('change', ['generation', 'type', 'serial', 'product', 'feature', 'request_id'])
 def test_guards_precede_destructive_request(probe, change):
     bridge, calls = probe
-    if change == 'product': bridge._native_product_id = 3
+    if change == 'product': bridge._native_product_id = 4
     if change == 'feature': bridge.read_feature_page1 = lambda: 0xdff
     with pytest.raises(ValueError):
         reset.submit(bridge, '0'*16 if change == 'serial' else UID,

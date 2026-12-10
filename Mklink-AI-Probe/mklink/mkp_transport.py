@@ -163,14 +163,14 @@ def _check_job_capabilities(bridge, manifest, slot):
     if manifest.get('format') == 'HPM1':
         from mklink.native_hpm import enabled
         required = manifest['required_feature_page1']
-        if (slot != 1 or bridge._native_product_id != 2 or not enabled(bridge)
+        if (slot != 1 or bridge._native_product_id not in (2, 3) or not enabled(bridge)
                 or not bridge.read_feature_page1() & required):
             raise JobNotStarted('当前下载器固件不支持所选 HPM 下载方式的加密限次与序列号。')
         return
     required = manifest.get('required_features', 0)
     if manifest.get('serial_number'):
-        if slot != 1 or getattr(bridge, '_native_product_id', None) not in (1, 2):
-            raise JobNotStarted('写入序列号需要支持该功能的普通 V3/V4 脱机烧录固件。')
+        if slot != 1 or getattr(bridge, '_native_product_id', None) not in (1, 2, 3):
+            raise JobNotStarted('写入序列号需要支持该功能的V3/V4 脱机烧录固件。')
     if manifest.get('preparation_reset') == 'vectreset' and (slot != 1 or bridge._native_product_id != 1):
         raise JobNotStarted('当前 VECTRESET 准备复位仅支持 MKLink V3 的脱机任务。')
     if manifest.get('g474_protection'):
@@ -187,7 +187,7 @@ def _check_job_capabilities(bridge, manifest, slot):
     if page1:
         supported = bridge.read_feature_page1()
         if manifest.get('serial_number') and not supported & FLASH_SERIAL_NUMBER:
-            raise JobNotStarted('写入序列号需要支持该功能的普通 V3/V4 脱机烧录固件。')
+            raise JobNotStarted('写入序列号需要支持该功能的V3/V4 脱机烧录固件。')
         if manifest.get('preparation_reset') == 'vectreset' and not supported & PREPARE_VECTRESET:
             raise JobNotStarted('当前下载器固件不支持烧录前内核复位 VECTRESET（PROBE_INFO 第 1 页 bit 9）。'
                                 '请使用支持此能力的固件后重新部署。')
@@ -560,7 +560,7 @@ def run_deployed_job(bridge, expected_crc: int, *, slot: int, probe_id=None, job
                 raise JobNotStarted('HPM1 只能通过 V4 作业目录执行。')
             if data.startswith(b'MKE1'):
                 if slot != 1 or bridge._native_product_id != 1:
-                    raise JobNotStarted('此加密包需要普通 V3 的脱机固定槽或普通 V4 的作业目录。')
+                    raise JobNotStarted('此加密包需要普通 V3 的脱机固定槽或 V4 的作业目录。')
                 manifest = _encrypted_execution_manifest(bridge, data)
             else:
                 manifest = inspect_package(data)

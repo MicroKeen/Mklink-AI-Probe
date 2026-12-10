@@ -102,9 +102,9 @@ def inspect_envelope(data, *, key=None):
 
 
 def require_device(bridge, *, staged=False):
-    features = bridge.read_feature_page1() if bridge._native_product_id in (1, 2) else 0
+    features = bridge.read_feature_page1() if bridge._native_product_id in (1, 2, 3) else 0
     if not features & SECURE_OFFLINE_PACKAGE:
-        raise OfflineDownloadError('此下载器不支持加密限次包，请使用配套的普通 V3/V4 固件。')
+        raise OfflineDownloadError('此下载器不支持加密限次包，请使用配套的V3/V4 固件。')
     if staged and not features & SECURE_OFFLINE_TMP_ACTIVATION:
         raise OfflineDownloadError('请升级下载器固件，以支持激活 .TMP 限次包。')
     if staged and not features & SECURE_OFFLINE_NEW_BATCH:

@@ -134,10 +134,18 @@ def test_v3_fixed_slot_and_recovery(algorithm, tmp_path, monkeypatch):
     assert frames == [jobs.NATIVE_JOB_COMMAND]
 
 
-@pytest.mark.parametrize('product,mask', [(1,0), (2,0), (3,0xc00)])
+@pytest.mark.parametrize('product,mask', [(1,0), (2,0), (3,0), (4,0xc00)])
 def test_secure_capability_requires_supported_product_and_firmware(product, mask):
     with pytest.raises(ValueError, match='不支持'):
         quota.require_device(SimpleNamespace(_native_product_id=product, read_feature_page1=lambda: mask))
+
+
+def test_hpmlink_secure_deployment_requires_advertised_staging_features():
+    bridge = SimpleNamespace(_native_product_id=3, read_feature_page1=lambda: 0x10c00)
+    assert quota.require_device(bridge, staged=True) == 0x10c00
+    bridge.read_feature_page1 = lambda: 0xc00
+    with pytest.raises(ValueError, match='从零计数'):
+        quota.require_device(bridge, staged=True)
 
 
 @pytest.mark.parametrize('operation,path', [(2,'/MKLINK.TMP'), (2,'/dir/MKLINK.MKP'),

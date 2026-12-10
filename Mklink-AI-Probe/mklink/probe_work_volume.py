@@ -27,8 +27,8 @@ def _receipt(bridge, serial, body):
 def status(bridge, serial):
     identity = getattr(bridge, '_command_usb_identity', None)
     if (not bridge.live_connection_token or not identity or not re.fullmatch('[A-F0-9]{16}', serial)
-            or serial != identity[2].upper() or bridge._native_product_id not in (1, 2)):
-        raise ValueError('请重新选择本地 USB 普通 V3 或 V4 下载器。')
+            or serial != identity[2].upper() or bridge._native_product_id not in (1, 2, 3)):
+        raise ValueError('请重新选择本地 USB V3 或 V4 下载器。')
     page = bridge.read_feature_page1()
     if not page & SECURE_OFFLINE_EXTERNAL_LEDGER:
         raise ValueError('此固件不支持外置账本。')

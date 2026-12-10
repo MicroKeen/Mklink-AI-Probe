@@ -1310,28 +1310,44 @@ document.getElementById('btn-pause').addEventListener('click', function() {
   renderPaused = collectionState !== 'paused';
   updateCollectionUI(renderPaused ? 'paused' : 'running');
 });
-function stopCollection(context) {
-  if (replaySession) { replaySession.control('stop'); return Promise.resolve(); }
-  return (context && context.fetch || fetch)(API_CTRL + 'stop', {method:'POST'})
-    .then(function(r){
-      return r.json().catch(function(){ return {}; }).then(function(d){
-        if (!r.ok) throw new Error(apiErrorMessage(d, r.status));
-        return d;
-      });
-    })
-    .then(function(d){
-      renderPaused = false;
-      acquisitionState = 'stopped';
-      updateCollectionUI('stopped');
-      notifyVofaStreamState('stopped');
-      return d;
-    })
-    .catch(function(err){
-      showControlError(err && err.message ? err.message : t('error'));
-      throw err;
-    });
+async function stopCollection(context, manual) {
+  if (replaySession) { replaySession.control('stop'); return; }
+  var send = context && context.fetch || fetch;
+  var headers = manual && IS_SUPERWATCH_MODE && CONFIG.superwatchOperatorHeaders
+    ? CONFIG.superwatchOperatorHeaders() : {};
+  async function stopRequest() {
+    var response = await send(API_CTRL + 'stop', {method: 'POST', headers: headers});
+    var result = await response.json().catch(function() { return {}; });
+    return { response: response, result: result };
+  }
+  try {
+    var reply = await stopRequest();
+    var detail = reply.result.detail;
+    if (manual && IS_SUPERWATCH_MODE && reply.response.status === 409 &&
+        detail && detail.reason === 'confirm_shared_superwatch_stop' && CONFIG.confirmSharedStop) {
+      if (!await CONFIG.confirmSharedStop()) return {cancelled: true};
+      headers['X-MKLink-Stop-Ticket'] = detail.ticket;
+      reply = await stopRequest();
+    }
+    if (!reply.response.ok) throw new Error(apiErrorMessage(reply.result, reply.response.status));
+    renderPaused = false;
+    acquisitionState = 'stopped';
+    updateCollectionUI('stopped');
+    notifyVofaStreamState('stopped');
+    return reply.result;
+  } catch (err) {
+    showControlError(err && err.message ? err.message : t('error'));
+    throw err;
+  }
 }
-document.getElementById('btn-stop').addEventListener('click', function() { stopCollection().catch(function() {}); });
+var manualStopPending = false;
+document.getElementById('btn-stop').addEventListener('click', async function() {
+  if (manualStopPending) return;
+  manualStopPending = true;
+  try { await stopCollection(null, true); }
+  catch (_) { /* stopCollection displays the error. */ }
+  finally { manualStopPending = false; }
+});
 var bufferInput = document.getElementById('buffer-input');
 bufferInput.addEventListener('input', updateBufferMemoryEstimate);
 updateBufferMemoryEstimate();

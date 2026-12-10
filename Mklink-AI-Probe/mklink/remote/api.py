@@ -702,20 +702,25 @@ def stop_dashboard_manager(state: dict[str, Any], dashboard: str, manager) -> No
 
 
 async def stop_dashboard_manager_transaction(
-    state: dict[str, Any], dashboard: str, manager,
+    state: dict[str, Any], dashboard: str, manager, *, operator_request=None,
 ) -> None:
     """Serialize stop with start and keep blocking joins off the event loop."""
     async with _dashboard_start_lock(state, dashboard):
         from mklink.runtime_api import active_operation
         shared = active_operation.get()
-        if shared:
+        local_stop = False
+        if operator_request is not None and dashboard == 'superwatch' and shared:
+            local_stop = shared[0].check_superwatch_stop(shared[1], operator_request, manager)
+        elif shared:
             shared[0].require_acquisition_control(dashboard, shared[1])
+        elif operator_request is not None and operator_request.headers.get('x-mklink-stop-ticket'):
+            raise HTTPException(409, '采集后台已改变，请重新点击停止。')
         manager._explicit_stop_version = getattr(manager, '_explicit_stop_version', 0) + 1
         await asyncio.to_thread(
             stop_dashboard_manager, state, dashboard, manager,
         )
         if shared:
-            shared[0].acquisition_stopped(dashboard)
+            shared[0].acquisition_stopped(dashboard, local_stop=local_stop)
 
 # Eager-import FastAPI types so that typing.get_type_hints() can resolve
 # annotations in closures (e.g. the /ws handler).  The module can still be
@@ -3516,10 +3521,10 @@ def create_app(
         return response
 
     @app.post("/api/dash/superwatch/stop")
-    async def superwatch_stop():
+    async def superwatch_stop(request: Request):
         managers = get_managers()
         await stop_dashboard_manager_transaction(
-            _state, "superwatch", managers["superwatch"],
+            _state, "superwatch", managers["superwatch"], operator_request=request,
         )
         return {"status": "stopped"}
 

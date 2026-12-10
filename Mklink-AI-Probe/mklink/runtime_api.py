@@ -99,6 +99,7 @@ class Session:
     expires: float = field(default_factory=lambda: time.monotonic() + 5)
     streams: set = field(default_factory=set)
     scope: str = 'target'
+    last_capture_notice: dict | None = None
 
 
 class RuntimeControl:
@@ -176,7 +177,46 @@ class RuntimeControl:
         if recover:
             self.created_streams[stream] = session_id
 
-    def acquisition_stopped(self, stream):
+    def check_superwatch_stop(self, session_id, request, manager):
+        """Called under the acquisition lock, for the operator's Stop button only."""
+        key = request.headers.get('x-mklink-operator-view')
+        ticket = request.headers.get('x-mklink-stop-ticket')
+        if not key and not ticket:
+            self.require_acquisition_control('superwatch', session_id)
+            return False
+        self.prune()
+        view = self.views.get(key)
+        secret = request.headers.get('x-mklink-operator-token', '')
+        if (session_id or request.headers.get('x-mklink-frontend-session') or
+                not view or not view.get('operator_token') or not secret.isascii() or
+                not hmac.compare_digest(view['operator_token'], secret)):
+            raise HTTPException(403, 'Local GUI confirmation required')
+        if ticket:
+            pending = view.get('watch_stop_ticket')
+            if (not manager.running or not pending or ticket != pending[0] or
+                    time.monotonic() > pending[1] or getattr(manager, '_thread', None) is not pending[2]):
+                raise HTTPException(409, '采集或窗口状态已改变，请重新点击停止。')
+            view.pop('watch_stop_ticket')
+            return True
+        subscribers = sum('superwatch' in s.streams for s in self.sessions.values())
+        subscribers += sum(count for (reader, stream), count in self.view_stream_readers.items()
+                           if stream == 'superwatch' and reader != view.get('reader'))
+        if not subscribers:
+            return False
+        ticket = secrets.token_hex(16)
+        view['watch_stop_ticket'] = (ticket, time.monotonic() + 90, getattr(manager, '_thread', None))
+        raise HTTPException(409, {'reason': 'confirm_shared_superwatch_stop',
+                                  'subscribers': subscribers, 'ticket': ticket})
+
+    def acquisition_stopped(self, stream, *, local_stop=False):
+        if stream == 'superwatch':
+            for view in self.views.values():
+                view.pop('watch_stop_ticket', None)
+            if local_stop:
+                for session in self.sessions.values():
+                    if stream in session.streams:
+                        session.last_capture_notice = {'stream': stream, 'event': 'stopped', 'by': 'local_gui',
+                                                       'timestamp': time.time()}
         self.created_streams.pop(stream, None)
         for session in self.sessions.values():
             session.streams.discard(stream)
@@ -306,6 +346,7 @@ class RuntimeControl:
         self.prune()
         now = time.monotonic()
         clients = [{'id': s.public_id, 'kind': s.kind, 'name': s.name, 'scope': s.scope, 'streams': sorted(s.streams),
+                    **({'last_capture_notice': s.last_capture_notice} if s.last_capture_notice else {}),
                     'age_seconds': now-s.joined, 'expires_in': max(0, s.expires-now)} for s in self.sessions.values()]
         represented = {view.get('owner') for view in self.views.values() if view.get('live')}
         clients += [{'id': key, 'kind': 'gui', 'name': view['name'],
@@ -1052,7 +1093,7 @@ fetch('/_runtime/login', {method:'POST', headers:{'Content-Type':'application/js
             return (control.operation_lock.locked() or control.attach_lock.locked() or control.job_busy()
                     or control.recovery.retains_session())
         if session.scope != 'target' or transitioning():
-            return {"ok": True}
+            return {"ok": True, **({"last_capture_notice": session.last_capture_notice} if session.last_capture_notice else {})}
         presence = await control.heartbeat_presence() if info.get('probe_id') else None
         # Never resurrect a detached or expired lease after slow discovery.
         if control.sessions.get(body['session_id']) is not session or session.expires <= time.monotonic():
@@ -1063,7 +1104,7 @@ fetch('/_runtime/login', {method:'POST', headers:{'Content-Type':'application/js
                 or (presence and presence['status'] != 'present')):
             control.sessions.pop(body['session_id'], None)
             raise HTTPException(409, 'Probe connection lost; call connect explicitly to recover the same probe')
-        return {"ok": True}
+        return {"ok": True, **({"last_capture_notice": session.last_capture_notice} if session.last_capture_notice else {})}
 
     @api.post("/detach")
     async def detach(body: dict):

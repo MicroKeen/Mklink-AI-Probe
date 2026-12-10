@@ -103,12 +103,12 @@ def _query(state, capability, arguments=None):
             from mklink.probe_info import FACTORY_RESET
             serial = selected['serial_number'].upper()
             product = getattr(bridge, '_native_product_id', None)
-            supported = product in (1, 2) and bool(bridge.read_feature_page1() & FACTORY_RESET)
+            supported = product in (1, 2, 3) and bool(bridge.read_feature_page1() & FACTORY_RESET)
             result = dict(probe_id=selected['probe_id'], uid=serial, model={1: 'V3', 2: 'V4'}.get(product),
                           supported=supported)
             if not supported:
                 if capability == 'factory_reset_submit':
-                    raise HTTPException(409, '请使用支持恢复出厂的普通 V3 或 V4 固件。')
+                    raise HTTPException(409, '请使用支持恢复出厂的V3 或 V4 固件。')
                 return result
             if capability == 'factory_reset_status':
                 return {**result, **probe_factory_reset.read_status(bridge, serial)}

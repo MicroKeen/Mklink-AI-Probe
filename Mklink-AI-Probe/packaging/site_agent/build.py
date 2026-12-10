@@ -500,6 +500,9 @@ def _audit_code_object(
         allow_static_drive_paths=True,
     )
     for index, value in enumerate(byte_values):
+        # The SSH decoder compares its input against this literal format delimiter.
+        if label == "PYZ.pyz::cryptography.hazmat.primitives.serialization.ssh" and value == b"-----BEGIN OPENSSH PRIVATE KEY-----":
+            continue
         _audit_content(
             f"{label} bytes constant {index}",
             value,

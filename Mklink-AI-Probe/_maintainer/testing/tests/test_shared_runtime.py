@@ -214,6 +214,52 @@ def test_shared_capture_does_not_restart_or_steal(runtime):
     assert calls == []
 
 
+def test_local_window_confirms_only_current_shared_superwatch(runtime):
+    from fastapi import Request
+    client, control, calls, managers, app = runtime
+    watch = managers['superwatch']
+    managers['rtt'].running = watch.running = True
+    def stop_watch():
+        calls.append('stop watch')
+        watch.running = False
+    watch.stop = stop_watch
+
+    @app.post('/api/dash/superwatch/stop')
+    async def stop(request: Request):
+        await stop_dashboard_manager_transaction(app.state.mklink_state, 'superwatch', watch, operator_request=request)
+        return {'status': 'stopped'}
+
+    sid = attach(client)
+    assert call(client, sid, 'superwatch_start').json()['reused']
+    assert call(client, sid, 'rtt_start').json()['reused']
+    route = '/api/dash/superwatch/stop'
+    socket = '/api/runtime/control/view/operator?reader=reader&presentation=1'
+    with client.websocket_connect(socket, headers={'origin': 'http://127.0.0.1:8765'}) as ws:
+        registered = ws.receive_json()
+        headers = {'X-MKLink-Operator-View': 'operator', 'X-MKLink-Operator-Token': registered['operator_token']}
+        def prompt():
+            response = client.post(route, headers=headers)
+            assert response.status_code == 409
+            detail = response.json()['detail']
+            assert detail['reason'] == 'confirm_shared_superwatch_stop' and detail['subscribers'] == 1
+            return {**headers, 'X-MKLink-Stop-Ticket': detail['ticket']}
+        old = prompt()
+        assert watch.running and calls == []  # cancel sends no second request
+        assert client.post(route, headers={**old, 'X-MKLink-Session': sid}).status_code == 403
+        assert client.post(route, headers={'X-MKLink-Stop-Ticket': old['X-MKLink-Stop-Ticket']}).status_code == 403
+        control.acquisition_started('superwatch', sid)
+        assert client.post(route, headers=old).status_code == 409
+        confirmed = prompt()
+        assert client.post(route, headers=confirmed).json()['status'] == 'stopped'
+        assert client.post(route, headers=confirmed).status_code == 409
+        assert calls == ['stop watch'] and not watch.running and managers['rtt'].running
+        assert control.sessions[sid].streams == {'rtt'}
+        assert call(client, sid, 'device_status').json()['connected']
+        notice = client.post('/_runtime/heartbeat', json={'session_id': sid}).json()['last_capture_notice']
+        assert (notice['stream'], notice['event'], notice['by']) == ('superwatch', 'stopped', 'local_gui')
+        assert registered['operator_token'] not in client.get('/_runtime/status').text
+
+
 def test_stream_owner_cannot_stop_other_subscriber(runtime):
     client, _, calls, _, _ = runtime
     first, second = attach(client), attach(client)

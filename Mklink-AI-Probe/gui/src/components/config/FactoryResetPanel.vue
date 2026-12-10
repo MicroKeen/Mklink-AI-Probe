@@ -55,7 +55,7 @@ async function check(open = false) {
     const status = await request('status')
     if (disposed || !props.present || runtimeGeneration !== props.generation) return
     if (!status.supported) {
-      message.value = tr('当前固件不支持恢复出厂。请在「固件升级」中更新普通 V3 或 V4。', 'Update an ordinary V3 or V4 under Firmware update to enable factory reset.')
+      message.value = tr('当前固件不支持恢复出厂。请在「固件升级」中更新V3 或 V4。', 'Update your V3 or V4 under Firmware update to enable factory reset.')
     } else if (pending.value) {
       const p = pending.value
       if (status.uid !== p.uid) throw new Error(tr('请重新连接发起操作的下载器。', 'Reconnect the probe for the original request.'))

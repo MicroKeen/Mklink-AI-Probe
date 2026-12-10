@@ -9,7 +9,7 @@ UID = '1234567890ABCDEF'
 RID = 'b3' * 16
 
 
-@pytest.fixture(params=[1, 2])
+@pytest.fixture(params=[1, 2, 3])
 def fixture(request):
     calls = []
     bridge = SimpleNamespace(_native_product_id=request.param, live_connection_token=object(),
@@ -54,7 +54,7 @@ def test_no_format_unless_verified_legacy_volume(fixture, change):
     if change == 'unsupported':
         b.page &= ~0x40000
     if change == 'foreign_model':
-        b._native_product_id = 3
+        b._native_product_id = 4
     if change == 'reply_uid':
         b.rx_uid = 'F' * 16
     b.media = {'ready': 0, 'blank': 1, 'corrupt': 3}.get(change, 2)

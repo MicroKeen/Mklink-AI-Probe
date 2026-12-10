@@ -48,7 +48,7 @@ function streamUrl(stream: BinaryStreamName): string {
   url.pathname = `${url.pathname.replace(/\/+$/, '')}/ws/streams/${stream}`
   url.hash = ''
   url.search = stream === 'superwatch' ? '?continuity=1&latest64=1' : ''
-  if (!IS_REMOTE && stream.startsWith('rtt')) url.searchParams.set('view', runtimeWindowKey())
+  if (!IS_REMOTE && (stream.startsWith('rtt') || stream === 'superwatch')) url.searchParams.set('view', runtimeWindowKey())
   return url.toString()
 }
 

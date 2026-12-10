@@ -12,6 +12,12 @@
       {{ tr('导出缓存（Excel + 回放）', 'Export buffer (Excel + replay)') }}
     </button>
   </div></Teleport>
+  <dialog ref="stopDialog" class="waveform-stop-dialog" @cancel.prevent="answerStop(false)" @close="answerStop(false)">
+    <h3>{{ tr('停止共享 SuperWatch 采集？', 'Stop shared SuperWatch capture?') }}</h3>
+    <p>{{ tr('其他客户端也在使用这次采集。停止后，它们将不再收到新的 SuperWatch 数据。', 'Other clients are using this capture. They will stop receiving new SuperWatch samples.') }}</p>
+    <div><button type="button" autofocus @click="answerStop(false)">{{ tr('取消', 'Cancel') }}</button>
+      <button type="button" @click="answerStop(true)">{{ tr('停止采集', 'Stop capture') }}</button></div>
+  </dialog>
   <div v-if="cacheNotice" class="waveform-cache-notice" role="status">{{ cacheNotice }}
     <button v-if="!cacheBusy" type="button" :aria-label="tr('关闭', 'Close')" @click="cacheNotice = ''">×</button>
   </div>
@@ -36,6 +42,7 @@ import { signalFormula, compileSignalFormula } from '../../lib/signalFormula'
 import { formatWatchValue } from '../../lib/formatWatchValue'
 import { language, tr } from '../../composables/useLanguage'
 import { API_BASE } from '../../lib/runtimeEndpoint'
+import { superwatchOperatorHeaders } from '../../lib/sharedRuntimeView'
 import { useGuiPanel } from '../../lib/guiAutomation'
 import { saveTextFile, saveImageFile, saveBlobFile } from '../../lib/downloadTextFile'
 import { mountReplayButton, type ReplayControl } from '../../../../mklink/static/superwatch_replay.js'
@@ -107,6 +114,20 @@ let visibleRequestId = 0
 let historyRequestId = 0
 type CacheSnapshot = Pick<Extract<WorkerOutput, { type: 'history-snapshot' }>, 'itemCount' | 'times' | 'values' | 'boundaries'> & { names: readonly string[] }
 let waitingCache: { id: number; resolve: (snapshot: CacheSnapshot) => void; reject: (error: Error) => void } | undefined
+const stopDialog = ref<HTMLDialogElement | null>(null)
+let resolveStop: ((confirmed: boolean) => void) | undefined
+function confirmSharedStop(): Promise<boolean> {
+  if (!stopDialog.value || resolveStop || disposed) return Promise.resolve(false)
+  stopDialog.value.showModal()
+  return new Promise(resolve => { resolveStop = resolve })
+}
+function answerStop(confirmed: boolean) {
+  const resolve = resolveStop
+  resolveStop = undefined
+  if (stopDialog.value?.open) stopDialog.value.close()
+  resolve?.(confirmed)
+}
+
 const cacheBusy = ref(false)
 const cacheNotice = ref('')
 const cacheMenu = ref<HTMLElement>()
@@ -578,6 +599,7 @@ watch(language, value => {
 })
 
 onUnmounted(() => {
+  answerStop(false)
   const el = mountedContainer
   el?.querySelectorAll('script').forEach(script => {
     if ((script as any).__mklinkContext) (script as any).__mklinkContext.cancelled = true
@@ -877,7 +899,7 @@ function injectScripts(el: HTMLDivElement, mode: string) {
   ;(window as any).__mklinkSignalFormula = signalFormula
   ;(window as any).__mklinkCompileSignalFormula = compileSignalFormula
   const config = {
-    formatWatchValue,
+    formatWatchValue, superwatchOperatorHeaders, confirmSharedStop,
     minPoints: mode === 'SuperWatch' ? 50000 : 2,
     maxPoints: mode === 'SuperWatch' ? 50000 : 10000,
     title: `MKLink ${mode}`, mode, panelId: viewerKey,
@@ -979,6 +1001,10 @@ defineExpose({ catalog, read, readValues, validate, execute, restore, loadProfil
 }
 .waveform-cache-menu button:enabled:hover, .waveform-cache-menu button:focus-visible { background: var(--bg-tertiary); }
 .waveform-cache-menu button:disabled { opacity: .5; }
+.waveform-stop-dialog { max-width: 26rem; padding: 1.25rem; color: var(--text-primary); background: var(--bg-secondary); border: 1px solid var(--border-color); border-radius: 8px; }
+.waveform-stop-dialog::backdrop { background: rgb(0 0 0 / 45%); }
+.waveform-stop-dialog h3 { margin: 0 0 .5rem; }
+.waveform-stop-dialog div { display: flex; justify-content: flex-end; gap: .5rem; }
 .waveform-cache-notice { font-size: 12px; padding: 4px 8px; color: var(--text-primary); }
 .waveform-cache-notice button { margin-inline-start: 6px; background: transparent; border: 0; color: inherit; }
 .waveform-viewer {

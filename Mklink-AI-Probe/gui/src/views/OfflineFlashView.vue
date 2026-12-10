@@ -1673,7 +1673,7 @@ onBeforeUnmount(() => {
             </div>
           </template>
           <p v-if="hpmBinary && disk?.available && featurePage != null && !hpmTransportSupport" class="warning">
-            {{ tr('请升级普通 V4 固件，以支持当前 HPM 下载方式的加密限次和序列号。', 'Update the V4 probe firmware for quota and serial support on this HPM interface.') }}
+            {{ tr('请升级V4 固件，以支持当前 HPM 下载方式的加密限次和序列号。', 'Update the V4 probe firmware for quota and serial support on this HPM interface.') }}
           </p>
           <template v-if="serialMode || serialEnabled">
             <label class="security-option"><input v-model="serialEnabled" type="checkbox" data-testid="offline-serial">{{ tr('写入目标序列号', 'Write target serial number') }}</label>
@@ -1695,7 +1695,7 @@ onBeforeUnmount(() => {
                 <input v-model.number="serial.step" class="form-input" type="number" min="1" max="4294967295" data-testid="serial-step"></label>
               <p class="security-reason">{{ tr('请在固件使用的扇区内预留序列号字段。序列号随程序一起烧录，校验成功后按步长递增。', 'Reserve the serial field in sectors used by the firmware image. The serial number is programmed with the firmware and advances by the configured step after successful verification.') }}</p>
               <p v-if="serialError" class="warning" role="alert">{{ serialError }}</p>
-              <p v-if="!serialMode || (disk?.available && !serialSupported)" class="warning">{{ tr('部署序列号任务需要支持写入序列号的普通 V3/V4 固件。', 'Deployment requires V3/V4 firmware with serial number support.') }}</p>
+              <p v-if="!serialMode || (disk?.available && !serialSupported)" class="warning">{{ tr('部署序列号任务需要支持写入序列号的V3/V4 固件。', 'Deployment requires V3/V4 firmware with serial number support.') }}</p>
             </template>
           </template>
           <OfflinePackageCounter v-if="disk?.available && disk.probe_id && counterSupport"

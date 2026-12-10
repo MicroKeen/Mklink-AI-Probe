@@ -12,7 +12,7 @@ def _request(bridge, serial, body):
     token = bridge.live_connection_token
     identity = getattr(bridge, '_command_usb_identity', None)
     if (not token or not identity or not re.fullmatch(r'[A-F0-9]{16}', serial)
-            or serial != identity[2].upper() or bridge._native_product_id not in (1, 2)
+            or serial != identity[2].upper() or bridge._native_product_id not in (1, 2, 3)
             or not bridge.read_feature_page1() & FACTORY_RESET):
         raise ValueError('当前下载器或固件不支持恢复出厂设置。')
 

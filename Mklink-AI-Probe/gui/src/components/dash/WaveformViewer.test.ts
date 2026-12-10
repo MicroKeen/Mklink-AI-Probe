@@ -4476,6 +4476,29 @@ describe('independent semantic waveform panels', () => {
 })
 
 
+it('asks before a local button stops shared sampling and keeps the paused view on cancel', async () => {
+  const request = vi.fn(async (_url: string, options: RequestInit = {}) => {
+    const ticket = new Headers(options.headers).get('X-MKLink-Stop-Ticket')
+    return ticket === 'capture-ticket' ? new Response(JSON.stringify({ status: 'stopped' }))
+      : new Response(JSON.stringify({ detail: { reason: 'confirm_shared_superwatch_stop', ticket: 'capture-ticket' } }), { status: 409 })
+  })
+  const runtime = await loadRttViewerRuntime('SuperWatch', 32, request as any)
+  const confirm = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true)
+  Object.assign((globalThis as any).CONFIG, { confirmSharedStop: confirm, superwatchOperatorHeaders: () => ({ 'X-MKLink-Operator-View': 'window' }) })
+  try {
+    runtime.probe.syncStatus({ running: true })
+    document.getElementById('btn-pause')!.click()
+    document.getElementById('btn-stop')!.click()
+    await flushPromises()
+    expect(confirm).toHaveBeenCalledTimes(1)
+    expect(runtime.probe.collectionState().state).toBe('paused')
+    document.getElementById('btn-stop')!.click()
+    await flushPromises()
+    expect(confirm).toHaveBeenCalledTimes(2)
+    expect(runtime.probe.collectionState().state).toBe('stopped')
+  } finally { runtime.cleanup() }
+})
+
 it('reports real shared acquisition responses and propagates failures to semantic callers', async () => {
   const request = vi.fn(async (url: any) => ({ ok: true, json: async () => String(url).endsWith('/interval') ? { interval: 0.002 } : { state: 'running', shared: true } }))
   const runtime = await loadRttViewerRuntime('SuperWatch', 100, request as any, 'capture-control')

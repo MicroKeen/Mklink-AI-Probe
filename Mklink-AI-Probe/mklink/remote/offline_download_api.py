@@ -1293,7 +1293,7 @@ def create_offline_download_router(
                 need_directory = (payload.get('directory_jobs') is True and (supported or enabled(bridge))
                                   and bridge._native_product_id in (2, 3))
                 need_arm = ((payload.get('arm_features') is True or payload.get('serial_number') is True) and supported
-                               and bridge._native_product_id in (1, 2))
+                               and bridge._native_product_id in (1, 2, 3))
                 page1 = bridge.read_feature_page1() if need_pairs or need_user or need_directory or need_arm else 0
                 return {
                     'probe_id': probe_id, 'mkp_v1': supported, 'hpm_v1': enabled(bridge),
