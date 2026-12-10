@@ -1573,15 +1573,15 @@ class Device:
         startup_update(expected_config, changes, confirm_user, confirm_5v)
         return self._bridge.private_startup_config(expected_revision=expected_config['revision'], changes=changes)
 
-    def deploy_hpm_jtag_job(self, project: dict) -> dict:
+    def deploy_hpm_jtag_job(self, project: dict, *, issuer_credential: bytes | None = None) -> dict:
         """Deploy a native HPM JTAG project using local source paths on the bound V4."""
-        return Device._deploy_hpm_job(self, project, isp=False)
+        return Device._deploy_hpm_job(self, project, isp=False, issuer_credential=issuer_credential)
 
-    def deploy_hpm_isp_job(self, project: dict) -> dict:
+    def deploy_hpm_isp_job(self, project: dict, *, issuer_credential: bytes | None = None) -> dict:
         """Deploy a UART ISP image job using local source paths on the bound V4."""
-        return Device._deploy_hpm_job(self, project, isp=True)
+        return Device._deploy_hpm_job(self, project, isp=True, issuer_credential=issuer_credential)
 
-    def _deploy_hpm_job(self, project, *, isp):
+    def _deploy_hpm_job(self, project, *, isp, issuer_credential=None):
         from mklink.mkp_transport import bound_hpm_disk
         from mklink.mux import NATIVE_JOB_COMMAND
         from mklink.offline_download import deploy_offline_bundle, parse_offline_config
@@ -1595,6 +1595,30 @@ class Device:
         if any(not fw.source_path for fw in config.firmwares):
             raise ValueError('The SDK requires a local source_path for each image')
         sources = {fw.id: Path(fw.source_path) for fw in config.firmwares}
+        if issuer_credential is not None and not config.max_success_count:
+            raise ValueError('制包方凭据仅用于加密限次包。')
+        if config.hpm_binary:
+            import tempfile
+            from mklink.hpm_package import compile_package
+            from mklink.mkp_transport import deploy_job, deploy_limited_job
+            from mklink.quota_package import firmware_identity
+            from mklink.remote.offline_download_api import _deployment_inputs
+            limited = bool(config.max_success_count)
+            if limited and (not isinstance(issuer_credential, bytes) or len(issuer_credential) != 32):
+                raise ValueError('限次加密包需要制包方的 32 字节凭据。')
+            with tempfile.TemporaryDirectory(prefix='hpm1-') as tmp:
+                _deployment_inputs(project, sources, {}, Path(tmp))
+                data = compile_package(config, sources, secure_inner=limited)
+                probe_id, _ = bound_hpm_disk(self._bridge)
+                args = dict(probe_id=probe_id, directory=config.package_directory, filename=config.package_name)
+                if limited:
+                    receipt = deploy_limited_job(self._bridge, data, **args, model='V4', source=firmware_identity(config, sources),
+                                                 maximum=config.max_success_count, credential=issuer_credential)
+                else:
+                    receipt = deploy_job(self._bridge, data, slot=1, from_sources=True, **args)
+            return {'format': 'HPM1', 'max_success_count': 0, **receipt,
+                    'model': 'V4', 'task_format': 'hpm_v1', 'status': 'deployed',
+                    'script_name': receipt['filename'], 'files': [receipt['filename']]}
         with self._bridge._native_command_slot(NATIVE_JOB_COMMAND):
             _, root = bound_hpm_disk(self._bridge)
             from mklink.mkp_transport import require_unified_hpm
@@ -1612,7 +1636,7 @@ class Device:
                                          algorithm_sources={}, hpm_bridge=self._bridge)
 
     def read_offline_job_counter(self, path: str) -> dict:
-        """Read the selected V4 offline package's on-device production count."""
+        """Read the fixed V3 or selected V4 job's on-device production count."""
         if not self.probe_connected:
             raise DeviceNotConnectedError("Probe not connected")
         return self._bridge.read_offline_job_counter(path)

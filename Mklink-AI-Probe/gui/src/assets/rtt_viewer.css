@@ -937,6 +937,7 @@ tr.watch-child-row td[data-col="value"] {
   gap: 6px;
   color: var(--surface);
 }
+.tooltip-group { display: block; margin-top: 3px; }
 .tooltip-swatch {
   width: 8px;
   height: 8px;

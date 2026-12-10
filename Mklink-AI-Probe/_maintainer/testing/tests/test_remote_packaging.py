@@ -105,7 +105,7 @@ def _assert_content_clean(
     assert b"-----begin openssh private key-----" not in lowered
 
 
-def _code_payload(code: types.CodeType) -> bytes:
+def _code_payload(code: types.CodeType, module: str) -> bytes:
     values = []
 
     def visit(item: types.CodeType):
@@ -116,6 +116,8 @@ def _code_payload(code: types.CodeType) -> bytes:
             elif isinstance(constant, str):
                 values.append(constant)
             elif isinstance(constant, bytes):
+                if module == "PYZ.pyz::cryptography.hazmat.primitives.serialization.ssh" and constant == b"-----BEGIN OPENSSH PRIVATE KEY-----":
+                    continue
                 values.append(constant.decode("latin1", errors="ignore"))
 
     visit(code)
@@ -347,7 +349,7 @@ def test_package_audit_covers_zip_manifest_and_recursive_archives(
         assert "direct_url.json" not in name.casefold(), name
         _assert_content_clean(f"archive name {name}", name.encode(), markers)
         if code is not None:
-            _assert_content_clean(f"archive code {name}", _code_payload(code), markers)
+            _assert_content_clean(f"archive code {name}", _code_payload(code, name), markers)
         elif data is not None:
             _assert_content_clean(f"archive data {name}", data, markers)
 

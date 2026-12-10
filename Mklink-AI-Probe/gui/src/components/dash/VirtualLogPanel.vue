@@ -76,6 +76,9 @@ function append(batch: readonly VirtualLogInput[]): void {
 function flush(): void {
   flushTimer = null
   if (!pending.length) return
+  // A wheel or scrollbar drag can move the viewport before its scroll event arrives.
+  // Read the position against the old spacer, before appending changes the bottom.
+  onScroll()
   const next = entries.value.slice()
   for (const entry of pending) {
     const previous = next.at(-1)
@@ -92,6 +95,10 @@ function flush(): void {
   pending = []
   entries.value = next.slice(-MAX_LINES)
   if (following.value) void nextTick(scrollToBottom)
+  else if (next.length > MAX_LINES && viewport.value?.clientHeight) {
+    viewport.value.scrollTop = Math.max(0, scrollTop.value - (next.length - MAX_LINES) * rowHeight)
+    scrollTop.value = viewport.value.scrollTop
+  }
 }
 
 function clear(): void {
@@ -135,20 +142,23 @@ function displayContent(entry: VirtualLogEntry): string {
 
 function scrollToBottom(): void {
   const element = viewport.value
-  if (!element || !following.value) return
+  if (!element?.clientHeight || !following.value) return
   element.scrollTop = element.scrollHeight
   scrollTop.value = element.scrollTop
 }
 
 function onScroll(): void {
   const element = viewport.value
-  if (!element) return
+  if (!element?.clientHeight || element.scrollTop === scrollTop.value) return
   scrollTop.value = element.scrollTop
   following.value = element.scrollHeight - element.scrollTop - element.clientHeight <= FOLLOW_THRESHOLD
 }
 
 function measure(): void {
-  if (viewport.value?.clientHeight) viewportHeight.value = viewport.value.clientHeight
+  if (viewport.value?.clientHeight) {
+    viewportHeight.value = viewport.value.clientHeight
+    if (following.value) void nextTick(scrollToBottom)
+  }
 }
 
 function formatTime(value: number | bigint): string {
@@ -180,7 +190,17 @@ defineExpose({ append, clear, exportText, exportRaw, retainedCount, firstLineNum
 </script>
 
 <style scoped>
-.virtual-log { position: relative; overflow: auto; min-height: 160px; background: #1e1e1e; color: #ccc; font: 12px/22px var(--font-mono); }
+.virtual-log {
+  position: relative; overflow: auto; min-height: 160px; background: #1e1e1e; color: #ccc; font: 12px/22px var(--font-mono);
+  overflow-anchor: none; scrollbar-gutter: stable; scrollbar-width: auto; scrollbar-color: #a9b9cd #343a42;
+}
+@supports selector(::-webkit-scrollbar) {
+  .virtual-log { scrollbar-color: auto; }
+  .virtual-log::-webkit-scrollbar { width: 14px; height: 14px; }
+  .virtual-log::-webkit-scrollbar-track, .virtual-log::-webkit-scrollbar-corner { background: #343a42; }
+  .virtual-log::-webkit-scrollbar-thumb { min-height: 32px; min-width: 32px; border: 2px solid #343a42; border-radius: 7px; background: #a9b9cd; }
+  .virtual-log::-webkit-scrollbar-thumb:hover, .virtual-log::-webkit-scrollbar-thumb:active { background: #d3e0ee; }
+}
 .virtual-log-spacer { position: relative; min-width: max-content; width: 100%; }
 .virtual-log-window { position: absolute; inset: 0 auto auto 0; min-width: 100%; }
 .virtual-log-row { display: grid; grid-template-columns: 56px 56px minmax(max-content, 1fr); gap: 8px; height: 22px; white-space: pre; }

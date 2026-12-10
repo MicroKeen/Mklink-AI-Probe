@@ -36,7 +36,7 @@ def prepared_job(config, sources):
             else:
                 shutil.copyfile(source_paths[fw.id], path)
             digest = sha256_file(path)
-            name = f'I{digest[:24]}.{fw.format}'
+            name = f'I{digest[:24]}.{fw.format}' if config.max_success_count is not None else fw.file_name
             native_job_path(config.package_directory, name)
             if name in images and images[name][1] != digest:
                 raise OfflineDownloadError('Image filename digest collision')
@@ -50,12 +50,15 @@ def prepared_job(config, sources):
 
 def protect_existing(root, config):
     path = root / config.job_path(config.script_name)
-    if os.path.lexists(str(path) + '.STA') or (path.is_file() and job_counter.is_tracked_hpm(path)):
-        raise HpmJobConflict('此位置已有计数任务，请选择新的 U 盘目录。')
-    if path.is_file() and path.suffix.lower() == '.mkp':
-        with path.open('rb') as stream:
-            if not job_counter.hpm_recipe_header(stream.read(8)):
-                raise HpmJobConflict('同名位置已有其他任务，请选择其他目录。')
+    if config.firmwares:
+        job_counter.check_batch_files(path, Path(str(path) + '.STA'))
+    else:
+        if os.path.lexists(str(path) + '.STA') or (path.is_file() and job_counter.is_tracked_hpm(path)):
+            raise HpmJobConflict('此位置已有计数任务，请选择新的 U 盘目录。')
+        if path.is_file() and path.suffix.lower() == '.mkp':
+            with path.open('rb') as stream:
+                if not job_counter.hpm_recipe_header(stream.read(8)):
+                    raise HpmJobConflict('同名位置已有其他任务，请选择其他目录。')
     if any(re.fullmatch(r'I[0-9a-f]{24}\.(bin|hex)', fw.file_name, re.I) for fw in config.firmwares):
         raise OfflineDownloadError('镜像文件名保留给计数任务，请更改文件名。')
 
@@ -86,12 +89,17 @@ def deploy_tracked(config, root, sources, bridge):
             check_volume()
             if path.is_symlink() or (path.exists() and not path.is_file()):
                 raise OfflineDownloadError('Invalid HPM job destination')
-            if path.is_file() and sha256_file(path) != manifest['sha256']:
-                raise HpmJobConflict('此位置已有其他任务，请为新任务选择新的 U 盘目录。')
-            try:
-                exists = job_counter.existing_deployment(bridge, path, '/' + name, manifest)
-            except ValueError as error:
-                raise HpmJobConflict(str(error)) from error
+            fresh = bool(config.firmwares) and config.max_success_count == 0
+            if fresh:
+                job_counter.check_batch_files(path, Path(str(path) + '.STA'))
+                exists = False
+            else:
+                if path.is_file() and sha256_file(path) != manifest['sha256']:
+                    raise HpmJobConflict('此位置已有其他任务，请为新任务选择新的 U 盘目录。')
+                try:
+                    exists = job_counter.existing_deployment(bridge, path, '/' + name, manifest)
+                except ValueError as error:
+                    raise HpmJobConflict(str(error)) from error
             missing = []
             for filename, (source, digest) in images.items():
                 dest = folder / filename
@@ -113,7 +121,8 @@ def deploy_tracked(config, root, sources, bridge):
                     if sha256_file(dest) != digest:
                         raise OSError('HPM image readback failed')
                 check_volume()
-                job_counter.create_record(Path(str(path) + '.STA'), manifest)
+                if not fresh:
+                    job_counter.create_record(Path(str(path) + '.STA'), manifest)
                 temporary = None
                 try:
                     with tempfile.NamedTemporaryFile(dir=folder, suffix='.TMP', delete=False) as out:
@@ -121,9 +130,12 @@ def deploy_tracked(config, root, sources, bridge):
                         out.write(recipe)
                         sync_file(out)
                     check_volume()
-                    if os.path.lexists(path) or sha256_file(temporary) != manifest['sha256']:
+                    if (not fresh and os.path.lexists(path)) or sha256_file(temporary) != manifest['sha256']:
                         raise OfflineDownloadError('HPM recipe changed before publication')
-                    os.rename(temporary, path)
+                    if fresh:
+                        job_counter.publish_source_job(path, temporary, manifest, check_volume)
+                    else:
+                        os.rename(temporary, path)
                     temporary = None
                     sync_directory(folder)
                 finally:
@@ -134,6 +146,7 @@ def deploy_tracked(config, root, sources, bridge):
             if sha256_file(path) != manifest['sha256']:
                 raise OSError('HPM recipe readback failed')
             return dict(status='deployed', model=config.model, task_format='hpm_v1', probe_id=key,
+                        format=recipe.split(None, 1)[0].decode('ascii'),
                         script_name=name, package_crc=manifest['crc32'], sha256=manifest['sha256'],
-                        max_success_count=config.max_success_count,
+                        max_success_count=config.max_success_count, **({'used': 0} if fresh else {}),
                         files=[*(config.job_path(f) for f in images), name + '.STA', name])

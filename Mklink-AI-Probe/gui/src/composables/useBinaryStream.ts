@@ -48,7 +48,7 @@ function streamUrl(stream: BinaryStreamName): string {
   url.pathname = `${url.pathname.replace(/\/+$/, '')}/ws/streams/${stream}`
   url.hash = ''
   url.search = stream === 'superwatch' ? '?continuity=1&latest64=1' : ''
-  if (!IS_REMOTE && stream.startsWith('rtt')) url.searchParams.set('view', runtimeWindowKey())
+  if (!IS_REMOTE && (stream.startsWith('rtt') || stream === 'superwatch')) url.searchParams.set('view', runtimeWindowKey())
   return url.toString()
 }
 
@@ -326,6 +326,9 @@ export function useBinaryStream(
     waveformBatch: readonly(waveformBatch),
     waveformSummary: readonly(waveformSummary),
     historySnapshot: readonly(historySnapshot),
+    releaseHistorySnapshot(id: number) {
+      if (historySnapshot.value?.requestId === id) historySnapshot.value = null
+    },
     rttLines: readonly(rttLines),
     rttTerminal: readonly(rttTerminal),
     superwatchMetadata: readonly(superwatchMetadata),

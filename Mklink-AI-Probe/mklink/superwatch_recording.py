@@ -10,7 +10,7 @@ import time
 
 
 class SuperWatchRecorder:
-    def __init__(self, directory, *, max_values=1_000_000, queue_bytes=32 * 1024 * 1024, _local=False):
+    def __init__(self, directory, *, max_values=1_000_000, queue_bytes=32 * 1024 * 1024, layout=None, _local=False):
         directory = Path(directory).expanduser()
         if not directory.is_absolute() or not directory.is_dir():
             raise ValueError('Choose an existing absolute directory on the backend computer')
@@ -27,11 +27,11 @@ class SuperWatchRecorder:
         if _local:
             from mklink.recording_file import DailyRecording
             self._files = DailyRecording(directory, 'superwatch', self._status['started_at'],
-                                         block_rows=min(2048, max_values))
+                                         block_rows=min(2048, max_values), layout=layout)
             self._status.update(self._files.status())
         else:
             from mklink._recording_worker import RecordingWorker
-            self._worker = RecordingWorker(directory, max_values)
+            self._worker = RecordingWorker(directory, max_values, layout)
             self._status = self._worker.status
             from mklink.recording_text import ManualExport
             self._export = ManualExport('superwatch')

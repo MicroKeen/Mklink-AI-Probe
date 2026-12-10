@@ -30,6 +30,7 @@
 | Cortex-M 调试 | `gui_call("halt"/"resume"/"step"/"core_registers"/"breakpoints")` | ARM 核心寄存器与 FPB；不用于 HPM |
 | 符号 | `search_symbols` · `gui_call("symbol_status"/"symbol_typeinfo"/"memory_map")` | 连接时 `axf=` 加载 RISC-V ELF 或 ARM AXF；不是只支持 ARM |
 | RTT（共享） | `rtt_start` · `rtt_read_channel` · `rtt_history` · `rtt_write` · `rtt_write_hex` · `rtt_stop` | 已运行时无参数 start 订阅；未运行传 addr/channels；逐通道保留 cursor/session。不得使用旧 RTTView 原始命令，见 [共享后台](shared-runtime.md) |
+| SuperWatch | `superwatch` | 采样和后台记录用 `action`。已关闭日志可转换为 Excel；当前窗口缓存用波形右键保存 Excel 和回放文件。见[回放与缓存导出](superwatch-replay.md) |
 | SystemView | `systemview` · `systemview_decode` · `systemview_analyze_events` | 采集用 action=start/history/stop 等；目标先集成对应架构的跟踪实现 |
 | HardFault | `gui_call("fault_snapshot"/"hardfault_check"/"hardfault_decode")` | 仅 Cortex-M；不将不支持解释为无异常 |
 | Modbus | `gui_call("modbus_start"/"modbus_transaction"/"modbus_probe"/"modbus_stop")` | 见 [Modbus](commands-modbus.md) |
@@ -41,7 +42,6 @@
 
 | 命令 | 说明 |
 |------|------|
-| `serve` | 本地 REST API + WebSocket JSON-RPC 服务；远程站点另见 commands-remote.md |
 | `gui` | 启动 GUI（FastAPI 后端 + Vue 前端） |
 | `web-entry` | 安装跨平台 URL Handler、自动生成 U 盘/桌面快速启动页、启动/停止其自有 Web 服务 |
 | `mcp` | 启动 MCP server（stdio，供 Claude Code / 其他 MCP client 调用；本 plugin 自动拉起） |

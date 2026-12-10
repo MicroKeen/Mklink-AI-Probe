@@ -135,10 +135,10 @@ def test_ordinary_target_and_rejected_profile_retarget_do_not_share_a_programmin
     session = FlashSession(0)
     install_profile_result(monkeypatch, session)
     driver = PyOcdBackend(session_factory=session.factory)
-    driver.connect(object(), 'STM32F103RC', 1_000_000, connect_mode='under-reset')
+    driver.connect(object(), 'STM32F103RC', 1_000_000, connect_mode='attach')
     assert session.events == ['factory', 'open', 'base-hook']
     assert session.options['target_override'] == 'STM32F103RC'
-    assert session.options['connect_mode'] == 'under-reset'
+    assert session.options['connect_mode'] == 'attach'
     assert 'resume_on_disconnect' not in session.options
     resolve_new_probe = Mock(side_effect=AssertionError('Probe resolution before mode admission'))
     monkeypatch.setattr(driver, '_resolve_probe', resolve_new_probe)

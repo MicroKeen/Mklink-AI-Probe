@@ -10,15 +10,15 @@ description: 使用 MKLink/MicroLink 调试目标 MCU，通过实板信号和事
 - 首次加载先读[安装与更新](references/install.md)，发起
   `ping(force_update_check=True, background_update_check=True)`，本会话一次。
   **仅当云端版本高于当前版本时提醒更新**。Skill、桌面和固件分别比较版本号。
-  检查不阻塞任务，离线继续；不为查版本额外连接，不自动安装或中断设备任务。
+  离线继续；检查不阻塞任务、不额外连接、不自动安装。
 - **下载后端**：除 HPM ROM 或用户指定方式外，依次选 IDE、pyOCD、脱机。
   先读[下载优先级](references/firmware-download-priority.md)，复用 Keil 配置；工程初始化可选。
-- 优先共享 MCP，先读[共享后台](references/shared-runtime.md)。
+- CLI 复用 MCP 的绝对解释器。优先共享 MCP，先读[共享后台](references/shared-runtime.md)。
   S32K3 用 `connect(probe=...)` 识别实物，ELF 提供符号。
   **GUI 共用连接**：`connect(probe=...)` 复用工程/符号；`gui_call` 调用共享能力。
   RTT 已运行时无参数 `rtt_start()` 订阅，用 `rtt_read_channel` 读取。
   不发送旧 `RTTView.start/stop`，不另开串口；缺能力不退回独占。
-- **边展示边分析**：波形或日志有助于诊断时，优先复用同一后台的可见 Web GUI，或打开其浏览器窗口，同步分析同一采集流。用户指定桌面或需要原生窗口时使用桌面 GUI。多项对照用[灵活面板](references/agent-ui.md)。源码足够时直接回答，按需后台分析或静态导出。见[实时展示](references/gui-control.md#边展示边分析)。
+- **边展示边分析**：诊断波形或日志时，在同一后台的 Web GUI 展示和分析采集流；按需打开浏览器或指定的桌面 GUI。多项对照用[灵活面板](references/agent-ui.md)。源码足够时直接回答，也可后台分析或导出。见[实时展示](references/gui-control.md#边展示边分析)。
 - **占用先查后台**：`runtime_status(probe=...)` 无需连接，查询会话、采集和任务。
   GUI 关闭不等于后台退出，AI 任务完成须 `detach`。占用/失败时读
   [控制权与恢复](references/runtime-recovery.md)。
@@ -82,7 +82,7 @@ description: 使用 MKLink/MicroLink 调试目标 MCU，通过实板信号和事
 | RAM、变量、VOFA/SuperWatch、AXF、HardFault | [内存与符号](references/commands-memory.md) |
 | SuperWatch 记录/回放 | [日志记录与回放](references/superwatch-replay.md) |
 | VCC 电压、电流、功率 | [供电测量](references/power-telemetry.md) |
-| flush-memory、多地址或分块写入 | [静默写边界](references/flush-memory.md) |
+| 旧 Pika REPL 固件批量写入 | [flush_memory](references/flush-memory.md)；带 `PIKA_FREE_V1` 的固件使用 `write_memory`。 |
 | Modbus、RS485、点表 | [Modbus](references/commands-modbus.md) |
 | UART、串口 profile | [串口](references/commands-serial.md) |
 | VPN/局域网 Site Agent | [直连远程](references/commands-remote.md) |

@@ -19,12 +19,14 @@ def encoded(value):
 
 
 class RecordingFile:
-    def __init__(self, path, kind, *, block_bytes=256 * 1024, block_rows=2048):
+    def __init__(self, path, kind, *, block_bytes=256 * 1024, block_rows=2048, layout=None):
         self.path = path
         self.stream = path.open('xb')
         self.kind = kind
         self.block_bytes = min(block_bytes, MAX_BLOCK)
         self.block_rows = block_rows
+        self.layout = layout
+        self.new_members = dict(layout['members']) if layout else {}
         self.index = []
         self.payload = bytearray()
         self.count = 0
@@ -80,6 +82,11 @@ class RecordingFile:
             return
         description = dict(start=self.start, end=self.end, rows=self.count, tracks=self.tracks,
                            gap=self.gap, loss=self.loss)
+        if self.layout and not self.index:
+            description['layout'] = {key: self.layout[key] for key in ('groups', 'defaultGroup')}
+        members = {name: self.new_members.pop(name) for name in self.tracks if name in self.new_members}
+        if members:
+            description['groupMembers'] = members
         payload = self.payload
         if len(payload) >= 1024:
             compressed = zlib.compress(payload, level=1)

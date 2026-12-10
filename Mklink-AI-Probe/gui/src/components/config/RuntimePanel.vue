@@ -6,6 +6,7 @@ import { API_BASE, IS_REMOTE } from '../../lib/runtimeEndpoint'
 import { tr } from '../../composables/useLanguage'
 import { useMklinkApi } from '../../composables/useMklinkApi'
 import ProbeSettingsPanel, { type ProbeSettings } from './ProbeSettingsPanel.vue'
+import FactoryResetPanel from './FactoryResetPanel.vue'
 import DiagnosticsExport from '../DiagnosticsExport.vue'
 
 defineProps<{ openSessions?: boolean }>()
@@ -263,6 +264,10 @@ onUnmounted(() => { disposed = true; if (timer) clearInterval(timer) })
         </div>
       </div>
     </details>
+    <FactoryResetPanel v-if="!IS_REMOTE && !inLobby && state?.probe?.local_usb && state.probe.identity_stable && !stopped"
+      :key="state.probe_id" :probe-id="state.probe_id" :generation="state.device_generation"
+      :present="statusFresh && state.status === 'present'"
+      :busy="!!(acting || state.busy || state.streams.some(s => s.running))" />
     <details data-testid="runtime-diagnostics">
       <summary>{{ tr('诊断与任务记录', 'Diagnostics and jobs') }}</summary>
       <div class="group-body">

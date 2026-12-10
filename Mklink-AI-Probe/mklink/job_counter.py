@@ -7,6 +7,7 @@ import re
 import stat
 import struct
 import sys
+import tempfile
 import zlib
 
 from mklink.file_content import sha256_file, sync_directory, sync_file
@@ -22,10 +23,11 @@ def supported(bridge):
     return bool(token and token == getattr(bridge, 'live_connection_token', None))
 
 
-def counter_path(path):
+def counter_path(path, *, staged=False):
+    suffix = '.TMP' if staged else '.MKP'
     if (not isinstance(path, str) or not path.startswith('/') or not path.isascii() or len(path) > 63
-            or not path.casefold().endswith('.mkp')):
-        raise ValueError('Select an absolute ASCII .MKP path of at most 63 bytes')
+            or not path.upper().endswith(suffix) or (staged and path.count('/') != 2)):
+        raise ValueError(f'Select an absolute ASCII {suffix} path of at most 63 bytes')
     for component in path[1:].split('/'):
         if (not component or any(not ch.isprintable() or ch in '<>:"\\|?*' for ch in component)
                 or component.endswith((' ', '.'))
@@ -112,6 +114,87 @@ def hide_record(path):
         raise OSError('Failed to verify FAT Hidden on the counter file')
 
 
+def check_batch_files(path, record):
+    if os.path.lexists(path):
+        if path.is_symlink() or not path.is_file():
+            raise ValueError('无效的作业文件。')
+        with path.open('rb') as stream:
+            prefix = stream.read(8)
+        if not (prefix.startswith((b'MKE1', b'MKP1', b'HPM1')) or hpm_recipe_header(prefix)):
+            raise ValueError('所选位置已有无法识别的文件，请选择其他位置。')
+    if os.path.lexists(record):
+        if record.is_symlink() or not record.is_file():
+            raise ValueError('无效的计数文件。')
+        with record.open('rb') as stream:
+            if stream.read(8) != struct.pack('<4sHH', b'MKST', 1, 512):
+                raise ValueError('同名 .STA 文件不是作业计数记录。')
+
+
+def _hold_batch_file(path):
+    if not path.exists():
+        return None
+    with tempfile.NamedTemporaryFile(dir=path.parent, prefix='MKB', suffix='.TMP', delete=False) as out:
+        backup = Path(out.name)
+    try:
+        os.replace(path, backup)
+    except OSError:
+        backup.unlink(missing_ok=True)
+        raise
+    return backup
+
+
+def publish_source_job(path, package_temp, manifest, check_volume):
+    """Only expose the new job after its counter is durable. Keep the old pair for rollback."""
+    state = Path(str(path) + '.STA')
+    temporary = old_package = old_state = None
+    installed_state = False
+    try:
+        if manifest is not None:
+            with tempfile.NamedTemporaryFile(dir=path.parent, prefix='MKC', suffix='.TMP', delete=False) as out:
+                temporary = Path(out.name)
+                out.write(initial_record(manifest))
+                sync_file(out)
+            hide_record(temporary)
+            read_record(temporary, manifest)
+        check_volume()
+        check_batch_files(path, state)
+        if temporary is not None or state.exists():
+            old_package = _hold_batch_file(path)
+            try:
+                sync_directory(path.parent)
+                old_state = _hold_batch_file(state)
+                if temporary is not None:
+                    os.replace(temporary, state)
+                    temporary = None
+                    installed_state = True
+                    read_record(state, manifest)
+                sync_directory(path.parent)
+                check_volume()
+                os.replace(package_temp, path)
+            except Exception:
+                check_volume()
+                if old_state:
+                    os.replace(old_state, state)
+                elif installed_state:
+                    state.unlink()
+                if old_package:
+                    os.replace(old_package, path)
+                sync_directory(path.parent)
+                raise
+        else:
+            os.replace(package_temp, path)
+        sync_directory(path.parent)
+        check_volume()
+        for backup in (old_state, old_package):
+            if backup:
+                backup.unlink()
+        sync_directory(path.parent)
+    finally:
+        if temporary is not None:
+            check_volume()
+            temporary.unlink(missing_ok=True)
+
+
 def create_record(path, manifest):
     # Exclusive creation also preserves an interrupted or externally changed record.
     with path.open('xb') as stream:
@@ -130,13 +213,13 @@ def existing_deployment(bridge, path, probe_path, manifest):
         if path.exists() and sha256_file(path) == manifest['sha256']:
             raise ValueError('同一烧录包的计数文件缺失，无法重新部署。')
         if path.exists() and path.suffix.lower() == '.mkp':
-            from mklink.mkp import inspect_package
+            from mklink.mkp import inspect_offline_package
             with path.open('rb') as stream:
                 header = stream.read(8)
             if hpm_recipe_header(header):
                 tracked = header.startswith((b'HPMJOB3', b'HPMJOB4'))
             else:
-                tracked = 'max_success_count' in inspect_package(path.read_bytes())
+                tracked = 'max_success_count' in inspect_offline_package(path.read_bytes())
             if tracked:
                 raise ValueError('原任务计数文件缺失，请先核查已部署的任务。')
         return False

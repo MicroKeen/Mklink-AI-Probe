@@ -20,11 +20,11 @@ REPLY_TIMEOUT = 10
 
 
 class RecordingWorker:
-    def __init__(self, directory, max_values):
+    def __init__(self, directory, max_values, layout=None):
         command = ([sys.executable, '--internal-recording-worker'] if getattr(sys, 'frozen', False)
                    else [sys.executable, str(Path(__file__))])
         self.process = subprocess.Popen(
-            [*command, str(directory), str(max_values)], stdin=subprocess.PIPE,
+            [*command, str(directory), str(max_values), *(['--layout'] if layout else [])], stdin=subprocess.PIPE,
             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=0,
             creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
         self._buffer = bytearray()
@@ -32,10 +32,13 @@ class RecordingWorker:
             from mklink._isolated_serial import _PipeInbox
             self._inbox = _PipeInbox(self.process.stdout, 65536, 'recording-worker-status')
             self._paths = ()
-            self.status = self._reply()
             self._outgoing = queue.Queue(maxsize=1)
             self._writer = threading.Thread(target=self._write, name='recording-worker-input', daemon=True)
             self._writer.start()
+            if layout:
+                payload = json.dumps(layout, ensure_ascii=False).encode('utf-8')
+                self._send(struct.pack('<I', len(payload)) + payload)
+            self.status = self._reply()
         except BaseException:
             self.close()
             raise
@@ -139,9 +142,15 @@ def main(arguments=None):
         return data
     try:
         args = sys.argv[1:] if arguments is None else arguments
-        if len(args) != 2:
+        layout = None
+        if len(args) == 3 and args[2] == '--layout':
+            size, = struct.unpack('<I', read_exact(4))
+            if size > 4 * 1024 * 1024:
+                raise ValueError('Recording layout too large')
+            layout = json.loads(read_exact(size))
+        elif len(args) != 2:
             raise ValueError('Recording worker requires directory and part size')
-        recorder = SuperWatchRecorder(args[0], max_values=int(args[1]), _local=True)
+        recorder = SuperWatchRecorder(args[0], max_values=int(args[1]), layout=layout, _local=True)
         reply(recorder.status())
         while True:
             metadata_size, value_size, time_size = HEADER.unpack(read_exact(HEADER.size))

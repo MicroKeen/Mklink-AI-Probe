@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import filecmp
 import hashlib
 import json
 import os
@@ -342,13 +343,35 @@ def install_skill_archive(
     }
 
 
-def _cli_path_advice(root: Path) -> dict[str, str]:
-    """Offer the installed Skill entry when a separate PATH launcher exists."""
-    launcher = shutil.which("mklink.exe") if os.name == "nt" else None
-    if not launcher or Path(launcher).resolve().is_relative_to(root.resolve()):
+def _cli_path_advice(root: Path) -> dict:
+    """Check the updater interpreter outside the checkout, where a fallback CLI is used."""
+    if os.name != "nt":
         return {}
-    return {"cli_path_notice": f"PATH uses {launcher}. If it reports ModuleNotFoundError, "
-                               f'run python -m mklink --version from "{root}" using the Skill interpreter.'}
+    python = Path(sys.executable)
+    result = {"cli_python": str(python), "cli_verified": False}
+    try:
+        probe = subprocess.run(
+            [str(python), "-X", "utf8", "-I", "-B", "-c",
+             "from pathlib import Path; import mklink; print(Path(mklink.__file__).resolve())"],
+            cwd=root.parent, capture_output=True, encoding="utf-8", timeout=15, check=True)
+        if Path(probe.stdout.strip()).resolve() == (root / "mklink" / "__init__.py").resolve():
+            version = subprocess.run([str(python), "-X", "utf8", "-I", "-B", "-m", "mklink", "--version"],
+                                     cwd=root.parent, capture_output=True, encoding="utf-8", timeout=15, check=True)
+            reported = version.stdout.strip()
+            result.update(cli_verified=reported == current_version(root), cli_version=reported)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        pass
+    launcher = shutil.which("mklink")
+    if not result["cli_verified"]:
+        result["cli_path_notice"] = "Check the absolute Python interpreter registered for this Skill's MCP, from outside the Skill directory."
+    else:
+        try:
+            matches = bool(launcher and filecmp.cmp(launcher, python.parent / "mklink.exe", shallow=False))
+        except OSError:
+            matches = False
+        if not matches:
+            result["cli_path_notice"] = f'PATH resolves mklink to {launcher or "(none)"}. Use "{python}" -m mklink for this Skill.'
+    return result
 
 
 def _installed_app() -> tuple[Path | None, str | None]:

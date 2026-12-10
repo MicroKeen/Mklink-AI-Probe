@@ -2,6 +2,14 @@ from mklink.systemview_analyzer import analyze_events, task_intervals
 from mklink.systemview_report import compute_intervals, generate_html_report
 
 
+def test_jsonl_metadata_and_invalid_timestamps_do_not_extend_observation():
+    events = [{"kind": "idle", "t_us": float("nan"), "t_ticks": 55000},
+              {"kind": "trace_stop", "t_ticks": 55012}]
+    expected = analyze_events(events)
+    assert analyze_events([{"type": "session"}, {"kind": "idle", "t_us": float("inf")}, *events]) == expected
+    assert expected["summary"]["observed_ticks"] == 12
+
+
 def test_freertos_implicit_switches_share_analysis_and_html_intervals():
     events = [
         {'kind': 'task_start_exec', 'task_id': 1, 'task_name': 'Wave', 't_us': 0},

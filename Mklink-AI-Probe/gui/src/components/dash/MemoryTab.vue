@@ -17,15 +17,24 @@
         </span>
         <button type="button" class="btn add-address" @click="newAddress"><Plus :size="14" aria-hidden="true" />{{ tr('新地址', 'New address') }}</button>
       </div>
-      <form class="mem-controls" @submit.prevent="doRead">
-        <input ref="addressInput" class="form-input addr-input" v-model="address" :aria-label="tr('读取地址', 'Read address')"
-          placeholder="0x20000000" required @input="editAddress" />
-        <label class="read-size"><input class="form-input size-input" v-model.number="size" type="number" min="1" max="4096" required @input="editAddress" />{{ tr('字节', 'bytes') }}</label>
-        <button type="submit" class="btn btn-primary" :disabled="busy || !address.trim()">{{ tr('读取', 'Read') }}</button>
-      </form>
-      <div v-if="active" class="mem-result">
-        <div class="last-read">{{ tr('上次读取', 'Last read') }} · {{ active.readAt.toLocaleTimeString() }}</div>
-        <HexMemoryView :data-hex="active.result.data_hex" :base-address="active.result.address" />
+      <div class="mem-controls">
+        <form class="mem-controls" @submit.prevent="doRead()">
+          <input ref="addressInput" class="form-input addr-input" v-model="address" :aria-label="tr('读取地址', 'Read address')"
+            placeholder="0x20000000" required @input="editAddress" />
+          <label class="read-size"><input class="form-input size-input" v-model.number="size" type="number" min="1" max="4096" required @input="editAddress" />{{ tr('字节', 'bytes') }}</label>
+          <button type="submit" class="btn btn-primary" :disabled="busy || !canRead">{{ tr('读取', 'Read') }}</button>
+        </form>
+        <label class="refresh-control"><input type="checkbox" v-model="autoRefresh" data-testid="memory-auto-refresh"
+          :disabled="!autoRefresh && (!canRead || !periodMs)" />{{ tr('自动刷新', 'Auto-refresh') }}</label>
+        <label class="refresh-control">{{ tr('间隔', 'Interval') }}
+          <input v-model.number="intervalSeconds" type="number" min="0.001" max="2147483.647" step="any"
+            class="form-input size-input" data-testid="memory-refresh-interval" :aria-invalid="periodMs === null" />{{ tr('秒', 's') }}
+        </label>
+        <span v-if="!periodMs" class="interval-error" role="status">{{ tr('请输入 0.001 至 2147483.647 秒。', 'Enter 0.001 to 2147483.647 seconds.') }}</span>
+      </div>
+      <div :hidden="!active" class="mem-result">
+        <div class="last-read">{{ tr('上次读取', 'Last read') }} · {{ active?.readAt.toLocaleTimeString() }}</div>
+        <HexMemoryView :data-hex="active?.result.data_hex ?? ''" :previous-hex="active?.previousHex" :base-address="active?.result.address" />
       </div>
       <div class="mem-write" v-if="active">
         <h4>{{ tr('写入内存', 'Write Memory') }}</h4>
@@ -40,7 +49,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { Plus, X } from '@lucide/vue'
 import { useDeviceApi } from '../../composables/useDashboard'
 import { useToast } from '../../composables/useToast'
@@ -51,7 +60,7 @@ import SetupHint from './SetupHint.vue'
 import type { MemoryReadResult } from '../../types/mklink'
 import { tr } from '../../composables/useLanguage'
 
-const props = defineProps<{ deviceConnected: boolean }>()
+const props = withDefaults(defineProps<{ deviceConnected: boolean; visible?: boolean }>(), { visible: true })
 
 const device = useDeviceApi()
 const toast = useToast()
@@ -59,6 +68,7 @@ const { connecting, quickConnect } = useDashboardSetup()
 const { deviceStatus } = useMklinkApi()
 interface MemoryEntry {
   result: MemoryReadResult
+  previousHex?: string
   readAt: Date
   writeAddr: string
   writeHex: string
@@ -70,10 +80,23 @@ const addressInput = ref<HTMLInputElement | null>(null)
 const address = ref('0x20000000')
 const size = ref<number | ''>(64)
 const busy = ref(false)
+const autoRefresh = ref(false)
+const intervalSeconds = ref<number | ''>(1)
+const periodMs = computed(() => {
+  const s = intervalSeconds.value
+  return typeof s === 'number' && s >= 0.001 && s <= 2147483.647 ? Math.round(s * 1000) : null
+})
+const canRead = computed(() => props.deviceConnected && !!address.value.trim() &&
+  typeof size.value === 'number' && Number.isInteger(size.value) && size.value >= 1 && size.value <= 4096)
+const documentVisible = ref(!document.hidden)
+function syncVisibility() { documentVisible.value = !document.hidden }
+onMounted(() => document.addEventListener('visibilitychange', syncVisibility))
+let lastReadStarted = -Infinity
 let session = 0
 let selection = 0
 
 function editAddress() {
+  autoRefresh.value = false
   selection++
   selected.value = null
 }
@@ -107,11 +130,22 @@ function clearSession() {
 }
 watch([() => props.deviceConnected, () => deviceStatus.value.probe_id ?? deviceStatus.value.port,
   () => deviceStatus.value.device_generation], clearSession, { flush: 'sync' })
-onBeforeUnmount(() => { session++ })
+onBeforeUnmount(() => {
+  session++
+  document.removeEventListener('visibilitychange', syncVisibility)
+})
+
+watch([autoRefresh, periodMs, () => props.visible, documentVisible, busy, canRead, selected], (_, __, onCleanup) => {
+  if (!autoRefresh.value || !periodMs.value || !props.visible || !documentVisible.value || busy.value || !canRead.value) return
+  const wait = Math.max(0, periodMs.value - (performance.now() - lastReadStarted))
+  const timer = window.setTimeout(() => void doRead(true), wait)
+  onCleanup(() => window.clearTimeout(timer))
+})
 
 function remember(result: MemoryReadResult) {
   const entry = entries.value.get(result.address)
   if (entry) {
+    entry.previousHex = entry.result.data_hex
     entry.result = result
     entry.readAt = new Date()
   } else {
@@ -119,8 +153,9 @@ function remember(result: MemoryReadResult) {
   }
 }
 
-async function doRead() {
-  if (busy.value || !props.deviceConnected || !address.value.trim() || !size.value || !Number.isInteger(size.value) || size.value < 1 || size.value > 4096) return
+async function doRead(automatic = false) {
+  if (busy.value || !canRead.value || typeof size.value !== 'number') return
+  lastReadStarted = performance.now()
   const requestedSession = session
   const requestedSelection = selection
   busy.value = true
@@ -130,7 +165,10 @@ async function doRead() {
     remember(result)
     if (selection === requestedSelection) selectAddress(result.address)
   } catch (e: unknown) {
-    if (session === requestedSession) toast.error(e instanceof Error ? e.message : String(e))
+    if (session === requestedSession && (!automatic || selection === requestedSelection)) {
+      if (automatic) autoRefresh.value = false
+      toast.error(e instanceof Error ? e.message : String(e))
+    }
   } finally {
     if (session === requestedSession) busy.value = false
   }
@@ -145,6 +183,7 @@ async function doWrite() {
     await device.writeMemory(entry.writeAddr, entry.writeHex.replace(/\s/g, ''))
     if (session !== requestedSession) return
     toast.success(tr('写入成功', 'Write successful'))
+    lastReadStarted = performance.now()
     const result = await device.readMemory(entry.result.address, entry.result.size) as MemoryReadResult
     if (session === requestedSession) remember(result)
   } catch (e: unknown) {
@@ -158,6 +197,8 @@ async function doWrite() {
 <style scoped>
 .memory-tab { display: flex; flex-direction: column; gap: 12px; }
 .mem-controls, .address-list { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.refresh-control { display: inline-flex; align-items: center; gap: 5px; }
+.interval-error { color: var(--danger); }
 .address-chip { display: inline-flex; align-items: stretch; border: 1px solid var(--border); border-radius: 6px; color: var(--fg); }
 .address-chip.selected { border-color: var(--accent); color: var(--accent); background: var(--surface); }
 .address-chip button { display: inline-flex; align-items: center; background: transparent; border: 0; color: inherit; padding: 5px 8px; cursor: pointer; font: 12px var(--font-mono, monospace); }

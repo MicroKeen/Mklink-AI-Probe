@@ -13,6 +13,7 @@ import tempfile
 import zlib
 from typing import Callable, Mapping, Optional, Sequence, Union
 
+from mklink.offline_serial import SerialNumber
 from mklink.file_content import copy_verified
 from mklink.cmsis_dap.h7_dualcore import uses_cm7_flash
 from mklink.offline_security import OfflineSecurityPlan, resolve_offline_security
@@ -99,6 +100,12 @@ class OfflineDownloadConfig:
     jtag_clock_hz: Optional[int] = None
     max_success_count: Optional[int] = None
     package_directory: str = ""
+    serial_number: Optional[SerialNumber] = None
+    hpm_flash_geometry: Optional[tuple[int, int]] = None
+
+    @property
+    def hpm_binary(self) -> bool:
+        return self.native_hpm_job and bool(self.max_success_count or self.serial_number)
 
     def job_path(self, filename: str) -> str:
         return f"{self.package_directory}/{filename}" if self.package_directory else filename
@@ -233,10 +240,17 @@ def offline_trigger_command(model: str, requested_name: str) -> str:
     return f'load.offline("Python/{name}")'
 
 
+def is_catalog_algorithm(row):
+    kind = str(row.get("source_kind") or "").casefold()
+    return kind in {"catalog", "builtin-pack", "installed-pack", "daplink-builtin", "custom-flm"} or (
+        not kind and bool(row.get("algorithm_id")))
+
+
 def parse_offline_config(
     payload: Mapping[str, object],
     *,
     resolved_model: Optional[str] = None,
+    catalog_paths=None,
 ) -> OfflineDownloadConfig:
     raw_model = str(payload.get("model") or "auto").upper()
     model = str(resolved_model or raw_model).upper()
@@ -395,9 +409,24 @@ def parse_offline_config(
     algorithms = []
     seen_algorithm_ids = set()
     seen_algorithm_names = set()
+    catalog = None
     for index, raw in enumerate(raw_algorithms):
         if not isinstance(raw, Mapping):
             raise OfflineDownloadError("FLM algorithm entry must be an object")
+        kind = str(raw.get("source_kind") or "").casefold()
+        if is_catalog_algorithm(raw):
+            from mklink.cmsis_dap.algorithm_catalog import discover_flash_algorithms
+            if not target_part:
+                raise OfflineDownloadError("A catalog FLM requires the selected target part")
+            if catalog is None:
+                catalog = {item.algorithm_id: item for item in discover_flash_algorithms(target_part, paths=catalog_paths)}
+            item = catalog.get(str(raw.get("algorithm_id") or ""))
+            if item is None or kind not in ("", "catalog", item.source_kind):
+                raise OfflineDownloadError("The selected catalog FLM is unavailable for this target")
+            if raw.get("source_token") not in (None, "", item.source_token):
+                raise OfflineDownloadError("Conflicting catalog FLM token")
+            raw = {"file_name": item.file_name, "flash_base": item.flash_start, "ram_base": item.ram_start,
+                   **raw, "source_kind": "pack", "source_token": item.source_token}
         algorithm_id = _identifier(raw.get("id") or f"algorithm-{index}", "algorithm id")
         if algorithm_id.casefold() in seen_algorithm_ids:
             raise OfflineDownloadError("algorithm ids must be unique")
@@ -547,6 +576,13 @@ def parse_offline_config(
             raise OfflineDownloadError('累计成功上限须为 0 到 999999 的整数。')
         if not ((native_arm and not hpm_target) or (native_hpm and hpm_target and not isp_otp and not hpm_user_otp)):
             raise OfflineDownloadError('成功次数跟踪需要 ARM 原生 MKP 或无 OTP 的 HPM 原生编程任务。')
+    serial = None
+    if 'serial_number' in payload:
+        if not ((native_arm and not hpm_target) or (native_hpm and hpm_target and not isp_otp and not hpm_user_otp)) or not firmwares or not verify_after_download:
+            raise OfflineDownloadError('写入序列号需要启用校验的 ARM/SWD 或 HPM JTAG、UART ISP 镜像任务。')
+        if maximum is None:
+            maximum = 0
+        serial = SerialNumber.from_config(payload['serial_number'], maximum)
     if native_hpm and (model != 'V4' or not hpm_target or hpm_user_otp or not firmwares):
         raise OfflineDownloadError('HPMJOB1 requires a V4 HPM target and firmware images. JTAG OTP is unavailable in this file format.')
     if native_hpm and any(key in payload for key in ('swd_clock_hz', 'wait_idcode_timeout_ms', 'beep_on_completion', 'beep_duration_ms')):
@@ -558,6 +594,17 @@ def parse_offline_config(
         raise OfflineDownloadError('UART ISP 自动换板需要计数及支持出厂 UUID 的目标型号。')
     if native_hpm and isp is None and count != 1:
         raise OfflineDownloadError('Native HPM JTAG jobs support one board per screen selection')
+    geometry = payload.get('hpm_flash_geometry')
+    if geometry is not None:
+        if (not native_hpm or isp or not (serial or maximum) or not isinstance(geometry, dict)
+                or set(geometry) != {'size', 'sector_size'}):
+            raise OfflineDownloadError('自定义 NOR 几何仅适用于 HPM1 JTAG 作业。')
+        geometry = (_positive_int(geometry['size'], 'NOR size', 256, 0x10000000),
+                    _positive_int(geometry['sector_size'], 'NOR sector', 256, 65536))
+        from mklink.hpm_config import hpm_flash_region
+        region = hpm_flash_region(target_part, board)
+        if region.sector_size and (geometry[0] > region.length or geometry[1] != region.sector_size):
+            raise OfflineDownloadError('NOR 配置超出已知板卡的容量或与扇区规格不符。')
     directory = payload.get('package_directory', '')
     if not isinstance(directory, str) or directory and (model != 'V4' or not (native_hpm or native_arm)):
         raise OfflineDownloadError('Named job directories require a native V4 screen job')
@@ -585,13 +632,13 @@ def parse_offline_config(
                 raise OfflineDownloadError('Native ISP image filenames must end in .bin or .BIN')
     return OfflineDownloadConfig(
         automatic_programming=automatic, native_hpm_job=native_hpm, jtag_clock_hz=jtag_clock, model=model, package_directory=directory,
-        max_success_count=maximum, requested_script_name=job_name,
+        max_success_count=maximum, serial_number=serial, requested_script_name=job_name,
         auto_download_count=count,
         wait_idcode_timeout_ms=timeout,
         swd_clock_hz=swd_clock,
         target_part=target_part,
         board=board,
-        hpm_flash_cfg=hpm_flash_cfg,
+        hpm_flash_cfg=hpm_flash_cfg, hpm_flash_geometry=geometry,
         erase_all_before_download=erase_all_before_download,
         algorithms=tuple(algorithms),
         firmwares=tuple(firmwares),
@@ -849,6 +896,8 @@ def validate_hpm_firmwares(config, sources):
 
 
 def _require_script_options(config):
+    if config.hpm_binary:
+        raise OfflineDownloadError('HPM 限次加密包和序列号须通过 HPM1 二进制制包入口。')
     from mklink import stm32h743_options as h7
     from mklink import stm32_option_control as control, stm32_pair_options as pairs
     from mklink import stm32_stop_options as stops
@@ -881,6 +930,8 @@ def generate_offline_script(config: OfflineDownloadConfig, *, firmware_sources=N
 
 
 def _render_offline_script(config: OfflineDownloadConfig) -> str:
+    if config.hpm_binary:
+        raise OfflineDownloadError('HPM1 不能转换为明文脚本。')
     if config.hpm_isp is not None:
         from mklink.hpm_isp import generate_script
         return generate_script(config, native=True) if config.native_hpm_job else generate_script(config)
@@ -1312,6 +1363,35 @@ def deploy_offline_bundle(
             return deploy_tracked(config, disk, firmware_sources, hpm_bridge)
         protect_existing(disk, config)
 
+    plan, script_relative, script_bytes = script_file_plan(config, firmware_sources, algorithm_sources, disk)
+    if config.is_hpm:
+        deployed = _transactional_copy(disk, plan, recovery_callback,
+            hpm_hex_files=frozenset(config.job_path(f.file_name).casefold() for f in config.firmwares if f.format == "hex"),
+            hpm_config=config)
+    else:
+        deployed = _transactional_copy(disk, plan, recovery_callback)
+    if config.native_hpm_job and config.firmwares:
+        from mklink.mkp_transport import bound_hpm_disk
+        if bound_hpm_disk(hpm_bridge)[1].resolve() != disk:
+            raise OfflineDownloadError('Selected HPM probe volume changed')
+        state_path = Path(str(disk / script_relative) + '.STA')
+        if state_path.exists():
+            state_path.unlink()
+            from mklink.file_content import sync_directory
+            sync_directory(state_path.parent)
+    return {
+        "status": "deployed",
+        "format": script_bytes.split(None, 1)[0].decode('ascii') if config.native_hpm_job else 'script',
+        "max_success_count": 0,
+        **({"task_format": "hpm_v1", "package_crc": zlib.crc32(script_bytes)} if config.native_hpm_job else {}),
+        "model": config.model,
+        "script_name": script_relative.as_posix() if config.native_hpm_job else config.script_name,
+        "files": deployed,
+    }
+
+
+def script_file_plan(config, firmware_sources, algorithm_sources, disk=None):
+    """Prepare the same relative files for a device deployment or a local archive."""
     plan = []
     seen_destinations = set()
     for firmware in config.firmwares:
@@ -1331,7 +1411,7 @@ def deploy_offline_bundle(
     for algorithm in config.algorithms:
         relative = Path("FLM") / algorithm.file_name
         if algorithm.source_kind == "existing":
-            if not (disk / relative).is_file():
+            if disk is None or not (disk / relative).is_file():
                 raise OfflineDownloadError(f"existing FLM is missing: {algorithm.file_name}")
             continue
         source = _source_for(
@@ -1409,16 +1489,4 @@ def deploy_offline_bundle(
             raise OfflineDownloadError(str(error)) from error
     script_bytes = _render_offline_script(config).encode("utf-8")
     plan.append((script_relative, None, script_bytes))
-    if config.is_hpm:
-        deployed = _transactional_copy(disk, plan, recovery_callback,
-            hpm_hex_files=frozenset(config.job_path(f.file_name).casefold() for f in config.firmwares if f.format == "hex"),
-            hpm_config=config)
-    else:
-        deployed = _transactional_copy(disk, plan, recovery_callback)
-    return {
-        "status": "deployed",
-        **({"task_format": "hpm_v1", "package_crc": zlib.crc32(script_bytes)} if config.native_hpm_job else {}),
-        "model": config.model,
-        "script_name": script_relative.as_posix() if config.native_hpm_job else config.script_name,
-        "files": deployed,
-    }
+    return plan, script_relative, script_bytes

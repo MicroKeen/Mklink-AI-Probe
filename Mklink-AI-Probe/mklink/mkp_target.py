@@ -1,8 +1,28 @@
 """Read-only identity and physical Flash bank preconditions embedded in a V3 job."""
 import re
+from dataclasses import dataclass
 
 from mklink.mkp_options import f1_identity_checks
 from mklink.stm32f1_options import geometry as f1_option_geometry
+
+
+@dataclass(frozen=True)
+class OfflinePreparation:
+    model: str
+    parts: tuple[str, ...]
+    reset: str
+    checks: tuple[tuple[int, int, int, int], ...]
+
+
+_OFFLINE_PREPARATION = (
+    OfflinePreparation('V3', ('XMC4800-E196X2048', 'XMC4800E196X2048'), 'vectreset',
+                       ((32, 0x50004004, 0xFFFFFFFF, 0x00048001),)),  # SCU_IDCHIP
+)
+
+
+def offline_preparation(model, part):
+    name = (part or '').strip().upper()
+    return next((p for p in _OFFLINE_PREPARATION if p.model == model and name in p.parts), None)
 
 
 # STM32G4xx_DFP 1.6.0 lists these STM32G474 512 KiB package variants.

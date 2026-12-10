@@ -44,7 +44,7 @@ def test_selection_and_field_reads_use_the_gui_catalog(peripheral):
     assert listing['items'][0]['bit_offset'] == 12
     response = client.post('/api/device/peripherals/read', json={'names':['GPIOB.12','GPIOB.IDR']})
     assert response.json() == {'values':{'GPIOB.12':1,'GPIOB.IDR':0x80001000}}
-    assert device.read_memory.call_args_list == [((0x40010C08,4),),((0x40010C08,4),)]
+    device.read_memory.assert_called_once_with(0x40010C08, 4)
     assert not state['resource_manager'].get_status()
 
 
@@ -55,6 +55,34 @@ def test_invalid_or_side_effectful_selection_never_reads_hardware(peripheral, na
     assert response.status_code == 422, response.text
     device.read_memory.assert_not_called()
     assert not state['resource_manager'].get_status()
+
+
+def test_gui_selects_builtin_mm32spin0280_by_device_id(peripheral):
+    client, _, _, device, _, _ = peripheral
+    route = "/api/dash/superwatch/peripherals"
+    targets = client.get(route + "/targets", params={"q": "MM32SPIN0280D6PV"}).json()["targets"]
+    match, = [t for t in targets if t["pack"] == "MindMotion.MM32SPIN0280_DFP@1.0.4"]
+    result = client.post(route + "/select", json={"target_id": match["id"]})
+    assert result.status_code == 200, result.text[:250]
+    assert result.json()["selection"]["target"] == "MM32SPIN0280D6PV"
+    assert any(item["name"] == "ADC1.ADDATA" for item in result.json()["items"])
+    device.read_memory.assert_not_called()
+
+
+def test_api_halfword_snapshot_uses_exact_access_and_catalog_width(peripheral):
+    from mklink.mux_watch import REGISTER_BATCH_CAPABILITY
+
+    client, _, _, device, _, path = peripheral
+    path.write_bytes(SVD.replace(b"<name>ODR</name>", b"<name>ODR</name><size>16</size>"))
+    assert client.post('/api/dash/superwatch/peripherals/select', json={'svd':str(path)}).status_code == 200
+    mux = SimpleNamespace(capabilities=REGISTER_BATCH_CAPABILITY, sleep_access=False,
+                          request=Mock(return_value=b"\xef\x00"))
+    device._bridge = SimpleNamespace(_ctx=SimpleNamespace(clock_interface="SWD"),
+                                     supports_multiplex=lambda: True, enable_multiplex=lambda: mux)
+    result = client.post('/api/device/register-snapshot', json={'register':'GPIOB.ODR'})
+    assert result.status_code == 200 and result.json()['data_hex'] == 'ef00'
+    mux.request.assert_called_once_with(0x11, bytes.fromhex("0c0c01400200"))
+    device.read_memory.assert_not_called()
 
 
 def test_catalog_mutation_requires_other_clients_to_detach(peripheral):

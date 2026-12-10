@@ -271,7 +271,8 @@ function channelDefaultColor(name, color) {
 var hiddenChannelNames = {};
 var FIELD_ORDER = [];
 var fieldOrderDirty = true;
-function markFieldOrderDirty() { fieldOrderDirty = true; }
+var workspaceFieldOrder = null;
+function markFieldOrderDirty() { fieldOrderDirty = true; workspaceFieldOrder = null; }
 function sortedFieldNames() {
   if (fieldOrderDirty) {
     FIELD_ORDER = Object.keys(FIELDS);
@@ -385,22 +386,53 @@ function separatedReplayChannels() {
   return binaryChannelNames.filter(function(name) { return assignedPane(watchWorkspace, name) !== watchWorkspace.defaultGroup; })
     .map(function(name) { return [name, assignedPane(watchWorkspace, name)]; });
 }
+function replayGroups() {
+  if (!replaySession) return [];
+  return watchWorkspace.panes.map(function(pane) {
+    var names = binaryChannelNames.filter(function(name) { return assignedPane(watchWorkspace, name) === pane.id; });
+    names.sort(function(a, b) { return (watchWorkspace.signals[a]?.order ?? Infinity) - (watchWorkspace.signals[b]?.order ?? Infinity); });
+    return {id: pane.id, name: pane.name, channels: names};
+  });
+}
+function recordingWorkspace() {
+  // A recording started during playback uses the backend's current live workspace.
+  if (replaySession || !watchWorkspace) return;
+  var layout = watchWorkspace;
+  return {version: 2, defaultGroup: layout.defaultGroup, groups: layout.panes,
+    signals: Object.fromEntries(Object.entries(layout.signals).map(function([name, style]) {
+      return [name, {group: assignedPane(layout, name), order: style.order}];
+    }))};
+}
 function dispatchWorkspaceEvent(event) {
   if (!replaySession && (!root || viewerKey === CONFIG.mode)) { window.dispatchEvent(event); return; }
   var next = JSON.parse(JSON.stringify(watchWorkspace || { version: 2, groups: [{ id: 'main', name: 'Main', height: 240 }], panes: [{ id: 'main', name: 'Main', height: 240 }], signals: {} }));
   var detail = event.detail;
   var defaultGroup = next.defaultGroup || next.panes[0].id;
   if (event.type === 'mklink:workspace-split') {
-    if (replaySession && assignedPane(next, detail.path) !== defaultGroup) return;
+    if (replaySession) {
+      var current = assignedPane(next, detail.path);
+      if (current !== defaultGroup && !binaryChannelNames.some(function(name) { return name !== detail.path && assignedPane(next, name) === current; })) return;
+      if (next.panes.length >= 128) throw new Error('Group limit reached');
+    }
     var id = replaySession ? 'replay-' + binaryChannelNames.indexOf(detail.path) : 'plot-' + crypto.randomUUID();
+    if (next.panes.some(function(p) { return p.id === id; })) id = 'plot-' + crypto.randomUUID();
     next.panes.push({ id: id, name: signalLabel(detail.path), height: 200, collapsed: false });
     next.signals[detail.path] = Object.assign({}, next.signals[detail.path], { pane: id });
+  } else if (replaySession && event.type === 'mklink:replay-add') {
+    next.panes.push({id: 'plot-' + crypto.randomUUID(), name: detail.label, height: 200});
+  } else if (replaySession && event.type === 'mklink:replay-assign') {
+    next.signals[detail.name].pane = detail.group;
   } else if (event.type === 'mklink:workspace-merge') {
     Object.keys(next.signals).forEach(function(name) { if (next.signals[name].pane === detail.group) next.signals[name].pane = defaultGroup; });
     next.panes = next.panes.filter(function(p) { return p.id !== detail.group || p.id === defaultGroup; });
   } else if (event.type === 'mklink:workspace-resize') next.panes = detail;
   else if (event.type === 'mklink:workspace-import') next = detail;
-  if (replaySession) { applyWorkspace(next); return; }
+  if (replaySession) {
+    next.groups = next.panes;
+    Object.values(next.signals).forEach(function(style) { style.group = style.pane; });
+    applyWorkspace(next);
+    return;
+  }
   var shared = sharedWorkspaceSnapshot || next;
   var signalPanes = Object.create(null), sourcePanes = Object.create(null);
   Object.keys(next.signals).forEach(function(name) {
@@ -473,6 +505,7 @@ function applyWorkspace(value) {
   if (signature === workspaceSignature) return;
   workspaceSignature=signature;
   watchWorkspace = value;
+  workspaceFieldOrder = null;
   panelStyleCache = Object.create(null);
   Object.keys(FIELDS).forEach(function(name) {
     if (/^#[0-9a-fA-F]{6}$/.test(signalStyle(name).color || '')) FIELDS[name].color = signalStyle(name).color;
@@ -481,6 +514,7 @@ function applyWorkspace(value) {
   frozenSharedYRange = null;
   if (!replaySession) requestBinaryVisibleRangeAfterTimelineChange();
   if (replaySession && root) {
+    if (chartLegend) delete chartLegend.dataset.signature;
     root.dispatchEvent(new CustomEvent('mklink:replay-panes', {detail: separatedReplayChannels()}));
   }
   var wrap=document.getElementById('chart-wrap');
@@ -695,24 +729,27 @@ function hideChartLegend() { setChartLegendVisible(false); }
 function showChartLegend() { setChartLegendVisible(true); }
 function revealChartLegendAfterAction() { showChartLegend(); }
 
-function visibleChartChannelNames(includeHidden) {
-  var names = [];
-  var sorted = sortedFieldNames();
-  for (var i = 0; i < sorted.length; i++) {
-    var name = sorted[i];
-    var meta = FIELDS[name];
-    if (!meta || (!includeHidden && !meta.visible) || (CHANNEL_METADATA[name] && CHANNEL_METADATA[name].source === 'struct')) continue;
-    names.push(name);
-  }
-  if (IS_SUPERWATCH_MODE && watchWorkspace) {
-    var groups = new Map((watchWorkspace.groups || []).map(function(group, index) { return [group.id, index]; }));
-    names.sort(function(a, b) {
-      var sa = signalStyle(a), sb = signalStyle(b);
-      return (groups.get(sa.group || watchWorkspace.defaultGroup) ?? 0) - (groups.get(sb.group || watchWorkspace.defaultGroup) ?? 0)
-        || (sa.order ?? Infinity) - (sb.order ?? Infinity);
+function chartFieldOrder() {
+  if (!IS_SUPERWATCH_MODE || !watchWorkspace) return sortedFieldNames();
+  if (!workspaceFieldOrder) {
+    // Match the visible plot stack. A stable sort retains the sidebar's channel
+    // order for signals that have never been dragged to an explicit position.
+    var panes = new Map(watchWorkspace.panes.map(function(pane, i) { return [pane.id, i]; }));
+    var names = new Set(binaryChannelNames || []);
+    Object.keys(FIELDS).forEach(function(name) { names.add(name); });
+    workspaceFieldOrder = Array.from(names).filter(function(name) { return Object.hasOwn(FIELDS, name); });
+    workspaceFieldOrder.sort(function(a,b) {
+      return (panes.get(assignedPane(watchWorkspace,a)) ?? 0) - (panes.get(assignedPane(watchWorkspace,b)) ?? 0)
+        || (signalStyle(a).order ?? Infinity) - (signalStyle(b).order ?? Infinity);
     });
   }
-  return names;
+  return workspaceFieldOrder;
+}
+
+function visibleChartChannelNames(includeHidden) {
+  return chartFieldOrder().filter(function(name) {
+    return (includeHidden || FIELDS[name].visible) && CHANNEL_METADATA[name]?.source !== 'struct';
+  });
 }
 
 function updateChartLegend() {
@@ -790,7 +827,7 @@ function setSplitChannel(name) {
   if (!IS_SUPERWATCH_MODE || !FIELDS[name] || !FIELDS[name].visible) return false;
   if (watchWorkspace) {
     if (replaySession && assignedPane(watchWorkspace, name) !== watchWorkspace.defaultGroup) {
-      dispatchWorkspaceEvent(new CustomEvent('mklink:workspace-merge', {detail: {group: assignedPane(watchWorkspace, name)}}));
+      dispatchWorkspaceEvent(new CustomEvent('mklink:replay-assign', {detail: {name: name, group: watchWorkspace.defaultGroup}}));
       return true;
     }
     dispatchWorkspaceEvent(new CustomEvent('mklink:workspace-split', {detail: {path: name}}));
@@ -1273,28 +1310,46 @@ document.getElementById('btn-pause').addEventListener('click', function() {
   renderPaused = collectionState !== 'paused';
   updateCollectionUI(renderPaused ? 'paused' : 'running');
 });
-function stopCollection(context) {
-  if (replaySession) { replaySession.control('stop'); return Promise.resolve(); }
-  return (context && context.fetch || fetch)(API_CTRL + 'stop', {method:'POST'})
-    .then(function(r){
-      return r.json().catch(function(){ return {}; }).then(function(d){
-        if (!r.ok) throw new Error(apiErrorMessage(d, r.status));
-        return d;
-      });
-    })
-    .then(function(d){
-      renderPaused = false;
-      acquisitionState = 'stopped';
-      updateCollectionUI('stopped');
-      notifyVofaStreamState('stopped');
-      return d;
-    })
-    .catch(function(err){
-      showControlError(err && err.message ? err.message : t('error'));
-      throw err;
-    });
+async function stopCollection(context, manual) {
+  if (replaySession) { replaySession.control('stop'); return; }
+  var send = context && context.fetch || fetch;
+  var headers = manual && IS_SUPERWATCH_MODE && CONFIG.superwatchOperatorHeaders
+    ? CONFIG.superwatchOperatorHeaders() : {};
+  async function stopRequest() {
+    var options = {method: 'POST'};
+    if (Object.keys(headers).length) options.headers = headers;
+    var response = await send(API_CTRL + 'stop', options);
+    var result = await response.json().catch(function() { return {}; });
+    return { response: response, result: result };
+  }
+  try {
+    var reply = await stopRequest();
+    var detail = reply.result.detail;
+    if (manual && IS_SUPERWATCH_MODE && reply.response.status === 409 &&
+        detail && detail.reason === 'confirm_shared_superwatch_stop' && CONFIG.confirmSharedStop) {
+      if (!await CONFIG.confirmSharedStop()) return {cancelled: true};
+      headers['X-MKLink-Stop-Ticket'] = detail.ticket;
+      reply = await stopRequest();
+    }
+    if (!reply.response.ok) throw new Error(apiErrorMessage(reply.result, reply.response.status));
+    renderPaused = false;
+    acquisitionState = 'stopped';
+    updateCollectionUI('stopped');
+    notifyVofaStreamState('stopped');
+    return reply.result;
+  } catch (err) {
+    showControlError(err && err.message ? err.message : t('error'));
+    throw err;
+  }
 }
-document.getElementById('btn-stop').addEventListener('click', function() { stopCollection().catch(function() {}); });
+var manualStopPending = false;
+document.getElementById('btn-stop').addEventListener('click', async function() {
+  if (manualStopPending) return;
+  manualStopPending = true;
+  try { await stopCollection(null, true); }
+  catch (_) { /* stopCollection displays the error. */ }
+  finally { manualStopPending = false; }
+});
 var bufferInput = document.getElementById('buffer-input');
 bufferInput.addEventListener('input', updateBufferMemoryEstimate);
 updateBufferMemoryEstimate();
@@ -3343,6 +3398,7 @@ function configureBinaryChannels(channels, continuing) {
   if (continuing && IS_SUPERWATCH_MODE) {
     nextNames.forEach(function(name) { delete _removedChannels[name]; });
     binaryChannelNames = nextNames;
+    workspaceFieldOrder = null;
     binaryChannelIndex = Object.fromEntries(nextNames.map(function(name, i) { return [name, i]; }));
     binaryChannelSignature = nextSignature;
     binaryEnvelope = null;
@@ -3400,6 +3456,7 @@ function configureBinaryChannels(channels, continuing) {
   if (cursorMode) cursorMode.style.display = 'none';
 
   binaryChannelNames = nextNames;
+  workspaceFieldOrder = null;
   binaryChannelIndex = {};
   for (var channelIndex = 0; channelIndex < nextNames.length; channelIndex++) {
     binaryChannelIndex[nextNames[channelIndex]] = channelIndex;
@@ -3646,7 +3703,8 @@ function parseBinaryEnvelope(envelope) {
         columns.length !== envelope.pixelWidth || segments.length !== envelope.pointCount) return null;
     timing = { startMs: supplied.startMs, endMs: supplied.endMs, thresholdMs: supplied.thresholdMs,
       maxIntervalMs: supplied.maxIntervalMs, intervalCount: supplied.intervalCount, gapCount: supplied.gapCount,
-      columns: columns, segmentIds: segments };
+      columns: columns, segmentIds: segments, emptyIntervals: supplied.emptyIntervals,
+      channelIntervals: supplied.channelIntervals };
   }
   return { times: times, timeIndices: timeIndices, values: values, offsets: offsets, sampleTiming: timing };
 }
@@ -3670,24 +3728,40 @@ function getBinaryEnvelopeChannelRange(name) {
     : null;
 }
 
+// Bounds come from original neighbours, also when both fall outside the viewport.
+function emptyIntervalMs(channel, targetMs) {
+  var timing = binaryEnvelope.sampleTiming;
+  var bounds = timing && (timing.channelIntervals ? timing.channelIntervals[channel] : timing.emptyIntervals);
+  if (!bounds || !bounds.length) return 0;
+  var lo = 0, hi = bounds.length / 2;
+  while (lo < hi) {
+    var mid = (lo + hi) >>> 1;
+    if (bounds[mid * 2 + 1] <= targetMs) lo = mid + 1;
+    else hi = mid;
+  }
+  return bounds[lo * 2] < targetMs && targetMs < bounds[lo * 2 + 1]
+    ? bounds[lo * 2 + 1] - bounds[lo * 2] : 0;
+}
+
 function nearestBinaryEnvelopeSample(name, viewTime) {
   if (!IS_SUPERWATCH_MODE || !binaryEnvelope || binaryTimeOrigin === null) return null;
   var channel = binaryChannelIndex[name];
   if (channel === undefined) return null;
   var targetMs = (binaryTimeOrigin + viewTime) * 1000;
+  if (emptyIntervalMs(channel, targetMs)) return null;
   var start = binaryEnvelope.offsets[channel];
   var end = binaryEnvelope.offsets[channel + 1];
-  var best = null;
-  var bestDistance = Infinity;
-  for (var point = start; point < end; point++) {
-    var timeMs = binaryEnvelope.times[binaryEnvelope.timeIndices[point]];
-    var distance = Math.abs(timeMs - targetMs) / 1000;
-    if (distance < bestDistance) {
-      bestDistance = distance;
-      best = { value: binaryEnvelope.values[point], distance: distance };
-    }
+  if (start === end) return null;
+  var lo = start, hi = end;
+  var times = binaryEnvelope.times, indices = binaryEnvelope.timeIndices;
+  while (lo < hi) {
+    var mid = (lo + hi) >>> 1;
+    if (times[indices[mid]] < targetMs) lo = mid + 1;
+    else hi = mid;
   }
-  return best;
+  var point = lo;
+  if (lo === end || (lo > start && targetMs - times[indices[lo - 1]] <= times[indices[lo]] - targetMs)) point--;
+  return { value: binaryEnvelope.values[point], distance: Math.abs(times[indices[point]] - targetMs) / 1000 };
 }
 
 function renderBinaryEnvelope(envelope, renderWhilePaused) {
@@ -3834,6 +3908,38 @@ function updateReplayControls() {
   badge.className = playing ? 'status-running' : 'status-paused';
 }
 
+function replayWorkspace(layout, live) {
+  var main = {id: 'main', name: t('replay_main'), height: 240};
+  var panes = [main], defaultId = main.id;
+  var styles = Object.fromEntries(binaryChannelNames.map(function(name) {
+    return [name, Object.assign({}, signalStyle(name), {pane: defaultId, group: defaultId})];
+  }));
+  if (layout) {
+    panes = layout.groups.map(function(g, i) {
+      return {id: 'recorded-' + i, name: g.name, height: g.height};
+    });
+    var defaultPane = panes[layout.defaultGroup];
+    defaultId = defaultPane.id;
+    binaryChannelNames.forEach(function(name) {
+      var member = layout.members[name];
+      var pane = member && panes[member[0]];
+      styles[name].pane = styles[name].group = (pane || defaultPane).id;
+      delete styles[name].order;
+      if (member && Number.isInteger(member[1])) styles[name].order = member[1];
+    });
+  } else if (live && binaryChannelNames.some(function(name) { return Object.hasOwn(live.signals, name); })) {
+    defaultId = live.defaultGroup || live.panes[0].id;
+    var used = new Set([defaultId]);
+    binaryChannelNames.forEach(function(name) {
+      var pane = assignedPane(live, name);
+      styles[name].pane = styles[name].group = pane;
+      used.add(pane);
+    });
+    panes = live.panes.filter(function(p) { return used.has(p.id); }).map(function(p) { return Object.assign({}, p); });
+  }
+  return {version: 2, defaultGroup: defaultId, groups: panes, panes: panes, signals: styles};
+}
+
 function beginReplay(metadata, control) {
   if (!IS_SUPERWATCH_MODE) return false;
   if (replaySession) endReplay();
@@ -3852,7 +3958,7 @@ function beginReplay(metadata, control) {
   setHiddenChannels([]);
   replayLiveChannels = liveChannels;
   replaySession = {control: control, playing: false, duration: Math.max(.001, metadata.duration), liveHidden: liveHidden, liveSpan: liveSpan, liveSignals: liveSignals, liveSignalsOverride: liveSignalsOverride, liveWorkspace: liveWorkspace, liveY: liveY,
-    overview: Object.fromEntries((metadata.overview || []).map(function(channel) { return [channel.name, channel.points]; }))};
+    overview: Object.fromEntries((metadata.overview || []).map(function(channel) { return [channel.name, channel.points.map(function(p, i) { return [p[0], p[1], channel.segments?.[i] || 0]; })]; }))};
   binaryTimeOrigin = 0;
   binaryBufferStart = 0;
   binaryBufferEnd = replaySession.duration;
@@ -3865,11 +3971,8 @@ function beginReplay(metadata, control) {
   document.getElementById('btn-apply-interval').disabled = true;
   document.getElementById('btn-apply-buffer').disabled = true;
   canvas.dataset.source = 'replay';
-  var main = {id: 'main', name: t('replay_main'), height: 240};
-  var styles = Object.fromEntries(binaryChannelNames.map(function(name) {
-    return [name, Object.assign({}, signalStyle(name), {pane: main.id})];
-  }));
-  applyWorkspace({version: 2, defaultGroup: main.id, groups: [main], panes: [main], signals: styles});
+  workspaceSignature = null;
+  applyWorkspace(replayWorkspace(metadata.layout, liveWorkspace));
   updateReplayControls();
   updateTimelineInteractionUI();
   drawChart(); drawMinimap();
@@ -3909,6 +4012,7 @@ function renderReplayView(view) {
     times: new Float64Array(times).buffer, timeIndices: new Uint32Array(indices).buffer,
     values: new Float64Array(values).buffer, channelOffsets: new Uint32Array(offsets).buffer,
     sampleTiming: { thresholdMs: .020, maxIntervalMs: null, intervalCount: 0, gapCount: 0,
+      channelIntervals: view.channels.map(function(c) { return (c.emptyIntervals || []).map(function(s) { return s * 1000; }); }),
       startMs: view.start * 1000, endMs: view.end * 1000, columns: columns.buffer, segmentIds: new Uint32Array(segments).buffer }}, true);
   updateUI(); updateWatchTable();
 }
@@ -3981,6 +4085,34 @@ if (typeof window !== 'undefined') {
   binaryViewer.flushPreferences = function() { clearTimeout(viewerPreferenceTimer); saveViewerPreferences(true); };
   binaryViewer.getFormulas = function() { return binaryChannelNames.map(function(name) { return signalStyle(name).formula || ''; }); };
   binaryViewer.beginReplay = beginReplay;
+  binaryViewer.recordingWorkspace = recordingWorkspace;
+  binaryViewer.cacheExportContext = function() {
+    var context = { originSeconds: binaryTimeOrigin || 0, workspace: recordingWorkspace() };
+    if (!singleTriggerCaptureFrozen) return context;
+    // Single-shot mode replaces the displayed history with per-channel trigger rings.
+    var names = Object.keys(FIELDS).filter(function(name) {
+      return !FIELDS[name].isArraySnapshot && FIELDS[name].ringBuf.count;
+    });
+    var stamps = new Set();
+    names.forEach(function(name) {
+      var ring = FIELDS[name].ringBuf;
+      for (var i = 0; i < ring.count; i++) stamps.add(ring.timeAt(i));
+    });
+    var ordered = Array.from(stamps).sort(function(a, b) { return a - b; });
+    var values = new Float32Array(ordered.length * names.length).fill(NaN);
+    names.forEach(function(name, column) {
+      var ring = FIELDS[name].ringBuf, i = 0;
+      ordered.forEach(function(time, row) {
+        if (i < ring.count && ring.timeAt(i) === time) values[row * names.length + column] = ring.valueAt(i++);
+      });
+    });
+    context.originSeconds = 0;
+    context.snapshot = { itemCount: ordered.length, names: names,
+      times: Float64Array.from(ordered, function(time) { return time * 1000; }).buffer,
+      values: values.buffer, boundaries: new Uint8Array(ordered.length).buffer };
+    return context;
+  };
+  binaryViewer.replayGroups = replayGroups;
   binaryViewer.setReplayPosition = setReplayPosition;
   binaryViewer.renderReplayView = renderReplayView;
   binaryViewer.endReplay = endReplay;
@@ -5051,23 +5183,40 @@ function drawChart() {
     }
     var hoverT = tMin + (mx - ml) / pw * (tMax - tMin);
     var lines = ['<span class="tooltip-row" style="color:var(--dim);font-size:11px">' + escapeHtml(formatTimeAxisValue(hoverT)) + '</span>'];
-    for (var k in FIELDS) {
+    var emptyDuration = 0, lastPane = null;
+    var hoverNames = IS_SUPERWATCH_MODE ? chartFieldOrder() : Object.keys(FIELDS);
+    for (var hoverIndex = 0; hoverIndex < hoverNames.length; hoverIndex++) {
+      var k = hoverNames[hoverIndex];
       if (focusedCurve && k !== focusedCurve) continue;
       var hoverRing = FIELDS[k].ringBuf;
       if (!FIELDS[k].visible || (hoverRing.count < 1 && !binaryEnvelope)) continue;
       var hoverSample = IS_SUPERWATCH_MODE && binaryEnvelope
         ? nearestBinaryEnvelopeSample(k, hoverT)
         : hoverRing.nearestSample(hoverT);
+      if (!hoverSample && IS_SUPERWATCH_MODE && binaryEnvelope && binaryTimeOrigin !== null) {
+        emptyDuration = Math.max(emptyDuration, emptyIntervalMs(binaryChannelIndex[k], (binaryTimeOrigin + hoverT) * 1000));
+      }
       var bestY = hoverSample ? hoverSample.value : null;
       var bestDist = hoverSample ? hoverSample.distance : Infinity;
       if (bestY !== null && bestDist < (tMax - tMin) / pw * 15) {
-        var tipVal = formatTypedValue(bestY, FIELDS[k]);
+        var watchFormat = IS_SUPERWATCH_MODE && CONFIG.formatWatchValue;
+        var tipVal = watchFormat && !supportsIntegerFormats(FIELDS[k])
+          ? watchFormat(bestY) : formatTypedValue(bestY, FIELDS[k]);
         if (signalStyle(k).formula) {
           var computed = calculatedValue(k, bestY);
-          tipVal = '原始 / Raw: ' + tipVal + ' · 计算 / Calculated: ' + (Number.isFinite(computed) ? String(Number(computed.toPrecision(8))) : '—');
+          var computedText = watchFormat ? watchFormat(computed)
+            : (Number.isFinite(computed) ? String(Number(computed.toPrecision(8))) : '—');
+          tipVal = '原始 / Raw: ' + tipVal + ' · 计算 / Calculated: ' + computedText;
         }
         var enumName = _resolveEnumName(k, bestY);
         if (enumName) tipVal = enumName + ' (' + tipVal + ')';
+        if (!focusedCurve && workspacePanels && workspacePanels.length > 1) {
+          var hoverPane = panelForSignal(k);
+          if (hoverPane !== lastPane) {
+            lines.push('<strong class="tooltip-group">' + escapeHtml(hoverPane.name) + '</strong>');
+            lastPane = hoverPane;
+          }
+        }
         lines.push(
           '<span class="tooltip-row">' +
           '<span class="tooltip-swatch" style="background:' + FIELDS[k].color + '"></span>' +
@@ -5076,6 +5225,10 @@ function drawChart() {
           '</span>'
         );
       }
+    }
+    if (lines.length === 1 && emptyDuration > 0) {
+      lines.push('<span class="tooltip-row">' + (CONFIG.lang === 'en' ? 'No samples' : '此段无采样')
+        + ' · ' + formatSampleInterval(emptyDuration) + '</span>');
     }
     if (lines.length) {
       tooltip.innerHTML = lines.join('');
@@ -5596,14 +5749,14 @@ function drawMinimap() {
   for (var ni = 0; ni < names.length; ni++) {
     var meta = FIELDS[names[ni]];
     var replayOverview = replaySession && replaySession.overview[names[ni]];
-    if (replayOverview && signalStyle(names[ni]).formula) replayOverview = replayOverview.map(function(point) { return [point[0], calculatedValue(names[ni], point[1])]; }).filter(function(point) { return Number.isFinite(point[1]); });
+    if (replayOverview && signalStyle(names[ni]).formula) replayOverview = replayOverview.map(function(point) { return [point[0], calculatedValue(names[ni], point[1]), point[2]]; }).filter(function(point) { return Number.isFinite(point[1]); });
     if (meta.visible && replayOverview && replayOverview.length) {
       var overviewMin = Infinity, overviewMax = -Infinity;
       replayOverview.forEach(function(point) { overviewMin = Math.min(overviewMin, point[1]); overviewMax = Math.max(overviewMax, point[1]); });
       minimapCtx.strokeStyle = meta.color; minimapCtx.lineWidth = 1; minimapCtx.beginPath();
       replayOverview.forEach(function(point, index) {
         var x = mtx(point[0]), y = H - (point[1] - overviewMin) / (overviewMax - overviewMin || 1) * (H - 4) - 2;
-        if (index === 0) minimapCtx.moveTo(x, y); else minimapCtx.lineTo(x, y);
+        if (index === 0 || point[2] !== replayOverview[index - 1][2]) minimapCtx.moveTo(x, y); else minimapCtx.lineTo(x, y);
       });
       minimapCtx.stroke(); continue;
     }
@@ -5637,6 +5790,8 @@ function drawMinimap() {
       var minimapStart = binaryEnvelope.offsets[minimapChannel];
       var minimapEnd = binaryEnvelope.offsets[minimapChannel + 1];
       for (var minimapPoint = minimapStart; minimapPoint < minimapEnd; minimapPoint++) {
+        var ids = binaryEnvelope.sampleTiming && binaryEnvelope.sampleTiming.segmentIds;
+        if (ids && ids[minimapPoint] !== ids[minimapPoint - 1]) started = false;
         var minimapTimeIndex = binaryEnvelope.timeIndices[minimapPoint];
         var minimapTime = binaryEnvelope.times[minimapTimeIndex] / 1000 - binaryTimeOrigin;
         var envelopePx = mtx(minimapTime);
@@ -6478,7 +6633,7 @@ var semanticActions = [
   semanticAction('channels', 'Choose this panel’s signal subset', { names: { type: 'array', items: semanticName, maxItems: 500 } }, ['names']),
   semanticAction('channel', 'Set visibility, color, numeric format and precision', { name: semanticName, visible: semanticBoolean, color: { type: 'string', maxLength: 7 }, format: semanticEnum(['auto', 'dec', 'hex', 'bin']), precision: { type: 'integer', minimum: 0, maximum: 12 } }, ['name']),
   semanticAction('style', 'Override signal presentation in this panel', { name: semanticName, alias: { type: 'string', maxLength: 256 }, color: { type: 'string', maxLength: 7 }, emphasis: semanticBoolean, renderMode: semanticEnum(['line', 'points']), formula: { type: 'string', maxLength: 256 } }, ['name']),
-  semanticAction('plot', 'Split a signal into a plot, merge a plot, or resize its height', { command: semanticEnum(['split', 'merge', 'resize']), name: semanticName, group: semanticName, height: { type: 'integer', minimum: 100, maximum: 2000 } }, ['command']),
+  semanticAction('plot', 'Split, merge or resize plots, or create a replay group and assign a channel to it', { command: semanticEnum(['split', 'merge', 'resize', 'add', 'assign']), label: { type: 'string', maxLength: 128 }, name: semanticName, group: semanticName, height: { type: 'integer', minimum: 100, maximum: 2000 } }, ['command']),
   semanticAction('legend', 'Show or hide the chart legend', { visible: semanticBoolean }, ['visible']),
   semanticAction('column', 'Configure a watch table column', { key: semanticEnum(WATCH_COLUMNS.map(function(c) { return c.key; })), visible: semanticBoolean, width: { type: 'integer', minimum: 44, maximum: 1000 } }, ['key']),
   semanticAction('viewport', 'Set time span in seconds, normalized position, or reset to latest', { span: { type: 'number', minimum: 0.000001, maximum: 86400 }, offset: { type: 'number', minimum: 0, maximum: 1 }, reset: semanticBoolean }),
@@ -6529,8 +6684,11 @@ function validateSemanticAction(action, args) {
     window.__mklinkCompileSignalFormula(args.formula);
   }
   if (action === 'waveform.plot') {
+    if ((args.command === 'add' || args.command === 'assign') && !replaySession) throw new Error('Open a recording first');
+    if (args.command === 'add' && (!args.label?.trim() || watchWorkspace.panes.length >= 128)) throw new Error('Enter a group name, up to 128 groups');
+    if (args.command === 'assign' && !binaryChannelNames.includes(args.name)) throw new Error('Unknown replay channel');
     if (args.command === 'split' && !args.name) throw new Error('Signal name is required');
-    if (args.command !== 'split' && (!args.group || !watchWorkspace || !watchWorkspace.panes.some(function(p) { return p.id === args.group; }))) throw new Error('Unknown plot group');
+    if (['merge', 'resize', 'assign'].includes(args.command) && (!args.group || !watchWorkspace || !watchWorkspace.panes.some(function(p) { return p.id === args.group; }))) throw new Error('Unknown plot group');
     if (args.command === 'resize' && args.height === undefined) throw new Error('Plot height is required');
   }
   return { valid: true };
@@ -6677,7 +6835,8 @@ async function executeSemanticAction(action, args, context) {
     if (args.color !== undefined) FIELDS[args.name].color = args.color;
     requestBinaryVisibleRangeAfterTimelineChange();
   } else if (action === 'waveform.plot') {
-    if (args.command === 'split') dispatchWorkspaceEvent(new CustomEvent('mklink:workspace-split', { detail: { path: args.name } }));
+    if (args.command === 'add' || args.command === 'assign') dispatchWorkspaceEvent(new CustomEvent('mklink:replay-' + args.command, {detail: args}));
+    else if (args.command === 'split') dispatchWorkspaceEvent(new CustomEvent('mklink:workspace-split', { detail: { path: args.name } }));
     else if (args.command === 'merge') dispatchWorkspaceEvent(new CustomEvent('mklink:workspace-merge', { detail: { group: args.group } }));
     else dispatchWorkspaceEvent(new CustomEvent('mklink:workspace-resize', { detail: watchWorkspace.panes.map(function(p) { return p.id === args.group ? Object.assign({}, p, { height: args.height }) : p; }) }));
   } else if (action === 'waveform.legend') setChartLegendVisible(args.visible);

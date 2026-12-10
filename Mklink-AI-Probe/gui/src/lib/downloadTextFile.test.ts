@@ -2,6 +2,14 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { downloadTextFile, saveBlobFile, timestampedLogName } from './downloadTextFile'
 
 describe('downloadTextFile', () => {
+  it('returns the actual name of a credential renamed in the desktop dialog', async () => {
+    vi.resetModules()
+    vi.doMock('@tauri-apps/api/core', () => ({ isTauri: () => true, invoke: vi.fn() }))
+    vi.doMock('@tauri-apps/plugin-dialog', () => ({ save: async () => 'E:/credentials/bench.mkkey' }))
+    const { saveBlobFileName } = await import('./downloadTextFile')
+    expect(await saveBlobFileName('MKLink-issuer.mkkey', new Blob())).toBe('bench.mkkey')
+  })
+
   afterEach(() => {
     delete (window as Window & { showSaveFilePicker?: unknown }).showSaveFilePicker
     delete (navigator as unknown as { userActivation?: unknown }).userActivation

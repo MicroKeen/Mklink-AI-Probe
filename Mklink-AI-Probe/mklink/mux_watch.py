@@ -16,6 +16,26 @@ class MuxWatchCapacityError(ValueError):
     """Configuration cannot fit the bounded multiplex sampler."""
 
 
+REGISTER_BATCH_CAPABILITY = 1 << 17
+REGISTER_BATCH_START = 0x36
+
+
+def _register_parts(regions):
+    """Describe at most 15 natural transfers without widening any RAM or MMIO."""
+    parts = []
+    for index, (address, remaining) in enumerate(regions):
+        if address % 2 or remaining % 2:
+            return None
+        while remaining:
+            if len(parts) == 15:
+                return None
+            size = 4 if address % 4 == 0 and remaining >= 4 else 2
+            parts.append((index, address, size))
+            address += size
+            remaining -= size
+    return parts
+
+
 def create_mux_capture_session(transport, regions, period, *, fastest=False, wait_after_sample=False):
     """Extend explicit dump capture without widening the live GUI layout gate."""
     from mklink.dump_memory import validate_dump_regions
@@ -51,6 +71,9 @@ class MuxWatchSession:
         self.fastest = fastest
         self.timing = None
         self._narrow_batch = False
+        self._register_batch = False
+        self.register_regions = ()
+        self.swd = False
         self.period = max(1, math.ceil(period*1000000))
         if period == 0:
             # Keep the existing period=0 adapter for finite single reads.
@@ -91,13 +114,27 @@ class MuxWatchSession:
                       and len(self.parts) == 1 and self.parts[0][2] in (1, 2)
                       and self.parts[0][1] % self.parts[0][2] == 0)
         command = self.NARROW_BATCH_START if narrow else 0x32
+        self._register_batch = False
+        if self.register_regions:
+            halfword = any(self.regions[i][1] == 2 for i in self.register_regions)
+            if self.swd and capabilities & REGISTER_BATCH_CAPABILITY and len(self.regions) > 1:
+                parts = _register_parts(self.regions)
+                if parts is not None:
+                    command = REGISTER_BATCH_START
+                    self.parts = parts
+                    self._register_batch = True
+            if halfword and not (self._register_batch or (narrow and self.swd)):
+                raise MuxWatchCapacityError(
+                    "16-bit peripheral sampling needs exact SWD reads. Select one register on legacy firmware, "
+                    "or use up to 15 aligned halfwords/words with mixed-register V3/V4 firmware."
+                )
         self.transport.drain(0x41, 255)
         body = struct.pack('<IB', self.period, len(self.parts))
         body += b''.join(struct.pack('<IB', address, size) for _, address, size in self.parts)
         with self.transport._commands:
             answer = self.transport.request(command, body)
             self.transport.watch_running = True
-            contract = 'WATCH_NARROW_BATCH' if narrow else 'WATCH_TIMING=2'
+            contract = {0x32: 'WATCH_TIMING=2', 0x33: 'WATCH_NARROW_BATCH', 0x36: 'WATCH_REGISTER_BATCH'}[command]
             try:
                 if not isinstance(answer, (bytes, bytearray)) or len(answer) != 8:
                     raise RuntimeError(f'Invalid {contract} START acknowledgement length')
@@ -169,7 +206,7 @@ class MuxWatchSession:
             if status == 9:
                 size = self._batch_size
                 stride = 4+size
-                if (len(event) < 4 or event[0] or not (self._word_batch or self._narrow_batch)
+                if (len(event) < 4 or event[0] or not (self._word_batch or self._narrow_batch or self._register_batch)
                         or event[3] != size or not 1 <= event[2] <= min(127, 1020//stride)
                         or len(event) != 4+stride*event[2]):
                     raise RuntimeError('Invalid multiplex watch batch')
@@ -261,3 +298,4 @@ class MuxWatchSession:
             self.transport.request(0x31)
             self.transport.watch_running = False
             self._narrow_batch = False
+            self._register_batch = False

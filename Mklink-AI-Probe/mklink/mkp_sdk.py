@@ -177,7 +177,7 @@ def execute(bridge, action, segments=(), *, address=None, progress=None, verify=
     if progress is not None:
         progress(100)
     return {**result, 'success': True, 'time_ms': int((time.monotonic() - started) * 1000),
-            'progress': [{'percent': 100}], 'response': 'V3 native job completed'}
+            'progress': [{'percent': 100}], 'response': 'Native MKP job completed'}
 
 
 def program_image(bridge, source, fmt, *, address=None, retain_name=None, progress=None, verify=True, expected_flm=None):

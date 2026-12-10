@@ -10,6 +10,56 @@ from test_flm_compiler import flm_fixture
 from test_native_probe_handshake import cold_probe
 
 
+def test_preparation_reset_admission_before_file_write_or_run(native, monkeypatch):
+    from mklink.flm_compiler import compile_flm
+    from mklink.mkp import build_offline_groups
+    from test_flm_compiler import RAM
+
+    bridge, link, disk, _ = native
+    algo = compile_flm(flm_fixture(page=8), **RAM)
+    job = build_offline_groups([(algo, [(0x08000000, b'12345678')])], preparation_reset='vectreset',
+                               checks=[(32, 0x50004004, 0xffffffff, 0x48001)])
+    destination = disk / 'MKLINK.MKP'
+    destination.write_bytes(b'previous job')
+    monkeypatch.setattr(bridge, 'read_feature_page1', lambda: 7)  # V3.8.0: bits 0..2.
+    with pytest.raises(ValueError, match='VECTRESET'):
+        jobs.deploy_job(bridge, job, slot=1, execute=True)
+    assert destination.read_bytes() == b'previous job'
+    monkeypatch.setattr(bridge, 'read_feature_page1', lambda: 0x200)
+    with pytest.raises(ValueError):
+        jobs.deploy_job(bridge, job, slot=0)
+    assert not (disk / 'MKLJOB.MKP').exists()
+    with monkeypatch.context() as other:
+        other.setattr(bridge, '_native_product_id', 2)
+        with pytest.raises(jobs.JobNotStarted, match='V3'):
+            jobs.deploy_job(bridge, job, slot=1)
+        assert destination.read_bytes() == b'previous job'
+    jobs.deploy_job(bridge, job, slot=1)
+    assert destination.read_bytes() == job
+    monkeypatch.setattr(bridge, 'read_feature_page1', lambda: 0)
+    with pytest.raises(ValueError, match='VECTRESET'):
+        jobs.run_deployed_job(bridge, inspect_package(job)['crc32'], slot=1)
+    assert not any(command == 0x1c for command, *_ in link.frames)
+
+
+@pytest.mark.parametrize(('stage', 'label'), [
+    (1, '连接调试口'), (2, '请求初始停核'), (3, '设置复位捕获'), (4, '读取 AIRCR'), (5, '写入 AIRCR'),
+    (6, '读取 DHCSR'), (7, '等待 S_HALT 超时'), (8, '复核停核状态'), (9, '恢复 DEMCR'),
+])
+def test_preparation_stage_receipt_keeps_raw_fields(stage, label, native):
+    bridge, link, _, _ = native
+    detail = 0x20000 | stage
+    link.job_result = bytes([5]) + struct.pack('<III', 4, detail, 0x0c000000)
+    manifest = dict(crc32=123, records=[], preparation_reset='vectreset')
+    with pytest.raises(MuxTargetError) as caught:
+        jobs._submit(bridge, manifest, 1)
+    assert label in str(caught.value) and f'record=0x4, detail={detail}, address=0x0c000000' in str(caught.value)
+    del manifest['preparation_reset']
+    with pytest.raises(MuxTargetError) as old:
+        jobs._submit(bridge, manifest, 1)
+    assert label not in str(old.value)
+
+
 @pytest.fixture(params=(0x383ff, 0x3827f), ids=('native-with-script-verify', 'native-only-verify'))
 def native(request, cold_probe, tmp_path, monkeypatch):
     bridge, link = cold_probe

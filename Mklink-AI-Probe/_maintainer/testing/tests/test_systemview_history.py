@@ -22,6 +22,16 @@ def test_independent_readers_open_at_tail_and_page_without_consuming_events():
     assert all('capture_seq' not in e for e in events)
 
 
+def test_latest_page_returns_only_tail_and_its_cursor_continues_without_duplicates():
+    manager = SystemViewStreamManager()
+    manager._process_events([{"kind": "idle", "t_us": n} for n in range(650)], now=0)
+    tail = manager.read_history(limit=50, latest=True)
+    assert [e["capture_seq"] for e in tail["points"]] == list(range(601, 651))
+    manager._process_events([{"kind": "idle", "t_us": 650}], now=1)
+    more = manager.read_history(tail["session"], tail["next_seq"], limit=50, latest=True)
+    assert [e["capture_seq"] for e in more["points"]] == [651]
+
+
 def test_eviction_reports_gaps_including_nonprefix_time_trimming():
     manager = SystemViewStreamManager()
     manager._history_buffer_us = 10

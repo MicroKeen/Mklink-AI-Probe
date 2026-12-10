@@ -44,6 +44,8 @@ MCP 解释器及包目录，重启该 MCP 进程后重新列出工具；当前�
 报告自检与文件位置，不必立即打开 GUI。双击入口会等待本地服务健康后打开页面，
 详细行为与排障见 [Web 入口](web-entry.md)。
 
+回退到 CLI 时，在目标工程目录用 MCP 配置中登记的绝对 Python 运行 `-m mklink --version`。覆盖安装回执中的 `cli_verified` 表示更新器所用解释器可从 Skill 目录外导入这一份安装并启动 CLI。Windows 的 `Get-Command mklink -All` 可检查另一个 Python 环境留下的启动器。
+
 MCP 使用 `python -m mklink mcp`（stdio）。包内 `.mcp.json` 是依赖 PATH 的通用
 模板；AI 客户端可能使用不同的 PATH、工作目录和目录权限。安装依赖后，用同一
 Python 生成本机配置，固定解释器绝对路径、包目录和经过写入检查的缓存目录：

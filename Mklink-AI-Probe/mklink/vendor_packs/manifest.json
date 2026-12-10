@@ -1,0 +1,272 @@
+{
+  "schema": 1,
+  "target_count": 40,
+  "packs": [
+    {
+      "pack_id": "MindMotion.MM32SPIN0280_DFP",
+      "version": "1.0.4",
+      "file": "MindMotion.MM32SPIN0280_DFP.1.0.4.pack",
+      "sha256": "a7b1c889def6a1a0da21d0737ef3d12be1561c9acc2fdc75481f7bb5cdcda553",
+      "provenance": "Original device family Pack supplied by MindMotion",
+      "targets": [
+        {
+          "part_number": "MM32SPIN0280D4P",
+          "vendor": "MindMotion",
+          "family": "MM32SPIN0280 Series"
+        },
+        {
+          "part_number": "MM32SPIN0280D4PV",
+          "vendor": "MindMotion",
+          "family": "MM32SPIN0280 Series"
+        },
+        {
+          "part_number": "MM32SPIN0280DAP",
+          "vendor": "MindMotion",
+          "family": "MM32SPIN0280 Series"
+        },
+        {
+          "part_number": "MM32SPIN0280D6P",
+          "vendor": "MindMotion",
+          "family": "MM32SPIN0280 Series"
+        },
+        {
+          "part_number": "MM32SPIN0280D6PV",
+          "vendor": "MindMotion",
+          "family": "MM32SPIN0280 Series"
+        },
+        {
+          "part_number": "MM32SPIN0280D6Q",
+          "vendor": "MindMotion",
+          "family": "MM32SPIN0280 Series"
+        },
+        {
+          "part_number": "MM32SPIN0280D6QV",
+          "vendor": "MindMotion",
+          "family": "MM32SPIN0280 Series"
+        },
+        {
+          "part_number": "MM32SPIN0280D7P",
+          "vendor": "MindMotion",
+          "family": "MM32SPIN0280 Series"
+        },
+        {
+          "part_number": "MM32SPIN0280D7PV",
+          "vendor": "MindMotion",
+          "family": "MM32SPIN0280 Series"
+        },
+        {
+          "part_number": "MM32SPINEBK",
+          "vendor": "MindMotion",
+          "family": "MM32SPIN0280 Series"
+        }
+      ]
+    },
+    {
+      "pack_id": "Megahunt.MH2030B_DFP",
+      "version": "1.2.0",
+      "file": "Megahunt.MH2030B_DFP.1.2.0.pack",
+      "sha256": "c312ae196fdeb303266d6f3e5e10c37c32e5391279897f967dc64315b0844a6e",
+      "provenance": "Original device family Pack supplied by Megahunt",
+      "targets": [
+        {
+          "part_number": "MH2030BK9V6_1",
+          "vendor": "Megahunt",
+          "family": "MH2030B Series",
+          "series": "MH2030B"
+        },
+        {
+          "part_number": "MH2030BK9V6_2",
+          "vendor": "Megahunt",
+          "family": "MH2030B Series",
+          "series": "MH2030B"
+        },
+        {
+          "part_number": "MH2030BK9T6_2",
+          "vendor": "Megahunt",
+          "family": "MH2030B Series",
+          "series": "MH2030B"
+        },
+        {
+          "part_number": "MH2030BF9Z6_2",
+          "vendor": "Megahunt",
+          "family": "MH2030B Series",
+          "series": "MH2030B"
+        }
+      ]
+    },
+    {
+      "pack_id": "Megahunt.MH21xx_DFP",
+      "version": "1.0.0",
+      "file": "Megahunt.MH21xx_DFP.1.0.0.pack",
+      "sha256": "4b304c24cc8553260b10507a8f601d29dcdb273474f01d1bfea6f9e163a80aa3",
+      "provenance": "Original device family Pack supplied by Megahunt",
+      "targets": [
+        {
+          "part_number": "MH2103ACBT6",
+          "vendor": "Megahunt",
+          "family": "MH21xx Series",
+          "series": "MH2103A"
+        },
+        {
+          "part_number": "MH2103ACCT6",
+          "vendor": "Megahunt",
+          "family": "MH21xx Series",
+          "series": "MH2103A"
+        },
+        {
+          "part_number": "MH2103ARPT6",
+          "vendor": "Megahunt",
+          "family": "MH21xx Series",
+          "series": "MH2103A"
+        },
+        {
+          "part_number": "MH2103AVET6",
+          "vendor": "Megahunt",
+          "family": "MH21xx Series",
+          "series": "MH2103A"
+        },
+        {
+          "part_number": "MH2103AVGT6",
+          "vendor": "Megahunt",
+          "family": "MH21xx Series",
+          "series": "MH2103A"
+        },
+        {
+          "part_number": "MH2103AZET6",
+          "vendor": "Megahunt",
+          "family": "MH21xx Series",
+          "series": "MH2103A"
+        },
+        {
+          "part_number": "MH2103AZGT6",
+          "vendor": "Megahunt",
+          "family": "MH21xx Series",
+          "series": "MH2103A"
+        },
+        {
+          "part_number": "MH2113ACGU6",
+          "vendor": "Megahunt",
+          "family": "MH21xx Series",
+          "series": "MH2113A"
+        },
+        {
+          "part_number": "MH2113CCMU6",
+          "vendor": "Megahunt",
+          "family": "MH21xx Series",
+          "series": "MH2113C"
+        },
+        {
+          "part_number": "MH2103CCBT6",
+          "vendor": "Megahunt",
+          "family": "MH21xx Series",
+          "series": "MH2103C"
+        },
+        {
+          "part_number": "MH2103CCCT6",
+          "vendor": "Megahunt",
+          "family": "MH21xx Series",
+          "series": "MH2103C"
+        },
+        {
+          "part_number": "MH2103CRCT6",
+          "vendor": "Megahunt",
+          "family": "MH21xx Series",
+          "series": "MH2103C"
+        },
+        {
+          "part_number": "MH2103CRST6",
+          "vendor": "Megahunt",
+          "family": "MH21xx Series",
+          "series": "MH2103C"
+        }
+      ]
+    },
+    {
+      "pack_id": "Megahunt.MH22xx_DFP",
+      "version": "1.0.4",
+      "file": "Megahunt.MH22xx_DFP.1.0.4.pack",
+      "sha256": "1f9d78a5da697c46833242f84304727a0d4ff928a9fe9eaf0b34f51a6e48a212",
+      "provenance": "Original device family Pack supplied by Megahunt",
+      "targets": [
+        {
+          "part_number": "MH2203CBT6",
+          "vendor": "Megahunt",
+          "family": "MH22xx Series",
+          "series": "MH2203"
+        },
+        {
+          "part_number": "MH2203CCT6",
+          "vendor": "Megahunt",
+          "family": "MH22xx Series",
+          "series": "MH2203"
+        },
+        {
+          "part_number": "MH2203RCT6",
+          "vendor": "Megahunt",
+          "family": "MH22xx Series",
+          "series": "MH2203"
+        },
+        {
+          "part_number": "MH2203RST6",
+          "vendor": "Megahunt",
+          "family": "MH22xx Series",
+          "series": "MH2203"
+        },
+        {
+          "part_number": "MH2213CSU6",
+          "vendor": "Megahunt",
+          "family": "MH22xx Series",
+          "series": "MH2213"
+        },
+        {
+          "part_number": "MH2213CMU6",
+          "vendor": "Megahunt",
+          "family": "MH22xx Series",
+          "series": "MH2213"
+        },
+        {
+          "part_number": "MH2213RMU6",
+          "vendor": "Megahunt",
+          "family": "MH22xx Series",
+          "series": "MH2213"
+        },
+        {
+          "part_number": "MH22P2UMV6",
+          "vendor": "Megahunt",
+          "family": "MH22xx Series",
+          "series": "MH22P2"
+        },
+        {
+          "part_number": "MH22D3CCT6",
+          "vendor": "Megahunt",
+          "family": "MH22xx Series",
+          "series": "MH22D3"
+        },
+        {
+          "part_number": "MH22D3RST6",
+          "vendor": "Megahunt",
+          "family": "MH22xx Series",
+          "series": "MH22D3"
+        },
+        {
+          "part_number": "MH22D3CSU6",
+          "vendor": "Megahunt",
+          "family": "MH22xx Series",
+          "series": "MH22D3"
+        },
+        {
+          "part_number": "MH22D3RMU6",
+          "vendor": "Megahunt",
+          "family": "MH22xx Series",
+          "series": "MH22D3"
+        },
+        {
+          "part_number": "MH2272RKU6",
+          "vendor": "Megahunt",
+          "family": "MH22xx Series",
+          "series": "MH2272"
+        }
+      ]
+    }
+  ]
+}

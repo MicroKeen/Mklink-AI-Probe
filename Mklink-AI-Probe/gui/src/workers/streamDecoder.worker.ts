@@ -13,6 +13,7 @@ import {
   SystemViewIntervalRing,
 } from '../lib/stream/systemViewRing'
 
+import { SampleCadence } from '../../../mklink/static/sample_cadence.js'
 import { SerialLineFramer } from '../lib/stream/serialLineFramer'
 
 export type DecoderMode = 'default' | 'serial-log' | 'serial-terminal'
@@ -96,6 +97,8 @@ export type WorkerOutput =
   | {
       type: 'history-snapshot'
       requestId: number
+      names: string[]
+      boundaries: ArrayBuffer
       itemCount: number
       channelCount: number
       times: ArrayBuffer
@@ -117,6 +120,7 @@ export type WorkerOutput =
         gapCount: number
         startMs: number
         endMs: number
+        emptyIntervals?: Float64Array
         columns: ArrayBuffer
         segmentIds: ArrayBuffer
       }
@@ -280,6 +284,8 @@ export class StreamDecoder {
   private lastNumericSpacingMs: number | null = null
   private timeIndexScratch: Int32Array | null = null
   private historyChannels: (Record<string, unknown> & { name: string })[] = []
+  private sampleCadence = new SampleCadence()
+  private requestedPeriodMs = 0
   private superwatchMetadataVersion = 0
   private rebindBoundary = false
   private superwatchMetadataSignature: string | null = null
@@ -593,7 +599,7 @@ export class StreamDecoder {
     if (decoded.flags === SUPERWATCH_METADATA_JSON) {
       if (decoded.itemCount !== 0) throw new RangeError('SuperWatch metadata item count must be zero')
       const document = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(decoded.payload)) as {
-        version?: unknown; channels?: unknown; continues_from?: unknown
+        version?: unknown; channels?: unknown; continues_from?: unknown; sample_period_ms?: number
       }
       if (!Number.isSafeInteger(document.version) || (document.version as number) <= 0
         || !Array.isArray(document.channels) || document.channels.length > MAX_WAVEFORM_CHANNELS) {
@@ -619,6 +625,7 @@ export class StreamDecoder {
       )) {
         throw new RangeError('stale or conflicting SuperWatch metadata')
       }
+      this.requestedPeriodMs = Number.isFinite(document.sample_period_ms) ? Math.max(0, document.sample_period_ms!) : 0
       if (version === this.superwatchMetadataVersion) {
         this.commitSequence(decoded.sequence)
         this.post({ type: 'superwatch-metadata', version, channels, ...(!channels.length ? {historyChannels: this.historyChannels} : {}) })
@@ -646,6 +653,7 @@ export class StreamDecoder {
         this.lastNumericTimestampMs = null
         this.lastNumericSpacingMs = null
       }
+      this.sampleCadence = new SampleCadence()
       this.historyChannels = display
       this.rebindBoundary = continuing
       this.superwatchMetadataVersion = version
@@ -722,7 +730,8 @@ export class StreamDecoder {
     }
     if (this.rebindBoundary && boundaries) boundaries[0] |= 2
     this.rebindBoundary = false
-    ring.appendBatch(timing.times, values, boundaries)
+    if (!timestamped) this.sampleCadence = new SampleCadence()
+    ring.appendBatch(timing.times, values, boundaries, timestamped ? this.sampleCadence : undefined, this.requestedPeriodMs)
     this.nextSampleOrdinal = firstOrdinal === null ? null : firstOrdinal + BigInt(decoded.itemCount)
     this.exactSampleTimes = (this.exactSampleTimes ?? true) && timestamped
     this.lastNumericTimestampMs = timing.lastTimestamp
@@ -779,7 +788,8 @@ export class StreamDecoder {
   private historySnapshot(requestId: number): void {
     const ring = this.frozenRing ?? this.ring
     if (!ring) {
-      this.post({ type: 'error', code: 'NOT_CONFIGURED', message: 'configure the worker before export' })
+      this.post({ type: 'history-snapshot', requestId, itemCount: 0, channelCount: 0, names: [],
+        times: new ArrayBuffer(0), values: new ArrayBuffer(0), boundaries: new ArrayBuffer(0) })
       return
     }
     if (!Number.isSafeInteger(requestId) || requestId <= 0) {
@@ -790,12 +800,14 @@ export class StreamDecoder {
     const output: Extract<WorkerOutput, { type: 'history-snapshot' }> = {
       type: 'history-snapshot',
       requestId,
+      names: this.historyChannels.map(channel => channel.name),
+      boundaries: snapshot.boundaries.buffer as ArrayBuffer,
       itemCount: snapshot.times.length,
       channelCount: ring.channelCount,
       times: snapshot.times.buffer as ArrayBuffer,
       values: snapshot.values.buffer as ArrayBuffer,
     }
-    this.post(output, [output.times, output.values])
+    this.post(output, [output.times, output.values, output.boundaries])
   }
 
   private acceptWaveformFrame(decoded: StreamFrame): void {
@@ -1202,6 +1214,7 @@ export class StreamDecoder {
         intervalCount: selection.timing.intervalCount,
         gapCount: selection.timing.gapCount,
         startMs: message.start, endMs: message.end,
+        ...(selection.timing.emptyIntervals.length ? {emptyIntervals: Float64Array.from(selection.timing.emptyIntervals)} : {}),
         columns: selection.timing.columns.buffer as ArrayBuffer,
         segmentIds: selection.segmentIds!.slice().buffer as ArrayBuffer,
       } } : {}),
@@ -1214,6 +1227,7 @@ export class StreamDecoder {
       values: values.buffer,
     }
     this.post(output, [
+      ...(output.sampleTiming?.emptyIntervals ? [output.sampleTiming.emptyIntervals.buffer as ArrayBuffer] : []),
       output.channelOffsets, output.times, output.timeIndices, output.values,
       ...(output.sampleTiming ? [output.sampleTiming.columns, output.sampleTiming.segmentIds] : []),
     ])

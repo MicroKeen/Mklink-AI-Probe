@@ -32,7 +32,7 @@ describe('binary streams behind a directory proxy', () => {
       const url = new URL(options!.url)
       expect(url.host).toBe(window.location.host)
       expect(url.pathname).toBe(`/apps/probe/content/ws/streams/${stream}`)
-      if (stream.startsWith('rtt')) {
+      if (stream.startsWith('rtt') || stream === 'superwatch') {
         expect(url.searchParams.get('view')).toBeTruthy()
         url.searchParams.delete('view')
       }

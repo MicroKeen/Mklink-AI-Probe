@@ -158,48 +158,28 @@ python -m mklink rtt-find "path/to/build/Project.map"
 # [OK] _SEGGER_RTT 地址: 0x20000e24
 ```
 
-### RTT View（Web 仪表盘）
+### 共享 RTT 窗口与 CLI 捕获
 
-#### `python -m mklink rtt --visualize [选项]`
-启动 Web 仪表盘，在浏览器中实时显示 RTT 数据的趋势图表。自动解析 RTT 输出中的数值数据，以 Chart.js 折线图展示。
+`python -m mklink rtt --visualize` 会在浏览器打开所选共享后台的 GUI，同时由 CLI 订阅采集。已运行的 RTT 会话可以直接订阅。指定探针、通道或采集时长：
 
+```bash
+python -m mklink rtt --probe "电机板" --channels 0 1 --duration 60 --visualize
 ```
-python -m mklink rtt --visualize
-```
 
-自动完成：发现端口 → 连接 → 启动 RTT → 启动 Web 服务器 → 打开浏览器 → 实时绘图
+只收集数据时省略 `--visualize`。在桌面/Web 仪表盘的 RTT View 中，终端模式显示原始文本；收发模式按通道解析行和数值曲线。各窗口可以独立切换视图。键值行与纯数值 CSV 行可自动识别，未解析为数值的行仍可在文本中查看。
 
-**RTT View 选项：**
+### 桌面记录与共享后台导出
 
-| 选项 | 说明 |
-|------|------|
-| `--host 127.0.0.1` | HTTP 服务器绑定地址（默认 127.0.0.1） |
-| `--port-http 0` | HTTP 端口（默认 0 = 随机可用端口） |
-| `--no-browser` | 不自动打开浏览器 |
-| `--max-points 500` | 浏览器最大数据点数（默认 500） |
-| `--parser auto` | 解析策略：`auto`、`kv`、`csv`、`regex` |
-| `--regex-pattern "..."` | 正则解析模式（含命名分组） |
-| `--csv-headers "col1,col2"` | CSV 列名，逗号分隔 |
-| `--duration 30` | 运行时长（秒，默认 10） |
-
-**解析策略说明：**
-- `kv`（键值对）：自动解析 `name: value | name2: value2` 格式，也支持 `key=value` 格式
-- `csv`：解析逗号/制表符/空格分隔的有限十进制数值（支持正负号、科学计数法和括号）；整行须为数值。HEX 日志、混合文本及单位后缀不作为 CSV 曲线数据；带单位的数据可使用 `kv` 或明确的 `regex` 提取。
-- `regex`：使用自定义正则表达式（含 Python 命名分组 `(?P<name>...)`）
-- `auto`（默认）：自动检测前几行输出来选择策略
-
-Web RTT 终端模式只订阅终端文本，不运行收发视图的行/曲线解析；切换到收发模式后才按需解析。各通道及共享窗口按订阅独立处理，切换视图不重启设备采集。无法解析的数值行不影响原始 RTT 文本或后续采集，CLI、MCP 与 Web 共用数值解析规则。
-
-桌面/Web 的 RTT View 通道中，打开 **日志 → 开始记录** 可保存原始 RX/TX JSONL。
-停止记录只保存 JSONL，不自动转换。点击该通道日志区域的 **转换为 TXT** 后，
+桌面/Web 的 RTT View 通道中，打开 **日志 → 开始记录** 可保存原始 RX/TX 到 `.mklog`。
+停止记录只保存 MKLOG，不自动转换。点击该通道日志区域的 **转换为 TXT** 后，
 后台以较低进程优先级在同一目录生成同名 UTF-8 TXT，界面显示转换状态。
 普通行仅带主机收发日期、时区、通道和 RX/TX，例如：
 `[2026-11-13 14:55:13.502167+08:00] CH0 RX msh >`。
 完整采集会话编号只在每个 TXT 分段首次输出或会话切换时，以 `# session=...`
-单独记录，不在每行重复；原始 JSONL 继续保留完整会话字段。
+单独记录，不在每行重复；原始 MKLOG 继续保留完整会话字段。
 跨数据块的 UTF-8 字符和文本行会拼接，时间取该行首块接收时间；分段间未完行会出现在后续分段。
 缺失字节和会话切换会保留标记，二进制、控制字节或无法按 UTF-8 解码的字节以转义形式保留。
-TXT 供直接阅读，JSONL 保留原始字节供回放；TXT 转换失败不改变 JSONL 的保存结果。
+TXT 供直接阅读，MKLOG 保留原始字节供回放；TXT 转换失败不改变 MKLOG 的保存结果。
 转换仅在明确点击后运行，仍会占用 CPU 和磁盘资源。按钮针对最近一次记录，
 请在开始下一次记录前触发所需转换。已有 TXT 不会被覆盖。
 
@@ -207,50 +187,6 @@ Skill/CLI 使用 `runtime call rtt_recording_status`、`rtt_recording_start`、
 `rtt_recording_stop`、`rtt_recording_export`；MCP 使用同名 `gui_call` 能力。
 开始传 `directory` 和 `channel`，停止传 `channel`；转换传状态返回的 `path` 和同一 `channel`。
 状态中的 `export_state`、`export_path`、`export_parts` 表示独立转换任务，与 SuperWatch 一致。
-
-**仪表盘功能：**
-- 实时折线图，每个变量独立曲线
-- 变量选择芯片，点击切换显示/隐藏
-- 统计面板：当前值、最小值、最大值、平均值
-- 按 `Space` 暂停/恢复更新
-- 按 `L` 显示/隐藏原始日志面板
-- 支持多个浏览器标签页同时连接
-
-**RTT 仪表盘 HTML 加载优先级（由高到低）：**
-
-1. `.mklink/rtt_viewer.html` — **完全自定义 HTML**（需自行通过 SSE `/stream` 端点获取数据）
-2. `.mklink/rtt_viewer_template.html` — **用户模板**（保留 `__MAX_POINTS__` 占位符，服务器自动注入，其余可自由修改）
-3. 内置模板 `_rtt_viewer_template.html`（默认）
-
-**自定义样式推荐方式：** 拷贝内置模板到项目目录后修改 CSS 即可：
-
-```bash
-cp <mklink安装目录>/mklink/_rtt_viewer_template.html .mklink/rtt_viewer_template.html
-```
-
-模板中必须保留的占位符（服务器启动时自动替换为实际值）：
-- `__MAX_POINTS__` — 图表最大数据点数（注入到 `var MAX_POINTS = ...`）
-
-> **Agent 行为指引：** 当用户要求"RTT View"且未指定自定义方式时，直接使用默认内置模板启动即可。如果用户提到"自定义样式"或"调整布局"，告知用户可拷贝模板到 `.mklink/` 下修改。
-
-**使用示例：**
-
-```bash
-# RTT View（自动检测格式）
-python -m mklink rtt --visualize
-
-# 指定解析器和时长
-python -m mklink rtt --visualize --parser kv --duration 60
-
-# 自定义正则解析（命名分组对应曲线名）
-python -m mklink rtt --visualize --regex-pattern "counter:\s*(?P<counter>\d+).*adc:\s*(?P<adc>\d+)"
-
-# CSV 格式，指定列名
-python -m mklink rtt --visualize --parser csv --csv-headers "counter,adc,sensor"
-
-# 固定端口，不打开浏览器（用于远程查看）
-python -m mklink rtt --visualize --port-http 8888 --no-browser
-```
 
 ### HPMicro BIN / HEX 下载
 

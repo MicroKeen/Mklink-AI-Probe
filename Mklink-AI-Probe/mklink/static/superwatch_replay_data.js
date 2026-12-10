@@ -1,3 +1,4 @@
+import { SampleCadence, TIME_GAP } from './sample_cadence.js';
 import { signalFormula } from './signal_formula.js';
 // Shared by the desktop and standalone viewers. All parsing runs in a Worker.
 export const REPLAY_LIMITS = { bytes: 256 * 1024 * 1024, values: 8_000_000, channels: 64, line: 1024 * 1024 };
@@ -38,8 +39,9 @@ function timestamp(raw, scale = 1) {
 }
 
 class Channel {
-  constructor(name) { this.name = name; this.parts = []; this.count = 0; this.breaks = []; }
+  constructor(name, deviceTimes) { this.cadence = deviceTimes ? new SampleCadence() : null; this.name = name; this.parts = []; this.count = 0; this.breaks = []; }
   add(t, v, boundary = 0) {
+    if (this.cadence?.observe(t)) boundary |= TIME_GAP;
     const last = this.count - 1;
     if (last >= 0) {
       const part = this.parts[Math.floor(last / CHUNK)];
@@ -148,7 +150,7 @@ export class ReplayParser {
         if (!name || name.length > 512) throw new Error('Invalid channel name');
         if (!this.channels.has(name)) {
           if (this.channels.size >= REPLAY_LIMITS.channels) throw new Error('At most 64 channels are supported');
-          this.channels.set(name, new Channel(name));
+          this.channels.set(name, new Channel(name, this.format !== 'raw'));
         }
         if (this.channels.get(name).add(time, value, boundary)) this.values++;
         if (this.values > REPLAY_LIMITS.values) throw new Error('Log exceeds 8 million numeric values; split the file');
@@ -236,8 +238,11 @@ export function replayRange(data, start, displayEnd, position, width, names, pla
       while (boundary < breaks.length && breaks[boundary].index <= i) boundary++;
       points.push([c.times[i], c.values[i]]); segments.push(boundary);
     };
+    const emptyIntervals = [];
     for (const gap of breaks) {
-      if (!(gap.reason & 1) || gap.after <= start || gap.before >= end || displayEnd <= start) continue;
+      if (gap.after <= start || gap.before >= end || displayEnd <= start) continue;
+      emptyIntervals.push(gap.before, gap.after);
+      if (!(gap.reason & 1)) continue;
       const left = Math.max(0, Math.floor((gap.before-start)/(displayEnd-start)*pixels));
       const right = Math.min(pixels, Math.max(left+1, Math.ceil((gap.after-start)/(displayEnd-start)*pixels)));
       columns.fill(1, left, right);
@@ -251,6 +256,6 @@ export function replayRange(data, start, displayEnd, position, width, names, pla
       }
     }
     const last = lowerBound(c.times, position, true) - 1;
-    return { name: c.name, points, segments, columns, latest: last >= 0 ? c.values[last] : null };
+    return { name: c.name, points, segments, columns, emptyIntervals, latest: last >= 0 ? c.values[last] : null };
   }) };
 }

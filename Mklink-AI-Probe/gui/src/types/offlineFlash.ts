@@ -107,10 +107,20 @@ export interface HpmIspOfflineOtp {
   confirm_irreversible: true
 }
 
+export interface OfflineSerialNumber {
+  address: string
+  encoding: 'binary_le' | 'binary_be' | 'ascii_decimal' | 'ascii_hex'
+  width: number
+  start: number
+  step: number
+}
+
 export interface OfflineConfigPayload {
+  serial_number?: OfflineSerialNumber
   package_directory?: string
   connect_under_reset?: boolean
   confirm_restore_voltage_mv?: number
+  hpm_flash_geometry?: { size: number; sector_size: number }
   expected_package_sha256?: string
   max_success_count?: number
   task_format?: 'mkp_v1' | 'hpm_v1' | 'script'
@@ -178,6 +188,9 @@ export interface OfflinePreview {
 }
 
 export interface OfflineDeployResult {
+  recovered_previous?: boolean
+  used?: number
+  max_success_count?: number
   package_crc?: number
   task_format?: 'mkp_v1' | 'hpm_v1'
   acquisition?: { errors: string[] }

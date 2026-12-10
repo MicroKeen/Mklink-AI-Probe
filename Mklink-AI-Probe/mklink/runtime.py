@@ -15,7 +15,7 @@ import threading
 import time
 
 PROTOCOL = 53  # Guarded probe/OTP/offline workflows and complete clock capabilities.
-VERSION = "0.5.3"
+VERSION = "0.5.5"
 STARTUP_TIMEOUT_SECONDS = 60
 
 # One loopback connection per thread, never shared with the lease heartbeat.
@@ -94,17 +94,28 @@ def runtime_lock(name: str, probe_id=None):
                 fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
 
 
-def request(info: dict, method: str, path: str, payload=None, *, timeout=35, form=False, device_generation=None):
+def request(info: dict, method: str, path: str, payload=None, *, timeout=35, form=False, device_generation=None,
+            issuer_credential=None, session_id=None):
     port = info.get("port")
     if type(port) is not int or not 1 <= port <= 65535:
         raise RuntimeErrorResponse("Invalid runtime endpoint")
-    if form:
+    headers = {"X-Auth-Token": info["token"]}
+    if issuer_credential is not None:
+        from httpx import Request
+        if path != '/api/offline-download/deploy' or method != 'POST' or not session_id or not info.get('probe_id'):
+            raise RuntimeErrorResponse('A local probe session is required for protected deployment')
+        multipart = Request('POST', 'http://127.0.0.1', data=payload,
+                            files={'issuer_credential': ('issuer.mkkey', issuer_credential, 'application/octet-stream')})
+        data = multipart.read()
+        headers.update({'Content-Type': multipart.headers['Content-Type'], 'X-MKLink-Session': session_id,
+                        'X-MKLink-Request-Id': payload['request_id']})
+    elif form:
         from urllib.parse import urlencode
         data = urlencode(payload).encode('utf-8')
+        headers['Content-Type'] = 'application/x-www-form-urlencoded'
     else:
         data = None if payload is None else json.dumps(payload).encode("utf-8")
-    headers = {"X-Auth-Token": info["token"], "Content-Type":
-               "application/x-www-form-urlencoded" if form else "application/json"}
+        headers['Content-Type'] = 'application/json'
     if info.get('probe_id'):
         headers['X-MKLink-Probe'] = info['probe_id']
     if device_generation is not None:
@@ -613,6 +624,29 @@ class RuntimeClient:
             raise RuntimeErrorResponse('Attach to the shared runtime before subscribing to RTT')
         return RttByteSubscription(self.info, channel, session=session)
 
+    def deploy_protected(self, config, request_id, credential_path):
+        with self._lock:
+            if not self.session_id or not self.info or not self.info.get('probe_id'):
+                raise RuntimeErrorResponse('Attach to the selected probe before deploying')
+            path = Path(credential_path)
+            if (not path.is_absolute() or path.as_posix().startswith('//')
+                    or path.suffix.lower() != '.mkkey' or not path.is_file()):
+                raise ValueError('Select an existing local .mkkey file by absolute path')
+            with path.open('rb') as stream:
+                credential = stream.read(33)
+            if len(credential) != 32:
+                raise ValueError('The issuer credential must contain exactly 32 bytes')
+            receipt = request(self.info, 'POST', '/api/offline-download/deploy',
+                              {'config_json': json.dumps(config), 'request_id': request_id},
+                              issuer_credential=credential, session_id=self.session_id, timeout=650)
+            if (not isinstance(receipt, dict) or receipt.get('request_id') != request_id
+                    or receipt.get('status') != 'deployed' or receipt.get('format') != 'MKE1'
+                    or type(receipt.get('max_success_count')) is not int
+                    or receipt['max_success_count'] <= 0
+                    or (not receipt.get('recovered_previous') and receipt['max_success_count'] != config['max_success_count'])):
+                raise RuntimeErrorResponse('Protected deployment not confirmed; query the retained request before retrying')
+            return receipt
+
     def call(self, capability: str, arguments=None):
         with self._lock:
             if not self.session_id:
@@ -638,6 +672,9 @@ class RuntimeClient:
                 from mklink.mux import sleep_rpc_timeout
                 bulk_sleep_timeout = sleep_rpc_timeout(arguments.get('size'))
             if capability == 'offline_deploy':
+                config = arguments.get('config') if isinstance(arguments, dict) else None
+                if isinstance(config, dict) and config.get('max_success_count'):
+                    raise ValueError('Use offline_download with issuer_credential_path for a limited package')
                 transport_options['timeout'] = 650
             elif capability == 'isp_link_probe':
                 from mklink.probe_commands import validate

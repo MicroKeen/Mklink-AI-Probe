@@ -1,6 +1,7 @@
 import { flushPromises, mount, shallowMount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, expectTypeOf, it, vi } from 'vitest'
 import { reactive, ref } from 'vue'
+import * as filePicker from '../lib/filePicker'
 import App from '../App.vue'
 import router from '../router'
 import type { JobAction, JobRequest, PackOperationResponse } from '../types/onlineFlash'
@@ -721,9 +722,11 @@ function viewFetch(targets = [installedTarget]) {
 
 async function chooseFirmware(wrapper: ReturnType<typeof mount>, name = 'firmware.bin') {
   const input = wrapper.get('[data-testid="firmware-input"]')
+  const file = new File(['firmware'], name)
+  vi.spyOn(filePicker, 'repickFirmwareCopy').mockResolvedValue(file)
   Object.defineProperty(input.element, 'files', {
     configurable: true,
-    value: [new File(['firmware'], name)],
+    value: [file],
   })
   await input.trigger('change')
 }
@@ -1921,6 +1924,72 @@ describe('online flash task workspace behavior', () => {
     wrapper.unmount()
   })
 
+  it('submits the bytes and sector range reread on Start even for an immediate same-size rebuild', async () => {
+    let file = new File(['A'], 'firmware.hex', { lastModified: 100 })
+    const fallback = viewFetch()
+    const jobs: JobRequest[] = []
+    vi.stubGlobal('showOpenFilePicker', async () => [{ kind: 'file', name: file.name, getFile: async () => file }])
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, options?: RequestInit) => {
+      const url = String(input)
+      if (url.endsWith('/images/inspect')) {
+        const upload = (options?.body as FormData).get('file') as File
+        const id = await upload.text()
+        const start = id === 'A' ? 0x08000000 : 0x08001000
+        return Response.json({ image_id: id, sha256: id, format: 'hex', file_name: upload.name,
+          size: 1, start, end: start + 1, segments: [{ start, end: start + 1 }],
+          sector_operations_available: true, sectors: [{ address: start, size: 4096 }] })
+      }
+      if (url.endsWith('/jobs') && options?.method === 'POST') jobs.push(JSON.parse(String(options.body)))
+      return fallback(input, options)
+    })
+    const wrapper = mount(await onlineFlashView())
+    await vi.waitFor(() => expect(wrapper.find('[data-testid="target-DEVICE_A"]').exists()).toBe(true))
+    await wrapper.get('[data-testid="target-DEVICE_A"]').trigger('click')
+    await wrapper.get('[data-testid="firmware-trigger"]').trigger('click')
+    const start = wrapper.get('[data-testid="start-job"]')
+    await vi.waitFor(() => expect(start.attributes('disabled')).toBeUndefined())
+    file = new File(['B'], file.name, { lastModified: file.lastModified })
+    await start.trigger('click')
+    await vi.waitFor(() => expect(jobs).toHaveLength(1))
+    expect(jobs[0]).toMatchObject({ image_id: 'B', sector_addresses: [0x08001000] })
+    wrapper.unmount()
+  })
+
+  it('blocks erase and programming if the tracked file disappears just before Start', async () => {
+    const fetchMock = viewFetch()
+    vi.stubGlobal('fetch', fetchMock)
+    const getFile = vi.fn(async () => new File(['A'], 'firmware.hex'))
+    vi.stubGlobal('showOpenFilePicker', async () => [{ kind: 'file', name: 'firmware.hex', getFile }])
+    const wrapper = mount(await onlineFlashView())
+    await vi.waitFor(() => expect(wrapper.find('[data-testid="target-DEVICE_A"]').exists()).toBe(true))
+    await wrapper.get('[data-testid="target-DEVICE_A"]').trigger('click')
+    await wrapper.get('[data-testid="firmware-trigger"]').trigger('click')
+    const start = wrapper.get('[data-testid="start-job"]')
+    await vi.waitFor(() => expect(start.attributes('disabled')).toBeUndefined())
+    getFile.mockRejectedValue(new Error('removed'))
+    await start.trigger('click')
+    await vi.waitFor(() => expect(wrapper.text()).toContain('固件路径不可用'))
+    expect(start.attributes('disabled')).toBeDefined()
+    expect(fetchMock.mock.calls.some(([url, opts]) => String(url).endsWith('/jobs') && opts?.method === 'POST')).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('leaves the target untouched if the upload is cancelled or a different filename is selected', async () => {
+    const fetchMock = viewFetch()
+    vi.stubGlobal('fetch', fetchMock)
+    const wrapper = mount(await onlineFlashView())
+    await readyToStart(wrapper)
+    const picker = vi.mocked(filePicker.repickFirmwareCopy)
+    picker.mockResolvedValueOnce(null).mockResolvedValueOnce(new File(['B'], 'other.bin'))
+    const start = wrapper.get('[data-testid="start-job"]')
+    await start.trigger('click')
+    await flushPromises()
+    await start.trigger('click')
+    await vi.waitFor(() => expect(wrapper.text()).toContain('请重新选择 firmware.bin'))
+    expect(fetchMock.mock.calls.some(([url, opts]) => String(url).endsWith('/jobs') && opts?.method === 'POST')).toBe(false)
+    wrapper.unmount()
+  })
+
   it('automatically reloads a rebuilt browser firmware file from its retained handle', async () => {
     const fetchMock = viewFetch()
     vi.stubGlobal('fetch', fetchMock)
@@ -2532,8 +2601,8 @@ describe('online flash task workspace behavior', () => {
     await vi.waitFor(() => expect(wrapper.get('[data-testid="start-job"]').attributes('disabled')).toBeUndefined())
     const start = wrapper.get('[data-testid="start-job"]')
     await start.trigger('click'); await start.trigger('click')
-    expect(vi.mocked(fetch).mock.calls.filter(([url]) => String(url).endsWith('/jobs'))).toHaveLength(1)
     expect(start.attributes('disabled')).toBeDefined()
+    await vi.waitFor(() => expect(vi.mocked(fetch).mock.calls.filter(([url]) => String(url).endsWith('/jobs'))).toHaveLength(1))
     resolveJob(new Response(JSON.stringify({ job_id: 'job-1', job: { state: 'queued' } }), { status: 200 }))
     wrapper.unmount()
 

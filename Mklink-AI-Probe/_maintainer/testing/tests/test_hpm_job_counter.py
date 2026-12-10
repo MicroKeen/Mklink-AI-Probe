@@ -25,7 +25,7 @@ def setup_job(probe, tmp_path, monkeypatch):
     monkeypatch.setattr(bridge, 'read_feature_page1', lambda: 0x138)
     source = tmp_path / 'source.bin'
     source.write_bytes(b'HPM5301-test')
-    raw = hpm_project('app.bin', BASE, max_success_count=1, package_directory='Line A')
+    raw = hpm_project('app.bin', BASE, max_success_count=0, package_directory='Line A')
     raw['firmwares'][0].update(upload_index=None, source_path=str(source))
     device = SimpleNamespace(_bridge=bridge, probe_connected=True)
     return device, link, root, source, raw
@@ -42,12 +42,12 @@ def test_counted_sdk_deploy_redeploy_and_named_trigger(setup_job):
     assert image.read_bytes() == source.read_bytes()
     script = path.read_bytes()
     assert script.decode() == generate_offline_script(parse_offline_config(raw))
-    assert script.startswith(b'HPMJOB3 COUNT 1\n') and f'"/Line A/{expected_name}"'.encode() in script
+    assert script.startswith(b'HPMJOB3 COUNT 0\n') and f'"/Line A/{expected_name}"'.encode() in script
     crc = result['package_crc']
     assert crc == zlib.crc32(script)
-    assert struct.unpack_from('<5I', state.read_bytes(), 8) == (crc, len(script), 1, 0, 0)
+    assert struct.unpack_from('<5I', state.read_bytes(), 8) == (crc, len(script), 0, 0, 0)
     before = state.read_bytes()
-    link.counter_reply = b'\0' + struct.pack('<5I', 0, crc, 1, 1, 0)
+    link.counter_reply = b'\0' + struct.pack('<5I', 0, crc, 1, 0, 0)
     assert deploy() == result and state.read_bytes() == before
     assert Device.read_offline_job_counter(device, '/Line A/app.MKP')['used'] == 1
     assert job_counter.deployed_packages(root, unified_hpm=True, include_hpm=True) == ['/Line A/app.MKP']
@@ -58,17 +58,15 @@ def test_counted_sdk_deploy_redeploy_and_named_trigger(setup_job):
     sent = [data[8:] for op, _, data in link.frames if op == 0x1c]
     assert sent == [struct.pack('<BBHI', 2, 1, 15, crc) + b'/Line A/app.MKP']
     source.write_bytes(b'changed')
-    with pytest.raises(ValueError, match='其他任务'):
-        deploy()
-    assert state.read_bytes() == before and path.read_bytes() == script
+    assert deploy()['used'] == 0
+    assert state.read_bytes() != before and path.read_bytes() != script
     source.write_bytes(image.read_bytes())
     image.write_bytes(b'corrupt')
     with pytest.raises(ValueError, match='镜像内容'):
         deploy()
     image.unlink()
-    with pytest.raises(ValueError, match='镜像缺失'):
-        deploy()
-    assert not image.exists() and state.read_bytes() == before
+    assert deploy()['used'] == 0
+    assert image.is_file() and state.read_bytes() == before
 
 
 def test_missing_corrupt_and_old_firmware(setup_job, monkeypatch):
@@ -84,14 +82,14 @@ def test_missing_corrupt_and_old_firmware(setup_job, monkeypatch):
     state = root / (deploy()['script_name'] + '.STA')
     saved = state.read_bytes()
     state.unlink()
-    with pytest.raises(ValueError, match='缺失'):
-        deploy()
-    state.write_bytes(saved[:-1] + bytes([saved[-1] ^ 1]))
-    with pytest.raises(ValueError, match='损坏'):
-        deploy()
+    assert deploy()['used'] == 0
+    assert state.read_bytes() == saved
+    with state.open('r+b') as f:
+        f.write(saved[:-1] + bytes([saved[-1] ^ 1]))
+    assert deploy()['used'] == 0
     raw.pop('max_success_count')
-    with pytest.raises(ValueError, match='计数任务'):
-        deploy()
+    deploy()
+    assert not state.exists()
 
 
 @pytest.mark.parametrize('isp', [False, True])
@@ -156,17 +154,14 @@ def test_failed_counter_creation_never_publishes_recipe(setup_job, monkeypatch):
     with pytest.raises(OSError, match='hide record'):
         Device.deploy_hpm_jtag_job(device, raw)
     path = root / 'Line A' / 'app.MKP'
-    assert not path.exists() and path.with_suffix('.MKP.STA').exists()
-    with pytest.raises(ValueError, match='计数记录'):
-        Device.deploy_hpm_jtag_job(device, raw)
-    assert not path.exists()
+    assert not path.exists() and not path.with_suffix('.MKP.STA').exists()
 
 
 def test_named_trigger_uses_entire_crlf_recipe_for_crc(setup_job):
     device, link, root, _, _ = setup_job
     folder = root / 'Manual'
     folder.mkdir()
-    recipe_bytes = b'HPMJOB3 COUNT 0\r\nhpm.board("hpm5301evklite")\r\nhpm.program("app.bin",0x80000000)\r\n'
+    recipe_bytes = b'HPMJOB3 COUNT 4\r\nhpm.board("hpm5301evklite")\r\nhpm.program("app.bin",0x80000000)\r\n'
     path = folder / 'SELECT.MKP'
     path.write_bytes(recipe_bytes)
     expected = zlib.crc32(recipe_bytes)
@@ -185,11 +180,17 @@ def test_uart_counted_bundle_stable_identity_and_independent_capability(setup_jo
     device, link, root, source, raw = setup_job
     raw.update(programming_protocol='hpm_rom_isp_uart', hpm_isp={}, automatic_programming=automatic,
                max_success_count=maximum)
+    if maximum:
+        with pytest.raises(ValueError, match='凭据'):
+            Device.deploy_hpm_isp_job(device, raw)
+        assert not (root / 'Line A').exists()
+    raw['max_success_count'] = 0
     with pytest.raises(ValueError, match='不支持'):
         Device.deploy_hpm_isp_job(device, raw)
     assert not (root / 'Line A').exists()
     monkeypatch.setattr(device._bridge, 'read_feature_page1', lambda: 0x148)
-    preview = generate_offline_script(parse_offline_config(raw))
+    preview = generate_offline_script(parse_offline_config(dict(raw,max_success_count=0)))
+    maximum = raw['max_success_count']
     assert preview.splitlines()[0] == f'HPMJOB4 ISP {maximum}' + (' AUTO' if automatic else '')
     assert len(preview.splitlines()) == 3
     name = 'I' + hashlib.sha256(source.read_bytes()).hexdigest()[:24] + '.bin'
@@ -204,8 +205,7 @@ def test_uart_counted_bundle_stable_identity_and_independent_capability(setup_jo
     assert Device.read_offline_job_counter(device, '/Line A/app.MKP')['used'] == 1
     assert Device.deploy_hpm_isp_job(device, raw) == result
     source.write_bytes(b'new image')
-    with pytest.raises(ValueError, match='其他任务'):
-        Device.deploy_hpm_isp_job(device, raw)
+    assert Device.deploy_hpm_isp_job(device, raw)['used'] == 0
     monkeypatch.setattr(device._bridge, 'read_feature_page1', lambda: 0x138)
     with pytest.raises(JobNotStarted, match='不支持'):
         run_deployed_job(device._bridge, crc, slot=1, job_path='Line A/app.MKP')
@@ -215,7 +215,7 @@ def test_uart_counted_bundle_stable_identity_and_independent_capability(setup_jo
 @pytest.mark.parametrize('part,allowed', [('HPM5301', True), ('HPM6E80IVM', True), ('HPM5301xEGx', True),
                                           ('HPM5300', False), ('HPM5301-other', False), ('HPM6280', False)])
 def test_uart_auto_uses_exact_uuid_profiles(part, allowed):
-    values = hpm_project('app.bin', BASE, max_success_count=7, programming_protocol='hpm_rom_isp_uart',
+    values = hpm_project('app.bin', BASE, max_success_count=0, programming_protocol='hpm_rom_isp_uart',
                          hpm_isp={}, automatic_programming=True)
     values['target_part'] = part
     if allowed:
@@ -224,7 +224,7 @@ def test_uart_auto_uses_exact_uuid_profiles(part, allowed):
         with pytest.raises(ValueError, match='UUID'):
             parse_offline_config(values)
         values['automatic_programming'] = False
-        assert parse_offline_config(values).max_success_count == 7
+        assert parse_offline_config(values).max_success_count == 0
 
 
 @pytest.mark.parametrize('rate', [1000, 1234567, 10000000, 20000000, 30000000])
@@ -237,7 +237,7 @@ def test_clock_bundle_matches_preview_and_requires_separate_bit(setup_job, monke
     monkeypatch.setattr(device._bridge, 'read_feature_page1', lambda: 0x1b8)
     result = Device.deploy_hpm_jtag_job(device, raw)
     path = root / result['script_name']
-    assert path.read_text().splitlines()[:2] == ['HPMJOB3 COUNT 1', f'hpm.jtag_clock({rate})']
+    assert path.read_text().splitlines()[:2] == ['HPMJOB3 COUNT 0', f'hpm.jtag_clock({rate})']
     assert generate_offline_script(parse_offline_config(raw)).encode() == path.read_bytes()
     monkeypatch.setattr(device._bridge, 'read_feature_page1', lambda: 0x138)
     with pytest.raises(JobNotStarted, match='时钟'):
@@ -273,7 +273,7 @@ def test_image_named_mkp_uses_real_recipe_and_preserves_counter(setup_job, monke
     state = path.with_suffix('.MKP.STA')
     original = state.read_bytes()
     crc = result['package_crc']
-    link.counter_reply = b'\0' + struct.pack('<5I', 0, crc, 1, 1, 0)
+    link.counter_reply = b'\0' + struct.pack('<5I', 0, crc, 1, 0, 0)
     assert deploy(device, raw) == result and state.read_bytes() == original
     assert job_counter.deployed_packages(root, unified_hpm=True, include_hpm=not isp, include_isp=isp) == ['/'+expected]
     assert job_counter.deployed_packages(root, unified_hpm=False) == []

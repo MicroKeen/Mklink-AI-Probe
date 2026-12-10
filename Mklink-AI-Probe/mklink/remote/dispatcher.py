@@ -272,12 +272,12 @@ def dispatch_capability(
                 raise CapabilityUnavailableError(data={'reason': 'uploads-required'})
             from mklink.remote.shared_offline import uploaded_project
             from mklink.remote.offline_download_api import local_package
-            from mklink.mkp import inspect_package
+            from mklink.mkp import inspect_offline_package
             project = uploaded_project(params, upload_manager)
             package = local_package(project, for_use=False)
             config = parse_offline_config(project)
-            return {'model': raw['model'], 'task_format': 'mkp_v1', 'script_name': config.job_path(config.package_name),
-                    'manifest': inspect_package(package)}
+            return {'model': raw['model'], 'task_format': raw['task_format'], 'script_name': config.job_path(config.package_name),
+                    'manifest': inspect_offline_package(package, secure_inner=bool(config.max_success_count))}
         config = parse_offline_config(raw)
         if config.is_hpm and params.get("firmware_files"):
             if upload_manager is None:

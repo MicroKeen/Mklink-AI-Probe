@@ -19,12 +19,17 @@ CLI / AI Agent（skill）调用。
 
 from __future__ import annotations
 
+import math
 from typing import Any
+
+
+def _valid_time(value) -> bool:
+    return type(value) in (int, float) and math.isfinite(value)
 
 
 def _t(e: dict) -> float:
     """事件的绝对时间，优先 µs（已按 CPUFreq 换算），否则 ticks。"""
-    if isinstance(e.get("t_us"), (int, float)):
+    if _valid_time(e.get("t_us")):
         return float(e["t_us"])
     return float(e.get("t_ticks") or 0)
 
@@ -102,6 +107,9 @@ def analyze_events(events: list[dict]) -> dict:
           "anomalies": [{kind, severity, detail}],
         }
     """
+    events = [event for event in events if isinstance(event, dict) and event.get("kind")
+              and event.get("type", "event") == "event"
+              and any(_valid_time(event.get(key)) for key in ("t_us", "t_ticks"))]
     if not events:
         return {"summary": {"error": "无事件"}, "tasks": [], "isr": {}, "anomalies": [
             {"kind": "no_data", "severity": "warn", "detail": "未采集到 SystemView 事件"}
@@ -124,7 +132,7 @@ def analyze_events(events: list[dict]) -> dict:
     last = max(times) if times else 0.0
     observed = max(last - first, 1.0)
     unit_source = events[-1] if events else all_events[-1]
-    unit = "us" if isinstance(unit_source.get("t_us"), (int, float)) else "ticks"
+    unit = "us" if _valid_time(unit_source.get("t_us")) else "ticks"
 
     # ---- Completed task execution intervals (explicit and implicit switches) ----
     task_run: dict[int, float] = {}

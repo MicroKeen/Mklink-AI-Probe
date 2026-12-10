@@ -79,6 +79,29 @@ def test_user_skill_publishes_probe_safety_boundaries():
     assert "地址项数量 ≤ 8" in flush
 
 
+def test_documented_rtt_examples_parse_without_starting_capture(monkeypatch):
+    import argparse
+    import shlex
+    from mklink import cli
+
+    examples = [shlex.split(line)[3:] for line in (ROOT / "references/commands-flash-rtt.md")
+                .read_text(encoding="utf-8").splitlines() if line.startswith("python -m mklink rtt ")]
+    assert examples
+    parse = argparse.ArgumentParser.parse_args
+
+    class ExamplesParsed(Exception):
+        pass
+
+    def check(parser, *args, **kwargs):
+        for argv in examples:
+            assert parse(parser, argv).command == "rtt"
+        raise ExamplesParsed()
+
+    monkeypatch.setattr(argparse.ArgumentParser, "parse_args", check)
+    with pytest.raises(ExamplesParsed):
+        cli.main()
+
+
 def test_user_skill_keeps_generated_files_off_the_system_drive():
     entry = (ROOT / "SKILL.md").read_text(encoding="utf-8")
     work_files = (ROOT / "references" / "work-files.md").read_text(encoding="utf-8")

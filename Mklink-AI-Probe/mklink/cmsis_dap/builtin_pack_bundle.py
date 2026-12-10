@@ -95,7 +95,15 @@ def _sha256(path: Path) -> str:
 
 
 def load_builtin_pack_records(root: Optional[Path] = None) -> List[TargetRecord]:
-    bundle_root = Path(root) if root is not None else _default_bundle_root()
+    if root is not None:
+        return _load_pack_manifest(Path(root))
+    # Vendor-supplied originals ship unchanged alongside the compact Pack bundle.
+    return _load_pack_manifest(_default_bundle_root()) + _load_pack_manifest(
+        Path(__file__).resolve().parents[1] / "vendor_packs"
+    )
+
+
+def _load_pack_manifest(bundle_root: Path) -> List[TargetRecord]:
     manifest_path = bundle_root / "manifest.json"
     if not manifest_path.is_file():
         return []

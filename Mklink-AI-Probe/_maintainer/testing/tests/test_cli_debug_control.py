@@ -5,7 +5,8 @@ from mklink import cli, runtime_cli
 
 
 @pytest.mark.parametrize('argv, capability, arguments', [
-    (['read-reg','SCB.CPUID'], 'register_snapshot', {'register':'SCB.CPUID','address':None,'width':32,'count':1,'raw':False}),
+    (['read-reg','SCB.CPUID'], 'register_snapshot', {'register':'SCB.CPUID','address':None,'count':1,'raw':False}),
+    (['read-reg','TIM7.PSC','--width','16'], 'register_snapshot', {'register':'TIM7.PSC','address':None,'width':16,'count':1,'raw':False}),
     (['hardfault'], 'fault_snapshot', {'sp':None}),
     (['break','--status'], 'breakpoints', {'action':'status'}),
     (['break','--list'], 'breakpoints', {'action':'list'}),

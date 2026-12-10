@@ -209,6 +209,41 @@ class SymbolCatalog:
             return None
         return self._resolve_descriptor(path, writable_only=writable_only)
 
+    def type_info(self, name: str) -> dict:
+        from dataclasses import asdict
+        info = self._info
+        descriptor = self.by_path(name, writable_only=False)
+        node = self._resolve_node(name, writable_only=False) if info and not self.is_overridden(name) else None
+        record = enum = None
+        address = None
+        if node is not None:
+            address = node.address
+            offset = _follow_type(info, node.type_offset)
+            record = get_record_type(info, offset)
+            enum = get_enum_type(info, offset)
+        elif info and descriptor is None:
+            record = info.structs.get(name)
+            enum = info.enums.get(name)
+            if record is None and enum is None:
+                for alias, offset in info.typedefs.values():
+                    if alias == name:
+                        resolved = _follow_type(info, offset)
+                        record = get_record_type(info, resolved)
+                        enum = get_enum_type(info, resolved)
+                        if record or enum:
+                            break
+        if record:
+            return dict(name=name, found=True, type=record.name, kind=record.kind, size=record.size,
+                        address=address, members=[{k: v for k, v in asdict(m).items() if k != "type_offset"}
+                                                  for m in record.members])
+        if enum:
+            return dict(name=name, found=True, type=enum.name, kind="enum", size=enum.size, address=address,
+                        members=[{"name": label, "value": value} for value, label in enum.values.items()])
+        if descriptor:
+            return dict(name=name, found=True, type=descriptor.type_name, size=descriptor.size,
+                        address=descriptor.address, members=[])
+        return dict(name=name, found=False)
+
     def read_descriptor(self, path: str) -> SymbolDescriptor:
         descriptor = self.by_path(path, writable_only=False)
         if descriptor is not None:

@@ -125,8 +125,9 @@ def test_read_side_effects_and_narrow_access_are_not_silently_emulated():
     )
     items, _ = svd_watch_items(xml)
     assert all(
-        not any(x in n for x in ("BYTE", "HALF", "STATUS", "CMD")) for n in items
+        not any(x in n for x in ("BYTE", "STATUS", "CMD")) for n in items
     )
+    assert items["GPIOA.HALF"].size == 2 and items["GPIOA.HALF"].address == 0x4001080E
 
 
 @pytest.mark.parametrize("dim", ["0", "4097"])
@@ -175,7 +176,7 @@ def test_empty_saved_selection_and_unsupported_catalog_do_not_fall_back(tmp_path
         load_catalog(tmp_path)
     svd = tmp_path / "narrow.svd"
     svd.write_text(
-        "<device><name>NARROW</name><addressUnitBits>8</addressUnitBits><width>32</width><size>16</size><peripherals><peripheral><name>P</name><baseAddress>0x40000000</baseAddress><registers><register><name>R</name><addressOffset>0</addressOffset><access>read-only</access></register></registers></peripheral></peripherals></device>"
+        "<device><name>NARROW</name><addressUnitBits>8</addressUnitBits><width>32</width><size>8</size><peripherals><peripheral><name>P</name><baseAddress>0x40000000</baseAddress><registers><register><name>R</name><addressOffset>0</addressOffset><access>read-only</access></register></registers></peripheral></peripherals></device>"
     )
     with pytest.raises(ValueError, match="no supported"):
         load_catalog(tmp_path, svd=svd)

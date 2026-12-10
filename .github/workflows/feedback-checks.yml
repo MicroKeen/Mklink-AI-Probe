@@ -24,7 +24,7 @@ jobs:
       - name: Install test dependency
         shell: pwsh
         working-directory: Mklink-AI-Probe
-        run: ./scripts/build_workspace.ps1 -Action run -Executable python -ArgumentList @('-m', 'pip', 'install', 'pytest==8.4.2')
+        run: ./scripts/build_workspace.ps1 -Action run -Executable python -ArgumentList @('-m', 'pip', 'install', 'pytest==8.4.2', 'pyserial==3.5')
       - name: Check feedback queue and public Skill boundary
         shell: pwsh
         working-directory: Mklink-AI-Probe

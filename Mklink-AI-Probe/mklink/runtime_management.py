@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import time
+import secrets
 import json
 from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from starlette.routing import Mount
@@ -113,7 +114,13 @@ def install_management(app, control):
         control.views[key] = record
         try:
             await socket.accept()
-            await socket.send_json({'registered': True})
+            registration = {'registered': True}
+            local_window = ((owner or '').startswith('desktop-') or
+                            socket.headers.get('origin') == f"http://127.0.0.1:{control.info['port']}")
+            if record['presentation'] and local_window and owner != 'remote-gui':
+                record['operator_token'] = secrets.token_hex(24)
+                registration.update(operator_view=key, operator_token=record['operator_token'])
+            await socket.send_json(registration)
             while True:
                 message = await socket.receive()
                 if message['type'] == 'websocket.disconnect':

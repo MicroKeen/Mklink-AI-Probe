@@ -1,6 +1,11 @@
 import { API_BASE, IS_REMOTE, IS_TAURI } from './runtimeEndpoint'
 import type { GuiCommand } from './guiAutomation'
 
+let operatorView: { key: string, token: string } | undefined
+export function superwatchOperatorHeaders(): Record<string, string> {
+  return operatorView ? { 'X-MKLink-Operator-View': operatorView.key, 'X-MKLink-Operator-Token': operatorView.token } : {}
+}
+
 let windowKey: string | undefined
 export function runtimeWindowKey(): string {
   return windowKey ??= crypto.randomUUID()
@@ -30,6 +35,10 @@ export function startSharedRuntimeView(present?: (tab: string) => Promise<void>,
       if (socket !== current || stopped || suspended || IS_REMOTE || !present) return
       let message: any
       try { message = JSON.parse(event.data) } catch { return }
+      if (message?.registered && typeof message.operator_view === 'string' && typeof message.operator_token === 'string') {
+        operatorView = { key: message.operator_view, token: message.operator_token }
+        return
+      }
       if (message?.type === 'gui_request' && execute && typeof message.request_id === 'string' &&
           typeof message.expires_at === 'number' && message.expires_at * 1000 >= Date.now()) {
         let state: Record<string, unknown> = {}, error = '', ok = false
@@ -56,6 +65,7 @@ export function startSharedRuntimeView(present?: (tab: string) => Promise<void>,
     current.onclose = () => {
       if (socket !== current) return
       socket = null
+      operatorView = undefined
       // Only presence is retried. Remote sessions require explicit reconnection.
       if (!stopped && !suspended && !IS_REMOTE) retry = setTimeout(resume, 1000)
     }
@@ -64,6 +74,7 @@ export function startSharedRuntimeView(present?: (tab: string) => Promise<void>,
     clearTimeout(retry)
     const current = socket
     socket = null
+    operatorView = undefined
     current?.close()
   }
   const stop = () => {

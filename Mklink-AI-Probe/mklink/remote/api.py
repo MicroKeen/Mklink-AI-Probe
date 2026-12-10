@@ -702,20 +702,25 @@ def stop_dashboard_manager(state: dict[str, Any], dashboard: str, manager) -> No
 
 
 async def stop_dashboard_manager_transaction(
-    state: dict[str, Any], dashboard: str, manager,
+    state: dict[str, Any], dashboard: str, manager, *, operator_request=None,
 ) -> None:
     """Serialize stop with start and keep blocking joins off the event loop."""
     async with _dashboard_start_lock(state, dashboard):
         from mklink.runtime_api import active_operation
         shared = active_operation.get()
-        if shared:
+        local_stop = False
+        if operator_request is not None and dashboard == 'superwatch' and shared:
+            local_stop = shared[0].check_superwatch_stop(shared[1], operator_request, manager)
+        elif shared:
             shared[0].require_acquisition_control(dashboard, shared[1])
+        elif operator_request is not None and operator_request.headers.get('x-mklink-stop-ticket'):
+            raise HTTPException(409, '采集后台已改变，请重新点击停止。')
         manager._explicit_stop_version = getattr(manager, '_explicit_stop_version', 0) + 1
         await asyncio.to_thread(
             stop_dashboard_manager, state, dashboard, manager,
         )
         if shared:
-            shared[0].acquisition_stopped(dashboard)
+            shared[0].acquisition_stopped(dashboard, local_stop=local_stop)
 
 # Eager-import FastAPI types so that typing.get_type_hints() can resolve
 # annotations in closures (e.g. the /ws handler).  The module can still be
@@ -727,6 +732,11 @@ try:
     )
     from fastapi.middleware.cors import CORSMiddleware  # noqa: F401
     from pydantic import BaseModel, Field, StrictInt, StrictBool  # noqa: F401
+
+    class SystemViewRecordingRequest(BaseModel):
+        model_config = {"extra": "forbid"}
+        project: str | None = Field(None, max_length=4096)
+        directory: str | None = Field(None, max_length=4096)
 
     class ModbusTransactionRequest(BaseModel):
         model_config = {'extra': 'forbid'}
@@ -2751,21 +2761,23 @@ def create_app(
                           else await run_in_threadpool(device.set_debug_clock, requested_hz))
         except ValueError as error:
             raise HTTPException(status_code=400, detail=str(error)) from error
-        if save:
-            config = load_config(_state["project_root"]) or {}
-            mode = interface or (result.get('interface') if config.get('clock_interface') else None)
-            if mode in ('SWD', 'JTAG'):
-                from mklink.capture_clock import save_interface_clock
-                save_interface_clock(config, mode, requested_hz)
+        from mklink.capture_clock import requested_clock, save_interface_clock
+        config = dict(load_config(_state["project_root"]) or {})
+        mode = interface or (result.get('interface') if config.get('clock_interface') else None)
+        if mode in ('SWD', 'JTAG'):
+            save_interface_clock(config, mode, requested_hz)
+        else:
+            matching = next((key for key, value in PROFILES.items() if value == requested_hz), None)
+            if matching:
+                config["debug_speed"] = matching
             else:
-                matching = next((key for key, value in PROFILES.items() if value == requested_hz), None)
-                if matching:
-                    config["debug_speed"] = matching
-                else:
-                    config.pop("debug_speed", None)
-                config["swd_clock"] = str(requested_hz)
+                config.pop("debug_speed", None)
+            config["swd_clock"] = str(requested_hz)
+        if save:
             save_config(_state["project_root"], config)
-        return {**result, "stopped": stopped, "saved": save}
+        interfaces = {key: {**entry, "requested_hz": requested_clock(config, key)}
+                      for key, entry in result.get("interfaces", {}).items()}
+        return {**result, "requested_hz": requested_hz, "interfaces": interfaces, "stopped": stopped, "saved": save}
 
     @app.get("/api/device/debug-speed")
     async def get_debug_speed():
@@ -3332,10 +3344,18 @@ def create_app(
         return managers["systemview"].get_status()
 
     @app.post("/api/dash/systemview/recording/start")
-    async def systemview_recording_start(project: str | None = Body(None, embed=True, max_length=4096)):
+    async def systemview_recording_start(body: SystemViewRecordingRequest = Body(default=SystemViewRecordingRequest())):
         managers = get_managers()
         try:
-            return managers["systemview"].start_recording(project)
+            if body.directory is None:
+                return managers["systemview"].start_recording(body.project)
+            directory = Path(body.directory).expanduser()
+            if body.project is not None or not directory.is_absolute():
+                raise ValueError("Select one absolute recording directory or one project")
+            from mklink.work_files import capture_directory
+            return managers["systemview"].start_recording(directory=capture_directory(directory))
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
         except RuntimeError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
 
@@ -3345,9 +3365,14 @@ def create_app(
         return managers["systemview"].stop_recording()
 
     @app.get("/api/dash/systemview/history")
-    async def systemview_history():
-        managers = get_managers()
-        return {"points": managers["systemview"].get_history()}
+    async def systemview_history(session: str | None = Query(None), after: int | None = Query(None, ge=0),
+                                 limit: int = Query(200, ge=1, le=500)):
+        try:
+            return get_managers()["systemview"].read_history(session, after, limit, latest=True)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        except RuntimeError as exc:
+            raise HTTPException(409, str(exc)) from exc
 
     @app.get("/api/dash/systemview/history/cursor")
     async def systemview_history_cursor(
@@ -3378,7 +3403,15 @@ def create_app(
         from mklink.systemview_logs import list_systemview_logs
 
         logs = [item for root in systemview_log_roots() for item in list_systemview_logs(root)]
+        recorded = explicit_systemview_log()
+        if recorded and recorded.is_file() and not any(item['path'] == str(recorded) for item in logs):
+            from mklink.systemview_logs import _log_item
+            logs.append(_log_item(recorded))
         return {"logs": sorted(logs, key=lambda item: item['modified_at'], reverse=True)[:50]}
+
+    def explicit_systemview_log():
+        manager = get_managers()["systemview"]
+        return manager.explicit_log_path(_state.get("device") or _state.get("symbol_device"))
 
     @app.get("/api/dash/systemview/logs/download")
     async def systemview_log_download(path: str = Query(...), check: bool = False):
@@ -3389,6 +3422,8 @@ def create_app(
         )
 
         try:
+            recorded = explicit_systemview_log()
+            candidate = Path(path).resolve()
             for root in systemview_log_roots():
                 try:
                     resolved = resolve_systemview_log_download(root, path)
@@ -3396,8 +3431,11 @@ def create_app(
                 except SystemViewLogPathError:
                     continue
             else:
-                raise SystemViewLogPathError('SystemView log path is outside the project log directory or unsupported. '
-                                             '请选择当前用户工程 .mklink/logs/systemview 中的 JSONL 或摘要。')
+                if recorded and candidate in (recorded, recorded.with_name(recorded.stem + '-summary.txt')):
+                    resolved = candidate
+                else:
+                    raise SystemViewLogPathError('SystemView log path is outside the project log directory or unsupported. '
+                                                 '请选择当前用户工程 .mklink/logs/systemview 中的 JSONL 或摘要。')
             if check:
                 with resolved.open("rb"):
                     return {"name": resolved.name, "path": str(resolved)}
@@ -3483,21 +3521,29 @@ def create_app(
         return response
 
     @app.post("/api/dash/superwatch/stop")
-    async def superwatch_stop():
+    async def superwatch_stop(request: Request):
         managers = get_managers()
         await stop_dashboard_manager_transaction(
-            _state, "superwatch", managers["superwatch"],
+            _state, "superwatch", managers["superwatch"], operator_request=request,
         )
         return {"status": "stopped"}
+
+    from mklink.remote.superwatch_cache_api import router as superwatch_cache_router
+    app.include_router(superwatch_cache_router)
 
     @app.get("/api/dash/superwatch/recording/status")
     async def superwatch_recording_status():
         return get_managers()["superwatch"].recording_status()
 
     @app.post("/api/dash/superwatch/recording/start")
-    async def superwatch_recording_start(directory: str = Body(..., embed=True, min_length=1, max_length=4096)):
+    async def superwatch_recording_start(directory: str = Body(..., min_length=1, max_length=4096),
+                                        workspace: dict | None = Body(None)):
         try:
-            return await run_in_threadpool(get_managers()["superwatch"].start_recording, directory)
+            from mklink.watch_workspace import recording_layout
+            if workspace is None:
+                workspace = (await superwatch_workspace())['workspace']
+            layout = recording_layout(workspace)
+            return await run_in_threadpool(get_managers()["superwatch"].start_recording, directory, layout)
         except OSError as exc:
             from mklink.work_files import file_error
             raise HTTPException(400, file_error('创建 SuperWatch 工程日志', exc, directory)) from exc
@@ -4790,17 +4836,7 @@ def create_app(
         if not _state["device"] or not _state["device"].connected:
             raise HTTPException(status_code=400, detail="Device not connected")
         try:
-            descriptor = _require_symbol_catalog().by_path(name, writable_only=False)
-            if descriptor is None:
-                return {"name": name, "found": False}
-            return {
-                "name": name,
-                "found": True,
-                "type": descriptor.type_name,
-                "size": descriptor.size,
-                "address": descriptor.address,
-                "members": [],
-            }
+            return await run_in_threadpool(_require_symbol_catalog().type_info, name)
         except Exception as e:
             raise HTTPException(status_code=500, detail=str(e))
 

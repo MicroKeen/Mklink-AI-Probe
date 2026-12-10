@@ -18,6 +18,15 @@ describe('SuperWatch file replay', () => {
     expect(view.channels[0].segments).toEqual([0,0,1])
     expect([...view.channels[0].columns]).toEqual([0,0,0,0,0,1,1,1,1,1])
   })
+  it('splits a timestamped trace without shading it as confirmed loss and preserves normal slow sampling', () => {
+    const times = [0, .01, .02, .03, .04, .05, .25, .26, .27]
+    const data = parse('timestamp,a,b\n' + times.map((t,i) => [t,i,2*i].join(',')).join('\n'))
+    for (const channel of replayRange(data, 0, .27, .27, 100, ['a','b'], false).channels) {
+      expect(channel.segments).toEqual([0,0,0,0,0,0,1,1,1])
+      expect(channel.emptyIntervals).toEqual([.05,.25])
+      expect(channel.columns.some(Boolean)).toBe(false)
+    }
+  })
   it('keeps the raw samples at extrema of the converted curve during decimation', () => {
     const data = parse('timestamp,a\n0,-3\n1,-1\n2,0\n3,2\n')
     const range = replayRange(data, 0, 3, 3, 1, ['a'], false, { a: 'x^2' })

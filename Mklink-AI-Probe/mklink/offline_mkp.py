@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import re
 
 from mklink.offline_download import OfflineDownloadError
 
@@ -12,31 +13,34 @@ def is_package_project(payload):
         raise OfflineDownloadError('Unknown offline task format')
     if mode == 'mkp_v1' and payload.get('model') not in ('V3', 'V4'):
         raise OfflineDownloadError('MKP v1 requires a V3 or V4 downloader')
-    return mode == 'mkp_v1'
+    return mode == 'mkp_v1' or (mode == 'hpm_v1' and
+            ('serial_number' in payload or bool(payload.get('max_success_count'))))
 
 
 def is_host_package_preview(payload):
     """A host-only preview may read named host files / Pack assets, never resolve a probe volume."""
-    if (not isinstance(payload, dict) or payload.get('model') not in ('V3', 'V4') or payload.get('task_format') != 'mkp_v1'
-            or payload.get('programming_protocol', 'debug') != 'debug' or payload.get('port')):
+    if (not isinstance(payload, dict) or payload.get('model') not in ('V3', 'V4') or not is_package_project(payload)
+            or (payload.get('task_format') == 'mkp_v1' and payload.get('programming_protocol', 'debug') != 'debug')
+            or payload.get('port')):
         return False
     algorithms, firmwares = payload.get('algorithms'), payload.get('firmwares')
     if not isinstance(algorithms, list) or not isinstance(firmwares, list):
         return False
     def local_file(row):
         return isinstance(row.get('source_path'), str) and bool(row['source_path'].strip()) and row.get('upload_index') is None
+    from mklink.offline_download import is_catalog_algorithm
     for row in algorithms:
         if not isinstance(row, dict):
             return False
         kind = str(row.get('source_kind') or 'upload').casefold()
-        if not (kind == 'pack' or (kind == 'upload' and local_file(row))):
+        if not (kind == 'pack' or is_catalog_algorithm(row) or (kind == 'upload' and local_file(row))):
             return False
     return all(isinstance(row, dict) and local_file(row) for row in firmwares)
 
 
 def validate_project(payload, config):
     known = {
-        'task_format', 'model', 'target_part', 'board', 'port', 'script_name', 'package_directory', 'max_success_count',
+        'task_format', 'model', 'target_part', 'board', 'port', 'script_name', 'package_directory', 'max_success_count', 'serial_number',
         'automatic_programming', 'auto_download_count', 'wait_idcode_timeout_ms', 'swd_clock_hz',
         'erase_all_before_download', 'unlock_before_download', 'lock_after_download',
         'security_voltage_mv', 'option_bytes', 'programming_protocol', 'algorithms',
@@ -70,13 +74,34 @@ def _same_algorithm_token(selected, catalog_token):
             and target_from_source_token(selected).casefold() == target_from_source_token(catalog_token).casefold())
 
 
-def compile_project(payload, config, firmware_sources, algorithm_sources, services, *, for_use=True):
+def _can_fill_flash_pages(algorithm, file_name, records, regions, board_external):
+    """Accept the validated firmware window, including an external board loader."""
+    start = algorithm.flash_base
+    end = start + algorithm.flash_size
+    mapped = [region for region in regions if region.start < end and start < region.end]
+    if not (mapped or board_external):
+        return False
+    if any(not region.is_flash or not region.writable or region.unsafe_sector_erase for region in mapped):
+        return False
+    # Some Packs expose option bytes and one-time storage as writable Flash.
+    names = [file_name, *(item.file_name for item in records), *(region.name for region in mapped)]
+    return not any(re.search(r'option|otp|fuse|uicr|ficr|(?:^|[^a-z])(?:opt|ob)(?:[^a-z]|$)', name, re.I)
+                   for name in names)
+
+
+def compile_project(payload, config, firmware_sources, algorithm_sources, services, *, for_use=True, limited_inner=False):
+    if config.hpm_binary:
+        from mklink.hpm_package import compile_package
+        package = compile_package(config, firmware_sources, secure_inner=limited_inner)
+        if 'expected_package_sha256' in payload and hashlib.sha256(package).hexdigest() != payload['expected_package_sha256']:
+            raise OfflineDownloadError('HPM 烧录包与预览不一致，请重新预览。')
+        return package
     from mklink.cmsis_dap.algorithm_catalog import discover_flash_algorithms
     from mklink.cmsis_dap.images import ImageInspector
     from mklink.flm_compiler import compile_flm
     from mklink.mkp import build_offline_groups
-    from mklink.probe_info import OPTION_POWER_CYCLE_MASK
-    from mklink.mkp_target import resolve_job_checks
+    from mklink.probe_info import OPTION_POWER_CYCLE_MASK, PACKAGE_V1_MASK
+    from mklink.mkp_target import offline_preparation, resolve_job_checks
     from mklink.cmsis_dap.h7_dualcore import uses_cm7_flash
     from mklink.profiles import resolve_attach_profile
     from mklink.remote.offline_download_api import _merged_flash_ranges
@@ -86,6 +111,8 @@ def compile_project(payload, config, firmware_sources, algorithm_sources, servic
     control_profile = control.resolve(config.target_part)
     small_dual = bool(control_profile and control.small_g4(*control_profile))
     validate_project(payload, config)
+    if config.max_success_count and (not limited_inner or not config.firmwares):
+        raise OfflineDownloadError('设置累计成功上限后须提供原始固件、制包方凭据和普通 V3/V4 的设备授权。')
     if for_use and config.reset_after_download and config.reset_mode == 'power_cycle':
         if type(payload.get('confirm_restore_voltage_mv')) is not int or payload['confirm_restore_voltage_mv'] != config.reset_voltage_mv:
             raise OfflineDownloadError(f'Confirm this package restore voltage explicitly: {config.reset_voltage_mv} mV')
@@ -97,6 +124,8 @@ def compile_project(payload, config, firmware_sources, algorithm_sources, servic
         flash_ranges = _merged_flash_ranges(regions)
         catalog = discover_flash_algorithms(target_part, paths=services.paths)
     groups = {}
+    page_fill_algorithms = []
+    serial_groups = []
     algorithms = {item.id.casefold(): item for item in config.algorithms}
 
     def image_parts():
@@ -152,6 +181,12 @@ def compile_project(payload, config, firmware_sources, algorithm_sources, servic
                 if config.erase_all_before_download:
                     raise OfflineDownloadError('Chip erase exceeds the selected target or bank capacity')
                 algorithm = algorithm.limit_flash(selected.flash_base, limit - selected.flash_base)
+            if _can_fill_flash_pages(algorithm, selected.file_name, records, regions, board_external):
+                if algorithm.min_program_unit is None:
+                    page_fill_algorithms.append(algorithm)
+                serial = config.serial_number
+                if serial and selected.flash_base <= serial.address and serial.address + serial.width <= limit:
+                    serial_groups.append(selected.id)
             groups[selected.id] = (algorithm, [], limit)
         algorithm, segments, limit = groups[selected.id]
         for address, data in additions:
@@ -162,6 +197,23 @@ def compile_project(payload, config, firmware_sources, algorithm_sources, servic
             if first < algorithm.flash_base or last > limit:
                 raise OfflineDownloadError(f'Physical erase range exceeds the selected part or bank: {firmware.file_name}')
             segments.append((address, data))
+    if config.serial_number:
+        if len(serial_groups) != 1:
+            raise OfflineDownloadError('序列号地址和完整宽度须位于唯一的已选普通 Flash 算法范围内。')
+        algorithm, segments, limit = groups[serial_groups[0]]
+        serial = config.serial_number
+        # Check the original image before adding placeholders for sparse HEX input.
+        cursor = serial.address
+        while cursor < serial.address + serial.width:
+            start, end = algorithm.sector_bounds(cursor)
+            if start < algorithm.flash_base or end > limit:
+                raise OfflineDownloadError('序列号所在擦除扇区超出所选 Flash 范围。')
+            if not any(address < end and start < address + len(data) for address, data in segments):
+                raise OfflineDownloadError(
+                    f'序列号字段超出固件使用的扇区：0x{start:08X}–0x{end - 1:08X} 内没有原始固件数据。'
+                    '请将整个字段放在固件使用的扇区内。')
+            cursor = end
+        serial.reserve_gaps(segments, algorithm.erased_value)
     if config.erase_all_before_download and len(groups) > 1:
         raise OfflineDownloadError('Select a single Flash bank for chip erase, or use sector erase')
     before, after = [], []
@@ -248,6 +300,9 @@ def compile_project(payload, config, firmware_sources, algorithm_sources, servic
     job_algorithms = [algorithm for algorithm, _, _ in groups.values()]
     job_algorithms.extend(algorithm for algorithm, _ in before + after if algorithm is not None)
     checks = resolve_job_checks(target_part, job_algorithms) if job_algorithms or not required & control.MASK else ()
+    preparation = offline_preparation(config.model, target_part) if groups else None
+    if preparation:
+        checks = tuple(dict.fromkeys((*preparation.checks, *checks)))
     if required & control.MASK:
         checks = tuple(dict.fromkeys((*control.identity(*control_profile), *checks)))
         if config.security and config.security.family == 'stm32-control-rdp1':
@@ -270,7 +325,7 @@ def compile_project(payload, config, firmware_sources, algorithm_sources, servic
         mode = 0
     if config.automatic_programming:
         from .probe_info import AUTOMATIC_BOARD_CHANGE
-        required |= 1 << 17  # Native offline job executor.
+        required |= PACKAGE_V1_MASK
         required_page1 |= AUTOMATIC_BOARD_CHANGE
     policy = (0 if config.automatic_programming else config.auto_download_count, config.wait_idcode_timeout_ms,
               config.beep_duration_ms if config.beep_on_completion else 0,
@@ -280,9 +335,12 @@ def compile_project(payload, config, firmware_sources, algorithm_sources, servic
         erase_mode='chip' if config.erase_all_before_download else 'sector',
         clock_hz=config.swd_clock_hz, verify=config.verify_after_download,
         reset_run=False, attach_profile=profile, checks=checks, policy=policy,
-        required_features=required or None, required_feature_page1=required_page1,
+        required_features=required or None, required_feature_page1=required_page1, page_fill_algorithms=page_fill_algorithms,
+        preparation_reset=preparation.reset if preparation else None,
+        serial_number=config.serial_number, secure_inner=limited_inner,
         before_actions=before, after_actions=after, uses_cm7_flash=uses_cm7_flash(target_part),
-        connect_under_reset=payload.get('connect_under_reset', False), max_success_count=payload.get('max_success_count'),
+        connect_under_reset=payload.get('connect_under_reset', False),
+        max_success_count=None if limited_inner else config.max_success_count,
     )
     if 'expected_package_sha256' in payload and hashlib.sha256(package).hexdigest() != payload['expected_package_sha256']:
         raise OfflineDownloadError('Package inputs changed since preview; preview and confirm the new package')

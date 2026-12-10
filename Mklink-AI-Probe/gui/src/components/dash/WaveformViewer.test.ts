@@ -4,6 +4,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { nextTick, shallowRef } from 'vue'
 import WaveformViewer from './WaveformViewer.vue'
+import { formatWatchValue } from '../../lib/formatWatchValue'
 import { StreamType } from '../../lib/stream/protocol'
 import { StreamDecoder, type WorkerOutput } from '../../workers/streamDecoder.worker'
 import { interaction } from '../../lib/frontendControl'
@@ -172,7 +173,7 @@ async function loadRttViewerRuntime(
   })
   vi.stubGlobal('t', (key: string) => key)
   ;(globalThis as any).CONFIG = {
-    maxPoints: capacity, title: 'test', mode, lang: 'en', deviceConnected: true,
+    maxPoints: capacity, title: 'test', mode, lang: 'en', deviceConnected: true, formatWatchValue,
   }
   ;(window as any).__ringToArrayCalls = 0
   ;(window as any).__ringPointVisits = 0
@@ -341,6 +342,30 @@ describe('WaveformViewer VOFA binary transport', () => {
       expect(probe.serializeState().workspace.panes).toHaveLength(1)
     } finally { runtime.viewer.endReplay(); window.removeEventListener('mklink:workspace-split', sharedEdit); runtime.cleanup() }
   })
+  it('opens recorded groups in order, moves individual channels, and reuses matching live groups for legacy logs', async () => {
+    const runtime = await loadRttViewerRuntime('SuperWatch')
+    const { viewer } = runtime
+    const panes = [{ id: 'main', name: 'Main' }, { id: 'live', name: 'Live' }]
+    const live = { version: 2, defaultGroup: 'main', groups: panes, panes, signals: { a: { pane: 'live' } } }
+    const channels = ['a', 'b', 'c'].map(name => ({ name }))
+    const metadata = { duration: 1, rows: 3, channels }
+    try {
+      viewer.setWorkspace(live)
+      viewer.beginReplay({ ...metadata, layout: { groups: [{ name: 'A' }, { name: 'B' }], defaultGroup: 1, members: { a: [0, 2], b: [0, 1] } } }, vi.fn())
+      expect(viewer.replayGroups().map((g: any) => [g.name, g.channels])).toEqual([['A', ['b', 'a']], ['B', ['c']]])
+      await viewer.execute('waveform.plot', { command: 'add', label: 'Pair' })
+      const group = viewer.replayGroups()[2].id
+      for (const name of ['a','c']) await viewer.execute('waveform.plot', { command: 'assign', name, group })
+      expect(viewer.replayGroups()[2].channels).toEqual(['a','c'])
+      expect(viewer.replayGroups()[0].channels).toEqual(['b'])
+      viewer.endReplay()
+      viewer.beginReplay(metadata, vi.fn())
+      expect(viewer.replayGroups().map((g: any) => [g.name, g.channels])).toEqual([['Main', ['b','c']], ['Live', ['a']]])
+      viewer.endReplay()
+      expect(runtime.probe.serializeState().workspace).toEqual(live)
+    } finally { runtime.cleanup() }
+  })
+
   it('replays in the original canvas, isolates live updates, and restores the current live channels', async () => {
     const runtime = await loadRttViewerRuntime('SuperWatch')
     try {
@@ -550,7 +575,7 @@ describe('WaveformViewer VOFA binary transport', () => {
     }
   })
 
-  it('releases the hidden waveform reader and ignores late status and producer starts until visible again', async () => {
+  it('ignores late status and producer starts while hidden without releasing SuperWatch history', async () => {
     let resolveStatus!: (value: Response) => void
     const fetchMock = vi.spyOn(globalThis, 'fetch')
       .mockImplementationOnce(() => new Promise<Response>(resolve => { resolveStatus = resolve }))
@@ -561,7 +586,7 @@ describe('WaveformViewer VOFA binary transport', () => {
       expect(mocks.binary.start).not.toHaveBeenCalled()
       await wrapper.setProps({ active: true })
       await wrapper.setProps({ active: false })
-      expect(mocks.binary.stop).toHaveBeenCalledOnce()
+      expect(mocks.binary.stop).not.toHaveBeenCalled()
       resolveStatus(new Response(JSON.stringify({ items: [] })))
       window.dispatchEvent(new CustomEvent('mklink:vofa-stream-state', { detail: 'running' }))
       await new Promise(resolve => setTimeout(resolve, 0))
@@ -573,6 +598,20 @@ describe('WaveformViewer VOFA binary transport', () => {
       wrapper.unmount()
       fetchMock.mockRestore()
     }
+  })
+
+  it('keeps the active reader and frozen history across a dashboard tab switch', async () => {
+    const wrapper = mount(WaveformViewer, { props: { mode: 'SuperWatch', deviceConnected: true } })
+    try {
+      await new Promise(resolve => setTimeout(resolve, 0))
+      expect(mocks.binary.start).toHaveBeenCalled()
+      mocks.binary.reset.mockClear()
+      await wrapper.setProps({ active: false })
+      await wrapper.setProps({ active: true })
+      await new Promise(resolve => setTimeout(resolve, 0))
+      expect(mocks.binary.stop).not.toHaveBeenCalled()
+      expect(mocks.binary.reset).not.toHaveBeenCalled()
+    } finally { wrapper.unmount() }
   })
 
   it('keeps SuperWatch subscribed after stop so another GUI can restart it', async () => {
@@ -1667,7 +1706,7 @@ describe('VOFA viewer hot path source guard', () => {
   it('uses the application language and does not inject a local language button', () => {
     const componentSource = fs.readFileSync('src/components/dash/WaveformViewer.vue', 'utf8')
 
-    expect(componentSource).toContain("import { language } from '../../composables/useLanguage'")
+    expect(componentSource).toMatch(/import \{[^}]*\blanguage\b[^}]*\} from '\.\.\/\.\.\/composables\/useLanguage'/)
     expect(componentSource).not.toContain('id="btn-lang-toggle"')
   })
 
@@ -2446,6 +2485,33 @@ describe('VOFA viewer hot path source guard', () => {
     }
   })
 
+  it('orders hover values by visible pane and signal order after group moves or hiding a trace', async () => {
+    const runtime = await loadRttViewerRuntime('SuperWatch', 1024)
+    try {
+      const names = ['C','D','A','B']
+      const panes = [{id:'top', name:'电流', height:200}, {id:'bottom', name:'角度', height:200}]
+      const workspace = {version:2, defaultGroup:'top', groups:panes, panes,
+        signals:{A:{pane:'top', order:2}, D:{pane:'top', order:1}, B:{pane:'bottom'}, C:{pane:'bottom'}}}
+      runtime.viewer.configureBinaryChannels(names.map(name => ({name})))
+      runtime.viewer.setWorkspace(workspace)
+      runtime.viewer.acceptBinaryBatch({sequence:1n, timestampNs:600_000_000n, itemCount:601, channelCount:4,
+        layout:'sample-major-float32', times:Float64Array.from({length:601}, (_,i)=>i).buffer,
+        values:new Float32Array(601*4).fill(1).buffer})
+      runtime.viewer.renderBinaryFrame()
+      runtime.probe.hover.active = true
+      const readout = () => {
+        document.getElementById('chart')!.dispatchEvent(new MouseEvent('mousemove',{clientX:400,clientY:100}))
+        return [...document.querySelectorAll('#tooltip .tooltip-group,#tooltip .tooltip-label')].map(el=>el.textContent)
+      }
+      expect(readout()).toEqual(['电流','D:','A:','角度','C:','B:'])
+      runtime.viewer.setWorkspace({...workspace, panes:[...panes].reverse()})
+      runtime.viewer.setHiddenChannels(['C'])
+      expect(readout()).toEqual(['角度','B:','电流','D:','A:'])
+      runtime.viewer.setHiddenChannels(['B','C'])
+      expect(readout()).toEqual(['D:','A:'])
+    } finally { runtime.cleanup() }
+  })
+
   it('toggles the SuperWatch hover probe with a plain-left plot click', async () => {
     mocks.binary.waveformBatch = shallowRef(null)
     mocks.binary.envelope = shallowRef(null)
@@ -2460,7 +2526,7 @@ describe('VOFA viewer hot path source guard', () => {
       runtime.viewer.configureBinaryChannels([{ name: 'A' }, { name: 'B' }])
       expect(runtime.viewer.acceptBinaryBatch({
         sequence: 1n, timestampNs: 3_000_000n, itemCount: 601, channelCount: 2,
-        layout: 'sample-major-float32', values: Float32Array.from({length: 1202}, (_, i) => i % 2 ? 7 : 31).buffer,
+        layout: 'sample-major-float32', values: Float32Array.from({length: 1202}, (_, i) => i % 2 ? 7.125 : 31.125).buffer,
         times: Float64Array.from({length: 601}, (_, i) => i).buffer,
       })).toBe(true)
       runtime.viewer.renderBinaryFrame()
@@ -2480,6 +2546,7 @@ describe('VOFA viewer hot path source guard', () => {
       const focus = canvas.dataset.focusedCurve
       expect(['A', 'B']).toContain(focus)
       expect([...document.querySelectorAll('.tooltip-label')].map(el => el.textContent)).toEqual([focus + ':'])
+      expect(document.querySelector('.tooltip-value')?.textContent).toBe(focus === 'A' ? '31.12500' : '7.125000')
       expect(runtime.probe.hover.active).toBe(true)
       clickPlot()
       expect(canvas.dataset.focusedCurve).toBe('')
@@ -2821,7 +2888,7 @@ describe('VOFA viewer hot path source guard', () => {
   })
 
   it('stops collection directly and surfaces stop failures inline', () => {
-    const stopHandler = viewerSource.match(/function stopCollection\(context\)[\s\S]*?\n}/)?.[0] ?? ''
+    const stopHandler = viewerSource.match(/function stopCollection\(context, manual\)[\s\S]*?\n}/)?.[0] ?? ''
     expect(stopHandler).not.toContain('confirm(')
     expect(stopHandler).toContain('showControlError')
   })
@@ -4408,6 +4475,37 @@ describe('independent semantic waveform panels', () => {
   })
 })
 
+
+it('asks before a local button stops shared sampling and keeps the paused view on cancel', async () => {
+  let running = true
+  const request = vi.fn(async (_url: string, options: RequestInit = {}) => {
+    if (!_url.endsWith('/stop')) return new Response(JSON.stringify({ running }))
+    const ticket = new Headers(options.headers).get('X-MKLink-Stop-Ticket')
+    if (ticket === 'capture-ticket') {
+      running = false
+      return new Response(JSON.stringify({ status: 'stopped' }))
+    }
+    return new Response(JSON.stringify({ detail: { reason: 'confirm_shared_superwatch_stop', ticket: 'capture-ticket' } }), { status: 409 })
+  })
+  const runtime = await loadRttViewerRuntime('SuperWatch', 32, request as any)
+  const confirm = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true)
+  Object.assign((globalThis as any).CONFIG, { confirmSharedStop: confirm, superwatchOperatorHeaders: () => ({ 'X-MKLink-Operator-View': 'window' }) })
+  try {
+    await flushPromises()
+    runtime.probe.syncStatus({ running: true })
+    document.getElementById('btn-pause')!.click()
+    document.getElementById('btn-stop')!.click()
+    await flushPromises()
+    expect(confirm).toHaveBeenCalledTimes(1)
+    expect(running).toBe(true)
+    expect(runtime.probe.collectionState().state).toBe('paused')
+    document.getElementById('btn-stop')!.click()
+    await flushPromises()
+    expect(confirm).toHaveBeenCalledTimes(2)
+    await vi.waitFor(() => expect(runtime.probe.collectionState().state).toBe('stopped'))
+    expect(running).toBe(false)
+  } finally { runtime.cleanup() }
+})
 
 it('reports real shared acquisition responses and propagates failures to semantic callers', async () => {
   const request = vi.fn(async (url: any) => ({ ok: true, json: async () => String(url).endsWith('/interval') ? { interval: 0.002 } : { state: 'running', shared: true } }))

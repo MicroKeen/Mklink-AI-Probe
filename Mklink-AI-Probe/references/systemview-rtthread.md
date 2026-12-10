@@ -148,8 +148,7 @@ GUI 中可直接在 RTOS Trace 页输入 RTT 地址或点击 **Auto Search**，�
 RTT View。若任一页面搜索或修改了地址，另一页面会立即复用；新打开的页面也会从
 持久化设置读取同一地址。
 
-MCP（Agent）等价：`systemview_start` / `capture_systemview` / `systemview_analyze` /
-`systemview_report` / `systemview_integrate`。
+共享 MCP 用 `systemview(action="start", arguments=...)` 开始采集，用 `history` 读取事件，结束时用 `stop`。已有捕获数据可交给 `systemview_decode` 解码，再用 `systemview_analyze_events` 统计事件。生成 HTML 报告用 CLI 的 `systemview-report`，工程集成用 `systemview-integrate`。
 
 ### 任务名 / µs / 秒率（不依赖开机 INIT 包）
 

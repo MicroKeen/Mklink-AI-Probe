@@ -30,6 +30,39 @@ def rechecksum(package):
     return bytes(package)
 
 
+@pytest.mark.parametrize('damage', ['cm7', 'base', 'page1', 'only_check16', 'zero_mask'])
+def test_preparation_reset_rejects_conflicting_or_unguarded_job(algorithm, damage):
+    check = (32, 0x50004004, 0xffff, 1)
+    job = bytearray(build_offline_groups([(algorithm, [(BASE, b'1234')])], checks=[check],
+                                        preparation_reset='vectreset'))
+    requirement, identity = records(job)[:2]
+    if damage == 'cm7':
+        job[16] |= 8
+    elif damage == 'base':
+        struct.pack_into('<I', job, requirement[3], 1)
+    elif damage == 'page1':
+        struct.pack_into('<I', job, requirement[3] + 4, 1)
+    elif damage == 'only_check16':
+        struct.pack_into('<I', job, 32 + 16, 6)
+    else:
+        struct.pack_into('<I', job, identity[3], 0)
+    with pytest.raises(ValueError):
+        inspect_package(rechecksum(job))
+
+
+def test_preparation_reset_combines_required_capabilities_and_keeps_completion(algorithm):
+    groups = [(algorithm, [(BASE, b'1234')])]
+    options = dict(checks=[(32, 0x50004004, 0xffffffff, 0x48001)], reset_run=False,
+                   policy=(1, 1000, 0, 1, 0), required_features=4, required_feature_page1=16)
+    before = inspect_package(build_offline_groups(groups, **options))
+    after = inspect_package(build_offline_groups(groups, preparation_reset='vectreset', **options))
+    assert 'preparation_reset' not in before and after['preparation_reset'] == 'vectreset'
+    assert after['required_features'] == (1 << 17) | 4
+    assert after['required_feature_page1'] == 0x210
+    assert after['policy'] == before['policy']
+    assert 'preparation_reset' not in inspect_package(build_online_job(algorithm, groups[0][1], action='program'))
+
+
 def test_sparse_program_is_deterministic_and_does_not_erase_hole(algorithm):
     image = [(BASE + 2080, b'hi'), (BASE + 10, b'bar'), (BASE, b'foo')]
     inputs = {'clock_hz': 30_000_000, 'checks': f103_identity_checks('STM32F103RET6')}
@@ -169,3 +202,30 @@ def test_unknown_write_granule_requires_original_fully_covered_pages():
                      [(BASE, b'x'*16), (BASE+17, b'y'*111)]):
         with pytest.raises(ValueError, match='complete aligned physical pages'):
             build_offline_job(unknown, segments)
+        with pytest.raises(ValueError, match='complete aligned physical pages'):
+            build_online_job(unknown, segments, action='program')
+
+
+@pytest.mark.parametrize('mode', ['sector', 'chip'])
+def test_offline_unknown_unit_completes_only_touched_pages(mode):
+    algo = replace(compile_flm(flm_fixture(), **RAM), erased_value=0)
+    image = [(BASE+3, b'A'), (BASE+127, b'BC'), (BASE+130, b'D'), (BASE+3074, b'E')]
+    package = build_offline_groups([(algo, reversed(image))], erase_mode=mode, page_fill_algorithms=[algo])
+    written = [(a-BASE, package[o:o+n]) for k, a, n, o in records(package) if k == 4]
+    first = bytearray(256)
+    first[3], first[127:129], first[130] = ord('A'), b'BC', ord('D')
+    assert written == [(0, first), (3072, bytes(2) + b'E' + bytes(125))]
+    assert [(k, a-BASE, n) for k, a, n, _ in records(package) if k in (2, 3)] == (
+        [(2, 0, 512), (2, 3072, 1024)] if mode == 'sector' else [(3, 0, 4096)])
+
+
+def test_page_completion_cannot_extend_the_erase_plan_or_flash_window():
+    algo = compile_flm(flm_fixture(page=1024), **RAM)
+    def package(segments):
+        return build_offline_groups([(algo, segments)], page_fill_algorithms=[algo])
+    with pytest.raises(ValueError, match='preceding erases'):
+        package([(BASE+1, b'A')])
+    assert inspect_package(package([(BASE+1, b'A'), (BASE+513, b'B')]))['erase_bytes'] == 1024
+    algo = compile_flm(flm_fixture(page=768), **RAM)
+    with pytest.raises(ValueError, match='outside|beyond'):
+        package([(BASE+4095, b'A')])

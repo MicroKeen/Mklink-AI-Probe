@@ -1243,13 +1243,15 @@ class PyOcdBackend:
                 # CoreSight enumeration runs while reset is asserted. Some
                 # targets cannot reliably acknowledge the normal high-speed
                 # clock in this state. Restore the requested rate after init.
-                connect_frequency = min(frequency, 4_000_000) if connect_mode == "under-reset" else frequency
+                connect_frequency = min(frequency, 1_000_000) if connect_mode == "under-reset" else frequency
                 options = {
                     "target_override": session_target,
                     "frequency": connect_frequency,
                     "connect_mode": connect_mode,
                     "auto_unlock": False,
                 }
+                if connect_mode == "under-reset":
+                    options["dap_protocol"] = "swd"
                 if profile is not None:
                     # Session loads project files and changes the process cwd before we install the delegate.
                     options.update(resume_on_disconnect=False, no_config=True,
@@ -1294,6 +1296,12 @@ class PyOcdBackend:
                         profile, delegate, observe_before_halt=profile.flash_prepare == "halt" and connect_mode == "halt",
                     )
                     delegate = profile_delegate
+                under_reset = None
+                if connect_mode == "under-reset":
+                    from .under_reset import UnderResetDelegate
+
+                    under_reset = UnderResetDelegate(delegate, target)
+                    delegate = under_reset
                 session.delegate = _TraceStateDelegate(delegate)
                 nrf54l_recovery_connect = (
                     security_family == "nrf54l15-ctrl-ap" and connect_mode == "attach"
@@ -1303,6 +1311,8 @@ class PyOcdBackend:
                     # debug port until the explicit unlock action is reached.
                     session.open(init_board=False)
                     session.target.dp.connect()
+                elif under_reset is not None:
+                    under_reset.open(session)
                 else:
                     session.open()
                 if uses_cm7_flash(target):
@@ -2695,7 +2705,9 @@ class PyOcdBackend:
             self._require_session().options["resume_on_disconnect"] = False
         if dual_h7:
             prepare_h7_flash(target, hardware_reset=self._reset_mode == "hardware")
-        else:
+        elif (self._connection_arguments or {}).get("connect_mode") != "under-reset" or not target.is_halted():
+            # Under-reset already caught the core at reset. Repeating hardware
+            # reset here can let the application reclaim the SWD pins.
             target.reset_and_halt()
         # Some probes/targets acknowledge a software reset while retaining the
         # running RTOS context. Do not erase and then run an FLM on its PSP or
@@ -2996,6 +3008,34 @@ class PyOcdBackend:
         finally:
             if not initialized:
                 flash.uninit()
+
+    def finish_under_reset_hardware_job(self) -> bool:
+        """Release debug resources before the application can reclaim SWD."""
+        with self._lock:
+            if self._security_family or self._flash_profile or uses_cm7_flash(
+                    (self._connection_arguments or {}).get("target", "")):
+                return False
+            session = self._require_session()
+            session.options["resume_on_disconnect"] = False
+            probe = session.probe
+            try:
+                session.board.uninit()
+                # Verify both physical pin levels. SWD reads after release may
+                # legitimately fail once the new firmware configures its GPIO.
+                try:
+                    probe.assert_reset(True)
+                    probe.flush()
+                    time.sleep(0.05)
+                    if not probe.is_reset_asserted():
+                        raise RuntimeError("nRESET did not assert")
+                finally:
+                    probe.assert_reset(False)
+                    probe.flush()
+                if probe.is_reset_asserted():
+                    raise RuntimeError("nRESET did not release")
+            except Exception as exc:
+                raise self._mapped_error(exc, FlashErrorCode.RESET_FAIL) from None
+            return True
 
     def reset_run(self, reset_mode: Optional[str] = None) -> None:
         with self._lock:

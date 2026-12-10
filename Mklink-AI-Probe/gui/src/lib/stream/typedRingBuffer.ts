@@ -1,3 +1,5 @@
+import { type SampleCadence, TIME_GAP } from '../../../../mklink/static/sample_cadence.js'
+
 export interface VisibleRangeDestination {
   readonly times: Float64Array
   readonly values: Float32Array
@@ -11,6 +13,7 @@ export interface RingBufferSnapshot {
 export interface TypedRingBufferSnapshot {
   readonly times: Float64Array
   readonly values: Float32Array
+  readonly boundaries: Uint8Array
 }
 
 export interface NumericEnvelopeSelection {
@@ -24,6 +27,7 @@ export interface NumericEnvelopeSelection {
     readonly maxIntervalMs: number | null
     readonly intervalCount: number
     readonly gapCount: number
+    readonly emptyIntervals: number[]
     readonly columns: Uint8Array
   }
 }
@@ -175,7 +179,7 @@ export class TypedRingBuffer {
   }
 
   /** Append sample-major values: sample 0 channels, then sample 1 channels. */
-  appendBatch(timestamps: Float64Array, sampleMajorValues: Float32Array, boundaries?: Uint8Array): void {
+  appendBatch(timestamps: Float64Array, sampleMajorValues: Float32Array, boundaries?: Uint8Array, cadence?: SampleCadence, requestedPeriod = 0): void {
     if (sampleMajorValues.length !== timestamps.length * this.channelCount) {
       throw new RangeError('sample-major values must contain channelCount values per timestamp')
     }
@@ -185,7 +189,7 @@ export class TypedRingBuffer {
       this.append(
         timestamps[sample],
         sampleMajorValues.subarray(offset, offset + this.channelCount),
-        boundaries?.[sample] ?? 0,
+        (boundaries?.[sample] ?? 0) | (cadence?.observe(timestamps[sample], requestedPeriod) ? TIME_GAP : 0),
       )
     }
   }
@@ -274,22 +278,23 @@ export class TypedRingBuffer {
     const span = end > start ? end - start : 1
     const timing = gapThresholdMs === undefined ? undefined : {
       thresholdMs: gapThresholdMs, maxIntervalMs: null as number | null,
-      intervalCount: 0, gapCount: 0, columns: new Uint8Array(pixelWidth),
+      intervalCount: 0, gapCount: 0, emptyIntervals: [] as number[], columns: new Uint8Array(pixelWidth),
     }
     const gapStarts: number[] | undefined = timing ? [] : undefined
     let previousTime = first > 0 ? this.timeAt(first - 1) : Number.NaN
     // Inspect original neighbours, never distances between decimated points.
     // Boundary-spanning intervals count even when the viewport is entirely
     // inside a gap. Pixel coverage is bounded; the exact count is independent.
-    const inspectInterval = (previous: number, timestamp: number, logical: number): void => {
+    const inspectInterval = (previous: number, timestamp: number, logical: number, slot: number): void => {
       if (!timing || !Number.isFinite(previous) || timestamp <= start || previous >= end || end <= start) return
       const interval = timestamp - previous
       if (!(interval > 0)) return
       timing.intervalCount++
-      timing.maxIntervalMs = Math.max(timing.maxIntervalMs ?? 0, interval)
-      const reason = this.boundaries[(this.startSlot + logical) % this.capacity]
+      if (interval > (timing.maxIntervalMs ?? 0)) timing.maxIntervalMs = interval
+      const reason = this.boundaries[slot]
       if (!reason) return
       gapStarts!.push(logical)
+      timing.emptyIntervals.push(previous, timestamp)
       // Unknown wire continuity breaks the line, but does not claim lost
       // samples. Elapsed time alone never paints a loss region.
       if (!(reason & 1)) return
@@ -299,15 +304,20 @@ export class TypedRingBuffer {
       timing.columns.fill(1, left, right)
     }
 
+    // The viewport is already bounded in logical order. Walk physical slots
+    // once, sharing the same row offset across channels in the drawing hot path.
+    let slot = (this.startSlot + first) % this.capacity
     for (let logical = first; logical < afterLast; logical += 1) {
-      const timestamp = this.timeAt(logical)
-      if (timing) inspectInterval(previousTime, timestamp, logical)
+      const timestamp = this.timestamps[slot]
+      const valueOffset = slot * this.channelCount
+      if (timing) inspectInterval(previousTime, timestamp, logical, slot)
+      if (++slot === this.capacity) slot = 0
       previousTime = timestamp
       const relative = Math.max(0, Math.min(span, timestamp - start))
       const bucket = Math.min(pixelWidth - 1, Math.floor(relative / span * pixelWidth))
       for (let channel = 0; channel < this.channelCount; channel += 1) {
         const bucketIndex = channel * pixelWidth + bucket
-        const raw = this.valueAt(logical, channel)
+        const raw = this.values[valueOffset + channel]
         const value = transforms?.[channel] ? transforms[channel](raw) : raw
         if (!Number.isFinite(value)) continue
         if (minIndices[bucketIndex] < 0 || value < minValues[bucketIndex]) {
@@ -320,7 +330,7 @@ export class TypedRingBuffer {
         }
       }
     }
-    if (timing && afterLast < this.sampleCount) inspectInterval(previousTime, this.timeAt(afterLast), afterLast)
+    if (timing && afterLast < this.sampleCount) inspectInterval(previousTime, this.timestamps[slot], afterLast, slot)
 
     const logicalIndices = new Uint32Array(pixelWidth * this.channelCount * 2)
     const segmentIds = timing ? new Uint32Array(logicalIndices.length) : undefined
@@ -382,16 +392,17 @@ export class TypedRingBuffer {
   copyAll(): TypedRingBufferSnapshot {
     const times = new Float64Array(this.sampleCount)
     const values = new Float32Array(this.sampleCount * this.channelCount)
-    for (let logical = 0; logical < this.sampleCount; logical += 1) {
-      const slot = (this.startSlot + logical) % this.capacity
-      times[logical] = this.timestamps[slot]
-      const sourceOffset = slot * this.channelCount
-      values.set(
-        this.values.subarray(sourceOffset, sourceOffset + this.channelCount),
-        logical * this.channelCount,
-      )
+    const boundaries = new Uint8Array(this.sampleCount)
+    // At most two contiguous spans, even when the history has wrapped.
+    let slot = this.startSlot
+    for (let offset = 0; offset < this.sampleCount; slot = 0) {
+      const length = Math.min(this.capacity - slot, this.sampleCount - offset)
+      times.set(this.timestamps.subarray(slot, slot + length), offset)
+      boundaries.set(this.boundaries.subarray(slot, slot + length), offset)
+      values.set(this.values.subarray(slot * this.channelCount, (slot + length) * this.channelCount), offset * this.channelCount)
+      offset += length
     }
-    return { times, values }
+    return { times, values, boundaries }
   }
 
   reset(): void {

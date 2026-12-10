@@ -1,5 +1,6 @@
 """PE instructions cannot be interpreted as path strings; data and markers stay audited."""
 import importlib.util
+import json
 from pathlib import Path
 from types import SimpleNamespace
 import pytest
@@ -11,6 +12,24 @@ def builder():
     spec = importlib.util.spec_from_file_location('site_agent_audit_under_test', path)
     module = importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
     return module
+
+
+def test_cargo_sbom_retains_dependencies_and_subpaths(builder, tmp_path):
+    source = tmp_path / '_internal/cryptography-51.dist-info/sboms/cryptography-rust.cyclonedx.json'
+    source.parent.mkdir(parents=True)
+    root = 'path+file:///D:/build/src/rust#root'
+    dep = root + '-dep'
+    source.write_text(json.dumps({
+        'metadata': {'component': {'bom-ref': root}},
+        'components': [{'bom-ref': dep, 'purl': 'pkg:cargo/dep@1?download_url=file://.#src/lib.rs'}],
+        'dependencies': [{'ref': root, 'dependsOn': [dep]}],
+    }))
+    builder._normalize_cargo_sbom(tmp_path)
+    data = json.loads(source.read_bytes())
+    assert data['dependencies'] == [{'ref': data['metadata']['component']['bom-ref'],
+                                     'dependsOn': [data['components'][0]['bom-ref']]}]
+    assert data['components'][0]['purl'] == 'pkg:cargo/dep@1#src/lib.rs'
+    assert b'file://' not in source.read_bytes()
 
 
 def test_builtin_flm_allowlist_requires_complete_verified_manifest(builder, monkeypatch, tmp_path):

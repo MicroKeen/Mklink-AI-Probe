@@ -28,7 +28,9 @@ def cached_connected_version_response(state):
 
 
 def _query(state, capability, arguments=None):
-    if capability not in PROBE_QUERIES and capability not in PROBE_OPERATIONS:
+    factory_reset = capability in ('factory_reset_status', 'factory_reset_submit')
+    work_volume = capability in ('work_volume_status', 'work_volume_submit')
+    if capability not in PROBE_QUERIES and capability not in PROBE_OPERATIONS and not (factory_reset or work_volume):
         raise ValueError('Unsupported probe query')
     expected_probe = None
     if capability in PROBE_OPERATIONS:
@@ -49,18 +51,25 @@ def _query(state, capability, arguments=None):
     from mklink.remote.resource_manager import ResourceGroup
 
     selected = select_probe(state['shared_probe_id'])
+    if (factory_reset or work_volume) and (not selected.get('local_usb') or not selected.get('identity_stable')
+                          or selected['probe_id'] != arguments['probe_id'] or not selected.get('serial_number')):
+        raise HTTPException(409, '请选择已核对身份的本地 USB 下载器。')
     if expected_probe is not None and selected['probe_id'] != expected_probe:
         raise HTTPException(409, 'Selected probe changed; reopen its settings before applying changes')
     if (expected_probe is not None and capability in ('set_power_on', 'set_power_off')
             and selected.get('identity_stable') is not True):
         raise HTTPException(409, 'Power control requires a unique USB probe identity')
     device = state.get('device')
+    if (capability == 'factory_reset_status' or work_volume) and device is not None and not device.connected:
+        if (state.get('connection_recovery') or {}).get('state') not in (None, 'idle'):
+            raise HTTPException(409, '等待下载器重新连接后查询。')
+        device = None
     if device is not None and (not device.connected or device.port.casefold() != selected['port'].casefold()):
         raise HTTPException(409, 'Release the stale connection explicitly before querying this probe')
     manager = state['resource_manager']
     owner = 'user:api:' + capability
     resources = [ResourceGroup.MKLINK_BRIDGE, ResourceGroup.TARGET_DEBUG, ResourceGroup.MUX_RTT, ResourceGroup.MUX_WATCH, ResourceGroup.MUX_SYSTEMVIEW]
-    if capability == 'isp_link_probe':
+    if capability in ('isp_link_probe', 'factory_reset_submit', 'work_volume_submit'):
         resources += [ResourceGroup.SERIAL_PORT, ResourceGroup.MODBUS_PORT]
     manager.acquire_many(resources, owner, preempt=False)
     bridge = None
@@ -71,6 +80,43 @@ def _query(state, capability, arguments=None):
             raise HTTPException(409, 'Probe command port unavailable or not idle; no stream recovery attempted')
         if bridge.state != DeviceState.READY:
             raise HTTPException(409, 'Stop the active acquisition explicitly before querying the probe')
+        if work_volume:
+            from mklink import probe_work_volume
+            from mklink.probe_volumes import resolve_volume
+            serial = selected['serial_number'].upper()
+            key = selected['probe_id']
+            if capability == 'work_volume_status':
+                result = probe_work_volume.status(bridge, serial)
+                try:
+                    volume = resolve_volume(key)
+                except RuntimeError:
+                    volume = {}
+                return dict(**result, probe_id=key, volume=(volume.get('drive') or volume.get('root'))
+                            if volume.get('verified') and volume.get('probe_id') == key else None)
+            if arguments['uid'] != serial or (state.get('connection_recovery') or {}).get('state') not in (None, 'idle'):
+                raise HTTPException(409, '设备身份或连接已改变，请重新确认。')
+            from mklink.mkp_transport import bound_disk
+            bound_disk(bridge, key)
+            return dict(probe_id=key, **probe_work_volume.submit(bridge, serial, arguments['generation'], arguments['request_id']))
+        if factory_reset:
+            from mklink import probe_factory_reset
+            from mklink.probe_info import FACTORY_RESET
+            serial = selected['serial_number'].upper()
+            product = getattr(bridge, '_native_product_id', None)
+            supported = product in (1, 2, 3) and bool(bridge.read_feature_page1() & FACTORY_RESET)
+            result = dict(probe_id=selected['probe_id'], uid=serial, model={1: 'V3', 2: 'V4'}.get(product),
+                          supported=supported)
+            if not supported:
+                if capability == 'factory_reset_submit':
+                    raise HTTPException(409, '请使用支持恢复出厂的V3 或 V4 固件。')
+                return result
+            if capability == 'factory_reset_status':
+                return {**result, **probe_factory_reset.read_status(bridge, serial)}
+            if (state.get('connection_recovery') or {}).get('state') not in (None, 'idle'):
+                raise HTTPException(409, '等待下载器重新连接后再确认。')
+            if arguments['uid'] != serial:
+                raise HTTPException(409, '选中的下载器已改变，请重新确认。')
+            return {**result, **probe_factory_reset.submit(bridge, serial, arguments['generation'], arguments['request_id'])}
         if capability == 'power_read':
             return read_power(bridge)
         write_power = capability in ('set_power_on', 'set_power_off')
@@ -238,6 +284,45 @@ def create_probe_router(state):
             raise HTTPException(409 if error.status in (3, 4, 6) else 400, str(error)) from error
         except (ConnectionError, TimeoutError, ValueError) as error:
             raise HTTPException(400, str(error)) from error
+
+    async def local_maintenance(request, arguments, capability):
+        from ipaddress import ip_address
+        try:
+            local = request.client is not None and ip_address(request.client.host).is_loopback
+        except ValueError:
+            local = False
+        from mklink.runtime_proxy import DESKTOP_ORIGINS
+        origin = request.headers.get('origin')
+        if (origin and origin not in DESKTOP_ORIGINS and origin != f'{request.url.scheme}://{request.url.netloc}'):
+            raise HTTPException(403, '请从本机上位机操作。')
+        if (not local or request.url.hostname not in ('localhost', '127.0.0.1', '::1')
+                or any(name in request.headers for name in ('forwarded', 'x-forwarded-for', 'x-forwarded-host'))):
+            raise HTTPException(403, '此操作需要在本机直接连接 USB 下载器。')
+        probe = request.headers.get('x-mklink-probe')
+        if (not probe or probe == 'lobby' or probe != state.get('shared_probe_id')
+                or probe != arguments.get('probe_id')
+                or request.headers.get('x-mklink-device-generation') != str(state.get('device_generation', 0))):
+            raise HTTPException(409, '下载器选择已改变，请刷新状态。')
+        if capability.endswith('_submit') and (arguments.get('confirm') is not True
+                or set(arguments) != {'probe_id', 'uid', 'generation', 'request_id', 'confirm'}):
+            raise HTTPException(422, '请核对设备并确认本次清除操作。')
+        return await execute(capability, arguments)
+
+    @router.post('/api/probe/factory-reset/status')
+    async def factory_reset_status(request: Request, arguments: dict = Body(...)):
+        return await local_maintenance(request, arguments, 'factory_reset_status')
+
+    @router.post('/api/probe/factory-reset/submit')
+    async def factory_reset_submit(request: Request, arguments: dict = Body(...)):
+        return await local_maintenance(request, arguments, 'factory_reset_submit')
+
+    @router.post('/api/probe/work-volume/status')
+    async def work_volume_status(request: Request, arguments: dict = Body(...)):
+        return await local_maintenance(request, arguments, 'work_volume_status')
+
+    @router.post('/api/probe/work-volume/submit')
+    async def work_volume_submit(request: Request, arguments: dict = Body(...)):
+        return await local_maintenance(request, arguments, 'work_volume_submit')
 
     @router.post(PROBE_QUERIES['power_read'])
     async def power_read():

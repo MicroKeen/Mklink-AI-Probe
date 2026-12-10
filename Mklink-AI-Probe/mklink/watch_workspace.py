@@ -90,6 +90,19 @@ def normalize_workspace(value):
 
 
 
+def recording_layout(workspace):
+    """Retain only plot membership, display order, names and heights in the capture."""
+    workspace = normalize_workspace(workspace)
+    groups = workspace['groups']
+    index = {group['id']: i for i, group in enumerate(groups)}
+    return {
+        'groups': [{'name': group['name'], 'height': group['height']} for group in groups],
+        'defaultGroup': index[workspace['defaultGroup']],
+        'members': {name: [index[style['group']], style.get('order')]
+                    for name, style in workspace['signals'].items()},
+    }
+
+
 def _path(root):
     path=Path(root).resolve()/'.mklink'/'superwatch_workspace.json'
     for part in (path.parent,path):

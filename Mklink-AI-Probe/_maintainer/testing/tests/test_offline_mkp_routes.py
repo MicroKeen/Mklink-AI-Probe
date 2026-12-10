@@ -14,6 +14,21 @@ from test_shared_runtime import runtime
 from test_offline_download import _configure_offline_target_metadata
 
 
+def test_local_v2_archive_contains_script_firmware_and_algorithm(project):
+    import io
+    from zipfile import ZipFile
+    app, config, files = project
+    config.pop('task_format')
+    config['model'] = 'V2'
+    response = TestClient(app).post('/api/offline-download/export-host-package',
+                                     data={'config_json': json.dumps(config)}, files=files)
+    assert response.status_code == 200, response.text[:120] if not response.is_success else ''
+    with ZipFile(io.BytesIO(response.content)) as archive:
+        assert set(archive.namelist()) == {'python/offline_download.py', 'FLM/chip.FLM', 'boot.bin', 'app.hex'}
+        assert archive.read('boot.bin') == b'boot1234'
+        assert archive.read('FLM/chip.FLM') == files[-1][1][1]
+
+
 @pytest.fixture
 def dual_flash(project):
     app, config, _ = project
@@ -41,6 +56,33 @@ def test_same_hex_uses_internal_and_external_algorithms(dual_flash, model):
     assert [r['address'] for r in manifest['records'] if r['kind'] == 'PROGRAM'] == [0x08000800, 0x90000000]
 
 
+@pytest.mark.parametrize(('model', 'part', 'enabled'), [
+    ('V3', 'XMC4800-E196x2048', True), ('V3', 'XMC4800E196x2048', True),
+    ('V4', 'XMC4800-E196x2048', False), ('V3', 'XMC4800-F144x2048', False),
+    ('V3', 'XMC4800-E196x1024', False), ('V3', 'XMC4800-E196x2048-extra', False),
+])
+def test_offline_preparation_follows_exact_part_and_probe(project, monkeypatch, model, part, enabled):
+    app, config, files = project
+    config.update(model=model, target_part=part)
+    from mklink.cmsis_dap.algorithm_catalog import discover_flash_algorithms
+    algorithms = discover_flash_algorithms(part, paths=app.state.online_flash.paths)
+    _configure_offline_target_metadata(app, monkeypatch, target_part=part, algorithms=algorithms)
+    client = TestClient(app)
+    form = {'config_json': json.dumps(config)}
+    preview = client.post('/api/offline-download/package', data=form, files=files)
+    export = client.post('/api/offline-download/package?download=true', data=form, files=files)
+    assert preview.status_code == export.status_code == 200, (preview.text, export.content[:80])
+    manifest = inspect_package(export.content)
+    assert preview.json()['manifest']['sha256'] == manifest['sha256']
+    assert (manifest.get('preparation_reset') == 'vectreset') == enabled
+    checks = [r for r in manifest['records'] if r['kind'] == 'CHECK32']
+    if enabled:
+        assert manifest['required_features'] == 1 << 17 and manifest['required_feature_page1'] == 0x200
+        assert [(r['address'], r['mask'], r['expected']) for r in checks] == [(0x50004004, 0xffffffff, 0x48001)]
+    else:
+        assert not checks and 'required_features' not in manifest
+
+
 @pytest.mark.parametrize('problem,detail', [('gap', 'no matching FLM'), ('overlap', 'overlapping FLMs')])
 def test_multi_flm_rejects_ambiguous_and_uncovered_data(dual_flash, problem, detail):
     client, config, files = dual_flash
@@ -60,6 +102,22 @@ def test_contiguous_hex_data_can_cross_two_adjacent_flm_windows():
     blocks = [(ImageSegment(0x10fc, 0x1104), b'abcdefgh')]
     assert route_segments(blocks, {'a': (0x1000, 0x1100), 'b': (0x1100, 0x1200)}) == {
         'a': [(0x10fc, b'abcd')], 'b': [(0x1100, b'efgh')]}
+
+
+def test_script_only_probe_cannot_silently_deploy_preparation_reset(project, tmp_path, monkeypatch):
+    app, config, files = project
+    config.update(target_part='XMC4800-E196x2048', task_format='script')
+    config['firmwares'] = [config['firmwares'][1]]
+    config['firmwares'][0]['upload_index'] = 0
+    monkeypatch.setattr('mklink.discovery.find_microkeen_disk', lambda: str(tmp_path))
+    monkeypatch.setattr('mklink.probes.select_probe', lambda _: {'probe_id': 'test', 'port': 'virtual'})
+    monkeypatch.setattr('mklink.probe_volumes.resolve_volume', lambda _: {'root': str(tmp_path)})
+    monkeypatch.setattr('mklink.transport_factory.create_bridge', lambda _: SimpleNamespace(
+        connect=lambda **_: True, close=lambda: None))
+    response = TestClient(app).post('/api/offline-download/deploy', data={'config_json': json.dumps(config)},
+                                    files=files[1:])
+    assert response.status_code == 422 and 'VECTRESET' in response.text, response.text
+    assert not (tmp_path / 'python').exists()
 
 
 def test_legacy_split_deploys_only_matching_hex_bytes(dual_flash, tmp_path, monkeypatch):
@@ -112,7 +170,6 @@ def project(tmp_path, monkeypatch):
 def test_gui_form_exports_same_sparse_package_as_preview(project, model):
     app, config, files = project
     config['model'] = model
-    config['max_success_count'] = 42
     client = TestClient(app)
     config.update(auto_download_count=3, beep_duration_ms=451, connect_under_reset=True)
     form = {'config_json': json.dumps(config)}
@@ -124,7 +181,7 @@ def test_gui_form_exports_same_sparse_package_as_preview(project, model):
     manifest = inspect_package(result.content)
     assert preview.json()['manifest']['sha256'] == manifest['sha256']
     assert manifest['connect_under_reset'] and manifest['program_bytes'] == 16
-    assert manifest['max_success_count'] == 42
+    assert 'max_success_count' not in manifest
     assert manifest['policy']['beep_ms'] == (451 if model == 'V4' else 0)
     assert manifest['erase_bytes'] == 512 + 1024
 
@@ -140,8 +197,28 @@ def test_unsupported_policy_or_unconfirmed_voltage_produces_no_package(project, 
     assert result.status_code == 422 and result.content[:4] != b'MKP1'
 
 
-def test_fragment_with_unknown_algorithm_granularity_never_exports_or_installs(project, tmp_path, monkeypatch):
+@pytest.mark.parametrize('erase_all', [False, True])
+def test_fragment_with_unknown_granularity_exports_padded_flash_page(project, erase_all):
     app, config, files = project
+    config.update(model='V4', erase_all_before_download=erase_all)
+    config['firmwares'] = config['firmwares'][1:]
+    config['firmwares'][0]['upload_index'] = 0
+    files = [('firmware_files', ('app.hex', b':020000040800F2\n:020002000102F9\n:00000001FF\n')), files[-1]]
+    client = TestClient(app)
+    form = {'config_json': json.dumps(config)}
+    preview = client.post('/api/offline-download/package', data=form, files=files)
+    result = client.post('/api/offline-download/package?download=true', data=form, files=files)
+    assert preview.status_code == result.status_code == 200, (preview.text, result.content[:100])
+    manifest = inspect_package(result.content)
+    assert preview.json()['manifest']['sha256'] == manifest['sha256']
+    assert manifest['program_bytes'] == 8 and manifest['erase_bytes'] == (4096 if erase_all else 512)
+    assert result.content.endswith(b'\xff\xff\x01\x02' + b'\xff' * 4)
+
+
+def test_unknown_option_region_fragment_never_exports_or_installs(project, tmp_path, monkeypatch):
+    app, config, files = project
+    from mklink.cmsis_dap.models import MemoryRegion
+    app.state.online_flash.target_memory_provider = lambda _: (MemoryRegion('OTP', 0x08000000, 4096, True),)
     config['firmwares'] = config['firmwares'][:1]
     files = [('firmware_files', ('boot.bin', b'odd')), files[-1]]
     client = TestClient(app)
@@ -191,6 +268,7 @@ def test_connected_v3_preview_uses_negotiated_format_without_touching_probe(proj
 
 def test_native_deployment_and_trigger_preserve_probe_id_and_CRC(project, native, monkeypatch):
     app, config, files = project
+    files[0] = ('firmware_files', ('boot.bin', b'boot!'))
     bridge, link, disk, row = native
     monkeypatch.setattr('mklink.probes.select_probe', lambda key: row.copy())
     monkeypatch.setattr('mklink.probe_volumes.resolve_volume', lambda key: {'root': str(disk), 'probe_id': key})
@@ -218,7 +296,9 @@ def test_native_deployment_and_trigger_preserve_probe_id_and_CRC(project, native
     assert result.status_code == 200, result.text
     deployed = result.json()
     assert deployed['sha256'] == fingerprints[0] and deployed['slot'] == 1 and 'receipt' not in deployed
-    assert inspect_package((disk / 'MKLINK.MKP').read_bytes())['crc32'] == deployed['package_crc']
+    deployed_package = (disk / 'MKLINK.MKP').read_bytes()
+    assert b'boot!\xff\xff\xff' in deployed_package
+    assert inspect_package(deployed_package)['crc32'] == deployed['package_crc']
     assert not any(f[0] == 0x1c for f in link.frames)
     result = client.post(path + '/trigger', json={'model': 'V3'})
     assert result.status_code == 409 and 'task_format' in result.text
@@ -637,7 +717,7 @@ def test_algorithm_token_only_normalizes_part_letter_case():
 
 def test_continuous_multi_flm_export_requires_board_change_feature(dual_flash):
     client, config, files = dual_flash
-    config.update(model='V4', automatic_programming=True, package_directory='Line A', max_success_count=12)
+    config.update(model='V4', automatic_programming=True, package_directory='Line A')
     def export():
         return client.post('/api/offline-download/package?download=true',
                            data={'config_json': json.dumps(config)}, files=files)
@@ -646,6 +726,9 @@ def test_continuous_multi_flm_export_requires_board_change_feature(dual_flash):
     manifest = inspect_package(result.content)
     assert manifest['required_feature_page1'] & 16
     assert manifest['policy']['board_count'] == 0
-    assert manifest['max_success_count'] == 12
+    assert 'max_success_count' not in manifest
+    config['max_success_count'] = 12
+    assert export().status_code == 422
+    del config['max_success_count']
     config['model'] = 'V3'
     assert export().status_code == 422
