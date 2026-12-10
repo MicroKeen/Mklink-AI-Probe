@@ -2601,8 +2601,8 @@ describe('online flash task workspace behavior', () => {
     await vi.waitFor(() => expect(wrapper.get('[data-testid="start-job"]').attributes('disabled')).toBeUndefined())
     const start = wrapper.get('[data-testid="start-job"]')
     await start.trigger('click'); await start.trigger('click')
-    expect(vi.mocked(fetch).mock.calls.filter(([url]) => String(url).endsWith('/jobs'))).toHaveLength(1)
     expect(start.attributes('disabled')).toBeDefined()
+    await vi.waitFor(() => expect(vi.mocked(fetch).mock.calls.filter(([url]) => String(url).endsWith('/jobs'))).toHaveLength(1))
     resolveJob(new Response(JSON.stringify({ job_id: 'job-1', job: { state: 'queued' } }), { status: 200 }))
     wrapper.unmount()
 
