@@ -5,7 +5,7 @@
     "url": "https://github.com/MicroKeen/Mklink-AI-Probe",
     "project_root": "Mklink-AI-Probe",
     "branch": "codex/v0.5.6-performance",
-    "head": "从 v0.5.5 正式版 6541a90b 分出。",
+    "head": "从 v0.5.5 正式版 6541a90b 分出，首版规格 8637270b，随后单项验证前端批写。",
     "remote_head": "microkeen/main 为 6541a90b，任务分支跟踪 microkeen/codex/v0.5.6-performance",
     "working_tree": "独立开发副本。原工作区、未跟踪文件和 stash 保持不变。"
   },
@@ -14,7 +14,7 @@
   },
   "current_session": {
     "current_task": "按[上位机规格与验收](../spec/README.md)记录 0.5.5 行为，再逐项验证 0.5.6 性能候选。",
-    "status": "首版 67 项功能、4 项兼容检查。三个软件测试选组去重 759 项通过。Windows 桌面和完整 Skill 0.5.5 已从真实入口复核。未做本轮实板验证。"
+    "status": "首版 67 项功能、4 项兼容检查。Windows 桌面和完整 Skill 0.5.5 已从真实入口复核。前端全量 1620 项、Python 选组去重 851 项通过。批写候选的整窗提取待复测，本轮未用实板。"
   },
   "milestones": [
     {
@@ -35,8 +35,8 @@
   ],
   "verification": [
     {
-      "area": "0.5.5 正式基线",
-      "result": "[本轮复跑及证据](../spec/verification.md)，含 Windows 快捷方式、完整包、MCP、Edge 回放及软件测试。此前候选重检镜像、共享停止与回执限制见[入口验收](../spec/runtime-cases.md)。"
+      "area": "0.5.5 正式基线与 0.5.6 前端批写候选",
+      "result": "[本轮复跑及证据](../spec/verification.md)含 Windows 快捷方式、完整包、MCP、Edge 回放及软件测试。此前重检镜像与共享停止见[入口验收](../spec/runtime-cases.md)。[H05 和 Edge Worker 对照](../spec/ring-results.md)中追加与快照中位耗时降低，整窗提取受运行顺序影响，汇总中位与 P95 上升，尚未确认无损。"
     },
     {
       "area": "0.5.4 原始固件重新部署与早期候选验收",
@@ -77,7 +77,7 @@
     "HPM6E80": "OTP Word 72 的既有永久写入授权已使用，永久写入继续暂停。"
   },
   "next_actions": [
-    "按[原工况](../spec/performance.md)记录 A、单项 B 和 A′，保留异常间隔和资源峰值。主机测量固定固件与目标，台架需先核对使用权。",
+    "按[原工况](../spec/performance.md)交替复测整窗选点、实际绘图、长录和资源峰值。固定固件与目标，先核对台架使用权。若确认退化，修正或撤回批写。",
     "用候选 V3 固件及含 XMC4800 制包修复的上位机，复测 XMC4800-E196x2048 的首次擦除、实际写入、回读与完成复位。联调用 MKP 为合成测试数据，仅用于模型。",
     "待用户用原始 HEX 和相同 FLM 在 V4 上复测部署到 U 盘、脱机烧录及校验。",
     "固件、桌面或 Skill 的发布与签名另行授权。MCXA154 的复位反馈由下载器固件另行跟踪。"
