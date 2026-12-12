@@ -22,6 +22,16 @@ import serial
 _unreaped_readers = []
 
 
+class _ReadResourceError(serial.SerialException):
+    """The OS could not allocate another event or I/O request."""
+
+
+def _queue_error(message, code):
+    # Memory, system resource and quota exhaustion. Never mask device errors.
+    exc = _ReadResourceError if code in (8, 14, 1450, 1816) else serial.SerialException
+    return exc(f'{message} (WinError {code})')
+
+
 class _PendingReadTimeout(serial.SerialException):
     """Only process termination may release storage still owned by the driver."""
 
@@ -37,18 +47,22 @@ def _windows_read_api():
     # A later GetLastError() can observe an error overwritten while reacquiring
     # the GIL. In particular, losing IO_INCOMPLETE would retire a live buffer.
     # Keep these bindings private: pyserial's other calls use native last-error.
-    for name in ('ReadFile', 'GetOverlappedResult', 'WaitForSingleObject'):
+    for name in ('CreateEventW', 'ReadFile', 'GetOverlappedResult', 'WaitForSingleObject'):
         original = getattr(win32, name)
         function = getattr(kernel, name)
         function.argtypes = original.argtypes
         function.restype = original.restype
         setattr(api, name, function)
+    api.CreateEvent = api.CreateEventW
     api.GetLastError = ctypes.get_last_error
     return api
 
 
+_MAX_READS = 448
+
+
 class _WindowsReadQueue:
-    """Keep CDC reads posted while Python is descheduled (128 KiB bounded).
+    """Keep CDC reads posted while the reader is descheduled.
 
     Consume in submission order. Each request owns its buffer and event until
     completion, including cancellation; USB never writes into recycled memory.
@@ -62,13 +76,14 @@ class _WindowsReadQueue:
 
         self._ctypes, self._api, self._port = ctypes, win32, port
         self._slots = deque()
+        self._limit = _MAX_READS
         self._closed = False
         self._lock = threading.Lock()
         timeout = win32.COMMTIMEOUTS()
         if not win32.GetCommTimeouts(port._port_handle, ctypes.byref(timeout)):
             raise serial.SerialException('Cannot read CDC timeouts')
         # Return buffered bytes, or wait for the first arrival, without a 1 ms
-        # inter-byte aggregation delay. Keep eight reads posted for acquisition
+        # inter-byte aggregation delay. Start with eight reads for acquisition
         # and a bounded idle timeout. This is COMMTIMEOUTS' first-byte mode,
         # not the MAXDWORD/0/0 mode that returns empty immediately and spins.
         timeout.ReadIntervalTimeout = 0xFFFFFFFF
@@ -77,29 +92,63 @@ class _WindowsReadQueue:
         if not win32.SetCommTimeouts(port._port_handle, ctypes.byref(timeout)):
             raise serial.SerialException('Cannot set CDC receive timeouts')
         try:
+            buffer_type = ctypes.c_char * 16384
             for _ in range(8):
-                ov = win32.OVERLAPPED()
-                ov.hEvent = win32.CreateEvent(None, 1, 0, None)
-                if not ov.hEvent:
-                    raise serial.SerialException('Cannot create CDC receive event')
-                slot = [ov, ctypes.create_string_buffer(16384), False]
-                self._slots.append(slot)
-                self._post(slot)
+                self._append_read(buffer_type)
         except BaseException:
             self.close()
             raise
 
-    def _post(self, slot):
+    def _append_read(self, buffer_type):
+        # Caller owns the queue. Never drop a submitted OVERLAPPED.
+        api = self._api
+        ov = api.OVERLAPPED()
+        slot = [ov, buffer_type(), False]
+        self._slots.append(slot)
+        try:
+            ov.hEvent = api.CreateEvent(None, 1, 0, None)
+            if not ov.hEvent:
+                raise _queue_error('Cannot create CDC receive event', api.GetLastError())
+            self._post(slot, fresh=True)
+        except BaseException:
+            if not slot[2]:
+                self._slots.pop()
+                if ov.hEvent:
+                    api.CloseHandle(ov.hEvent)
+            raise
+
+    def prepare_watch(self):
+        # First-byte reads often deliver 1036 B as 1 + 1035. Pre-post before
+        # WATCH starts, including the first frame. No extra reads on ports
+        # used only for commands. Keep up to 623 KiB until reset/close.
+        with self._lock:
+            if self._closed:
+                raise serial.SerialException('CDC receive queue is closed')
+            if len(self._slots) == self._limit:
+                return self._limit
+            buffer_type = self._ctypes.c_char * 1152
+            while len(self._slots) < self._limit:
+                try:
+                    self._append_read(buffer_type)
+                except _ReadResourceError:
+                    # Retain successful submissions and their FIFO order.
+                    # Required reposts still fail loudly. Retry only on reset.
+                    self._limit = len(self._slots)
+            return len(self._slots)
+
+    def _post(self, slot, *, fresh=False):
         ov, buffer, _ = slot
         api, ctypes = self._api, self._ctypes
-        api.ResetEvent(ov.hEvent)
+        # CreateEvent starts nonsignalled. Only reused slots need a reset.
+        if not fresh:
+            api.ResetEvent(ov.hEvent)
         count = api.DWORD()
         ok = api.ReadFile(self._port._port_handle, buffer, len(buffer),
                           ctypes.byref(count), ctypes.byref(ov))
         if not ok:
             error = api.GetLastError()
             if error != api.ERROR_IO_PENDING:
-                raise serial.SerialException(f'Cannot queue CDC read (WinError {error}: {ctypes.FormatError(error).strip()})')
+                raise _queue_error('Cannot queue CDC read', error)
         slot[2] = True
 
     def read(self):
@@ -166,6 +215,16 @@ class _WindowsReadQueue:
         self.cancel()
         self._reap()
         self._port.reset_input_buffer()
+        # All old reads have been reaped. Release the optional slots only here.
+        large = []
+        while self._slots:
+            slot = self._slots.popleft()
+            if len(slot[1]) == 16384:
+                large.append(slot)
+            else:
+                self._api.CloseHandle(slot[0].hEvent)
+        self._slots.extend(large)
+        self._limit = _MAX_READS
         self._closed = False
         for slot in self._slots:
             self._post(slot)
@@ -288,6 +347,8 @@ def main(arguments=None):
                     raise serial.SerialException(receive_error[0])
                 if op == 'write':
                     reply({'result': port.write(base64.b64decode(command['data']))})
+                elif op == 'prepare_watch':
+                    reply({'result': reader.prepare_watch() if reader else None})
                 elif op == 'flush':
                     port.flush()
                     reply({'result': None})

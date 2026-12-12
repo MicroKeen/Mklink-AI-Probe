@@ -230,6 +230,9 @@ class IsolatedSerial:
     def write(self, data):
         return self._command('write', data=base64.b64encode(data).decode('ascii'))['result']
 
+    def prepare_watch(self):
+        return self._command('prepare_watch')['result']
+
     def flush(self):
         self._command('flush')
 

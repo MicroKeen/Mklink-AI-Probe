@@ -9,6 +9,23 @@ export interface ReleaseHistoryEntry {
 
 export const releaseHistory: ReleaseHistoryEntry[] = [
   {
+    version: '0.5.6', date: '2026-12-12',
+    summary: '本地开发版 · 变量刷新与采样连续性',
+    summaryEn: 'Local development build · Variable refresh and sampling continuity',
+    changes: [
+      'Keil 编译后更快刷新监控变量，减少重复读取工程文件。',
+      'SuperWatch 和 VOFA 批量写入波形数据，减少逐点处理。',
+      'Windows 在 SuperWatch 开始前准备接收缓冲，减少电脑短时繁忙造成的采样空档。首次开采可能多等几毫秒。',
+      '连接失败或采样停止时，显示故障说明和排查步骤，保留故障码以便反馈。',
+    ],
+    changesEn: [
+      'Refresh watched variables sooner after a Keil build and avoid redundant project file reads.',
+      'Append SuperWatch and VOFA waveform data in batches to reduce per-point processing.',
+      'On Windows, prepare reads before SuperWatch starts to reduce gaps during brief host stalls. The first capture may take a few extra milliseconds to start.',
+      'Connection and sampling errors now explain what happened and what to check, with diagnostic codes for support.',
+    ],
+  },
+  {
     version: '0.5.5', date: '2026-12-10',
     summary: '脱机下载新增加密限次和逐板序列号',
     summaryEn: 'Encrypted flash limits and per-board serial numbers',
