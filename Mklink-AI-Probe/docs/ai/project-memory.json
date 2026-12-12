@@ -4,16 +4,16 @@
   "repository": {
     "url": "https://github.com/MicroKeen/Mklink-AI-Probe",
     "project_root": "Mklink-AI-Probe",
-    "branch": "codex/v0.5.6-performance",
-    "head": "从 v0.5.5 正式版 6541a90b 分出，首版规格 8637270b，前端批写及普通 V4 复测至 98fd4373，Keil 重载至 fc6f323f，随后调整用户故障提示。",
-    "remote_head": "microkeen/main 为 6541a90b，任务分支跟踪 microkeen/codex/v0.5.6-performance",
+    "branch": "codex/v0.5.6-watch-prepare",
+    "head": "基于 0.5.6 性能分支 5e6661e3 的 SuperWatch 独立接收候选，首次开采变慢，暂缓合入。",
+    "remote_head": "父分支 microkeen/codex/v0.5.6-performance 为 5e6661e3。",
     "working_tree": "独立开发副本。原工作区、未跟踪文件和 stash 保持不变。"
   },
   "mission": {
     "product": "维护 MKLink 烧录、调试、桌面/Web、Skill/CLI/MCP。"
   },
   "current_session": {
-    "current_task": "按[上位机规格与验收](../spec/README.md)逐项验证 0.5.6 的性能和代码精简，当前核对桌面、Web 和本机后台的用户故障提示。",
+    "current_task": "按[接收候选记录](../spec/watch-prepare.md)拆分首次开采耗时并复测块采样与 RTT，并行维护的 0.5.6 性能分支不启用该候选。",
     "status": "Windows 桌面和完整 Skill 仍为 0.5.5。[错误提示](../spec/runtime.md#面向用户的错误说明)在开发分支处理 0.5.5 连接失败和停采消息，Edge 使用模拟状态验证，无硬件操作。[Keil 重载](../spec/keil-refresh.md)用真实编译文件和 Edge 验证改名、同内容重编及显示时间。尚未验证实板重载到首组新值。[普通 V4.8.2 与 H743](../spec/v4-watch.md) 的原采集对照与本次页面复测分开记录。"
   },
   "milestones": [
@@ -35,8 +35,8 @@
   ],
   "verification": [
     {
-      "area": "0.5.5 正式基线与 0.5.6 故障提示、符号重载、前端批写候选",
-      "result": "[旧版报错复测](../spec/runtime-cases.md#旧版报错复测)覆盖请求、状态、故障码和结果不明时的单次提交。截图和测试报告在 F:/MKLink-Build/v056-spec/user-errors/。[Keil 复测](../spec/keil-refresh.md)比较 H743、F103RE 解析及目录内容，缩短变更提示等待，保留手动重载、占用与旧代次写入检查。[基线证据](../spec/verification.md)含桌面、完整包、MCP 和 Edge。[入口验收](../spec/runtime-cases.md)含重检镜像与共享停止。[H05 和 Edge Worker 对照](../spec/ring-results.md)中追加与快照中位耗时降低，整窗提取受运行顺序影响，汇总中位与 P95 上升，尚未确认无损。"
+      "area": "0.5.5 正式基线与 0.5.6 故障提示、符号重载、采集候选",
+      "result": "[SuperWatch 接收复测](../spec/watch-prepare.md)记录 1518 项回归、9 个冷启动窗口和 24 次开采实测。实板使用 0.5.5 加补丁，0.5.6 集成修改另做离线验证。[旧版报错复测](../spec/runtime-cases.md#旧版报错复测)覆盖请求、状态、故障码和结果不明时的单次提交。截图和测试报告在 F:/MKLink-Build/v056-spec/user-errors/。[Keil 复测](../spec/keil-refresh.md)比较 H743、F103RE 解析及目录内容，缩短变更提示等待，保留手动重载、占用与旧代次写入检查。[基线证据](../spec/verification.md)含桌面、完整包、MCP 和 Edge。[入口验收](../spec/runtime-cases.md)含重检镜像与共享停止。[H05 和 Edge Worker 对照](../spec/ring-results.md)中追加与快照中位耗时降低，整窗提取受运行顺序影响，汇总中位与 P95 上升，尚未确认无损。"
     },
     {
       "area": "0.5.4 原始固件重新部署与早期候选验收",

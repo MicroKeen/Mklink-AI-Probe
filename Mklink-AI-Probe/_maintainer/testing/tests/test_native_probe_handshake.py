@@ -1242,3 +1242,27 @@ def test_v3_private_startup_masks_and_reserved_vref(cold_probe):
     with pytest.raises(MuxError, match='VREF'):
         bridge.private_startup_config()
     assert [op for op, _, _ in link.frames[before:]].count(0x27) == 1
+
+
+@pytest.mark.parametrize('recovered', [True, False])
+def test_watch_preparation_uses_current_command_port(cold_probe, monkeypatch, recovered):
+    bridge, link = cold_probe
+    bridge._retain_native_mux = True
+    monkeypatch.setattr('mklink.bridge._SYNC_TIMEOUTS', (.02, .04))
+    if recovered:
+        bridge._mux_marker.parent.mkdir(exist_ok=True, parents=True)
+        bridge._mux_marker.write_text('MLX1', encoding='ascii')
+    else:
+        link.sync = b'>>> '
+
+    def fail_before_start():
+        raise OSError('receive preparation failed')
+
+    link.prepare_watch = fail_before_start
+    assert bridge.connect()
+    assert (ENTRY in link.writes) != recovered
+    transport = bridge.enable_multiplex(identity_only=True)
+    before = list(link.writes)
+    with pytest.raises(OSError, match='receive preparation failed'):
+        transport.request(0x32, bytes(16))
+    assert link.writes == before
