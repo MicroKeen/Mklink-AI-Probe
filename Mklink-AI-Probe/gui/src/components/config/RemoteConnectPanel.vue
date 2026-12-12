@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { displayError, requestError } from '../../lib/requestError'
 import { frontendFetch as fetch } from '../../lib/frontendControl'
 
 import { ref } from 'vue'
@@ -19,7 +20,7 @@ async function connect() {
       body: JSON.stringify({ url: url.value.trim(), token: token.value }),
     })
     const value = await response.json()
-    if (!response.ok) throw new Error(String(value.detail))
+    if (!response.ok) throw new Error(requestError(value.detail, response.status, 'MKLink'))
     windowId.value = value.id
     token.value = ''
     try { await openWindow() }
@@ -28,7 +29,7 @@ async function connect() {
       windowId.value = ''
       throw e
     }
-  } catch (e: any) { error.value = e.message }
+  } catch (e: any) { error.value = displayError(e) }
   finally { busy.value = false }
 }
 async function openWindow() {

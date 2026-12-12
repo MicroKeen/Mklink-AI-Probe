@@ -1,3 +1,4 @@
+import { displayError } from '../lib/requestError'
 import type { SemanticExecutionContext } from '../lib/frontendControl'
 import { computed, readonly, ref } from 'vue'
 import { useMklinkApi } from './useMklinkApi'
@@ -79,8 +80,7 @@ export function useDashboardSetup() {
       toast.success(tr('设备已连接', 'Device connected'))
       return true
     } catch (cause) {
-      connectionError.value = cause instanceof Error ? cause.message : String(cause)
-      toast.error(tr('连接失败：', 'Connection failed: ') + connectionError.value)
+      connectionError.value = tr('连接失败：', 'Connection failed: ') + displayError(cause)
       return false
     } finally {
       connecting.value = false
@@ -96,8 +96,7 @@ export function useDashboardSetup() {
       toast.info(tr('设备已断开，所有采集已停止', 'Device disconnected. All captures stopped.'))
       return true
     } catch (cause) {
-      connectionError.value = cause instanceof Error ? cause.message : String(cause)
-      toast.error(tr('断开失败：', 'Disconnect failed: ') + connectionError.value)
+      connectionError.value = tr('断开失败：', 'Disconnect failed: ') + displayError(cause)
       return false
     } finally {
       disconnecting.value = false
@@ -113,7 +112,7 @@ export function useDashboardSetup() {
     loadingSymbols.value = true
     try {
       const result = await (context ? useMklinkApi(context) : api).parseAxf(path, undefined, true, displayName) as AxlStatus
-      if (!result.loaded) throw new Error(result.error || tr('AXF / ELF 解析失败', 'AXF / ELF parsing failed'))
+      if (!result.loaded) throw new Error(displayError(result.error) || tr('AXF / ELF 解析失败', 'AXF / ELF parsing failed'))
       if (!isSameFileSourcePath(path, result.axf_path)) {
         throw new Error(tr('后端未切换到所选符号文件', 'The backend did not switch to the selected symbol file'))
       }

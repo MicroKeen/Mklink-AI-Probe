@@ -22,12 +22,13 @@
     </template>
     <span v-if="state === 'running'" class="status-dot running"></span>
     <span v-else-if="state === 'paused'" class="status-dot paused"></span>
-    <span v-if="error" class="error-text">{{ error }}</span>
+    <span v-if="error" class="error-text" role="alert">{{ displayError(error) }}</span>
     <span v-if="(pointCount ?? 0) > 0" class="point-count">{{ pointCount ?? 0 }} pts</span>
   </div>
 </template>
 
 <script setup lang="ts">
+import { displayError } from '../../lib/requestError'
 import { tr } from '../../composables/useLanguage'
 
 defineProps<{
@@ -49,6 +50,7 @@ defineEmits<{
 <style scoped>
 .control-toolbar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
   padding: 6px 0;
@@ -71,6 +73,6 @@ defineEmits<{
 }
 .status-dot.running { background: var(--success); }
 .status-dot.paused { background: var(--warn); }
-.error-text { color: var(--danger); font-size: 12px; }
+.error-text { color: var(--danger); font-size: 12px; overflow-wrap: anywhere; user-select: text; }
 .point-count { color: var(--muted); font-size: 12px; margin-left: auto; }
 </style>

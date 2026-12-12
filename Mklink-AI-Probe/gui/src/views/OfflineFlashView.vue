@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { hpmGeometryKnown, ispUuidSupported } from '../lib/hpmFlashConfig'
-import { requestError } from '../lib/requestError'
+import { displayError, requestError } from '../lib/requestError'
 import { frontendFetch as fetch } from '../lib/frontendControl'
 
 import { useGuiId } from '../lib/guiAutomation'
@@ -501,7 +501,7 @@ function setError(value: unknown): void {
   const raw = message(value)
   error.value = raw
   errorTitle.value = ''
-  errorDetail.value = raw
+  errorDetail.value = displayError(raw)
   if (/offline file operation failed/i.test(raw)) {
     errorTitle.value = tr('U 盘文件更新失败', 'USB file update failed')
     errorDetail.value = tr('内容相同的文件会直接复用。请查看技术详情中的文件名；若需要替换，请关闭占用它的程序，并确认 U 盘可写后重试。', 'Identical files are reused. Check the file name in Technical details; if replacement is needed, close programs using it and confirm the USB drive is writable before retrying.')

@@ -7,7 +7,8 @@
         @click="dismiss(t.id)"
       >
         <span class="toast-icon">{{ icons[t.type] }}</span>
-        <span class="toast-msg">{{ t.message }}</span>
+        <span class="toast-msg" :role="t.type === 'error' ? 'alert' : undefined">{{ t.message }}</span>
+        <CopyErrorButton v-if="t.type === 'error'" :message="t.message" />
       </div>
     </TransitionGroup>
   </div>
@@ -15,6 +16,7 @@
 
 <script setup lang="ts">
 import { useToast } from '../composables/useToast'
+import CopyErrorButton from './CopyErrorButton.vue'
 
 const { toasts, dismiss } = useToast()
 
@@ -53,7 +55,7 @@ const icons: Record<string, string> = {
 .toast-warn    { background: var(--warn-bg); color: var(--warn); }
 .toast-info    { background: var(--info-bg); color: var(--info); }
 .toast-icon { font-weight: 700; flex-shrink: 0; }
-.toast-msg { flex: 1; line-height: 1.4; word-break: break-word; }
+.toast-msg { flex: 1; min-width: 0; line-height: 1.5; overflow-wrap: anywhere; user-select: text; }
 
 .toast-enter-active { transition: all 0.2s ease-out; }
 .toast-leave-active { transition: all 0.15s ease-in; }

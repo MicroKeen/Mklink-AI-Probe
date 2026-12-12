@@ -92,7 +92,7 @@
       </div>
     </header>
     <div v-show="!collapsed" class="channel-content">
-      <p v-if="runtimeError" role="alert">{{ runtimeError }}</p>
+      <p v-if="runtimeError" role="alert">{{ displayError(runtimeError) }}</p>
       <div v-if="viewMode === 'log' && chartEnabled && hasChartData" class="rtt-chart-shell">
         <canvas
           ref="chart" class="rtt-numeric-chart"
@@ -120,6 +120,7 @@
   </section>
 </template>
 <script setup lang="ts">
+import { displayError, requestError } from '../../lib/requestError'
 import { frontendFetch as fetch } from '../../lib/frontendControl'
 
 import type { SemanticExecutionContext } from '../../lib/frontendControl'
@@ -264,7 +265,7 @@ async function onEncodingChange(strict: unknown = false, context?: SemanticExecu
   if (replaying.value) { trafficControls.value?.redraw(); return }
   try {
     const response = await (context?.fetch || fetch)(`${API_BASE}/api/dash/rtt/encoding`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({channel: props.channel, encoding: rttEncoding.value}) })
-    if (!response.ok) throw new Error((await response.json()).detail || 'RTT encoding failed')
+    if (!response.ok) throw new Error(requestError((await response.json()).detail, response.status, 'RTT'))
     settings.value = { ...settings.value, rttEncoding: rttEncoding.value }
     runtimeError.value = null
   } catch (error) { runtimeError.value = String(error); if (strict === true) throw error }

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { displayError, requestError } from '../../lib/requestError'
 import { frontendFetch as fetch } from '../../lib/frontendControl'
 
 import { useGuiId } from '../../lib/guiAutomation'
@@ -83,7 +84,7 @@ async function refresh() {
   } catch (error) {
     if (!disposed && current === revision) {
       status.value = null
-      readError.value = error instanceof Error ? error.message : String(error)
+      readError.value = displayError(error)
     }
   }
 }
@@ -114,7 +115,7 @@ async function apply() {
     if (!disposed && current === revision) message.value = detail?.busy?.length ? tr(
       '此固件暂不支持采集中改频率。请先停止采集，再应用时钟；原任务保持运行。',
       'This firmware cannot change the clock during acquisition. Stop acquisition, then apply; existing captures remain running.',
-    ) : error instanceof Error ? error.message : String(error)
+    ) : displayError(error)
   } finally {
     if (!disposed && current === revision) {
       busy.value = false
@@ -144,10 +145,10 @@ async function selectInterface() {
     })
     const payload = await response.json()
     if (!response.ok || payload.clock_interface !== selectedInterface.value) {
-      throw new Error(typeof payload.detail === 'string' ? payload.detail : tr('保存接口配置失败', 'Failed to save interface preference'))
+      throw new Error(payload.detail ? requestError(payload.detail, response.status, 'MKLink') : tr('保存接口配置失败', 'Failed to save interface preference'))
     }
   } catch (error) {
-    if (!disposed && current === revision) message.value = error instanceof Error ? error.message : String(error)
+    if (!disposed && current === revision) message.value = displayError(error)
   } finally {
     if (!disposed && current === revision) { busy.value = false; await refresh() }
   }

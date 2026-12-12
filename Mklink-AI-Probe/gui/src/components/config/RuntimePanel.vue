@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { displayError, requestError } from '../../lib/requestError'
 import { frontendFetch as fetch } from '../../lib/frontendControl'
 
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
@@ -65,9 +66,9 @@ async function checkVolume() {
   try {
     const response = await fetch(`${API_BASE}/api/runtime/control/volume`)
     const result = await response.json()
-    if (!response.ok) throw new Error(String(result.detail))
+    if (!response.ok) throw new Error(requestError(result.detail, response.status, 'USB'))
     volume.value = `${result.drive} · ${tr('已核对 USB 身份', 'USB identity verified')}`
-  } catch (e: any) { error.value = e.message }
+  } catch (e: any) { error.value = displayError(e) }
   finally { acting.value = false }
 }
 
@@ -91,7 +92,7 @@ async function readStatus() {
       statusFresh.value = true
     }
   } catch (e: any) {
-    if (!disposed) { statusFresh.value = false; error.value = e.message }
+    if (!disposed) { statusFresh.value = false; error.value = displayError(e) }
   }
 }
 
@@ -108,7 +109,7 @@ async function bindSelection() {
     }
     if (refreshing) await refreshing
     await refresh()
-  } catch (e) { if (!disposed) bindError.value = String(e instanceof Error ? e.message : e) }
+  } catch (e) { if (!disposed) bindError.value = displayError(e) }
   finally { if (!disposed) selecting.value = false }
 }
 
@@ -127,11 +128,11 @@ async function toggleSleepAccess() {
     })
     const result = await response.json()
     if (!response.ok || result.enabled !== enabled) {
-      throw new Error(typeof result.detail === 'string' ? result.detail : result.detail?.hint
-        || tr('请核对当前采集和睡眠访问状态', 'Check active captures and sleep access status'))
+      throw new Error(result.detail ? requestError(result.detail, response.status, 'MKLink')
+        : tr('请核对当前采集和睡眠访问状态', 'Check active captures and sleep access status'))
     }
     if (!disposed && result.firmware_warning) error.value = result.firmware_warning
-  } catch (e: any) { if (!disposed) error.value = e.message }
+  } catch (e: any) { if (!disposed) error.value = displayError(e) }
   finally {
     if (!disposed) { await refresh(); acting.value = false }
   }
@@ -147,11 +148,11 @@ async function saveProbeAlias() {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ probe: state.value.probe_id, alias: probeAlias.value }),
     })
-    if (!response.ok) throw new Error(String((await response.json()).detail))
+    if (!response.ok) throw new Error(requestError((await response.json()).detail, response.status, 'MKLink'))
     aliasEdited.value = false
     aliasSaved.value = true
     await refresh()
-  } catch (e: any) { if (!disposed) error.value = e.message }
+  } catch (e: any) { if (!disposed) error.value = displayError(e) }
   finally { aliasSaving.value = false }
 }
 
@@ -171,13 +172,13 @@ async function act(action: string, parameters: Record<string, string> = {}) {
       body: JSON.stringify({ ...parameters, confirm: true }),
     })
     const payload = await response.json()
-    if (!response.ok) throw new Error(typeof payload.detail === 'string' ? payload.detail : JSON.stringify(payload.detail))
+    if (!response.ok) throw new Error(requestError(payload.detail, response.status, 'MKLink'))
     if (action === 'stop-backend') stopped.value = true
     else {
       if (action === 'release-device') await refreshDeviceStatus()
       await refresh()
     }
-  } catch (e: any) { error.value = e.message }
+  } catch (e: any) { error.value = displayError(e) }
   finally { acting.value = false }
 }
 
@@ -275,7 +276,7 @@ onUnmounted(() => { disposed = true; if (timer) clearInterval(timer) })
         <template v-if="state?.jobs?.length">
           <h3>{{ tr('最近独占任务', 'Recent exclusive jobs') }}</h3>
           <div v-for="job in state.jobs.slice(0, 8)" :key="job.job_id" class="runtime-row" data-testid="runtime-job">
-            <div><strong>{{ job.action }} · {{ jobLabel(job.state) }}</strong><p>{{ job.job_id }}</p><p v-if="job.error">{{ job.error }}</p></div>
+            <div><strong>{{ job.action }} · {{ jobLabel(job.state) }}</strong><p>{{ job.job_id }}</p><p v-if="job.error">{{ displayError(job.error) }}</p></div>
           </div>
           <p class="runtime-muted">{{ tr('关闭客户端不会取消任务。结果未知时请先核对目标，不要重新提交。后台最多保留 64 个任务。', 'Closing a client does not cancel its job. Inspect the target before submitting again after an unknown result. Up to 64 jobs are retained.') }}</p>
         </template>

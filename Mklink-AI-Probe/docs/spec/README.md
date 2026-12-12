@@ -9,6 +9,7 @@
 | 符号、Memory、调试、采集、仪表盘、通信、记录、回放和导出 | [A101–A125 调试与数据](acquisition.md) | [T-A101–125](acquisition-cases.md) |
 | 版本、兼容、无探针和旧链路 | [产品与版本](versions.md) | [V2、S3、旧固件和无设备反例](versions.md#兼容与离线验收) |
 | 复现历史负载、比较候选 | [主机性能与台架](performance.md) | [本轮实测和待验项](verification.md) |
+| 故障码、排查提示和采集停止 | [R15 用户提示](runtime.md#面向用户的错误说明) | [旧版报错复测](runtime-cases.md#旧版报错复测) |
 | Keil 编译后等待变量刷新 | [A101 重载流程](keil-refresh.md) | [T-A101 页面复测](keil-refresh.md#页面复测) |
 | SuperWatch、VOFA 批量写入 | [H05 批写候选](ring-results.md) | [顺序对照与待复测项](ring-results.md#交替复测与决定) |
 | 普通 V4.8.2、H743 和已安装的完整 Skill | [四种布局实板采集](v4-watch.md) | [同帧复核和剩余缺口](v4-watch.md#同帧复核) |

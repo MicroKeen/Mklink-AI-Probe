@@ -962,11 +962,7 @@ function sseOnMessage(e) {
       return;
     }
     if (data._event === 'error') {
-      var connStatus = document.getElementById('conn-status');
-      if (connStatus) {
-        connStatus.textContent = data.message || t('error');
-        connStatus.className = 'badge badge-err';
-      }
+      showControlError(data.message);
       return;
     }
     processPoint(data);
@@ -1093,6 +1089,7 @@ function notifyVofaStreamState(state) {
 }
 
 function apiErrorMessage(payload, status) {
+  if (CONFIG.requestError) return CONFIG.requestError(payload, status, CONFIG.mode);
   if (payload && payload.detail) {
     if (typeof payload.detail === 'string') return payload.detail;
     if (payload.detail.code === 'PROBE_BUSY') {
@@ -1107,12 +1104,37 @@ function apiErrorMessage(payload, status) {
 }
 
 var controlErrorUntil = 0;
+var controlError = '';
+var displayedFailure = '';
+var failureText = '';
+
+function renderFailure() {
+  var raw = controlError || acquisitionError || lastBinaryHealth?.error || '';
+  if (displayedFailure !== raw) {
+    displayedFailure = raw;
+    failureText = CONFIG.displayError ? CONFIG.displayError(raw) : String(raw);
+    var notice = document.getElementById('capture-error');
+    if (notice) {
+      var codeIndex = failureText.search(/【(?:故障码|Code) /);
+      notice.textContent = codeIndex < 0 ? failureText : failureText.slice(0, codeIndex);
+      if (codeIndex >= 0) {
+        var code = document.createElement('span');
+        code.textContent = failureText.slice(codeIndex);
+        notice.appendChild(code);
+      }
+      notice.hidden = !failureText;
+    }
+  }
+}
 
 function showControlError(message) {
   var connStatus = document.getElementById('conn-status');
   if (!connStatus) return;
-  controlErrorUntil = Date.now() + 5000;
-  connStatus.textContent = message || t('error');
+  controlErrorUntil = Date.now() + 10000;
+  controlError = message || t('error');
+  renderFailure();
+  connStatus.textContent = t('error');
+  connStatus.title = failureText;
   connStatus.className = 'badge badge-err';
 }
 
@@ -1129,8 +1151,8 @@ function syncDashboardStatus(d) {
   replayLiveStatus = d;
   if (replaySession) return;
   if (Object.prototype.hasOwnProperty.call(d, 'error')) {
-    acquisitionError = typeof d.error === 'string' ? d.error : '';
-    renderBinaryHealth();
+    if (d.error && d.error !== acquisitionError) controlErrorUntil = 0;
+    acquisitionError = d.error || '';
   }
   if (IS_SUPERWATCH_MODE && Array.isArray(d.write_events)) {
     superwatchWriteEvents = d.write_events.slice(-128);
@@ -1163,7 +1185,7 @@ function syncDashboardStatus(d) {
     nextState = d.running ? (renderPaused ? 'paused' : 'running') : 'stopped';
   }
   updateCollectionUI(nextState || 'stopped');
-  if (typeof d.error === 'string' && d.error) showControlError(d.error);
+  renderBinaryHealth();
   if (IS_VOFA_MODE) updateSampleRateBadge(d.interval, d.actual_rate, false);
   else if (IS_SUPERWATCH_MODE && Number.isFinite(Number(d.actual_rate))) {
     var actualRate = Number(d.actual_rate);
@@ -1196,6 +1218,12 @@ function updateCollectionUI(state) {
   btnStop.disabled = (state === 'stopped');
 
   var interrupted = IS_SUPERWATCH_MODE && state === 'running' && replayLiveStatus?.target_read_interrupted === true;
+  if (controlError && Date.now() >= controlErrorUntil) {
+    controlError = '';
+    controlErrorUntil = 0;
+    connStatus.title = '';
+    renderFailure();
+  }
   var label = interrupted ? 'target_read_interrupted' : state;
   badge.setAttribute('data-i18n', label);
   badge.textContent = t(label) || (state.charAt(0).toUpperCase() + state.slice(1));
@@ -1285,7 +1313,10 @@ function startCollection(context) {
         notifyVofaChannels();
       }
       acquisitionState = 'running';
+      acquisitionError = '';
+      controlErrorUntil = 0;
       updateCollectionUI('running');
+      renderBinaryHealth();
       notifyVofaStreamState('running');
       // Reconnect SSE if needed
       if (!IS_BINARY_WAVEFORM_MODE && (!es || es.readyState === EventSource.CLOSED)) {
@@ -1356,7 +1387,9 @@ updateBufferMemoryEstimate();
 document.getElementById('btn-apply-buffer').addEventListener('click', function() {
   var val = bufferInput.valueAsNumber;
   if (!Number.isInteger(val) || val < MIN_POINTS || val > MAX_BUFFER_POINTS) {
-    alert('Buffer must be between ' + MIN_POINTS + ' and ' + MAX_BUFFER_POINTS + ' points per channel');
+    showControlError(CONFIG.lang === 'en'
+      ? 'Enter a whole number between ' + MIN_POINTS + ' and ' + MAX_BUFFER_POINTS + ' points per channel.'
+      : '每个通道的缓存点数必须是 ' + MIN_POINTS + ' 到 ' + MAX_BUFFER_POINTS + ' 之间的整数。');
     return;
   }
   setBufferCapacity(val);
@@ -1772,9 +1805,12 @@ function _writeWatchValue(name, valueStr, meta, td) {
       width: width
     })
   })
-  .then(function(r) { return r.json(); })
-  .then(function(data) {
-    if (data.error) { console.error('[WatchEdit] Write failed:', data.error); return; }
+  .then(function(r) {
+    return r.json().then(function(data) {
+      if (!r.ok || data.error) throw new Error(apiErrorMessage(data, r.status));
+    });
+  })
+  .then(function() {
     td.classList.add('watch-val-written');
     var textEl = td.querySelector('.watch-value-text');
     if (textEl) textEl.textContent = valueStr;
@@ -1783,6 +1819,12 @@ function _writeWatchValue(name, valueStr, meta, td) {
       td.classList.remove('watch-val-written');
       delete _watchWrittenValues[name];
     }, 3000);
+  }).catch(function(error) {
+    if (viewerAbortController.signal.aborted) return;
+    var reason = CONFIG.displayError ? CONFIG.displayError(error) : String(error);
+    showControlError((CONFIG.lang === 'en'
+      ? 'Write not confirmed. Check the value before another write. '
+      : '未能确认写入成功。请先核对变量值，不要重复写入。') + reason);
   });
 }
 
@@ -3848,6 +3890,7 @@ function updateBinaryHealth(health) {
 }
 
 function renderBinaryHealth() {
+  renderFailure();
   var health = lastBinaryHealth;
   if (!IS_BINARY_WAVEFORM_MODE || !health) return;
   var stateBadge = document.getElementById('transport-state-badge');
@@ -3856,17 +3899,20 @@ function renderBinaryHealth() {
   if (stateBadge) {
     var deviceOffline = CONFIG.deviceConnected === false;
     var failure = acquisitionError || health.error;
-    stateBadge.textContent = t('view_channel') + ' ' + phase +
+    var phaseName = CONFIG.lang === 'en' ? phase : ({
+      connected: '已连接', connecting: '连接中', reconnecting: '重连中', error: '异常', stopped: '已停止'
+    })[phase] || phase;
+    stateBadge.textContent = failure ? (acquisitionError ? t('capture_error') : t('channel_error')) :
+      t('view_channel') + ' ' + phaseName +
       (health.reconnectDelayMs ? ' (' + health.reconnectDelayMs + ' ms)' : '') +
-      (deviceOffline ? ' · ' + t('device_disconnected') : '') +
-      (failure ? ': ' + String(failure) : '');
+      (deviceOffline ? ' · ' + t('device_disconnected') : '');
     stateBadge.className = 'badge ' + (
       failure ? 'badge-err' : deviceOffline ? 'badge-warn' :
       phase === 'connected' ? 'badge-ok' :
       phase === 'error' ? 'badge-err' :
       phase === 'stopped' ? 'badge-info' : 'badge-warn'
     );
-    stateBadge.title = t('view_channel_tip') + (failure ? '\n' + String(failure) : '');
+    stateBadge.title = failure ? (controlError && CONFIG.displayError ? CONFIG.displayError(failure) : failureText) : t('view_channel_tip');
   }
   if (healthBadge) {
     var transportDroppedBatches = Math.max(0, Number(health.transportDroppedBatches) || 0);
@@ -4064,7 +4110,12 @@ if (typeof window !== 'undefined') {
   var binaryViewer = window.__waveformViewers[viewerKey] || {};
   binaryViewer.mode = CONFIG.mode;
   binaryViewer.panelId = viewerKey;
-  binaryViewer.setLanguage = function(lang) { CONFIG.lang = lang; if (translations) translations.setLang(lang); };
+  binaryViewer.setLanguage = function(lang) {
+    CONFIG.lang = lang;
+    if (translations) translations.setLang(lang);
+    displayedFailure = null;
+    renderBinaryHealth();
+  };
   binaryViewer.getDisplayState = function() {
     return { ready: true, state: collectionState, paused: renderPaused, replay: !!replaySession,
       range: getBinaryVisibleRange(), channels: binaryChannelNames.slice(0, 64) };

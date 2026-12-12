@@ -603,7 +603,7 @@ describe('RttViewTab binary migration', () => {
     await flushPromises()
     expect(toolbar.props('state')).toBe('running')
     expect(wrapper.get('[data-testid=channel-pause]').text()).toContain(paused ? '继续' : '暂停')
-    expect(toolbar.text()).toContain('Other clients subscribe')
+    expect(toolbar.text()).toContain('其他窗口或应用也在使用本次采集')
     expect(toolbar.text()).not.toContain('重试')
     expect(mocks.terminalBinary.stop).toHaveBeenCalledTimes(before)
     mocks.dash.stop.mockResolvedValueOnce(true)

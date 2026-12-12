@@ -123,7 +123,7 @@ it('keeps diagnostic export available when backend status cannot be read', async
   vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('offline')))
   const wrapper = mount(RuntimePanel)
   await flushPromises()
-  expect(wrapper.get('[role="alert"]').text()).toBe('offline')
+  expect(wrapper.get('[role="alert"]').text()).toContain('请检查后台和网络连接')
   expect(wrapper.get('[data-testid="export-diagnostics"]').attributes('disabled')).toBeUndefined()
   wrapper.unmount()
 })

@@ -1,4 +1,4 @@
-import { requestError } from '../lib/requestError'
+import { displayError, requestError } from '../lib/requestError'
 import type { SemanticExecutionContext } from '../lib/frontendControl'
 import { ref, shallowRef } from 'vue'
 import { API_BASE } from '../lib/runtimeEndpoint'
@@ -27,12 +27,12 @@ async function load() {
     if (pending || stagedLayout) return // A GET started before a local edit must not overwrite that edit.
     const old = profile.value
     profile.value = data
-    error.value = data.error || ''
+    error.value = displayError(data.error)
     if (old?.path !== data.path || old?.viewer.revision !== data.viewer.revision
         || old?.viewer.viewer.interval !== data.viewer.viewer.interval) applyViewer()
     if (old?.path !== data.path)
       window.dispatchEvent(new CustomEvent('mklink:watch-profile-loaded'))
-  } catch (e) { error.value = String(e) }
+  } catch (e) { error.value = displayError(e) }
   finally { loading = false }
 }
 
@@ -55,7 +55,7 @@ function save(section: 'viewer' | 'layout', value: Record<string, unknown>, cont
       profile.value = { ...profile.value, [section]: data }
       error.value = ''
     }
-  }).catch(e => { error.value = String(e) }).finally(() => { pending--; saving.value = pending > 0 || !!stagedLayout })
+  }).catch(e => { error.value = displayError(e) }).finally(() => { pending--; saving.value = pending > 0 || !!stagedLayout })
   queue = operation
   return operation
 }
