@@ -3,7 +3,7 @@ import base64
 import threading
 from types import SimpleNamespace
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 import httpx
 import pytest
@@ -80,6 +80,25 @@ def attach(client):
 
 def call(client, session, capability, arguments=None):
     return client.post("/_runtime/call", json={"session_id": session, "capability": capability, "arguments": arguments or {}})
+
+
+def test_symbol_file_admission_leaves_live_rebind_to_the_handler(runtime, monkeypatch):
+    _, control, calls, _, _ = runtime
+
+    def captures():
+        calls.append('scan')
+        return ['superwatch']
+
+    async def execute():
+        calls.append('execute')
+
+    monkeypatch.setattr('mklink.remote.dashboards.active_bridge_dashboards', captures)
+    asyncio.run(control.run_operation('/api/symbols/reload-sources', execute, configuration=True))
+    assert calls == ['execute']
+    with pytest.raises(HTTPException) as error:
+        asyncio.run(control.run_operation('/api/symbols/c-layout', execute, configuration=True))
+    assert error.value.status_code == 409 and error.value.detail['busy'] == ['superwatch']
+    assert calls == ['execute', 'scan']
 
 
 def test_cli_joins_gui_capture_during_short_device_poll(runtime):

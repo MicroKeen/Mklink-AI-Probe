@@ -1,5 +1,52 @@
 import { expect, it } from 'vitest'
-import { requestError } from './requestError'
+import { displayError, requestError } from './requestError'
+import { setLanguage } from '../composables/useLanguage'
+
+const attach = 'Multiplex target status 5; target access failed. Check target power and the debug connection. (opcode 0x13)'
+
+it('explains the released desktop and remote attach failures with the original diagnostic numbers', () => {
+  const expected = requestError({ detail: attach }, 500, '/api/device/connect')
+  expect(expected).toContain('下载器已响应')
+  expect(expected).toContain('SWDIO')
+  expect(expected).toContain('MUX 5 · 0x13 · HTTP 500')
+  expect(expected).not.toContain('Multiplex target')
+  expect(displayError(new Error('Runtime HTTP 500: ' + JSON.stringify({ detail: attach })))).toBe(expected)
+  expect(displayError(expected)).toBe(expected)
+  const job = requestError({ detail: { code: 'CONNECT_FAIL', message: attach, job_id: 'job-123' } }, 500, '')
+  expect(job).toContain('SWDIO')
+  expect(job).toContain('CONNECT_FAIL · job-123')
+  try {
+    setLanguage('en')
+    expect(displayError(attach)).toContain('connect to the chip over SWD')
+  } finally { setLanguage('zh') }
+})
+
+it('distinguishes memory read, busy, unconfirmed write, and access denied', () => {
+  const read = displayError('读取目标内存 0x20000120（64 字节）失败。 Multiplex target status 5; target access failed. (opcode 0x16)')
+  expect(read).toContain('0x20000120 / 64 字节')
+  expect(read).toContain('0x16')
+  expect(displayError(attach.replace('0x13', '0x12'))).toContain('不要重复')
+  expect(displayError('Multiplex target busy or access preparation incomplete (status 6); retry explicitly (opcode 0x13)')).toContain('MUX 6')
+  expect(displayError('[WinError 5] Access denied')).toContain('权限')
+  expect(displayError('Multiplex command timed out; outcome unknown, no replay (opcode=0x12, request=716, epoch=31)')).toContain('0x12 · 716/31')
+  expect(displayError('OUTCOME_UNKNOWN')).toContain('不要重复')
+  expect(displayError('FLASH_VERIFY_FAIL')).toContain('烧录校验失败')
+  expect(displayError('SuperWatch target read failed continuously (status 5); no valid sample for 9.5s.')).toContain('9.5 秒')
+})
+
+it('keeps validation fields, hints, unknown codes and busy owners without dumping JSON', () => {
+  const value = requestError({ detail: [{ loc: ['body', 'address'], msg: 'out of range', code: 'VALID_42', hint: '核对范围' }] }, 422, 'MKLink')
+  expect(value).toContain('body.address')
+  expect(value).toContain('核对范围')
+  expect(value).toContain('VALID_42')
+  expect(requestError({ detail: { code: 'PROBE_BUSY', conflict_owner: 'owner:superwatch' } }, 409, 'MKLink')).toContain('停止 SuperWatch')
+  expect(displayError('HTTP 504')).toContain('超时')
+  expect(displayError('Failed to fetch')).toContain('后台')
+  expect(displayError('AXF content changed')).toContain('板上程序')
+  expect(displayError('RTT control block was not found')).toContain('控制块')
+  expect(displayError('新建文件失败，请检查目录。')).toBe('新建文件失败，请检查目录。')
+  expect(displayError(null)).toBe('')
+})
 
 it('names the acquisition holding a nested configuration request', () => {
   const value = requestError({ detail: { detail: { busy: ['rtt', 'superwatch'] } } }, 409, 'MKLink')

@@ -36,21 +36,6 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
-function stableValue(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(stableValue)
-  if (!isRecord(value)) return value
-  return Object.fromEntries(
-    Object.keys(value).sort().map(key => [key, stableValue(value[key])]),
-  )
-}
-
-function stableJson(value: unknown): string | null {
-  try {
-    return JSON.stringify(stableValue(value)) ?? null
-  } catch {
-    return null
-  }
-}
 
 function errorDetail(payload: unknown): unknown {
   if (isRecord(payload) && Object.prototype.hasOwnProperty.call(payload, 'detail')) {
@@ -64,17 +49,33 @@ function stringField(value: unknown, field: string): string | null {
   return value[field]
 }
 
-function errorMessage(detail: unknown, fallback: string): string {
-  if (typeof detail === 'string') return detail
-  if (Array.isArray(detail)) {
-    return detail.map(item => {
-      const message = stringField(item, 'msg')
-      return message ?? stableJson(item) ?? fallback
-    }).join('; ')
-  }
+const flashHints: Record<string, [string, string]> = {
+  TARGET_NOT_SUPPORTED: ['暂不支持所选芯片。请核对完整型号和已安装的芯片支持包。', 'Check the exact chip model and installed device pack.'],
+  PACK_INDEX_UNAVAILABLE: ['无法读取芯片支持包目录。请检查网络连接，再刷新目录。', 'Check network access and refresh the device pack index.'],
+  PACK_NOT_FOUND: ['找不到匹配的芯片支持包。请核对芯片型号和支持包版本。', 'Check the chip model and device pack version.'],
+  PACK_DOWNLOAD_FAIL: ['芯片支持包下载失败。请检查网络和可用磁盘空间。', 'Check network access and free disk space for the device pack.'],
+  PACK_INTEGRITY_ERROR: ['芯片支持包校验未通过。请重新获取完整的支持包。', 'Pack verification failed. Download a complete copy.'],
+  FILE_NOT_FOUND: ['找不到固件文件。请检查路径并重新选择文件。', 'Check the firmware path and select the file again.'],
+  FILE_FORMAT_ERROR: ['无法识别固件格式。请核对文件类型和内容是否完整。', 'Check firmware format and file integrity.'],
+  BIN_ADDRESS_MISSING: ['BIN 文件没有地址信息。请按工程配置填写烧录起始地址。', 'Enter the BIN start address from your project settings.'],
+  IMAGE_OUT_OF_RANGE: ['固件超出芯片存储范围。请核对型号、起始地址和固件大小。', 'Check chip model, start address and image size.'],
+  TARGET_LOCKED: ['芯片已受保护。请先确认保护状态，解除保护可能清除芯片内容。', 'Check target protection. Unlocking may erase data.'],
+  SECURITY_NOT_SUPPORTED: ['当前芯片或下载算法不支持此保护操作。请核对型号和算法。', 'Check the chip and algorithm support for this protection operation.'],
+  UNLOCK_FAIL: ['未能确认已解除保护。请核对芯片保护状态，勿重复操作。', 'Verify the actual protection state before another unlock.'],
+  LOCK_FAIL: ['未能确认已设置保护。请核对芯片保护状态，勿重复操作。', 'Verify the actual protection state before another lock.'],
+  ERASE_FAIL: ['擦除未正常完成。请先核对已擦除的范围、供电和保护状态。', 'Check the affected sectors, power and protection state before another erase.'],
+  PROGRAM_FAIL: ['烧录未正常完成。部分数据可能已经写入，请先核对失败地址和芯片内容。', 'Programming may be partial. Check the failing address and read back the target.'],
+  VERIFY_FAIL: ['烧录校验失败。请核对固件、起始地址和失败位置的实际数据。', 'Check the image, start address and readback at the failing address.'],
+  RESET_FAIL: ['未能确认芯片复位成功。请先检查程序运行状态和复位接线。', 'Check program state and reset wiring before another reset.'],
+  USER_ABORT: ['操作已中止。请核对任务记录和已执行的步骤。', 'Operation aborted. Check the job history for completed steps.'],
+}
+
+function errorMessage(detail: unknown): string {
   if (isRecord(detail)) {
     const message = stringField(detail, 'message')
     const code = stringField(detail, 'code')
+    const hint = code && Object.hasOwn(flashHints, code) ? flashHints[code] : null
+    if (hint) return [tr(...hint), message, stringField(detail, 'hint')].filter(Boolean).join(' ')
     if (code === 'CONNECT_FAIL') {
       if (message && /no\s+ack/i.test(message)) return tr(
         '连接目标芯片失败：SWD/JTAG 未收到芯片应答（No ACK）。请确认目标板已连接并供电，检查 SWD/JTAG 接线；必要时降低调试频率后重试。',
@@ -90,14 +91,8 @@ function errorMessage(detail: unknown, fallback: string): string {
       '未找到所选下载器，请检查 USB 连接并刷新设备列表。',
       'The selected probe was not found. Check its USB connection and refresh the device list.',
     )
-    if (message) return message
-    const owner = stringField(detail, 'owner')
-    const resource = stringField(detail, 'resource')
-    if (code && owner && resource) return `${code}: ${resource} is owned by ${owner}`
-    return stableJson(detail) ?? fallback
   }
-  if (detail !== null && detail !== undefined) return String(detail)
-  return fallback
+  return ''
 }
 
 export class OnlineFlashApiError extends Error {
@@ -110,7 +105,7 @@ export class OnlineFlashApiError extends Error {
 
   constructor(status: number, fallback: string, payload: unknown, notStarted = false) {
     const detail = errorDetail(payload)
-    const readable = errorMessage(detail, '')
+    const readable = errorMessage(detail)
     super(requestError(readable || detail || (status ? '' : fallback), status, 'Online Flash'))
     this.name = 'OnlineFlashApiError'
     this.status = status

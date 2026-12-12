@@ -85,6 +85,22 @@ def test_request_forwards_observed_probe_and_generation_to_same_loopback_endpoin
     assert len(calls) == 1
 
 
+@pytest.mark.parametrize('detail', [
+    'Multiplex target status 5; target access failed. Check target power and the debug connection. (opcode 0x13)',
+    {'code': 'OUTCOME_UNKNOWN', 'message': '结果未确认', 'hint': '请勿重复写入', 'job_id': 'job-5', 'input': 'not-for-display'},
+])
+def test_http_failure_keeps_machine_detail_and_displays_guidance_once(endpoints, detail):
+    response = json_response({'detail': detail}).replace(b'200 OK', b'500 Failed', 1)
+    info, calls = endpoints(response)
+    with pytest.raises(runtime.RuntimeErrorResponse) as exc:
+        runtime.request(info, 'POST', '/_runtime/call', {'operation': 'fixture'})
+    assert len(calls) == 1 and exc.value.detail == detail and exc.value.status_code == 500
+    text = str(exc.value)
+    assert 'HTTP 500' in text and '{' not in text and 'not-for-display' not in text
+    expected = ('SWDIO', '供电', 'status 5', '0x13') if isinstance(detail, str) else ('OUTCOME_UNKNOWN', '请勿重复写入', 'job-5')
+    assert all(word in text for word in expected)
+
+
 def save_endpoint(info, digit):
     probe_id = 'local-' + digit * 24
     path = runtime.runtime_dir(probe_id) / 'endpoint.json'

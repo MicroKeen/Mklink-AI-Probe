@@ -213,8 +213,10 @@ def test_source_reload_does_not_stop_unrelated_idle_managers(tmp_path):
     axf.write_bytes(b"new")
     os.utime(axf, ns=(stat.st_atime_ns, stat.st_mtime_ns))
     with patch("mklink.remote.dashboards.stop_bridge_dashboards", side_effect=lambda **kw: order.append("stop") or ["rtt"]), patch.object(get_managers()["superwatch"], "_runtime", None), patch("mklink.project_config.ensure_rtt_config_updated", return_value={"rtt_addr": "0x20000020"}):
-        asyncio.run(app.state.check_file_sources(apply=True))
-        asyncio.run(app.state.check_file_sources(apply=True))
+        asyncio.run(app.state.check_file_sources())
+        assert order == []
+        assert TestClient(app).post('/api/symbols/reload-sources').status_code == 200
+        asyncio.run(app.state.check_file_sources())
     assert order == ["parse"]
     assert app.state.mklink_state["file_source_change"]["symbols_reloaded"]
 
@@ -238,33 +240,33 @@ def test_shared_source_reload_defers_without_losing_changes(tmp_path, monkeypatc
     async def scenario():
         control.sessions['ai'] = Session(str(tmp_path), str(axf))
         axf.write_bytes(b'new')
-        async with control.attach_lock:
-            await app.state.check_file_sources(apply=True)
+        await app.state.check_file_sources()
         event = dict(app.state.mklink_state['file_source_change'])
-        assert event['state'] == 'deferred' and event['pending']
+        assert event['state'] == 'awaiting-reload' and event['pending']
+        path = '/api/symbols/reload-sources'
+        client = TestClient(app, base_url='http://127.0.0.1:8765', headers={'X-Auth-Token':'fixture'})
         async with control.attach_lock:
-            await app.state.check_file_sources(apply=True)
-        assert app.state.mklink_state['file_source_change']['sequence'] == event['sequence']
+            assert client.post(path).status_code == 409
         active.clear()
-        # A job, an attaching client and a one-shot operation must also defer it.
         control.jobs.jobs['busy'] = {'state': 'running', 'job_id': 'busy'}
-        await app.state.check_file_sources(apply=True)
+        assert client.post(path).status_code == 409
         control.jobs.jobs.clear()
-        async with control.attach_lock:
-            await app.state.check_file_sources(apply=True)
         async with control.operation_lock:
-            await app.state.check_file_sources(apply=True)
+            assert client.post(path).status_code == 409
+        await app.state.check_file_sources()
+        assert app.state.mklink_state['file_source_change'] == event
         assert order == []
-        await app.state.check_file_sources(apply=True)
+        result = client.post(path)
+        assert result.status_code == 200, result.text
         applied = app.state.mklink_state['file_source_change']
         assert applied['state'] == 'applied' and not applied['pending']
         assert applied['sequence'] != event['sequence']
-        await app.state.check_file_sources(apply=True)
+        await app.state.check_file_sources()
         assert order == ['parse']
-        assert 'ai' in control.sessions  # Existing clients do not block automatic refresh.
+        assert 'ai' in control.sessions
         with pytest.raises(HTTPException, match='Symbols changed'):
             control.validate_session('ai')
-        assert control.last_operation['path'] == 'reload-file-sources'
+        assert control.last_operation['path'] == path
     with patch('mklink.remote.dashboards.stop_bridge_dashboards', side_effect=lambda **kw: order.append('stop') or []), patch.object(get_managers()['superwatch'], '_runtime', None), patch('mklink.project_config.ensure_rtt_config_updated', return_value={'rtt_addr': '0x20000020'}):
         asyncio.run(scenario())
 
@@ -281,14 +283,16 @@ def test_failed_source_reload_requires_explicit_retry(tmp_path):
     # Other suites may leave a SuperWatch runtime in the shared manager. This
     # fixture models an idle reload and only implements parse_axf.
     with patch('mklink.remote.dashboards.stop_bridge_dashboards', return_value=[]), patch.object(get_managers()['superwatch'], '_runtime', None):
-        asyncio.run(app.state.check_file_sources(apply=True))
+        client = TestClient(app, raise_server_exceptions=False)
+        asyncio.run(app.state.check_file_sources())
+        assert client.post('/api/symbols/reload-sources').status_code == 500
         asyncio.run(app.state.check_file_sources())
         assert device.parse_axf.call_count == 1, str(app.state.mklink_state['file_source_change'])
-        assert app.state.mklink_state['file_source_change']['state'] == 'failed'
+        assert app.state.mklink_state['file_source_change']['pending']
         axf.write_bytes(b'new content')
         asyncio.run(app.state.check_file_sources())
         assert device.parse_axf.call_count == 1
-        asyncio.run(app.state.check_file_sources(apply=True))
+        assert client.post('/api/symbols/reload-sources').status_code == 500
         assert device.parse_axf.call_count == 2
 
 
@@ -1317,7 +1321,7 @@ def test_symbol_reparse_uses_superwatch_transaction_when_prepared(tmp_path):
 
     assert response.status_code == 200
     assert response.json() == summary
-    reparse.assert_called_once_with(device=device)
+    reparse.assert_called_once_with(None, None, device=device, prepared=None)
 
 
 def test_device_parse_axf_rebinds_prepared_superwatch_runtime(tmp_path):
@@ -1350,7 +1354,7 @@ def test_device_parse_axf_rebinds_prepared_superwatch_runtime(tmp_path):
     assert response.status_code == 200
     assert response.json()["variable_count"] == 8
     assert response.json()["rebind"] == summary
-    reparse.assert_called_once_with(str(next_axf), device=device)
+    reparse.assert_called_once_with(str(next_axf), None, device=device, prepared=None)
 
 
 def test_device_parse_axf_rebinds_stale_superwatch_device(tmp_path):
@@ -1372,7 +1376,7 @@ def test_device_parse_axf_rebinds_stale_superwatch_device(tmp_path):
     app = create_app(auth_token=None, project_root=".")
     summary = {"preserved": [], "updated": [], "removed": []}
 
-    def reparse(path, *, device):
+    def reparse(path, elf_backend, *, device, prepared):
         assert device is current_device
         manager._device = device
         current_device.axf_status = {
@@ -1395,7 +1399,7 @@ def test_device_parse_axf_rebinds_stale_superwatch_device(tmp_path):
     assert response.json()["axf_path"] == str(next_axf)
     assert response.json()["variable_count"] == 8
     assert manager._device is current_device
-    reparse_mock.assert_called_once_with(str(next_axf), device=current_device)
+    reparse_mock.assert_called_once_with(str(next_axf), None, device=current_device, prepared=None)
 
 
 def test_device_parse_axf_rejects_a_false_success_with_the_old_source(tmp_path):
@@ -1453,7 +1457,7 @@ def test_device_connect_refreshes_symbols_when_already_connected(tmp_path):
     )
     app = create_app(auth_token=None, project_root=".")
 
-    def reparse(path, *, device: object):
+    def reparse(path, elf_backend, *, device: object, prepared):
         manager._device = device
         device.axf_status = {
             "loaded": True,
@@ -1475,7 +1479,7 @@ def test_device_connect_refreshes_symbols_when_already_connected(tmp_path):
     assert response.json()["status"] == "already_connected"
     assert response.json()["axf"]["axf_path"] == str(next_axf)
     assert connect.call_count == 1
-    reparse_mock.assert_called_once_with(str(next_axf), device=device)
+    reparse_mock.assert_called_once_with(str(next_axf), None, device=device, prepared=None)
 
 
 def test_device_restore_last_without_axf_keeps_shared_connection(tmp_path):
@@ -1674,7 +1678,7 @@ def test_device_parse_axf_forwards_explicit_elf_backend(tmp_path):
         )
 
     assert response.status_code == 200
-    reparse.assert_called_once_with(str(next_axf), "external", device=device)
+    reparse.assert_called_once_with(str(next_axf), "external", device=device, prepared=None)
 
 
 def test_health_reports_builtin_elf_capability():

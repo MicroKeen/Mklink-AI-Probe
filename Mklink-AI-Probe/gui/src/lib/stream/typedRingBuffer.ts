@@ -1,4 +1,4 @@
-import { type SampleCadence, TIME_GAP } from '../../../../mklink/static/sample_cadence.js'
+import { SampleCadence, TIME_GAP } from '../../../../mklink/static/sample_cadence.js'
 
 export interface VisibleRangeDestination {
   readonly times: Float64Array
@@ -178,12 +178,44 @@ export class TypedRingBuffer {
     this.values.set(channels, slot * this.channelCount)
   }
 
+  private ownsStorage(buffer: ArrayBufferLike): boolean {
+    return buffer === this.timestamps.buffer || buffer === this.values.buffer || buffer === this.boundaries.buffer
+  }
+
   /** Append sample-major values: sample 0 channels, then sample 1 channels. */
   appendBatch(timestamps: Float64Array, sampleMajorValues: Float32Array, boundaries?: Uint8Array, cadence?: SampleCadence, requestedPeriod = 0): void {
     if (sampleMajorValues.length !== timestamps.length * this.channelCount) {
       throw new RangeError('sample-major values must contain channelCount values per timestamp')
     }
     if (boundaries && boundaries.length !== timestamps.length) throw new RangeError('Boundary count does not match samples')
+    const count = timestamps.length
+    if (!count) return
+    if (count === 1) {
+      this.append(timestamps[0], sampleMajorValues,
+        (boundaries?.[0] ?? 0) | (cadence?.observe(timestamps[0], requestedPeriod) ? TIME_GAP : 0))
+      return
+    }
+    const slot = (this.startSlot + this.sampleCount) % this.capacity
+    // Most decoder batches fit in one span. Keep sequential semantics for
+    // wrapped or aliased inputs and observers that can inspect the ring.
+    if (slot + count <= this.capacity
+      && (!cadence || (cadence.observe === SampleCadence.prototype.observe && !Object.isFrozen(cadence)))
+      && !this.ownsStorage(timestamps.buffer) && !this.ownsStorage(sampleMajorValues.buffer)
+      && (!boundaries || !this.ownsStorage(boundaries.buffer))) {
+      this.timestamps.set(timestamps, slot)
+      this.values.set(sampleMajorValues, slot * this.channelCount)
+      if (boundaries) this.boundaries.set(boundaries, slot)
+      else this.boundaries.fill(0, slot, slot + count)
+      if (cadence) {
+        for (let i = 0; i < count; i++) {
+          if (cadence.observe(timestamps[i], requestedPeriod)) this.boundaries[slot + i] |= TIME_GAP
+        }
+      }
+      this.appended += count
+      this.sampleCount = Math.min(this.capacity, this.sampleCount + count)
+      if (this.sampleCount === this.capacity) this.startSlot = (slot + count) % this.capacity
+      return
+    }
     for (let sample = 0; sample < timestamps.length; sample += 1) {
       const offset = sample * this.channelCount
       this.append(

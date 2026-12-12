@@ -1,7 +1,53 @@
 import { describe, expect, it } from 'vitest'
 import { TypedRingBuffer } from './typedRingBuffer'
+import { SampleCadence, TIME_GAP } from '../../../../mklink/static/sample_cadence.js'
 
 describe('TypedRingBuffer', () => {
+  it('matches individual appends at capacity, across wraps and with oversized batches', () => {
+    const ring = new TypedRingBuffer(7, 3)
+    const expected = new TypedRingBuffer(7, 3)
+    const cadence = new SampleCadence()
+    const reference = new SampleCadence()
+    let time = 0
+    for (const count of [7, 0, 3, 4, 1, 7, 19, 1, 2, 5]) {
+      const times = Float64Array.from({ length: count }, (_, i) => time += i === 2 ? 30 : 1)
+      const values = Float32Array.from({ length: count * 3 }, (_, i) => time + i / 4)
+      const markers = Uint8Array.from({ length: count }, (_, i) => i % 4)
+      const original = markers.slice()
+      ring.appendBatch(times, values, markers, cadence, 1)
+      times.forEach((t, i) => {
+        const gap = reference.observe(t, 1) ? TIME_GAP : 0
+        expected.append(t, values.subarray(i * 3, i * 3 + 3), original[i] | gap)
+      })
+      expect(markers).toEqual(original)
+      expect(ring.copyAll()).toEqual(expected.copyAll())
+    }
+  })
+
+  it('clears old flags on overwrite and preserves overlapping source order', () => {
+    const ring = new TypedRingBuffer(4, 1)
+    ring.appendBatch(Float64Array.of(1, 2, 3, 4), Float32Array.of(1, 2, 3, 4), Uint8Array.of(3, 1, 2, 3))
+    ring.appendBatch(Float64Array.of(5, 6), Float32Array.of(5, 6))
+    ring.appendBatch(Float64Array.of(7, 8), ring.values.subarray(1, 3))
+    expect(ring.copyAll().values).toEqual(Float32Array.of(5, 6, 6, 6))
+    expect(ring.copyAll().boundaries).toEqual(new Uint8Array(4))
+  })
+
+  it('commits only the prefix observed before a custom cadence failure', () => {
+    const ring = new TypedRingBuffer(4, 1)
+    const cadence = { observe(t: number) {
+      if (t === 3) throw new Error('interrupted')
+      return false
+    } }
+    expect(() => ring.appendBatch(Float64Array.of(1, 2, 3), Float32Array.of(1, 2, 3), undefined, cadence))
+      .toThrow('interrupted')
+    expect(ring.snapshot()).toEqual({ times: [1, 2], channels: [[1, 2]] })
+    const frozen = Object.freeze(new SampleCadence())
+    ring.appendBatch(Float64Array.of(3, 4), Float32Array.of(3, 4))
+    expect(() => ring.appendBatch(Float64Array.of(3, 4), Float32Array.of(3, 4), undefined, frozen)).toThrow()
+    expect(ring.snapshot()).toEqual({ times: [1, 2, 3, 4], channels: [[1, 2, 3, 4]] })
+  })
+
   it('restores only retained rows after wrap, resize and a paused display', () => {
     const ring = new TypedRingBuffer(3, 2)
     ring.appendBatch(Float64Array.of(0, 1, 2), Float32Array.of(10, 20, 11, 21, 12, 22))

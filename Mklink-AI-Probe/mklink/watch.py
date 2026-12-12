@@ -213,6 +213,10 @@ class MapSourceSnapshot:
             root = Path(project_root).resolve() if project_root else Path(source).resolve().parent
             if not root.is_dir() or root == Path(root.anchor):
                 raise ValueError('MAP/C fallback requires a project directory, not a drive root')
+            # Reject an oversized project before hashing and parsing C files.
+            # The snapshot still checks the actual bytes in case a file grew.
+            paths = []
+            source_bytes = 0
             entries = 0
             def fail(error):
                 raise error
@@ -227,13 +231,19 @@ class MapSourceSnapshot:
                     path = Path(directory, filename)
                     if path.suffix.lower() not in {'.c', '.h'}:
                         continue
-                    if path.is_symlink() or not path.resolve().is_relative_to(root):
-                        raise ValueError('MAP/C source links are unsupported')
-                    if len(sources) >= _MAX_SOURCE_FILES:
+                    if len(paths) >= _MAX_SOURCE_FILES:
                         raise ValueError('MAP/C fallback exceeds source file limit')
-                    text, fp = _source_snapshot(path, remaining)
-                    remaining -= fp['size']
-                    sources.append((path.resolve(), _global_source(text), fp))
+                    source_bytes += path.lstat().st_size
+                    if source_bytes > remaining:
+                        raise ValueError("MAP/C fallback exceeds source byte limit")
+                    paths.append(path)
+            for path in paths:
+                resolved = path.resolve()
+                if path.is_symlink() or not resolved.is_relative_to(root):
+                    raise ValueError('MAP/C source links are unsupported')
+                text, fp = _source_snapshot(path, remaining)
+                remaining -= fp['size']
+                sources.append((resolved, _global_source(text), fp))
             return cls(tuple(maps), tuple(sources))
         except (OSError, ValueError) as error:
             return cls(error=str(error))

@@ -89,18 +89,18 @@ def _type_offset(die, key: str = "DW_AT_type") -> int | None:
     return int(target.offset) if target is not None else None
 
 
-def _expression_operations(attribute, structs):
+def _expression_operations(attribute, parser):
     if attribute is None or not str(attribute.form).startswith("DW_FORM_block") \
             and attribute.form != "DW_FORM_exprloc":
         return []
     try:
-        return DWARFExprParser(structs).parse_expr(attribute.value)
+        return parser.parse_expr(attribute.value)
     except (KeyError, TypeError, ValueError, DWARFError):
         return []
 
 
-def _fixed_address(attribute, structs) -> int | None:
-    operations = _expression_operations(attribute, structs)
+def _fixed_address(attribute, parser) -> int | None:
+    operations = _expression_operations(attribute, parser)
     if not operations or operations[0].op_name != "DW_OP_addr":
         return None
     address = int(operations[0].args[0])
@@ -130,13 +130,13 @@ def _constant_attribute_int(attribute) -> int | None:
     return int(attribute.value)
 
 
-def _member_offset(attribute, structs) -> int | None:
+def _member_offset(attribute, parser) -> int | None:
     if attribute is None:
         return 0
     constant = _constant_attribute_int(attribute)
     if constant is not None:
         return constant if constant >= 0 else None
-    operations = _expression_operations(attribute, structs)
+    operations = _expression_operations(attribute, parser)
     if len(operations) == 1 and operations[0].op_name in {
         "DW_OP_plus_uconst",
         "DW_OP_constu",
@@ -368,17 +368,16 @@ class BuiltinElfBackend:
             info = DwarfInfo(little_endian=getattr(elf, "little_endian", True))
             object_addresses = _unique_object_addresses(_symbols_from_elf(elf))
 
+            expressions = DWARFExprParser(dwarf.structs)
             entries = []
             for cu in dwarf.iter_CUs():
                 entries.extend(_walk_dies(cu.get_top_DIE()))
-
             for die, parent_tags in entries:
                 attrs = die.attributes
                 tag = die.tag
                 offset = int(die.offset)
                 name = _attribute_name(attrs, "DW_AT_name")
                 size = _attribute_int(attrs, "DW_AT_byte_size")
-                type_offset = _type_offset(die)
 
                 if tag == "DW_TAG_base_type" and name:
                     info.base_types[offset] = (name, size)
@@ -387,9 +386,9 @@ class BuiltinElfBackend:
                             attrs, "DW_AT_encoding"
                         )
                 elif tag == "DW_TAG_typedef" and name:
-                    info.typedefs[offset] = (name, type_offset)
+                    info.typedefs[offset] = (name, _type_offset(die))
                 elif tag == "DW_TAG_pointer_type":
-                    info.pointers[offset] = (type_offset, size or 4)
+                    info.pointers[offset] = (_type_offset(die), size or 4)
                 elif tag == "DW_TAG_array_type":
                     dimensions = []
                     complete = True
@@ -423,7 +422,7 @@ class BuiltinElfBackend:
                     if complete:
                         info.arrays[offset] = DwarfArray(
                             offset=offset,
-                            element_type_offset=type_offset,
+                            element_type_offset=_type_offset(die),
                             dimensions=tuple(dimensions),
                             size=size,
                         )
@@ -433,7 +432,7 @@ class BuiltinElfBackend:
                     "DW_TAG_restrict_type",
                     "DW_TAG_volatile_type",
                 }:
-                    info.qualifiers[offset] = type_offset
+                    info.qualifiers[offset] = _type_offset(die)
                 elif tag in {"DW_TAG_structure_type", "DW_TAG_union_type"}:
                     record_name = name or f"<anonymous@0x{offset:x}>"
                     record = DwarfStruct(
@@ -450,7 +449,7 @@ class BuiltinElfBackend:
                         child_attrs = child.attributes
                         member_offset = _member_offset(
                             child_attrs.get("DW_AT_data_member_location"),
-                            dwarf.structs,
+                            expressions,
                         )
                         if member_offset is None:
                             continue
@@ -499,7 +498,7 @@ class BuiltinElfBackend:
                     info.enums.setdefault(enum_name, enum)
                 elif tag == "DW_TAG_variable" and name:
                     location = attrs.get("DW_AT_location")
-                    address = _fixed_address(location, dwarf.structs)
+                    address = _fixed_address(location, expressions)
                     if address is None and _is_global_scope(parent_tags):
                         linkage_name = _attribute_name(
                             attrs,
@@ -512,7 +511,7 @@ class BuiltinElfBackend:
                     variable = DwarfVariable(
                         name=name,
                         offset=offset,
-                        type_offset=type_offset,
+                        type_offset=_type_offset(die),
                         address=address,
                     )
                     existing = info.variables.get(name)

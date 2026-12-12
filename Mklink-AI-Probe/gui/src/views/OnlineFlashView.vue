@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { displayError } from '../lib/requestError'
 import HpmFlashConfigPanel from "../components/HpmFlashConfigPanel.vue"
 import { useHpmFlashConfig } from "../composables/useHpmFlashConfig"
 import { fileContentStamp } from '../lib/fileContent'
@@ -166,7 +167,10 @@ async function recoverJob(): Promise<void> {
       subscription?.close(); subscription = null
       const onlineId = snapshot?.job_id || retained.online_job_id || (jobRequestId === requestId && jobId.value)
       const label = onlineId ? `[JOB] ${onlineId}` : `[REQUEST] ${requestId}`
-      appendLog(`${label}: ${retained.state}${retained.error ? ` · ${retained.error}` : ''}`)
+      const failure = snapshot?.error_code
+        ? message(new OnlineFlashApiError(0, '', { code: snapshot.error_code, message: snapshot.error_message || retained.error }))
+        : displayError(retained.error)
+      appendLog(`${label}: ${retained.state}${failure ? ` · ${failure}` : ''}`)
       for (const error of retained.result?.acquisition?.errors ?? []) appendLog(tr(`[采集恢复失败] ${error}`, `[Capture restore failed] ${error}`))
       localStorage.removeItem(pendingPrefix(probe) + requestId)
       recoveryMessage.value = ''
@@ -398,10 +402,10 @@ const progressState = computed(() => {
 
 function message(error: unknown): string {
   if (error instanceof OnlineFlashApiError) {
-    const prefix = error.code ? `${error.code} · ` : ''
-    return `${prefix}${error.message}`
+    const text = displayError(error)
+    return error.code && !text.includes(error.code) ? `${text} · ${error.code}` : text
   }
-  return error instanceof Error ? error.message : String(error)
+  return displayError(error)
 }
 
 function persist(): void {
@@ -1046,7 +1050,7 @@ function subscribe(after = lastSequence.value): void {
   subscription?.close(); streamDisconnected.value = false
   subscription = api.subscribeJob(jobId.value, after, receiveEvent, error => {
     streamDisconnected.value = true
-    appendLog(`[SSE:${error.code}] ${error.message}`)
+    appendLog(`[SSE:${error.code}] ${displayError(error.message)}`)
     subscription = null
     void recoverJob()
   })
@@ -1054,7 +1058,7 @@ function subscribe(after = lastSequence.value): void {
 function receiveEvent(event: JobStreamEvent): void {
   if (!('sequence' in event)) {
     streamDisconnected.value = true
-    appendLog(`[SSE:${event.code}] ${event.message}`)
+    appendLog(`[SSE:${event.code}] ${displayError(event.message)}`)
     return
   }
   if (event.sequence <= lastSequence.value) return
@@ -1066,7 +1070,7 @@ function receiveEvent(event: JobStreamEvent): void {
   if (jobEvent.event === 'progress' && jobEvent.progress !== null) {
     totalProgress.value = Math.max(totalProgress.value, jobEvent.progress)
   }
-  if (jobEvent.message) appendLog(`[${jobEvent.sequence}] ${jobEvent.message}`)
+  if (jobEvent.message) appendLog(`[${jobEvent.sequence}] ${jobEvent.event === 'error' ? displayError(jobEvent.message) : jobEvent.message}`)
   if (jobEvent.state && TERMINAL.has(jobEvent.state)) { totalProgress.value = jobEvent.state === 'succeeded' ? 1 : totalProgress.value; subscription = null; void recoverJob() }
 }
 

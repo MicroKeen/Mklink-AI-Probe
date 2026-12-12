@@ -127,6 +127,7 @@ def test_target_busy_or_error_does_not_poison_claimed_bridge(monkeypatch, tmp_pa
             bridge.enable_multiplex()
         assert 'Cortex-M' not in str(failure.value) and 'sleep access' not in str(failure.value)
         assert 'submitted write' not in str(failure.value)
+        assert all(word in str(failure.value) for word in ('供电', 'SWDIO', 'SWCLK', 'opcode 0x13'))
     else:
         assert bridge.enable_multiplex() is bridge._mux
     device = Device()
@@ -527,8 +528,9 @@ def test_watch_continuous_read_failure_times_out_even_if_firmware_goes_silent(mo
     assert watch.read_frames() == []
     clock[0] = 13.0
     commands = list(calls)
-    with pytest.raises(RuntimeError, match='failed continuously.*status 5'):
+    with pytest.raises(RuntimeError, match='failed continuously.*status 5') as stopped:
         watch.read_frames()
+    assert all(word in str(stopped.value) for word in ('已停止采集', '连续 3 秒', '所选变量'))
     assert calls == commands and watch.read_errors == 2
 
 

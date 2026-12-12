@@ -150,9 +150,13 @@ class MuxTargetError(RuntimeError):
         elif status in (3, 4) and op in (POWER_GET_COMMAND, POWER_SET_COMMAND):
             message = f'Probe rejected the power request (status {status}); reconnect explicitly'
         elif status == 6:
-            message = ('Multiplex target busy or access preparation incomplete (status 6); '
+            message = ('芯片暂时无法访问。请检查是否有调试或下载任务正在运行，等设备空闲后再操作。'
+                       'Multiplex target busy or access preparation incomplete (status 6); '
                        'debugger ownership is one possible cause, not confirmed by this status. '
                        'Retry explicitly when available; the request was not replayed')
+        elif status == 5 and op == 0x13:
+            message = ('下载器已响应，但未能通过 SWD 连接目标芯片。请检查目标板供电、共地和 SWDIO、SWCLK 接线，'
+                       '再降低 SWD 频率尝试连接。Multiplex target status 5')
         elif status == 5 and op in (0x11, 0x16):
             location = ''
             if len(payload) == 6:
@@ -162,11 +166,11 @@ class MuxTargetError(RuntimeError):
                        '再读取一个已知可读的 Flash 或 RAM 地址作对照。'
                        ' Multiplex target status 5; target access failed.')
         elif status == 5 and op == SLEEP_ACCESS_COMMAND:
-            message = 'Sleep access or restoration of the original core state was not confirmed; submitted writes must not be replayed'
+            message = ('低功耗访问或芯片状态恢复结果不明。请先检查芯片运行状态，切勿重复写入。'
+                       'Sleep access or restoration of the original core state was not confirmed; submitted writes must not be replayed')
         elif status == 5:
-            message = 'Multiplex target status 5; target access failed. Check target power and the debug connection.'
-            if op not in (0x11, 0x13, 0x16):
-                message += ' A submitted write or reset may have an unknown outcome.'
+            message = ('下载器无法访问目标芯片。写入或复位可能已经执行，请先核对芯片状态，不要重复操作。'
+                       'Multiplex target status 5; target access failed. A submitted write or reset may have an unknown outcome.')
         else:
             message = f'Multiplex target status {status}; failed writes may have an unknown outcome'
         if op is not None:

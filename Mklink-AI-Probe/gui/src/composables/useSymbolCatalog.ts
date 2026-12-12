@@ -1,4 +1,4 @@
-import { requestError } from '../lib/requestError'
+import { displayError, requestError } from '../lib/requestError'
 import { frontendFetch as fetch } from '../lib/frontendControl'
 import type { SemanticExecutionContext } from '../lib/frontendControl'
 import { matchesSignal } from '../lib/signalSearch'
@@ -52,17 +52,6 @@ export function resetDeviceSymbolCatalog(): void {
   error.value = null; loadingPromise = forcedRefreshPromise = null
 }
 
-function errorMessage(payload: unknown, fallback: string): string {
-  if (!payload || typeof payload !== 'object') return fallback
-  const detail = (payload as { detail?: unknown }).detail
-  if (typeof detail === 'string') return detail
-  if (detail && typeof detail === 'object') {
-    const message = (detail as { message?: unknown }).message
-    if (typeof message === 'string') return message
-  }
-  return fallback
-}
-
 async function request<T>(path: string, options?: RequestInit, context?: SemanticExecutionContext): Promise<T> {
   const epoch = deviceEpoch
   const response = await (context?.fetch || fetch)(`${API_BASE}${path}`, {
@@ -74,7 +63,7 @@ async function request<T>(path: string, options?: RequestInit, context?: Semanti
   })
   if (!response.ok) {
     const payload = await response.json().catch(() => null)
-    throw new Error(errorMessage(payload, requestError(payload, response.status, 'AXF/ELF')))
+    throw Object.assign(new Error(requestError(payload, response.status, 'AXF/ELF')), { detail: payload?.detail })
   }
   const payload = await response.json() as T
   if (epoch !== deviceEpoch) throw new Error('Device changed; discard previous symbol response')
@@ -209,7 +198,7 @@ async function loadCatalog(): Promise<void> {
   try {
     publishCatalog(await fetchCatalog())
   } catch (cause) {
-    if (epoch === deviceEpoch) error.value = cause instanceof Error ? cause.message : String(cause)
+    if (epoch === deviceEpoch) error.value = displayError(cause)
     throw cause
   } finally {
     if (epoch === deviceEpoch) loading.value = false
@@ -284,7 +273,7 @@ async function reparse(context?: SemanticExecutionContext): Promise<SymbolRebind
       removed: response.removed ?? [],
     }
   } catch (cause) {
-    if (epoch === deviceEpoch) error.value = cause instanceof Error ? cause.message : String(cause)
+    if (epoch === deviceEpoch) error.value = displayError(cause)
     throw cause
   } finally {
     if (epoch === deviceEpoch) reparsing.value = false
@@ -308,7 +297,7 @@ async function applyCLayout(
     publishCatalog(await fetchCatalog())
     return response
   } catch (cause) {
-    if (epoch === deviceEpoch) error.value = cause instanceof Error ? cause.message : String(cause)
+    if (epoch === deviceEpoch) error.value = displayError(cause)
     throw cause
   } finally {
     if (epoch === deviceEpoch) applyingLayout.value = false

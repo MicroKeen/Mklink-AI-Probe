@@ -77,7 +77,10 @@
               @click="clearConnectionError"
             ><X :size="14" aria-hidden="true" /></button>
             <span>{{ connectionError }}</span>
-            <button class="device-quick-error-config" type="button" @click="goConnect">{{ tr('打开配置', 'Open Config') }}</button>
+            <div class="device-error-actions">
+              <CopyErrorButton :key="connectionError" :message="connectionError" />
+              <button class="device-quick-error-config" type="button" @click="goConnect">{{ tr('打开配置', 'Open Config') }}</button>
+            </div>
           </div>
         </div>
       </div>
@@ -86,8 +89,8 @@
 
       <HardFaultTab :key="'HardFaultTab-' + (deviceStatus.device_generation || 0)" v-if="tab === 'hardfault'" :device-connected="deviceStatus.connected" :symbol-loaded="deviceStatus.axf?.loaded === true" />
       <MemoryTab v-show="tab === 'memory'" :visible="active && tab === 'memory'" :device-connected="deviceStatus.connected" />
-      <SuperWatchTab ref="superwatchSurface" :key="'SuperWatchTab-' + (deviceStatus.device_generation || 0)" v-show="tab === 'superwatch'" :active="active && tab === 'superwatch'" :device-connected="deviceStatus.connected" :symbol-loaded="deviceStatus.axf?.loaded === true" :symbol-error="deviceStatus.axf?.error" />
-      <WorkbenchTab v-if="workbenchOpened" v-show="tab === 'workbench'" ref="workbenchSurface" :agent-feedback="frontend.feedback.value" :key="'workbench-' + frontend.sessionEpoch.value" :active="active && tab === 'workbench'" :device-connected="deviceStatus.connected" :symbol-loaded="deviceStatus.axf?.loaded === true" :symbol-error="deviceStatus.axf?.error" @intent="askAgent">
+      <SuperWatchTab ref="superwatchSurface" :key="'SuperWatchTab-' + (deviceStatus.device_generation || 0)" v-show="tab === 'superwatch'" :active="active && tab === 'superwatch'" :device-connected="deviceStatus.connected" :symbol-loaded="deviceStatus.axf?.loaded === true" :symbol-error="symbolError" />
+      <WorkbenchTab v-if="workbenchOpened" v-show="tab === 'workbench'" ref="workbenchSurface" :agent-feedback="frontend.feedback.value" :key="'workbench-' + frontend.sessionEpoch.value" :active="active && tab === 'workbench'" :device-connected="deviceStatus.connected" :symbol-loaded="deviceStatus.axf?.loaded === true" :symbol-error="symbolError" @intent="askAgent">
         <template #agent-action>
           <button type="button" class="device-quick-action" aria-haspopup="dialog" :title="frontend.error.value || tr('打开 Agent 协作请求', 'Open Agent request')" @click="askAgent('workbench')"><span class="status-dot" :class="frontend.connected.value ? 'dot-user' : ''"></span>Agent</button>
         </template>
@@ -95,13 +98,15 @@
       <SerialMonitorTab :key="'SerialMonitorTab-' + (deviceStatus.disconnect_generation || 0)" v-if="!IS_REMOTE" v-show="tab === 'serial'" />
       <ModbusTab :key="'ModbusTab-' + (deviceStatus.disconnect_generation || 0)" v-if="!IS_REMOTE" v-show="tab === 'modbus'" />
       <SystemViewTab :key="'SystemViewTab-' + (deviceStatus.device_generation || 0)" v-show="tab === 'systemview'" :active="tab === 'systemview'" :device-connected="deviceStatus.connected" />
-      <SymbolsTab :key="'SymbolsTab-' + (deviceStatus.device_generation || 0)" v-if="tab === 'symbols'" :device-connected="deviceStatus.connected" :symbol-loaded="deviceStatus.axf?.loaded === true" :symbol-error="deviceStatus.axf?.error" />
+      <SymbolsTab :key="'SymbolsTab-' + (deviceStatus.device_generation || 0)" v-if="tab === 'symbols'" :device-connected="deviceStatus.connected" :symbol-loaded="deviceStatus.axf?.loaded === true" :symbol-error="symbolError" />
     </div>
     <FrontendIntent :open="intentOpen && tab === 'workbench'" :object-id="intentObject" :object-title="intentTitle" :send="frontend.submitIntent" @close="intentOpen = false" />
   </div>
 </template>
 
 <script setup lang="ts">
+import CopyErrorButton from '../components/CopyErrorButton.vue'
+import { displayError } from '../lib/requestError'
 import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
 import { LoaderCircle, RefreshCw, RotateCcw, Unplug, Usb, X } from '@lucide/vue'
 import { useRoute, useRouter } from 'vue-router'
@@ -128,6 +133,7 @@ withDefaults(defineProps<{ active?: boolean }>(), { active: true })
 const route = useRoute()
 const router = useRouter()
 const { deviceStatus, resetDevice, rebootProbe } = useMklinkApi()
+const symbolError = computed(() => displayError(deviceStatus.value.axf?.error))
 const toast = useToast()
 const {
   connecting,
@@ -344,7 +350,11 @@ async function quickRebootProbe() {
   right: 8px;
   display: grid;
   gap: 6px;
-  width: min(300px, calc(100vw - 24px));
+  width: min(390px, calc(100vw - 24px));
+  box-sizing: border-box;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+  user-select: text;
   padding: 9px;
   border: 1px solid var(--danger);
   border-radius: 4px;
@@ -355,7 +365,7 @@ async function quickRebootProbe() {
 }
 .device-quick-error button { border: 0; background: transparent; color: var(--accent); cursor: pointer; }
 .device-quick-error-close { position: absolute; top: 5px; right: 5px; display: inline-flex; padding: 3px; color: var(--muted) !important; }
-.device-quick-error-config { justify-self: end; }
+.device-error-actions { display: flex; gap: 14px; justify-content: flex-end; }
 .spinning { animation: device-spin 0.8s linear infinite; }
 @keyframes device-spin { to { transform: rotate(360deg); } }
 .status-dot {

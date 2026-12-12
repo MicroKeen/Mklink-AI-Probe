@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { nextTick, shallowRef } from 'vue'
 import WaveformViewer from './WaveformViewer.vue'
 import { formatWatchValue } from '../../lib/formatWatchValue'
+import { displayError, requestError } from '../../lib/requestError'
 import { StreamType } from '../../lib/stream/protocol'
 import { StreamDecoder, type WorkerOutput } from '../../workers/streamDecoder.worker'
 import { interaction } from '../../lib/frontendControl'
@@ -173,7 +174,7 @@ async function loadRttViewerRuntime(
   })
   vi.stubGlobal('t', (key: string) => key)
   ;(globalThis as any).CONFIG = {
-    maxPoints: capacity, title: 'test', mode, lang: 'en', deviceConnected: true, formatWatchValue,
+    maxPoints: capacity, title: 'test', mode, lang: 'en', deviceConnected: true, formatWatchValue, displayError, requestError,
   }
   ;(window as any).__ringToArrayCalls = 0
   ;(window as any).__ringPointVisits = 0
@@ -217,6 +218,7 @@ window.__rttTestProbe = {
   saveRawLog: saveRawLog,
   exportCSV: exportCSV,
   syncStatus: syncDashboardStatus,
+  writeWatchValue: _writeWatchValue,
   collectionState: function() { return {
     state: collectionState, paused: paused, renderPaused: renderPaused
   }; },
@@ -728,7 +730,8 @@ describe('WaveformViewer VOFA binary transport', () => {
       for (let turn = 0; turn < 6; turn++) await Promise.resolve()
 
       expect(runtime.probe.currentInterval()).toBe(0.25)
-      expect(document.getElementById('conn-status')?.textContent).toBe('VOFA interval is invalid')
+      expect(document.getElementById('capture-error')?.textContent).toContain('采样间隔无效')
+      expect(document.getElementById('conn-status')?.title).toContain('HTTP 422')
       expect(document.getElementById('conn-status')?.className).toContain('badge-err')
     } finally {
       runtime.cleanup()
@@ -853,11 +856,13 @@ describe('WaveformViewer VOFA binary transport', () => {
       expect(pretrigger.checkValidity()).toBe(true)
       const alert = vi.fn()
       vi.stubGlobal('alert', alert)
+      const original = (window as any).MAX_POINTS
       for (const value of ['', '2.5', '-1', '1000001']) {
         buffer.value = value
         document.getElementById('btn-apply-buffer')?.click()
-        expect(alert).toHaveBeenCalled()
-        alert.mockClear()
+        expect(alert).not.toHaveBeenCalled()
+        expect(document.getElementById('capture-error')?.textContent).toContain('1000000')
+        expect((window as any).MAX_POINTS).toBe(original)
       }
       for (const value of ['10', '1001', '50000']) {
         pretrigger.value = value
@@ -896,7 +901,7 @@ describe('WaveformViewer VOFA binary transport', () => {
       await flushPromises()
       expect(button.disabled).toBe(false)
       expect(input.value).toBe(String(previous))
-      expect(document.getElementById('conn-status')?.textContent).toBe('allocation failed')
+      expect(document.getElementById('capture-error')?.textContent).toContain('减小缓存点数')
       input.value = '2'
       button.click()
       for (let i = 0; i < 8; i++) await Promise.resolve()
@@ -929,7 +934,7 @@ describe('WaveformViewer VOFA binary transport', () => {
       expect(a.latest()).toEqual({ t: 1, y: 11 })
       expect(b.latest()).toEqual({ t: 1, y: 22 })
       expect((window as any).MAX_POINTS).toBe(8)
-      expect(document.getElementById('conn-status')?.textContent).toBe('second channel allocation failed')
+      expect(document.getElementById('capture-error')?.textContent).toContain('second channel allocation failed')
     } finally { allocation?.mockRestore(); runtime.cleanup() }
   })
 
@@ -985,8 +990,8 @@ describe('WaveformViewer VOFA binary transport', () => {
       expect((window as any).MAX_POINTS).toBe(8)
       const button = document.getElementById('btn-apply-buffer') as HTMLButtonElement
       expect(button.disabled).toBe(failRecovery)
-      expect(document.getElementById('conn-status')?.textContent).toContain(
-        failRecovery ? 'Capacity recovery failed; reload this view' : 'late channel allocation failed',
+      expect(document.getElementById('capture-error')?.textContent).toContain(
+        failRecovery ? '重新打开当前视图' : 'late channel allocation failed',
       )
       if (failRecovery) expect(runtime.probe.setBufferCapacity(4)).toBe(false)
     } finally { allocation?.mockRestore(); runtime.cleanup() }
@@ -1017,7 +1022,42 @@ describe('WaveformViewer VOFA binary transport', () => {
     try {
       runtime.viewer.updateBinaryHealth({ phase: 'error', error: 'Capacity confirmation timed out; reload this view' })
       runtime.probe.syncStatus({ running: true, interval: .01, channels: [] })
-      expect(document.getElementById('transport-state-badge')?.textContent).toContain('reload this view')
+      expect(document.getElementById('capture-error')?.textContent).toContain('重新打开当前视图')
+    } finally { runtime.cleanup() }
+  })
+
+  it('never marks a rejected variable write as successful or submits it twice', async () => {
+    const runtime = await loadRttViewerRuntime('SuperWatch')
+    try {
+      const failed = vi.fn().mockResolvedValue({ ok: false, status: 500, json: async () => ({ detail: 'Multiplex target status 5; target access failed. (opcode 0x12)' }) })
+      vi.stubGlobal('fetch', failed)
+      const cell = document.createElement('td')
+      runtime.probe.writeWatchValue('test', '42', { type: 'int', size: 4, address: '0x20000000' }, cell)
+      await flushPromises()
+      expect(failed).toHaveBeenCalledTimes(1)
+      expect(cell.classList.contains('watch-val-written')).toBe(false)
+      expect(document.getElementById('capture-error')?.textContent).toContain('不要重复')
+      expect(document.getElementById('capture-error')?.textContent).toContain('0x12')
+    } finally { runtime.cleanup() }
+  })
+
+  it('shows the full stop reason even before transport health arrives and clears it on recovery', async () => {
+    const runtime = await loadRttViewerRuntime('SuperWatch')
+    try {
+      const notice = document.getElementById('capture-error')!
+      const badge = document.getElementById('transport-state-badge')!
+      expect(notice.hidden).toBe(true)
+      runtime.probe.syncStatus({ state: 'stopped', error: 'SuperWatch target read failed continuously (status 5); no valid sample for 3s. Capture stopped; check the target connection, selected addresses and sampling debug speed.' })
+      expect(notice.hidden).toBe(false)
+      expect(notice.textContent).toContain('连续 3 秒')
+      expect(notice.textContent).toContain('已停止采集')
+      expect(notice.textContent).toContain('故障码 SuperWatch 5')
+      runtime.viewer.updateBinaryHealth({ phase: 'connected', error: null })
+      expect(badge.title).toBe(notice.textContent)
+      expect(badge.textContent).not.toContain('target read failed')
+      runtime.probe.syncStatus({ state: 'running', error: null })
+      expect(notice.hidden).toBe(true)
+      expect(badge.title).not.toContain('故障码')
     } finally { runtime.cleanup() }
   })
 
@@ -1029,13 +1069,14 @@ describe('WaveformViewer VOFA binary transport', () => {
       runtime.viewer.setDeviceConnected(false)
       runtime.viewer.updateBinaryHealth({ phase: 'connected', error: null, bufferedSamples: 300 })
       const badge = document.getElementById('transport-state-badge')!
-      expect(badge.textContent).toContain('CDC queued read failed')
+      expect(badge.title).toContain('USB 通信中断')
+      expect(badge.title).toContain('WinError 31')
       expect(badge.className).toContain('badge-err')
       runtime.probe.syncStatus({ state: 'running', error: null })
       expect(badge.className).toContain('badge-warn')
       runtime.viewer.setDeviceConnected(true)
       expect(badge.className).toContain('badge-ok')
-      expect(badge.textContent).not.toContain('CDC queued read failed')
+      expect(badge.title).not.toContain('WinError 31')
     } finally { runtime.cleanup() }
   })
 
@@ -2927,7 +2968,7 @@ describe('VOFA viewer hot path source guard', () => {
       const error = 'DAP changed the target; restart capture after debugging.'
       runtime.probe.syncStatus({ state: 'stopped', error })
       expect(runtime.probe.collectionState().state).toBe('stopped')
-      expect(document.getElementById('conn-status')!.textContent).toBe(error)
+      expect(document.getElementById('capture-error')!.textContent).toContain('调试结束后')
       expect((document.getElementById('btn-start') as HTMLButtonElement).disabled).toBe(false)
       expect((document.getElementById('btn-pause') as HTMLButtonElement).disabled).toBe(true)
     } finally {
@@ -3266,7 +3307,7 @@ describe('VOFA viewer hot path source guard', () => {
         expect(requests.mock.calls.some(([url]) => String(url).endsWith('/interval'))).toBe(false)
         const start = requests.mock.calls.find(([url]) => String(url).endsWith('/start'))!
         expect(JSON.parse(start[1]!.body as string)).toEqual({ interval: 0.000001 })
-        expect(document.getElementById('conn-status')!.textContent).toContain('Interval rejected')
+        expect(document.getElementById('capture-error')!.textContent).toContain('Interval rejected')
       }
     } finally { runtime.cleanup(); vi.unstubAllGlobals() }
   })
@@ -3340,7 +3381,7 @@ describe('VOFA viewer hot path source guard', () => {
       await new Promise(resolve => setTimeout(resolve, 0))
       runtime.probe.syncStatus({ state: 'running', items: [] })
 
-      expect(document.getElementById('conn-status')?.textContent)
+      expect(document.getElementById('capture-error')?.textContent)
         .toBe('无法监视“temp1”：符号不存在或地址不在 SRAM 范围内。')
       expect(alertSpy).not.toHaveBeenCalled()
     } finally {
@@ -4126,7 +4167,7 @@ describe('VOFA viewer typed-ring runtime', () => {
       }
       await new Promise(resolve => setTimeout(resolve, 0))
       expect(runtime.probe.collectionState()).toMatchObject({ state: 'paused', paused: true })
-      expect(document.getElementById('conn-status')?.textContent).toContain('stop failed')
+      expect(document.getElementById('capture-error')?.textContent).toContain('stop failed')
       document.getElementById('btn-stop')!.click()
       await new Promise(resolve => setTimeout(resolve, 0))
       expect(runtime.probe.collectionState().state).toBe('stopped')

@@ -1,22 +1,27 @@
 {
   "schema_version": 1,
-  "updated_at": "2026-12-10",
+  "updated_at": "2026-12-12",
   "repository": {
     "url": "https://github.com/MicroKeen/Mklink-AI-Probe",
     "project_root": "Mklink-AI-Probe",
-    "branch": "codex/v0.5.4-fixes",
-    "head": "在线烧录重检镜像的 Windows 候选为 c155c5bb；完整前端回归包含测试调整 008418cf。此前 Windows 上位机与完整 Skill 的更新说明基线为 354b04f6，Linux 测试包为 3f524f99。",
-    "remote_head": "microkeen/main 基线 7595a0dd，开发分支跟踪 microkeen/codex/v0.5.4-fixes",
-    "working_tree": "主仓库 `E:/software/HPM5300/Mklink-AI-Probe` 保留在 `codex/v0.5.2-fixes` 的 `bbd6f053`。交接时有 455 个未跟踪文件和 3 条 stash。同名远端旧分支已清理；[PR #99](https://github.com/MicroKeen/Mklink-AI-Probe/pull/99) 保留同一提交。"
+    "branch": "codex/v0.5.6-performance",
+    "head": "从 v0.5.5 正式版 6541a90b 分出，首版规格 8637270b，前端批写及普通 V4 复测至 98fd4373，Keil 重载至 fc6f323f，随后调整用户故障提示。",
+    "remote_head": "microkeen/main 为 6541a90b，任务分支跟踪 microkeen/codex/v0.5.6-performance",
+    "working_tree": "独立开发副本。原工作区、未跟踪文件和 stash 保持不变。"
   },
   "mission": {
     "product": "维护 MKLink 烧录、调试、桌面/Web、Skill/CLI/MCP。"
   },
   "current_session": {
-    "current_task": "在线烧录在点击开始时重新检查镜像，Web 与 Windows 桌面共用。实现 c155c5bb，防重复提交测试 008418cf。",
-    "status": "实板从相同路径重编译 HEX、BIN 后立即点击，Web 和 Windows 桌面均提交并烧入新内容，独立 SWD 读回一致。Web 上传副本需要重新选择。前端 1616 项、桌面原生 25 项通过。后端复测后仍有 21 项未通过，涉及脱机部署测试夹具、在线连接夹具、Site Agent 版本、寄存器夹具和 Skill 长度。见 F:/MKLink-Build/reports/v054-full-regression-354b04f6-20261210/verification.md。上次 RTT 与复位下连接的验收见 F:/MKLink-Build/reports/v054-v4-h743-handoff-20261209/。"
+    "current_task": "按[上位机规格与验收](../spec/README.md)逐项验证 0.5.6 的性能和代码精简，当前核对桌面、Web 和本机后台的用户故障提示。",
+    "status": "Windows 桌面和完整 Skill 仍为 0.5.5。[错误提示](../spec/runtime.md#面向用户的错误说明)在开发分支处理 0.5.5 连接失败和停采消息，Edge 使用模拟状态验证，无硬件操作。[Keil 重载](../spec/keil-refresh.md)用真实编译文件和 Edge 验证改名、同内容重编及显示时间。尚未验证实板重载到首组新值。[普通 V4.8.2 与 H743](../spec/v4-watch.md) 的原采集对照与本次页面复测分开记录。"
   },
   "milestones": [
+    {
+      "name": "上位机与完整 Skill 0.5.5",
+      "status": "已发布",
+      "notes": "[PR #107](https://github.com/MicroKeen/Mklink-AI-Probe/pull/107) 已合入。[版本与产品](../spec/versions.md)列出正式 UF2、构建来源、主机候选和兼容范围。"
+    },
     {
       "name": "上位机与完整 Skill 0.5.3",
       "status": "已发布",
@@ -29,6 +34,10 @@
     }
   ],
   "verification": [
+    {
+      "area": "0.5.5 正式基线与 0.5.6 故障提示、符号重载、前端批写候选",
+      "result": "[旧版报错复测](../spec/runtime-cases.md#旧版报错复测)覆盖请求、状态、故障码和结果不明时的单次提交。截图和测试报告在 F:/MKLink-Build/v056-spec/user-errors/。[Keil 复测](../spec/keil-refresh.md)比较 H743、F103RE 解析及目录内容，缩短变更提示等待，保留手动重载、占用与旧代次写入检查。[基线证据](../spec/verification.md)含桌面、完整包、MCP 和 Edge。[入口验收](../spec/runtime-cases.md)含重检镜像与共享停止。[H05 和 Edge Worker 对照](../spec/ring-results.md)中追加与快照中位耗时降低，整窗提取受运行顺序影响，汇总中位与 P95 上升，尚未确认无损。"
+    },
     {
       "area": "0.5.4 原始固件重新部署与早期候选验收",
       "result": "上位机 238 项相关回归通过，覆盖同目录普通包覆盖与计数重新初始化、回执重试、错误凭据及发布失败回滚。在 Edge 中验证凭据选择与兼容性，在 Chrome 中无设备导出普通 MKP。固件侧用上位机公开样包通过普通 V3/V4 生产 C 模型验证：2/3 重新部署为 0/4，同修订重试保持当前计数，旧修订拒绝；普通 V4 的 HPM JTAG 与 UART ISP 也在模型中验证。证据目录 F:/MKLink-Build/reports/v054-source-redeploy 和 F:/MKLink-Build/mke1-new-batch-20261208。紧凑账本候选在普通 V3 与 H743 实测：同源 BIN 2/4 重发为 0/4，旧包拒绝且末扇区逐字节相同，新批首板为 1/4，序列号重新从 00046000 开始。V3/V4 的 HEX、BIN 均通过生产 C 模型；30 个作业轮流成功烧录 600 板，两个内部扇区合计擦除由 1199 次降为 54 次。见[紧凑账本验收](../verification/v054-secure-offline.md#从原始固件重新部署加密限次包)。早期固件的累计额度、同目录暂存、恢复出厂、序列号与 HPM JTAG 验收见[历史台架记录](../verification/v054-secure-offline.md)。0.5.4 早期安装版另用 PY32F032x8、STM32F407ZGTx、GD32W515PIQ6 三种 FLM 核对了稀疏 HEX 的整页补齐。55703fbb 通过 105 项相关前端测试。Edge 使用模拟设备状态验证断开时下载到电脑、识别到下载器时部署；卷未就绪时部署按钮禁用。三种窗口宽度下核验凭据按钮等宽同排、长文件名与清除反馈。安装版与完整 Skill 已覆盖，桌面已打开脱机烧录页。记录见 F:/MKLink-Build/reports/v054-credential-layout。"
@@ -56,10 +65,6 @@
     {
       "area": "连续记录",
       "result": "RTT 默认采集取消 24 小时时限；RTT、UART、SuperWatch 在后台电脑本地日期变化后，收到下一条数据时切换日志。已用模拟输入跨过实际零点，48 小时场景使用模拟时钟。[跨日验收](../verification/v053-daily-capture.md)。"
-    },
-    {
-      "area": "调试与性能",
-      "result": "依[上位机回归基线](../verification/v043-host-baseline.md)。普通 V4 + STM32H743、SWD 30 MHz 对照 [USB7 A 和 USB7 反测](../verification/v043-control-ilm-b-ab.md) 两列，按相同采样与并发负载比较。F103RET6 的 V3/V4 对照及原始凭据索引见 `F:/MKLink-Build/artifacts/MKLink-baselines-v0.5.3/`。"
     }
   ],
   "decisions": [
@@ -72,10 +77,10 @@
     "HPM6E80": "OTP Word 72 的既有永久写入授权已使用，永久写入继续暂停。"
   },
   "next_actions": [
-    "重新部署清零功能需要包含新批次改动的上位机，加密包另需支持扩展页 1 bit 16 的下载器固件。早期 Windows 候选 0990da77 使用旧计数语义。正式发布另行授权。",
+    "先核对台架使用权和镜像，再测重载后首组有效值及 WebView 上的错误提示。另查串口预挂读、发送阻塞和回调延迟。按[原工况](../spec/performance.md)交替复测整窗选点、实际绘图、长录和资源峰值。若确认退化，修正或撤回批写。",
     "用候选 V3 固件及含 XMC4800 制包修复的上位机，复测 XMC4800-E196x2048 的首次擦除、实际写入、回读与完成复位。联调用 MKP 为合成测试数据，仅用于模型。",
     "待用户用原始 HEX 和相同 FLM 在 V4 上复测部署到 U 盘、脱机烧录及校验。",
-    "后续 0.5.4 修复沿用当前开发分支。MCXA154 的复位反馈由下载器固件另行跟踪。"
+    "固件、桌面或 Skill 的发布与签名另行授权。MCXA154 的复位反馈由下载器固件另行跟踪。"
   ],
   "known_limits": [
     "Linux/macOS 原生签名更新已有 CI 验收；实物 USB、Gatekeeper 首装和交互式提权仍待验证。Windows 使用 Tauri 更新签名，macOS 正式包未经 Apple 公证。",

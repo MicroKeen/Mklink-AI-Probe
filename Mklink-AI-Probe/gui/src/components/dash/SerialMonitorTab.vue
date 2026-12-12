@@ -119,13 +119,12 @@
         <span>RX {{ stats.rx_count }} / {{ stats.rx_bytes }} B</span>
         <span>TX {{ stats.tx_count }} / {{ stats.tx_bytes }} B</span>
         <span>{{ stats.bytes_per_sec }} B/s</span>
-        <span>buffer {{ activeTelemetry?.bufferedSamples ?? 0 }}</span>
-        <span>drops {{ activeTelemetry?.transportDroppedBatches ?? 0 }}/{{ activeTelemetry?.backendDroppedBatches ?? 0 }}</span>
+        <span>{{ tr('缓存', 'Buffer') }} {{ activeTelemetry?.bufferedSamples ?? 0 }}</span>
+        <span>{{ tr('缺批次（传输/后台）', 'Missing batches (link/backend)') }} {{ activeTelemetry?.transportDroppedBatches ?? 0 }}/{{ activeTelemetry?.backendDroppedBatches ?? 0 }}</span>
         <span :class="{ 'status-error': currentPortStatus.startsWith('error:') }">
           {{ tr('端口', 'Port') }} {{ portName || '--' }} · {{ localizedPortStatus }}
         </span>
       </div>
-      <span v-if="runtimeError" class="runtime-error" role="alert">{{ runtimeError }}</span>
 
       <button
         type="button" class="icon-action clear-action"
@@ -133,6 +132,13 @@
         :aria-label="viewMode === 'terminal' ? tr('清除终端', 'Clear terminal') : tr('清除日志', 'Clear log')"
         @click="clearVisibleOutput"
       ><Trash2 :size="15" /></button>
+    </div>
+
+    <div v-if="runtimeError" class="runtime-error" role="alert">{{ displayError(runtimeError) }}</div>
+    <div v-if="activeTelemetry?.transportDroppedBatches || activeTelemetry?.backendDroppedBatches"
+      class="runtime-error" role="status" data-testid="serial-gap">
+      {{ tr('当前视图的数据有缺口。请对照原始记录或发送端的帧序号，确认后再继续分析。上方数字按批次统计，无法据此判断串口线上丢了多少字节。',
+            'This view has data gaps. Check the recording or sender sequence numbers. The counters show missing batches, not byte loss on the serial line.') }}
     </div>
 
     <div class="ymodem-bar" data-testid="serial-ymodem">
@@ -181,6 +187,7 @@
 </template>
 
 <script setup lang="ts">
+import { displayError, requestError } from '../../lib/requestError'
 import { frontendFetch as fetch } from '../../lib/frontendControl'
 
 import { useGuiId } from '../../lib/guiAutomation'
@@ -426,24 +433,12 @@ const transmitSettings = computed<DesktopSettings>(() => ({
   sendHistory: serialSettings.value.sendHistory.map(entry => ({ ...entry })),
 }))
 
-function errorMessage(payload: unknown, fallback: string): string {
-  if (typeof payload === 'string' && payload) return payload
-  if (typeof payload === 'object' && payload !== null) {
-    const detail = (payload as Record<string, unknown>).detail
-    if (typeof detail === 'string') return detail
-    if (typeof detail === 'object' && detail !== null) {
-      const conflict = (detail as Record<string, unknown>).conflict
-      if (typeof conflict === 'string') return `${fallback}: ${conflict}`
-    }
-  }
-  return fallback
-}
 
 async function requestJson(path: string, init?: RequestInit): Promise<any> {
   const response = await fetch(`${API_BASE}${path}`, init)
   let payload: unknown = null
   try { payload = await response.json() } catch { /* empty response */ }
-  if (!response.ok) throw new Error(errorMessage(payload, `${response.status} ${response.statusText}`))
+  if (!response.ok) throw new Error(requestError(payload, response.status, 'UART'))
   return payload
 }
 
@@ -507,6 +502,14 @@ function applyStatus(status: SerialStatus): void {
   syncBinaryStream()
 }
 
+function transferError(reason: string): string {
+  if (/timeout waiting for|receiver rejected/i.test(reason)) return tr(
+    '接收端未及时确认。请检查串口参数、接线和接收模式，重新传输前先核对设备状态。',
+    'Check serial settings, wiring and receiver mode. Verify device state before another transfer. ',
+  ) + reason
+  return displayError(reason)
+}
+
 function ymodemLine(status: YmodemStatus): string {
   if (status.phase === 'waiting') return tr('[YMODEM] 等待接收端发送 C…', '[YMODEM] Waiting for receiver C…')
   if (status.phase === 'transferring') return tr(
@@ -521,7 +524,7 @@ function ymodemLine(status: YmodemStatus): string {
   if (status.phase === 'cancelling') return tr('[YMODEM] 正在取消…', '[YMODEM] Cancelling…')
   if (status.state === 'completed') return tr('[YMODEM] 传输完成，等待设备重启。', '[YMODEM] Transfer complete; waiting for device reboot.')
   if (status.state === 'cancelled') return tr(`[YMODEM] 已取消：${status.error}`, `[YMODEM] Cancelled: ${status.error}`)
-  if (status.state === 'failed') return tr(`[YMODEM] 失败：${status.error}`, `[YMODEM] Failed: ${status.error}`)
+  if (status.state === 'failed') return tr('[YMODEM] 失败：', '[YMODEM] Failed: ') + transferError(status.error)
   return ''
 }
 
@@ -552,7 +555,7 @@ function applyYmodemStatus(status: YmodemStatus): void {
     ymodemCancelling.value = false
     reportedYmodemFinal = status.transfer_id
     if (status.state === 'completed') toast.success(tr('YMODEM 文件传输完成', 'YMODEM file transfer completed'))
-    else if (status.state === 'failed') toast.error(tr('YMODEM 传输失败：', 'YMODEM transfer failed: ') + status.error)
+    else if (status.state === 'failed') toast.error(tr('YMODEM 传输失败：', 'YMODEM transfer failed: ') + transferError(status.error))
     else if (status.state === 'cancelled') toast.info(tr('YMODEM 传输已取消', 'YMODEM transfer cancelled'))
   }
 }
@@ -973,7 +976,7 @@ defineExpose({
 .serial-metrics { display: flex; min-width: 0; flex: 1 1 auto; flex-wrap: wrap; gap: 0; color: var(--muted); font-family: var(--font-mono); font-size: 11px; }
 .serial-metrics span + span::before { margin: 0 6px; color: var(--dim); content: '\00b7'; }
 .runtime-error, .status-error { color: var(--danger); }
-.runtime-error { min-width: 0; overflow: hidden; font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
+.runtime-error { margin-top: 6px; font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; user-select: text; }
 .icon-action { display: inline-grid; width: 30px; height: 30px; place-items: center; padding: 0; border: 1px solid var(--border); border-radius: 4px; background: var(--surface); color: var(--muted); cursor: pointer; }
 .clear-action { width: 26px; height: 26px; margin-left: auto; }
 .icon-action:hover { border-color: var(--accent); color: var(--accent); }

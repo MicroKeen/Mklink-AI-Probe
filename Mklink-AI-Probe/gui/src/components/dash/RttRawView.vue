@@ -6,6 +6,7 @@
   </div>
 </template>
 <script setup lang="ts">
+import { requestError } from '../../lib/requestError'
 import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
 import { API_BASE } from '../../lib/runtimeEndpoint'
 import { tr } from '../../composables/useLanguage'
@@ -30,7 +31,7 @@ async function poll() {
       controller = new AbortController()
       const response = await fetch(`${API_BASE}/api/dash/rtt/channels/read?${query}`, { signal: controller.signal })
       const data = await response.json()
-      if (!response.ok) throw new Error(data.detail || 'RTT read failed')
+      if (!response.ok) throw new Error(requestError(data.detail, response.status, 'RTT'))
       if (!disposed && props.running) {
         if (data.reset) { bytes.value = []; lost.value = 0; evicted.value = 0 }
         cursor = data.cursor; session = data.session

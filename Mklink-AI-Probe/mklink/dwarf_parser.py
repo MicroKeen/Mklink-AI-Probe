@@ -411,7 +411,10 @@ class DwarfCache:
                 return None
             if data.get("parser_version") != parser_version:
                 return None
-            if data.get("source_metadata") != self._source_metadata(source):
+            # A relink can touch an unchanged image. The catalog tracks mtime,
+            # but the parser output depends on the bytes, not the write time.
+            current = self._source_metadata(source)
+            if any(data["source_metadata"][key] != current[key] for key in ("source", "size", "sha256")):
                 return None
             return _info_from_json(data["info"])
         except Exception:

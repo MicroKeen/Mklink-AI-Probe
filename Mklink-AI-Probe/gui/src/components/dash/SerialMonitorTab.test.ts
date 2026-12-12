@@ -142,6 +142,21 @@ describe('SerialMonitorTab', () => {
     expect(wrapper.get('select').element.value).toBe(system)
     wrapper.unmount()
   })
+  it('reports display gaps in batches and clears the notice when the counters reset', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => jsonResponse(runningStatus())))
+    const wrapper = mount(SerialMonitorTab)
+    try {
+      const clients = [mocks.logBinary, mocks.terminalBinary]
+      for (const binary of clients) binary.telemetry.value = { transportDroppedBatches: 4, backendDroppedBatches: 2 }
+      await flushPromises()
+      expect(wrapper.get('[data-testid=serial-gap]').text()).toContain('当前视图的数据有缺口')
+      expect(wrapper.get('.serial-metrics').text()).toContain('4/2')
+      for (const binary of clients) binary.telemetry.value = { transportDroppedBatches: 0, backendDroppedBatches: 0 }
+      await flushPromises()
+      expect(wrapper.find('[data-testid=serial-gap]').exists()).toBe(false)
+    } finally { wrapper.unmount() }
+  })
+
   it('clears a failed start message when another client creates a new session', async () => {
     let status: any = { running: false, ports: {}, config: [] }
     vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => (
@@ -151,7 +166,7 @@ describe('SerialMonitorTab', () => {
     const wrapper = mount(SerialMonitorTab)
     await vi.waitFor(() => expect(wrapper.get('select').findAll('option')).toHaveLength(1))
     await wrapper.findAll('button').find(button => button.text() === '打开串口')!.trigger('click')
-    await vi.waitFor(() => expect(wrapper.get('.runtime-error').text()).toBe('invalid profile'))
+    await vi.waitFor(() => expect(wrapper.get('.runtime-error').text()).toContain('所选配置无效'))
     status = { ...runningStatus(), session: 'new-owner-session', automation: { profile: null, rules: [] }, latest_frames: {} }
     await vi.waitFor(() => expect(wrapper.find('.runtime-error').exists()).toBe(false), { timeout: 2500 })
     expect(wrapper.findComponent(SerialAutomationPanel).props('locked')).toBe(true)

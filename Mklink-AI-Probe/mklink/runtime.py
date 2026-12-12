@@ -36,6 +36,32 @@ class RuntimeStartupError(RuntimeErrorResponse):
     """Safe startup detail for a local desktop window (no HTTP body or token)."""
 
 
+def _response_message(status, detail):
+    """Keep structured detail for callers, and show only useful fields to people."""
+    if isinstance(detail, list):
+        parts = [entry.get('msg') for entry in detail if isinstance(entry, dict)]
+    elif isinstance(detail, dict):
+        parts = [detail.get(k) for k in ('message', 'msg', 'hint', 'code', 'reason', 'job_id')]
+    else:
+        parts = [detail]
+    text = ' · '.join(dict.fromkeys(str(p) for p in parts if isinstance(p, (str, int)) and p != ''))
+    if text.startswith('Multiplex target status 5;') and text.endswith('(opcode 0x13)'):
+        # A running 0.5.5 backend may predate the more specific attach message.
+        from .mux import MuxTargetError
+        text = str(MuxTargetError(5, 0x13))
+    if not any('\u4e00' <= c <= '\u9fff' for c in text):
+        if status in (400, 422):
+            hint = '后台未接受输入。请核对所选项目、地址和参数。'
+        elif status in (401, 403):
+            hint = '当前连接没有操作权限。请核对后台连接和授权。'
+        elif status == 409:
+            hint = '当前状态不允许此操作。请刷新状态，核对已选设备和正在执行的任务。'
+        else:
+            hint = '后台未能确认操作成功。请核对设备和任务记录，避免重复写入或复位。'
+        text = hint + text
+    return f'{text} · HTTP {status}'
+
+
 def _os_error_label(exc):
     winerror = getattr(exc, "winerror", None)
     code = winerror if winerror is not None else getattr(exc, "errno", None)
@@ -161,7 +187,7 @@ def request(info: dict, method: str, path: str, payload=None, *, timeout=35, for
                     structured_detail = body.get('detail') if isinstance(body, dict) else None
                 except ValueError:
                     structured_detail = None
-                raise RuntimeErrorResponse(f'Runtime HTTP {response.status}: {detail}',
+                raise RuntimeErrorResponse(_response_message(response.status, structured_detail),
                                            status_code=response.status, detail=structured_detail)
             payload = response.read()
         return json.loads(payload)

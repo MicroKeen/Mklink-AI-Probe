@@ -18,5 +18,5 @@ it('keeps running state when another shared client prevents stop', async () => {
   dash.syncState(true)
   expect(await dash.stop()).toBe(false)
   expect(dash.state.value).toBe('running')
-  expect(dash.error.value).toContain('Other clients subscribe')
+  expect(dash.error.value).toContain('其他窗口或应用也在使用本次采集')
 })

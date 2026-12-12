@@ -844,6 +844,7 @@ def create_app(
         Request, File, UploadFile,
     )
     from fastapi.middleware.cors import CORSMiddleware
+    from fastapi.responses import FileResponse, JSONResponse, Response
     from pydantic import BaseModel, StrictInt
 
     from mklink.remote.device_rpc import DeviceDispatcher, make_response, make_error
@@ -1019,12 +1020,8 @@ def create_app(
         elf_backend: str | None = None,
         *,
         error_status: int = 500,
-        automatic: bool = False,
         prepared=None,
     ) -> dict:
-        runtime = getattr(app.state, 'shared_runtime', None)
-        if runtime is not None and not automatic:
-            runtime.require_symbol_change(stop_acquisition=True)
         device = _state.get("device") or _state.get("symbol_device")
         if device is None:
             from mklink.device import Device
@@ -1037,20 +1034,9 @@ def create_app(
                 manager._runtime is not None
                 and getattr(device, "symbol_catalog", None) is not None
             ):
-                if prepared is not None:
-                    summary = await run_in_threadpool(manager.reparse_symbols, axf, elf_backend, device=device, prepared=prepared)
-                elif elf_backend is None:
-                    args = () if axf is None else (axf,)
-                    summary = await run_in_threadpool(
-                        manager.reparse_symbols, *args, device=device
-                    )
-                else:
-                    summary = await run_in_threadpool(
-                        manager.reparse_symbols,
-                        axf,
-                        elf_backend,
-                        device=device,
-                    )
+                summary = await run_in_threadpool(
+                    manager.reparse_symbols, axf, elf_backend, device=device, prepared=prepared
+                )
                 result = dict(device.axf_status)
                 result["rebind"] = summary
             else:
@@ -1099,10 +1085,8 @@ def create_app(
         # Opening another program and refreshing the selected program have
         # different acquisition lifetimes.
         runtime = getattr(app.state, 'shared_runtime', None)
-        if runtime is not None:
-            if runtime.attach_lock.locked():
-                raise HTTPException(409, 'Wait for the attaching client before changing symbols')
-            runtime.require_symbol_change(stop_acquisition=True)
+        if runtime is not None and runtime.attach_lock.locked():
+            raise HTTPException(409, 'Wait for the attaching client before changing symbols')
         async with _dashboard_start_lock(_state):
             async with _async_target_lock():
                 active = _state.get("device") or _state.get("symbol_device")
@@ -1219,101 +1203,33 @@ def create_app(
     from mklink.source_monitor import SourceMonitor
     source_monitor = SourceMonitor()
     source_monitor_task = None
-    attempted_sources = {}
+    announced_sources = {}
     _state["file_source_change"] = None
 
-    async def check_file_sources(*, apply: bool = False, admitted: bool = False, background: bool = False,
-                                 source_path: str | None = None, expected_axf: str | None = None):
+    async def check_file_sources(*, background=False):
         device = _state.get("device") or _state.get("symbol_device")
         if device is None:
-            if source_path:
-                raise HTTPException(409, 'Connect the target before reloading symbols')
             return
-        if source_path:
-            def expected_source_active():
-                active = getattr(device, '_axf', None)
-                previous = _state.get('file_source_change') or {}
-                # Parsing can succeed before a capture restart fails. A later
-                # explicit retry of that same transaction may finish recovery.
-                return _same_file_source_path(expected_axf, active) or (
-                    previous.get('state') == 'failed'
-                    and _same_file_source_path(source_path, active)
-                    and previous.get('requested_axf') == source_path
-                    and previous.get('expected_axf') == expected_axf)
-            if not apply or not expected_axf or not expected_source_active():
-                raise HTTPException(409, 'The active symbol source changed; select it again before reloading')
-            if Path(source_path).suffix.lower() not in {'.axf', '.elf', '.out'} or not Path(source_path).is_file():
-                raise HTTPException(400, 'A valid AXF, ELF or OUT file is required')
         if source_monitor.device is not device:
             _state["file_source_change"] = None
-            attempted_sources.clear()
+            announced_sources.clear()
         project = load_project_info(_state["project_root"]) or {}
         await run_in_threadpool(source_monitor.changed, device, project)
-        pending = dict(source_monitor.pending)
-        if source_path:
-            from mklink.file_content import source_fingerprint
-            pending[source_path] = await run_in_threadpool(source_fingerprint, source_path)
+        pending = source_monitor.pending
         if not pending or device is not (_state.get("device") or _state.get("symbol_device")):
             return
-        if background and not apply and not source_monitor.settled(pending):
+        if background and not source_monitor.settled(pending):
+            return source_monitor.RECHECK if None not in pending.values() else None
+        previous = _state["file_source_change"] or {}
+        if pending == announced_sources and previous.get("pending"):
             return
-        new_content = pending != attempted_sources
-        previous = _state['file_source_change'] or {}
-        # A failed parse is not retried every second against identical content.
-        # New content or a newly selected device permits another attempt.
-        if not apply and not new_content and previous.get('state') in {'failed', 'awaiting-reload'}:
-            return
-        event = {'sequence': previous.get('sequence', time.time_ns()),
-                 'files': [Path(path).name for path in pending], 'pending': True}
-        if source_path:
-            event.update(requested_axf=source_path, expected_axf=expected_axf)
-
-        if not apply:
-            # Compilation does not mean the target runs the new firmware. Only
-            # announce the change; even identical layouts require user action.
-            event['state'] = 'awaiting-reload'
-            if new_content or previous.get('state') != event['state']:
-                event['sequence'] = time.time_ns()
-            attempted_sources.clear()
-            attempted_sources.update(pending)
-            _state['file_source_change'] = event
-            return
-
-        async def reload_sources():
-            if runtime is not None and runtime.attach_lock.locked():
-                raise HTTPException(409, 'A client is attaching')
-            if device is not (_state.get('device') or _state.get('symbol_device')):
-                raise HTTPException(409, 'The symbol context changed')
-            if source_path and not expected_source_active():
-                raise HTTPException(409, 'The active symbol source changed')
-            event['state'] = 'reloading'
-            name = active_symbol_status(device).get("display_name") if expected_axf else None
-            result = await _load_symbol_file(source_path, display_name=name, expected_axf=expected_axf, same_source=True)
-            event.update(axf_path=result.get('axf_path'), rebind=result.get('rebind', {}),
-                         symbols_reloaded=True, rtt_restarted=False, pending=False, state='applied')
-            source_monitor.acknowledge(device, pending)
-
-        try:
-            runtime = getattr(app.state, 'shared_runtime', None)
-            if runtime is not None and not admitted:
-                await runtime.run_operation('reload-file-sources', reload_sources)
-            else:
-                await reload_sources()
-        except HTTPException as error:
-            if error.status_code != 409 or event.get('state') == 'reloading':
-                event.update(state='failed', error=str(error.detail))
-            else:
-                event.update(state='deferred')
-        except Exception as error:
-            event.update(state='failed', error=str(error))
-            logger.warning("File source reload failed: %s", error)
-        if device is not (_state.get('device') or _state.get('symbol_device')):
-            return
-        if new_content or previous.get('state') != event.get('state'):
-            event['sequence'] = time.time_ns()
-        attempted_sources.clear()
-        attempted_sources.update(pending)
-        _state['file_source_change'] = event
+        # A build is not a download. Only the explicit reload route switches layouts.
+        announced_sources.clear()
+        announced_sources.update(pending)
+        _state["file_source_change"] = {
+            "sequence": time.time_ns(), "state": "awaiting-reload", "pending": True,
+            "files": [Path(path).name for path in pending],
+        }
 
     app.state.check_file_sources = check_file_sources
     live_parse_lock = asyncio.Lock()
@@ -1359,13 +1275,14 @@ def create_app(
         if scope != 'symbols':
             raise HTTPException(422, 'Unknown symbol reload scope')
         name = active_symbol_status(device).get("display_name") if source_path and device else None
+        pending = dict(source_monitor.pending)
         result = await _load_symbol_file(source_path, display_name=name, expected_axf=expected_axf, same_source=True,
                                          staged=request.scope.get("mklink_prepared_symbols"))
         active_path = result.get('axf_path')
         from mklink.rtt_addr import diagnose_rtt_addr
         rtt_addr = (await run_in_threadpool(diagnose_rtt_addr, active_path)).addr if active_path else None
-        device = _state.get('device') or _state.get('symbol_device')
-        source_monitor.acknowledge(device, dict(source_monitor.pending))
+        # A second link can finish while we parse or look up the RTT address.
+        source_monitor.acknowledge(device, pending)
         event = {'sequence': time.time_ns(), 'state': 'applied', 'pending': False,
                  'symbols_reloaded': True, 'axf_path': active_path, 'rtt_addr': rtt_addr,
                  'rebind': result.get('rebind', {}), 'rtt_restarted': False}
@@ -1373,11 +1290,13 @@ def create_app(
         return event
 
     async def monitor_file_sources():
+        delay = 1
         while True:
-            await asyncio.sleep(1)
+            await asyncio.sleep(delay)
             try:
-                await check_file_sources(background=True)
+                delay = await check_file_sources(background=True) or 1
             except Exception:
+                delay = 1
                 logger.exception("File source monitor failed")
 
     async def startup_file_sources():
@@ -1428,8 +1347,6 @@ def create_app(
 
     @app.exception_handler(ResourceError)
     async def resource_error_handler(_request, error):
-        from fastapi.responses import JSONResponse
-
         return JSONResponse(
             status_code=409,
             content={"detail": _resource_error_detail(error)},
@@ -1437,8 +1354,6 @@ def create_app(
 
     @app.exception_handler(DashboardStopPending)
     async def dashboard_stop_pending_handler(_request, error):
-        from fastapi.responses import JSONResponse
-
         return JSONResponse(status_code=409, content={"detail": error.detail})
 
     async def dispatch_rpc(dispatcher, method: str, params: dict, req_id):
@@ -1477,7 +1392,6 @@ def create_app(
         if _state["auth_token"] and request.url.path.startswith("/api/"):
             token = request.headers.get("X-Auth-Token", "")
             if token != _state["auth_token"]:
-                from fastapi.responses import JSONResponse
                 return JSONResponse(status_code=401, content={"error": "Unauthorized"})
         return await call_next(request)
 
@@ -2027,7 +1941,6 @@ def create_app(
                 event('probe.selection_failed', **exc.detail)
                 if (exc.detail.get('reason') == 'probe_in_use' and _state.get('shared_probe_id') == 'lobby'
                         and (body.get('connect') or {}).get('reuse_connected') is True):
-                    from fastapi.responses import JSONResponse
                     from mklink.runtime_gui import existing_probe_view
                     try:
                         owner = await run_in_threadpool(existing_probe_view, exc.detail['probe_id'], require_connected=True)
@@ -2585,7 +2498,6 @@ def create_app(
         family: str = Query(default="microlink"),
     ):
         """Download the newest model/family firmware with provider fallback."""
-        from fastapi.responses import Response
         from mklink import firmware_check as _fc
 
         normalized_model = model.strip().upper()
@@ -3415,7 +3327,6 @@ def create_app(
 
     @app.get("/api/dash/systemview/logs/download")
     async def systemview_log_download(path: str = Query(...), check: bool = False):
-        from fastapi.responses import FileResponse
         from mklink.systemview_logs import (
             SystemViewLogPathError,
             resolve_systemview_log_download,
@@ -4741,12 +4652,13 @@ def create_app(
         limit: int = 200,
     ):
         catalog = _require_symbol_catalog()
-        return catalog.to_page(
+        # to_page already serializes each descriptor to JSON primitives.
+        return JSONResponse(catalog.to_page(
             query=q,
             writable=writable,
             offset=offset,
             limit=limit,
-        )
+        ))
 
     @app.get("/api/symbols/browse")
     async def symbols_browse(
@@ -4986,7 +4898,6 @@ def create_app(
 
     # ===================================================================
 
-    from fastapi.responses import FileResponse
     from pathlib import Path as _Path
 
     _gui_dist = _Path(os.environ["MKLINK_GUI_DIST"]).resolve() if os.environ.get("MKLINK_GUI_DIST") else _Path(__file__).resolve().parent.parent.parent / "gui" / "dist"
@@ -5036,7 +4947,6 @@ def create_app(
                     media_type=_gui_media_type(f),
                     headers=_asset_headers,
                 )
-            from fastapi.responses import JSONResponse
             return JSONResponse(status_code=404, content={"error": "not found"})
 
         @app.get("/{full_path:path}")

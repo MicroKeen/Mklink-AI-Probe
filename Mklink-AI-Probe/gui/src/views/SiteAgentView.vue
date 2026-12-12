@@ -121,7 +121,7 @@
 </template>
 
 <script setup lang="ts">
-import { requestError } from '../lib/requestError'
+import { displayError, requestError } from '../lib/requestError'
 import { frontendFetch as fetch } from '../lib/frontendControl'
 
 import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
@@ -203,7 +203,7 @@ const runtimeLabel = computed(() => {
 const errorMessage = computed(() => status.value?.last_error || status.value?.configuration_error || '')
 
 function message(error: unknown) {
-  return error instanceof Error ? error.message : String(error)
+  return displayError(error)
 }
 
 async function serviceRequest<T>(path = '', body?: Record<string, unknown>): Promise<T> {

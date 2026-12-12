@@ -403,7 +403,7 @@ describe('useOnlineFlashApi', () => {
     expect(error.message).toBe('下载器被占用，请先结束占用它的调试或下载任务后重试。')
   })
 
-  it('formats nested API details as stable JSON instead of object coercion', async () => {
+  it('explains nested validation without losing the field or exposing raw JSON', async () => {
     vi.mocked(fetch).mockResolvedValue(new Response(JSON.stringify({
       detail: { validation: { reason: 'invalid', field: 'base_address' } },
     }), { status: 422, statusText: 'Unprocessable Entity' }))
@@ -412,7 +412,10 @@ describe('useOnlineFlashApi', () => {
     const error = await useOnlineFlashApi().listProbes().catch((value: unknown) => value)
 
     expect(error).toBeInstanceOf(OnlineFlashApiError)
-    expect(error.message).toBe('{"validation":{"field":"base_address","reason":"invalid"}}')
+    expect(error.message).toContain('检查所选项目、地址及参数')
+    expect(error.message).toContain('base_address')
+    expect(error.message).not.toContain('{')
+    expect(error.detail.validation).toEqual({ field: 'base_address', reason: 'invalid' })
   })
 
   it('returns consumable adapter and default-worker Pack variants', async () => {
@@ -2309,7 +2312,8 @@ describe('online flash task workspace behavior', () => {
     await flushPromises()
     await wrapper.vm.$nextTick()
 
-    expect(wrapper.text()).toContain('PACK_INDEX_UNAVAILABLE · catalog refresh failed')
+    expect(wrapper.text()).toContain('芯片支持包目录')
+    expect(wrapper.text()).toContain('PACK_INDEX_UNAVAILABLE')
     expect(wrapper.text()).not.toContain('安装后索引仍未确认')
     wrapper.unmount()
   })
