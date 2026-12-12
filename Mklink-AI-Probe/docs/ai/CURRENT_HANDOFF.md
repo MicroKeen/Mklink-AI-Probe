@@ -6,11 +6,11 @@
 
 - 更新时间：`2026-12-12`
 - 分支：`codex/v0.5.6-watch-prepare`
-- HEAD：`基于 0.5.6 性能分支 5e6661e3 的 SuperWatch 独立接收候选，首次开采变慢，暂缓合入。`
+- HEAD：`基于性能分支 5e6661e3 的独立接收候选。0a68b02b 已本地安装，1d020bc9 另行同步 Site Agent 版本。`
 - 远端 HEAD：`父分支 microkeen/codex/v0.5.6-performance 为 5e6661e3。`
 - 工作树：独立开发副本。原工作区、未跟踪文件和 stash 保持不变。
-- 当前任务：按[接收候选记录](../spec/watch-prepare.md)拆分首次开采耗时并复测块采样与 RTT，并行维护的 0.5.6 性能分支不启用该候选。
-- 状态：`Windows 桌面和完整 Skill 仍为 0.5.5。[错误提示](../spec/runtime.md#面向用户的错误说明)在开发分支处理 0.5.5 连接失败和停采消息，Edge 使用模拟状态验证，无硬件操作。[Keil 重载](../spec/keil-refresh.md)用真实编译文件和 Edge 验证改名、同内容重编及显示时间。尚未验证实板重载到首组新值。[普通 V4.8.2 与 H743](../spec/v4-watch.md) 的原采集对照与本次页面复测分开记录。`
+- 当前任务：[0.5.6 本机复测](../spec/watch-prepare.md#056-本地安装与联合复测)已完成，首次开采增加约 4 ms。保留本地开发版，待实际问题或发布前验收再继续。
+- 状态：`Windows 桌面、Web 及完整 Skill 已同步到 0.5.6，正式渠道仍为 0.5.5。[错误提示](../spec/runtime.md#面向用户的错误说明)已在安装版 WebView 与 Edge 模拟故障验证。[Keil 重载](../spec/keil-refresh.md)用真实编译文件和 Edge 验证改名、同内容重编及显示时间。尚未验证实板重载到首组新值。[普通 V4.8.2 与 H743](../spec/v4-watch.md) 的原采集对照与本次页面复测分开记录。`
 
 ## 里程碑
 
@@ -20,7 +20,7 @@
 
 ## 验证证据
 
-- **0.5.5 正式基线与 0.5.6 故障提示、符号重载、采集候选**：[SuperWatch 接收复测](../spec/watch-prepare.md)记录 1518 项回归、9 个冷启动窗口和 24 次开采实测。实板使用 0.5.5 加补丁，0.5.6 集成修改另做离线验证。[旧版报错复测](../spec/runtime-cases.md#旧版报错复测)覆盖请求、状态、故障码和结果不明时的单次提交。截图和测试报告在 F:/MKLink-Build/v056-spec/user-errors/。[Keil 复测](../spec/keil-refresh.md)比较 H743、F103RE 解析及目录内容，缩短变更提示等待，保留手动重载、占用与旧代次写入检查。[基线证据](../spec/verification.md)含桌面、完整包、MCP 和 Edge。[入口验收](../spec/runtime-cases.md)含重检镜像与共享停止。[H05 和 Edge Worker 对照](../spec/ring-results.md)中追加与快照中位耗时降低，整窗提取受运行顺序影响，汇总中位与 P95 上升，尚未确认无损。
+- **0.5.5 正式基线与 0.5.6 故障提示、符号重载、采集候选**：[SuperWatch 接收复测](../spec/watch-prepare.md)含原补丁与集成版本两轮。0.5.6 在 39 个受控停顿窗口中最大间隔 92 µs。完整 Skill 在普通 V3、V4 上各三次启停，最长 44、49 µs。原始证据见 F:/MKLink-Build/reports/v056-local-0a68b02b/ 和 F:/MKLink-Build/superwatch83/。[旧版报错复测](../spec/runtime-cases.md#旧版报错复测)覆盖请求、状态、故障码和结果不明时的单次提交。截图和测试报告在 F:/MKLink-Build/v056-spec/user-errors/。[Keil 复测](../spec/keil-refresh.md)比较 H743、F103RE 解析及目录内容，缩短变更提示等待，保留手动重载、占用与旧代次写入检查。[基线证据](../spec/verification.md)含桌面、完整包、MCP 和 Edge。[入口验收](../spec/runtime-cases.md)含重检镜像与共享停止。[H05 和 Edge Worker 对照](../spec/ring-results.md)中追加与快照中位耗时降低，整窗提取受运行顺序影响，汇总中位与 P95 上升，尚未确认无损。
 - **0.5.4 原始固件重新部署与早期候选验收**：上位机 238 项相关回归通过，覆盖同目录普通包覆盖与计数重新初始化、回执重试、错误凭据及发布失败回滚。在 Edge 中验证凭据选择与兼容性，在 Chrome 中无设备导出普通 MKP。固件侧用上位机公开样包通过普通 V3/V4 生产 C 模型验证：2/3 重新部署为 0/4，同修订重试保持当前计数，旧修订拒绝；普通 V4 的 HPM JTAG 与 UART ISP 也在模型中验证。证据目录 F:/MKLink-Build/reports/v054-source-redeploy 和 F:/MKLink-Build/mke1-new-batch-20261208。紧凑账本候选在普通 V3 与 H743 实测：同源 BIN 2/4 重发为 0/4，旧包拒绝且末扇区逐字节相同，新批首板为 1/4，序列号重新从 00046000 开始。V3/V4 的 HEX、BIN 均通过生产 C 模型；30 个作业轮流成功烧录 600 板，两个内部扇区合计擦除由 1199 次降为 54 次。见[紧凑账本验收](../verification/v054-secure-offline.md#从原始固件重新部署加密限次包)。早期固件的累计额度、同目录暂存、恢复出厂、序列号与 HPM JTAG 验收见[历史台架记录](../verification/v054-secure-offline.md)。0.5.4 早期安装版另用 PY32F032x8、STM32F407ZGTx、GD32W515PIQ6 三种 FLM 核对了稀疏 HEX 的整页补齐。55703fbb 通过 105 项相关前端测试。Edge 使用模拟设备状态验证断开时下载到电脑、识别到下载器时部署；卷未就绪时部署按钮禁用。三种窗口宽度下核验凭据按钮等宽同排、长文件名与清除反馈。安装版与完整 Skill 已覆盖，桌面已打开脱机烧录页。记录见 F:/MKLink-Build/reports/v054-credential-layout。
 - **0.5.4 Windows 和 Skill 本地覆盖安装**：6efeaa49 的未签名 NSIS 从 0.5.3 原位升级，3,835 个安装文件哈希逐项匹配。完整 Skill 的 2,824 个文件逐项匹配，沿用原有解释器，MCP 公布 63 个工具，录制文件保留了分组。已安装桌面和 Web 界面均加载 4,891 行实板日志，验证原分组、移动曲线和返回实时。包和校验清单位于 F:/MKLink-Build/artifacts/v054-local-6efeaa49/；安装验收位于 F:/MKLink-Build/reports/v054-local-6efeaa49/。 0d7993b9 上位机覆盖安装逐项比对 3838 个文件，完整 Skill 比对 2828 个文件，既有配置保留。桌面及 Web 的 0.5.4 六项中英文更新记录已实际打开核对，Skill 的既有解释器成功调用 MCP。验收及截图见 F:/MKLink-Build/reports/v054-notes-0d7993b9/。 1e70a40d 在 260 项后端、373 项相关前端测试中通过。模拟无设备的 Edge 页面经实际安装包后台导出 HPM5301 JTAG、UART ISP 作业，ZIP 内镜像逐字节一致；V3 序列号包也经安装包 CLI 与 HTTP 对照。Windows 安装文件 3845 项、Skill 文件 2835 项逐项匹配，已验证 MCP 和桌面脱机页。 共享 MCP 和原生部署保留显式限次意图，可信本机可用凭据路径签发并核对实际格式及额度。同步任务恢复、RTT、SuperWatch、SystemView、Memory、串口和 HPM 作业交付指南，修复本机 CLI 启动器及 Site Agent 版本元数据。124 个测试文件共 3343 项通过、2 项缺可选 hil_core.observe 跳过；373 项前端通过。本机覆盖后核对桌面 3845 项、Skill 2835 项文件。独立 stdio 实列本地 63 和远程 8 个 MCP 工具。此次没有实物烧录。验收见 F:/MKLink-Build/reports/v054-skill-mcp-fixes-20261209/验证.md。
 - **SuperWatch 切页采样和回放分组**：普通 V4.8.1 + STM32H743，SWD 30 MHz，三通道、1 ms。停留、切到 RTT、切页并发送 15 字节、先停止再切页，共四种路径均从 0 s 开始；停止及缩放前后，选定一秒的 1001 组时间戳和三个通道原始值哈希一致。实录 4891 行的新 MKLOG 在上位机和独立查看器均按记录分组打开，验证同组叠加、回放内移动和旧日志分组。跨日文件及中断恢复用自动化测试覆盖。565 项后端、230 项前端检查通过，生产页面构建成功。原始报告：F:/MKLink-Build/reports/v054-superwatch-history-groups/result-fixed.json。 0.5.4 的采样空档分段、分组读数及绘图性能见[显示验证](../verification/v054-superwatch-display.md)。 9ba53276 在波形右键菜单导出同一份缓存的 XLSX 和 MKLOG。Edge 在日志关闭时输入 50,032 个双通道模拟采样点，缓存保留 50,000 点，停止、缩放后全部导出，两份文件逐行比对通过，MKLOG 保留分组并可重新加载。Windows 安装包的独立后台已通过未连接设备时的导出检查。另已移除 UART ISP 自动烧录的长说明。证据位于 F:/MKLink-Build/reports/v054-cache-export/。 两端内置 MindMotion.MM32SPIN0280_DFP 1.0.4，十个型号均可解析。普通 V3 配合 STM32H743 实测 16/32 位混采，四寄存器由每秒 3927 组增至 6857 组，四路 RAM 变量维持每秒约 14748 组。V4 完成固件模型验证。见 F:/MKLink-Build/svd-mm32spin0280/验证.md。
@@ -42,7 +42,7 @@
 
 ## 下一动作
 
-1. 先核对台架使用权和镜像，再测重载后首组有效值及 WebView 上的错误提示。另查串口预挂读、发送阻塞和回调延迟。按[原工况](../spec/performance.md)交替复测整窗选点、实际绘图、长录和资源峰值。若确认退化，修正或撤回批写。
+1. 有现场复现或发布验收需要时，先核对台架使用权和镜像，再测重载后首组有效值、串口助手与 RTT 并发。按[原工况](../spec/performance.md)复测整窗选点、实际绘图、长录和资源峰值。
 2. 用候选 V3 固件及含 XMC4800 制包修复的上位机，复测 XMC4800-E196x2048 的首次擦除、实际写入、回读与完成复位。联调用 MKP 为合成测试数据，仅用于模型。
 3. 待用户用原始 HEX 和相同 FLM 在 V4 上复测部署到 U 盘、脱机烧录及校验。
 4. 固件、桌面或 Skill 的发布与签名另行授权。MCXA154 的复位反馈由下载器固件另行跟踪。
