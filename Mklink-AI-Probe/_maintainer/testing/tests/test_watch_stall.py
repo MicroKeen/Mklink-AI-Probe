@@ -13,6 +13,25 @@ windows = pytest.mark.skipif(sys.platform != 'win32', reason='Windows CDC API')
 
 
 @windows
+def test_only_reused_events_are_reset(monkeypatch, native_reads):
+    from serial import win32
+    resets = []
+    monkeypatch.setattr(win32, 'ResetEvent', resets.append)
+    reader = worker._WindowsReadQueue(native_reads.port)
+    try:
+        assert reader.prepare_watch() == 448
+        assert not resets
+        for i in range(448):
+            assert reader.read() == bytes([i % 256]) * 7
+        assert resets == list(range(1, 449))
+        reader.reset()
+        assert sorted(resets[448:]) == list(range(1, 9))
+    finally:
+        reader.close()
+    assert not native_reads.pending and not native_reads.events
+
+
+@windows
 def test_busy_reader_growth_order_reset_and_close(native_reads):
     state = native_reads
     reader = worker._WindowsReadQueue(state.port)

@@ -92,23 +92,24 @@ class _WindowsReadQueue:
         if not win32.SetCommTimeouts(port._port_handle, ctypes.byref(timeout)):
             raise serial.SerialException('Cannot set CDC receive timeouts')
         try:
+            buffer_type = ctypes.c_char * 16384
             for _ in range(8):
-                self._append_read(16384)
+                self._append_read(buffer_type)
         except BaseException:
             self.close()
             raise
 
-    def _append_read(self, size):
+    def _append_read(self, buffer_type):
         # Caller owns the queue. Never drop a submitted OVERLAPPED.
         api = self._api
         ov = api.OVERLAPPED()
-        slot = [ov, self._ctypes.create_string_buffer(size), False]
+        slot = [ov, buffer_type(), False]
         self._slots.append(slot)
         try:
             ov.hEvent = api.CreateEvent(None, 1, 0, None)
             if not ov.hEvent:
                 raise _queue_error('Cannot create CDC receive event', api.GetLastError())
-            self._post(slot)
+            self._post(slot, fresh=True)
         except BaseException:
             if not slot[2]:
                 self._slots.pop()
@@ -123,19 +124,24 @@ class _WindowsReadQueue:
         with self._lock:
             if self._closed:
                 raise serial.SerialException('CDC receive queue is closed')
+            if len(self._slots) == self._limit:
+                return self._limit
+            buffer_type = self._ctypes.c_char * 1152
             while len(self._slots) < self._limit:
                 try:
-                    self._append_read(1152)
+                    self._append_read(buffer_type)
                 except _ReadResourceError:
                     # Retain successful submissions and their FIFO order.
                     # Required reposts still fail loudly. Retry only on reset.
                     self._limit = len(self._slots)
             return len(self._slots)
 
-    def _post(self, slot):
+    def _post(self, slot, *, fresh=False):
         ov, buffer, _ = slot
         api, ctypes = self._api, self._ctypes
-        api.ResetEvent(ov.hEvent)
+        # CreateEvent starts nonsignalled. Only reused slots need a reset.
+        if not fresh:
+            api.ResetEvent(ov.hEvent)
         count = api.DWORD()
         ok = api.ReadFile(self._port._port_handle, buffer, len(buffer),
                           ctypes.byref(count), ctypes.byref(ov))
