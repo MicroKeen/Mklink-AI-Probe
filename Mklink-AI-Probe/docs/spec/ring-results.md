@@ -1,6 +1,6 @@
 # SuperWatch 与 VOFA 批量写入对照
 
-[规格索引](README.md) · [A110、A111、A114](acquisition.md) · [H05 原工况](performance.md)
+[规格索引](README.md) · [A110、A111、A114](acquisition.md) · [H05 原工况](performance.md) · [后续普通 V4 实板复测](v4-watch.md)
 
 2026-12-12。原版 A 与反测 A′ 取 0.5.5 `6541a90b`，B 从规格快照 `8637270b` 只改[前端环形缓冲的 appendBatch](../../gui/src/lib/stream/typedRingBuffer.ts)。相同依赖、同机 Windows 11 x64，未连接硬件。使用真实时间戳配合成通道值，浏览器验证加载本轮 Vite 生产构建的 Worker。下列数值不表示下载器实测组速率或桌面安装版提速。
 
