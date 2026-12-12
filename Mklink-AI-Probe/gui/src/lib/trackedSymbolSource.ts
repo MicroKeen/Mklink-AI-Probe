@@ -54,7 +54,6 @@ function startTracking({ handle, source, lastModified }: SavedSymbolHandle, acti
   let path = source.path
   let stamp = `${source.sha256}:${lastModified}`
   let observed = stamp
-  let stableSince = 0
   let readError = ''
   let pending: { stamp: string } | undefined
   const current = () => !stopped && isSameFileSourcePath(loadDesktopSettings(window.localStorage).symbolPath, path)
@@ -97,6 +96,7 @@ function startTracking({ handle, source, lastModified }: SavedSymbolHandle, acti
   }
   const poll = async () => {
     if (!current()) { if (!stopped) clear(); return }
+    let delay = 1000
     try {
       const next = await handle.getFile()
       const nextStamp = `${await fileContentStamp(next)}:${next.lastModified}`
@@ -104,8 +104,10 @@ function startTracking({ handle, source, lastModified }: SavedSymbolHandle, acti
       if (readError && trackedSymbolError.value === readError) trackedSymbolError.value = ''
       readError = ''
       if (nextStamp === stamp && pending) { pending = undefined; trackedSymbolPending.value = 0 }
-      if (nextStamp !== observed) { observed = nextStamp; stableSince = Date.now() }
-      if (nextStamp !== stamp && nextStamp !== pending?.stamp && Date.now() - stableSince >= 2000) {
+      if (nextStamp !== observed) {
+        observed = nextStamp
+        if (nextStamp !== stamp) delay = 250
+      } else if (nextStamp !== stamp && nextStamp !== pending?.stamp) {
         pending = { stamp: nextStamp }
         trackedSymbolPending.value = ++revision
       }
@@ -115,7 +117,7 @@ function startTracking({ handle, source, lastModified }: SavedSymbolHandle, acti
         : error instanceof Error ? error.message : String(error)
       if (current()) trackedSymbolError.value = readError
     } finally {
-      if (current()) timer = setTimeout(poll, 1000)
+      if (current()) timer = setTimeout(poll, delay)
     }
   }
   timer = setTimeout(poll, 1000)

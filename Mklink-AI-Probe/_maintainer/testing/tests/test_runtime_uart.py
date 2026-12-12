@@ -91,7 +91,7 @@ def test_uart_state_survives_symbol_changes_and_does_not_block_device_release(ru
     assert call(client, target, 'serial_status').status_code == 200
     assert call(client, uart, 'modbus_status').status_code == 200
     client.post('/_runtime/detach', json={'session_id': target})
-    control.require_symbol_change()
+    asyncio.run(control.run_operation('/api/symbols/c-layout', lambda: asyncio.sleep(0), configuration=True))
     assert client.post('/api/runtime/control/release-device', json={'confirm': True}).status_code == 200
     assert calls == ['disconnect'] and uart in control.sessions
     assert client.post('/api/runtime/control/stop-backend', json={'confirm': True}).status_code == 409

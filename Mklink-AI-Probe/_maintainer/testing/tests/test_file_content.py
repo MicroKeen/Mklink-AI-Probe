@@ -79,6 +79,18 @@ def test_dwarf_and_active_symbol_fingerprints_invalidate_same_metadata(tmp_path)
     assert AxfFingerprint.from_path(str(path)) != fingerprint
 
 
+def test_timestamp_only_relink_reuses_dwarf_but_invalidates_active_layout(tmp_path):
+    path = tmp_path / "image.axf"
+    path.write_bytes(b"same build")
+    cache = DwarfCache(str(tmp_path / "cache"))
+    cache.save(str(path), DwarfInfo(), backend="builtin", parser_version="test")
+    before = AxfFingerprint.from_path(str(path))
+    os.utime(path, ns=(before.mtime_ns, before.mtime_ns + 2_000_000_000))
+    assert AxfFingerprint.from_path(str(path)) != before
+    assert cache.load(str(path), backend="builtin", parser_version="test") is not None
+    assert cache.load(str(path), backend="external", parser_version="test") is None
+
+
 def test_source_monitor_tracks_content_deletion_recreation_once(tmp_path):
     path = tmp_path / "image.axf"
     path.write_bytes(b"old!")
