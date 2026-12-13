@@ -5,8 +5,8 @@
     "url": "https://github.com/MicroKeen/Mklink-AI-Probe",
     "project_root": "Mklink-AI-Probe",
     "branch": "codex/v0.5.6-v3-auto-board",
-    "head": "0.5.6 增加 V3 ARM 固定槽自动换板和单板测试，保留采集候选。",
-    "remote_head": "父分支 microkeen/codex/v0.5.6-watch-prepare 为 401ba034。",
+    "head": "0.5.6 的 d2e2d9c9 已本地安装。后续仅归档台架与安装说明。",
+    "remote_head": "microkeen/codex/v0.5.6-v3-auto-board 已推送 d2e2d9c9，草稿 #110 基于 401ba034。",
     "working_tree": "独立开发副本。原工作区、未跟踪文件和 stash 保持不变。"
   },
   "mission": {
@@ -14,7 +14,7 @@
   },
   "current_session": {
     "current_task": "[V3 自动换板](../spec/probes-cases.md#v3-自动换板开发验证)支持 ARM MKP1 制包、部署、机身按键启动与 USB 测试一板。V3.8.3 无能力，V3.8.4 为固件开发版。",
-    "status": "当前正式渠道仍是 0.5.5。[本机上次安装](../spec/watch-prepare.md#056-本地安装与联合复测)为 0.5.6 的 0a68b02b，未含这次改动。首次开采多等约 4 ms。[错误说明](../spec/runtime.md#面向用户的错误说明)保留故障码。[Keil 重载](../spec/keil-refresh.md)已验证真实编译文件，实板首组新值待验。"
+    "status": "Windows 桌面和完整 Skill 已覆盖为 0.5.6 的 d2e2d9c9，正式渠道仍为 0.5.5。[原 0.5.6 性能复测](../spec/watch-prepare.md#056-本地安装与联合复测)首次开采多等约 4 ms。[错误说明](../spec/runtime.md#面向用户的错误说明)保留故障码。detail=7 不能定位具体复位步骤。N32G031K8 待现场复核。[Keil 重载](../spec/keil-refresh.md)已验证真实编译文件，实板首组新值待验。"
   },
   "milestones": [
     {
@@ -36,7 +36,7 @@
   "verification": [
     {
       "area": "0.5.6 开发版 · V3 脱机、故障提示、符号重载及采集",
-      "result": "[V3 固定槽](../spec/probes-cases.md#v3-自动换板开发验证)由 Edge 和 CLI 生成相同普通包。固件会话验证旧版拒绝、模型按键换板、开发板 USB 只执行一板、计数及全片读回。上位机证据见 F:/MKLink-Build/v3-auto-board-20261213/，台架见 F:/MKLink-Build/v3-auto-1213/。[SuperWatch 接收复测](../spec/watch-prepare.md)含原补丁与集成版本两轮。0.5.6 在 39 个受控停顿窗口中最大间隔 92 µs。完整 Skill 在普通 V3、V4 上各三次启停，最长 44、49 µs。原始证据见 F:/MKLink-Build/reports/v056-local-0a68b02b/ 和 F:/MKLink-Build/superwatch83/。[旧版报错复测](../spec/runtime-cases.md#旧版报错复测)覆盖请求、状态、故障码和结果不明时的单次提交。截图和测试报告在 F:/MKLink-Build/v056-spec/user-errors/。[Keil 复测](../spec/keil-refresh.md)比较 H743、F103RE 解析及目录内容，缩短变更提示等待，保留手动重载、占用与旧代次写入检查。[基线证据](../spec/verification.md)含桌面、完整包、MCP 和 Edge。[入口验收](../spec/runtime-cases.md)含重检镜像与共享停止。[H05 和 Edge Worker 对照](../spec/ring-results.md)中追加与快照中位耗时降低，整窗提取受运行顺序影响，汇总中位与 P95 上升，尚未确认无损。"
+      "result": "[V3 固定槽](../spec/probes-cases.md#v3-自动换板开发验证)由 Edge 和 CLI 生成相同普通包。固件会话验证旧版拒绝、模型按键换板、开发板 USB 只执行一板、计数及全片读回。机身短按后再接同板自动继续，最终固件长按退出后第一次握手正常。恢复原作业且未触发。安装后双端 MCP 和制包已核对。主机见 F:/MKLink-Build/v3-auto-board-20261213/验证.md，台架见 F:/MKLink-Build/v3-auto-1213/验收报告.md。[SuperWatch 接收复测](../spec/watch-prepare.md)含原补丁与集成版本两轮。0.5.6 在 39 个受控停顿窗口中最大间隔 92 µs。完整 Skill 在普通 V3、V4 上各三次启停，最长 44、49 µs。原始证据见 F:/MKLink-Build/reports/v056-local-0a68b02b/ 和 F:/MKLink-Build/superwatch83/。[旧版报错复测](../spec/runtime-cases.md#旧版报错复测)覆盖请求、状态、故障码和结果不明时的单次提交。截图和测试报告在 F:/MKLink-Build/v056-spec/user-errors/。[Keil 复测](../spec/keil-refresh.md)比较 H743、F103RE 解析及目录内容，缩短变更提示等待，保留手动重载、占用与旧代次写入检查。[基线证据](../spec/verification.md)含桌面、完整包、MCP 和 Edge。[入口验收](../spec/runtime-cases.md)含重检镜像与共享停止。[H05 和 Edge Worker 对照](../spec/ring-results.md)中追加与快照中位耗时降低，整窗提取受运行顺序影响，汇总中位与 P95 上升，尚未确认无损。"
     },
     {
       "area": "0.5.4 原始固件重新部署与早期候选验收",
