@@ -227,12 +227,14 @@ def _action_records(actions, allowed):
     return rows
 
 
-def _policy_record(policy, feature_page1=0):
+def _policy_record(policy, features, feature_page1):
     from .probe_info import AUTOMATIC_BOARD_CHANGE
     if len(policy) != 5 or any(type(value) is not int for value in policy):
         raise ValueError('Job policy requires five integer fields')
     count, wait_ms, beep_ms, mode, restore_mv = policy
-    if (not 0 <= count <= 9999 or (count == 0 and not feature_page1 & AUTOMATIC_BOARD_CHANGE) or not 500 <= wait_ms <= 600000 or wait_ms % 500
+    if count == 0 and not (features & PACKAGE_V1_MASK and feature_page1 & AUTOMATIC_BOARD_CHANGE):
+        raise ValueError('Automatic board replacement requires native MKP and board change features')
+    if (not 0 <= count <= 9999 or not 500 <= wait_ms <= 600000 or wait_ms % 500
             or not 0 <= beep_ms <= 10000 or mode not in range(5)
             or (restore_mv not in (1800, 3300, 5000) if mode == 3 else restore_mv != 0)):
         raise ValueError('Unsupported board count, timeout, beep, reset mode or restore voltage')
@@ -271,7 +273,7 @@ def build_offline_groups(groups, *, erase_mode='sector', clock_hz=0, verify=True
     if policy is not None:
         if reset_run:
             raise ValueError('Use the completion reset in JOB_POLICY instead of the reset_run flag')
-        rows.append(_policy_record(policy, required_feature_page1))
+        rows.append(_policy_record(policy, required_features or 0, required_feature_page1))
     rows.extend(_action_records(before_actions, {3}))
     plans = []
     for algorithm, segments in groups:
@@ -469,7 +471,7 @@ def inspect_package(payload, *, secure_inner=False):
             if address or algorithm is not None or began_effects or flags & 2 or 'policy' in manifest or length != _POLICY.size:
                 raise ValueError('Invalid job policy ordering, length, or competing reset')
             policy = _POLICY.unpack(data)
-            _policy_record(policy, manifest.get('required_feature_page1', 0))
+            _policy_record(policy, manifest.get('required_features', 0), manifest.get('required_feature_page1', 0))
             manifest['policy'] = dict(zip(('board_count', 'wait_ms', 'beep_ms', 'completion_reset', 'restore_mv'), policy))
         elif kind == Kind.ALGO:
             if address or prior == Kind.ALGO:

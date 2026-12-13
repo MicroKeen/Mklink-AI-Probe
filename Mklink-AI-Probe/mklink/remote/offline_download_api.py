@@ -672,11 +672,15 @@ def write_job_archive(config, firmware_files, flm_files, services, temp, destina
         return dict(probe_path=name, files=archive.namelist(), task_format='hpm_v1' if config.native_hpm_job else 'script')
 
 
-def export_local_project(project, output):
+def export_local_project(project, output, *, automatic_programming=False):
     """Compile explicitly selected local files without probing USB or reading any probe volume."""
     from mklink.mkp import inspect_offline_package
     project = Path(project).expanduser().resolve(strict=True)
     payload = local_export_config(json.loads(project.read_text(encoding='utf-8-sig')))
+    if automatic_programming:
+        if payload['task_format'] != 'mkp_v1':
+            raise OfflineDownloadError('--automatic-programming requires a V3/V4 ARM MKP project')
+        payload['automatic_programming'] = True
     for row in [*payload.get('algorithms', []), *payload.get('firmwares', [])]:
         if not isinstance(row, dict):
             raise OfflineDownloadError('Expected an algorithm or firmware object')
@@ -704,9 +708,10 @@ def export_local_project(project, output):
     if config.serial_number:
         package = serial_archive(package, config)
     write_local_package(output, package, suffix='.zip' if config.serial_number else '.mkp')
-    if payload.get("package_directory"):
-        from mklink.offline_download import native_job_path
-        manifest["probe_path"] = native_job_path(payload["package_directory"], parse_offline_config(payload).package_name)
+    if config.package_directory or config.automatic_programming:
+        manifest["probe_path"] = config.job_path(config.package_name)
+    if config.automatic_programming:
+        manifest["automatic_programming"] = True
     return manifest
 
 

@@ -10,6 +10,28 @@ from test_flm_compiler import flm_fixture
 from test_native_probe_handshake import cold_probe
 
 
+def test_automatic_job_cannot_use_interactive_slot_or_shorten_finite_batches(native, monkeypatch):
+    from mklink.flm_compiler import compile_flm
+    from mklink.mkp import build_offline_groups
+    from test_flm_compiler import RAM
+
+    bridge, link, disk, _ = native
+    algo = compile_flm(flm_fixture(page=8), **RAM)
+    def job(count):
+        return build_offline_groups([(algo, [(0x08000000, b'12345678')])], reset_run=False,
+                                    policy=(count, 1000, 0, 1, 0),
+                                    required_features=1 << 17, required_feature_page1=0x10)
+    monkeypatch.setattr(bridge, 'read_feature_page1', lambda: 0x10)
+    with pytest.raises(jobs.JobNotStarted, match='MKLJOB'):
+        jobs.deploy_job(bridge, job(0), slot=0, execute=True)
+    assert not (disk / 'MKLJOB.MKP').exists() and not any(f[0] == 0x1c for f in link.frames)
+    timeouts = []
+    monkeypatch.setattr(bridge, '_claimed_probe_request', lambda *a, **kw: timeouts.append(kw['job_timeout']))
+    for count in (0, 3):
+        jobs.deploy_job(bridge, job(count), slot=1, execute=True)
+    assert timeouts == [jobs.FLM_LOAD_TIMEOUT + 6, 3 * (jobs.FLM_LOAD_TIMEOUT + 5) + 5]
+
+
 def test_preparation_reset_admission_before_file_write_or_run(native, monkeypatch):
     from mklink.flm_compiler import compile_flm
     from mklink.mkp import build_offline_groups

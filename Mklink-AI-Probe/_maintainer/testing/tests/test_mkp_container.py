@@ -30,6 +30,16 @@ def rechecksum(package):
     return bytes(package)
 
 
+@pytest.mark.parametrize('offset', [0, 4])
+def test_automatic_policy_needs_both_native_and_board_change_bits(algorithm, offset):
+    package = bytearray(build_offline_groups(
+        [(algorithm, [(BASE, b'1234')])], policy=(0, 10000, 0, 1, 0), reset_run=False,
+        required_features=1 << 17, required_feature_page1=0x10))
+    struct.pack_into('<I', package, records(package)[0][3] + offset, 1)
+    with pytest.raises(ValueError, match='board replacement'):
+        inspect_package(rechecksum(package))
+
+
 @pytest.mark.parametrize('damage', ['cm7', 'base', 'page1', 'only_check16', 'zero_mask'])
 def test_preparation_reset_rejects_conflicting_or_unguarded_job(algorithm, damage):
     check = (32, 0x50004004, 0xffff, 1)

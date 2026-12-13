@@ -69,14 +69,32 @@ def bench(request, tmp_path, monkeypatch, algorithm):
         return decode(struct.pack('<I16s6I', code, job, m['revision'], m['revision'], media.used,
                                   m['max_success_count'], 0, m['crc32']))
 
-    bridge = SimpleNamespace(_native_product_id=product, read_feature_page1=lambda:0x30c00,
+    media.features = 0x30c00
+    bridge = SimpleNamespace(_native_product_id=product, read_feature_page1=lambda:media.features,
                              _native_command_slot=lambda _:nullcontext(), _command_usb_identity=(1,2,uid.decode()),
                              live_connection_token=('test','probe','1'), _claimed_probe_request=wire)
     monkeypatch.setattr(mkp_transport, 'bound_disk', lambda *_:('probe', tmp_path))
-    def deploy():
+    bridge._native_feature_snapshot = (bridge.live_connection_token, 1 << 17)
+    def deploy(inner=inner):
         return mkp_transport.deploy_limited_job(bridge, inner, probe_id='probe', directory=directory, filename=filename,
                                                source=source, maximum=4, credential=credential)
     return media, path, deploy
+
+
+def test_automatic_inner_requires_feature_before_publishing_external_quota(bench, algorithm):
+    from mklink.mkp import build_offline_groups
+    media, path, deploy = bench
+    automatic = build_offline_groups([(algorithm, [(BASE, b'firmware')])], reset_run=False,
+                                     policy=(0, 10000, 0, 1, 0), required_features=1 << 17,
+                                     required_feature_page1=0x10, secure_inner=True)
+    with pytest.raises(mkp_transport.JobNotStarted, match='自动换板'):
+        deploy(automatic)
+    assert not path.exists() and not path.with_suffix('.MKS').exists()
+    assert media.current is None and not set(media.frames).intersection((2, 3, 7))
+    media.features |= 0x10
+    receipt = deploy(automatic)
+    assert path.read_bytes().startswith(b'MKE1') and path.with_suffix('.MKS').stat().st_size == 512
+    assert (receipt['used'], receipt['max_success_count']) == (0, 4)
 
 
 def test_deletion_reclaims_job_without_reusing_ticket(bench):
