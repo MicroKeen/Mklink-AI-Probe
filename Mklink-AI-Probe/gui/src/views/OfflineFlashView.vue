@@ -1341,6 +1341,7 @@ async function deploy(): Promise<void> {
     if ((nativePackage.value || hpmBinary.value) && checked?.manifest) request.payload.expected_package_sha256 = checked.manifest.sha256
     deploymentRequestId.value = crypto.randomUUID()
     deploymentUncertain.value = true
+    triggerLines.value = []
     deployedScriptName.value = ''
     deployedModel.value = ''
     const result = protectedBatch.value
@@ -1435,6 +1436,7 @@ async function triggerOffline(): Promise<void> {
   operationBusy.value = true
   invalidateOtp()
   clearError()
+  notice.value = ''
   followOutput = true
   triggerLines.value = []
   ispConnection.value = 'idle'
@@ -1457,13 +1459,16 @@ async function triggerOffline(): Promise<void> {
     } else if (result.lines.length) triggerLines.value = result.lines
     triggerUncertain.value = result.status === 'unknown'
     ispConnection.value = 'idle'
-    notice.value = result.status === 'completed' ? tr('脱机下载执行完成', 'Offline flashing completed')
-      : result.status === 'unknown' ? tr('未收到最终结果，请在下载器确认状态，不要自动重试。', 'No final result received. Check the probe; do not automatically retry.')
-        : tr('脱机下载执行失败', 'Offline flashing failed')
+    if (result.status === 'completed') notice.value = tr('脱机下载执行完成', 'Offline flashing completed')
+    else setError(result.status === 'unknown'
+      ? tr('未收到最终结果，请在下载器确认状态，不要自动重试。', 'No final result received. Check the probe; do not automatically retry.')
+      : tr('脱机下载执行失败', 'Offline flashing failed'))
+    if (!triggerLines.value.length) triggerLines.value = [notice.value || errorDetail.value]
     if (result.acquisition?.errors.length) setError(tr(`采集恢复失败：${result.acquisition.errors.join('; ')}`, `Capture restore failed: ${result.acquisition.errors.join('; ')}`))
   } catch (value) {
     if (value instanceof OfflineFlashApiError && value.notStarted) triggerUncertain.value = false
     setError(value)
+    if (!triggerLines.value.length) triggerLines.value = [tr('本次测试未确认成功，请查看上方错误说明。', 'Test success was not confirmed. See the error above.')]
   }
   finally { operationBusy.value = false; ispConnection.value = 'idle' }
 }

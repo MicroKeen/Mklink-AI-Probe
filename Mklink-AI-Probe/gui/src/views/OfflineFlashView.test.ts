@@ -1010,6 +1010,7 @@ describe('OfflineFlashView', () => {
     ['deploy', 'offline file operation failed: Device.FLM: file is in use', 'U 盘文件更新失败'],
     ['trigger', 'Unable to connect to MKLink CDC port', '无法连接下载器命令串口'],
     ['trigger', 'Unexpected device response', 'Unexpected device response'],
+    ['trigger', 'Multiplex target status 5 (opcode 0x1C); record=0x2, detail=7, address=0x08000000', '未报告具体失败步骤'],
   ])('shows actionable details for %s errors: %s', async (operation, detail, expected) => {
     pickerMocks.pickFlmFile.mockResolvedValue(new File(['algorithm'], 'Device.FLM'))
     if (operation === 'deploy') offlineMocks.deploy.mockRejectedValueOnce(new Error(detail))
@@ -1028,6 +1029,8 @@ describe('OfflineFlashView', () => {
       if (operation === 'trigger') {
         await wrapper.get('[data-testid="offline-trigger"]').trigger('click')
         await flushPromises()
+        expect(wrapper.find('.alert-success').exists()).toBe(false)
+        expect(wrapper.get('[data-testid="trigger-output"]').text()).toContain('本次测试未确认成功')
       }
       expect(wrapper.text()).toContain(expected)
       expect(wrapper.get('.technical-error').text()).toContain(detail)
