@@ -279,13 +279,13 @@ class MuxTransport:
     SOFTWARE_RESET_CAPABILITY = 1 << 5
     SOFTWARE_RESET_COMMAND = 0x15
     MAX_QUEUE_BYTES = 65536
-    # ~160 ms at 200k 4-byte samples/s (timestamp + value). RTT queues keep
+    # Base budget for 0x41/0x42. Only large 0x41 events get extra space. RTT queues keep
     # their original limit; replies bypass event queues. Still drop oldest on
     # sustained overload, never block the sole USB reader or command replies.
     WATCH_QUEUE_BYTES = 262144
 
     def __init__(self, write, command_lock=None, *, diagnostic_context=None, command_timeout=3.0,
-                 background_heartbeats=False):
+                 background_heartbeats=False, prepare_watch=None):
         if (isinstance(command_timeout, bool) or not isinstance(command_timeout, (int, float))
                 or not math.isfinite(command_timeout) or command_timeout <= 0):
             raise ValueError('MUX command timeout must be finite and positive')
@@ -295,6 +295,7 @@ class MuxTransport:
         self._heartbeats = {}
         self._closing = False
         self._write = write
+        self._prepare_watch = prepare_watch
         self._condition = threading.Condition()
         self._commands = command_lock or threading.RLock()
         self._rx = bytearray()
@@ -355,7 +356,7 @@ class MuxTransport:
         if self._error:
             raise self._error
 
-    def _send(self, op, payload, heartbeat=False, *, background=False, job_deadline=None):
+    def _send(self, op, payload, heartbeat=False, *, background=False, job_deadline=None, delivery_deadline=None):
         if op == SLEEP_ACCESS_COMMAND and not self.supports_atomic_sleep:
             raise ValueError(upgrade_message('Atomic Cortex-M sleep access', 'MUX HELLO 0x1000'))
         if self.sleep_access and self.supports_atomic_sleep and op in (0x20, 0x23, 0x32, 0x33, 0x34, 0x36):
@@ -365,6 +366,12 @@ class MuxTransport:
         if op == 0x24 and (self.transfer_quantum != self.FAST_TRANSFER_BYTES
                           or not 2 <= len(payload) <= 1 + self.FAST_TRANSFER_BYTES):
             raise ValueError('Fast RTT write requires negotiated 480-byte capability')
+        # Only admitted WATCH starts need the worker. Posting the first reads
+        # takes time, so recheck the caller's deadline before sending START.
+        if op in (0x32, 0x33, 0x36) and self._prepare_watch is not None:
+            self._prepare_watch()
+            if delivery_deadline is not None and time.monotonic() >= delivery_deadline:
+                raise TimeoutError('Memory capture deadline expired before command delivery')
         self._next_id += 1
         if self._next_id > 0xffffffff:
             raise MuxError('Request IDs exhausted; close and create a new session')
@@ -424,6 +431,8 @@ class MuxTransport:
                     raise TimeoutError('Memory capture deadline expired before command delivery')
                 if op == NATIVE_JOB_COMMAND and deadline is not None:
                     self._send(op, payload, job_deadline=deadline)
+                elif deadline is not None:
+                    self._send(op, payload, delivery_deadline=deadline)
                 else:
                     self._send(op, payload)
             finally:
@@ -697,6 +706,13 @@ class MuxTransport:
                     budget = self.WATCH_QUEUE_BYTES if op in (0x41, 0x42) else self.MAX_QUEUE_BYTES
                     lost = 0
                     while queue and size+len(payload) > budget:
+                        # Absorb a burst of large packed Watch events without
+                        # inflating the small-event count. With default limits
+                        # allow 1024 events of <=1024 B or the original 256 KiB.
+                        # Evaluate again after eviction so a single new frame
+                        # cannot collapse a full burst back to the base budget.
+                        if op == 0x41 and len(queue) < budget // 256:
+                            break
                         removed = queue.popleft()
                         size -= len(removed)
                         self.dropped_bytes[key] = self.dropped_bytes.get(key, 0)+len(removed)-(40 if op == 0x42 else 6)

@@ -78,10 +78,10 @@ def test_container_coverage_and_counter_source(algorithm):
         inspect_package(rechecksum(changed))
 
 
-@pytest.mark.parametrize('model', ['V3', 'V4'])
-def test_unlimited_form_exports_hidden_initial_counter(project, tmp_path, monkeypatch, model):
+@pytest.mark.parametrize('model,automatic', [('V3', False), ('V4', False), ('V3', True)])
+def test_unlimited_form_exports_hidden_initial_counter(project, tmp_path, monkeypatch, model, automatic):
     app, config, files = project
-    config.update(model=model, serial_number=dict(address='0x080001f8', encoding='ascii_decimal',
+    config.update(model=model, automatic_programming=automatic, serial_number=dict(address='0x080001f8', encoding='ascii_decimal',
                                                    width=8, start=1234, step=7))
     if model == 'V4':
         config.update(package_directory='line', script_name='demo.MKP')
@@ -100,6 +100,9 @@ def test_unlimited_form_exports_hidden_initial_counter(project, tmp_path, monkey
         state.write_bytes(archive.read(name+'.STA'))
     assert job_counter.read_record(state, manifest) == (0, 0)
     assert manifest['serial_number']['address'] == BASE+0x1f8
+    if automatic:
+        assert manifest['policy']['board_count'] == 0
+        assert manifest['required_feature_page1'] == FLASH_SERIAL_NUMBER | 0x10
     assert manifest['max_success_count'] == 0
     assert any(r['kind']=='PROGRAM' and r['address'] <= BASE+0x1f8 < r['end'] for r in manifest['records'])
     for overrides in (dict(verify_after_download=False), dict(task_format='script'),

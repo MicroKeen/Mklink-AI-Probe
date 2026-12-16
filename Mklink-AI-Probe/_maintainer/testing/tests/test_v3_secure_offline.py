@@ -16,16 +16,18 @@ from test_mkp_container import algorithm, BASE
 from test_offline_mkp_routes import project
 
 
-def test_v3_quota_preview_and_host_export(project):
+@pytest.mark.parametrize('automatic', [False, True])
+def test_v3_quota_preview_and_host_export(project, automatic):
     app, config, files = project
     assert config['model'] == 'V3'
-    config['max_success_count'] = 3
+    config.update(max_success_count=3, automatic_programming=automatic)
     client = TestClient(app)
     form = dict(data={'config_json': json.dumps(config)}, files=files)
     preview = client.post('/api/offline-download/package', **form)
     assert preview.status_code == 200, preview.text
     assert preview.json()['script_name'] == 'MKLINK.MKP'
     assert preview.json()['manifest']['requires_encryption']
+    assert preview.json()['manifest']['policy']['board_count'] == (0 if automatic else 1)
     deploy = client.post('/api/offline-download/deploy', **form)
     assert deploy.status_code == 422 and '凭据' in deploy.json()['detail']
     assert client.post('/api/offline-download/export-host-package', **form).status_code == 422

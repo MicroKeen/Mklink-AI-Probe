@@ -71,7 +71,9 @@ def register_workflow_tools(server, client):
         See references/probe-workflows.md for payloads. preview/deploy use the same
         configuration as GUI; source_path refers to backend-local firmware/FLM.
         For a V3 or V4 native SWD package set task_format='mkp_v1' in the preview/deploy
-        config. A positive max_success_count (1..999999) requests an encrypted MKE1 on a capable probe.
+        config. For continuous board changes use automatic_programming=true and auto_download_count=1.
+        A physical button press starts the batch. USB trigger tests one board of an automatic job.
+        A positive max_success_count (1..999999) requests an encrypted MKE1 on a capable probe.
         For deploy supply the absolute local .mkkey filename in issuer_credential_path, never its contents.
         A zero maximum is unlimited. V4 HPM JTAG and UART ISP use task_format='hpm_v1'.
         To list deployed MKP files use counter-packages with config={probe_id}. For the on-device count use

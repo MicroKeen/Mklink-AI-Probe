@@ -66,6 +66,18 @@ export function explainFailure(raw: string, http = 0): string {
       return diagnostic(tr('下载器已响应，但未能通过 SWD 连接目标芯片。请检查目标板供电、共地和 SWDIO、SWCLK 接线，再降低 SWD 频率尝试连接。',
         'The probe responded but could not connect to the chip over SWD. Check board power, common ground, SWDIO and SWCLK. Try a lower SWD clock.'), code)
     }
+    if (status === 5 && opcode?.toLowerCase() === '0x1c') {
+      const receipt = raw.match(/\brecord=0x[\da-f]+, detail=(\d+), address=0x[\da-f]{8}\b/i)
+      if (receipt) {
+        const reason = receipt[1] === '7'
+          ? tr('烧录时无法访问目标芯片，下载器未报告具体失败步骤。', 'The probe could not access the target during programming. It did not report which step failed. ')
+          : tr('烧录任务失败。', 'The programming job failed. ')
+        const stage = raw.match(/FLM 准备复位 VECTRESET \[\d+\][^;]*/)?.[0]
+        return diagnostic(reason + tr('请检查供电、调试接线和芯片型号。写入可能已经执行，先核对板上内容和任务记录，勿重复烧录。',
+          'Check power, debug wiring and the selected chip. A write may have run. Verify the board contents and job history before retrying.'),
+        [code, stage, receipt[0]].filter(Boolean).join(' · '))
+      }
+    }
     if (status === 5 && (opcode === '0x11' || opcode === '0x16')) {
       const address = raw.match(/0x[\da-f]{8}\b/i)?.[0] || ''
       const bytes = raw.match(/(\d+)\s*(?:字节|bytes)/i)?.[1]

@@ -18,6 +18,8 @@ def collect(port, size):
 def test_worker_preserves_bytes_across_parent_pause_and_releases_port():
     port = IsolatedSerial('loop://', 115200)
     try:
+        # The worker accepts the control verb even without a Windows handle.
+        assert port.prepare_watch() is None
         payload = bytes(range(256)) * 256
         for offset in range(0, len(payload), 1024):
             assert port.write(payload[offset:offset + 1024]) == 1024
