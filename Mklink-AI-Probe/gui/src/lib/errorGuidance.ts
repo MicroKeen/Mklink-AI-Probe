@@ -27,6 +27,19 @@ export function explainFailure(raw: string, http = 0): string {
   if (!raw || /【(?:故障码|Code) /.test(raw)) return raw
   const diagnostic = (message: string, code: string) =>
     message + '【' + tr('故障码 ', 'Code ') + [code, http && 'HTTP ' + http].filter(Boolean).join(' · ') + '】'
+  const ram = raw.match(/^(No exact|Ambiguous) target RAM workspace for (.+)$/)
+  if (ram) {
+    if (ram[1] === 'Ambiguous') return diagnostic(tr(
+      `${ram[2]} 有多个可用的 RAM 区域。请在固件下方选择与目标内核和 RAM 地址对应的器件包算法。`,
+      `Several RAM regions match ${ram[2]}. Select the Pack algorithm for the intended core and RAM address.`), 'FLM_RAM_AMBIGUOUS')
+    return diagnostic(tr(
+      `无法确认 ${ram[2]} 在芯片上能使用哪段 RAM。请核对完整芯片型号，安装对应器件包并重新选择烧录算法。`,
+      `Cannot determine the RAM region for ${ram[2]}. Check the exact chip, install its device Pack and reselect the algorithm.`), 'FLM_RAM_UNKNOWN')
+  }
+  const size = raw.match(/FLM does not fit in target RAM .*? (\d+) bytes available, (\d+) required/)
+  if (size) return diagnostic(tr(
+    `烧录算法需要 ${size[2]} 字节 RAM，所选区域只有 ${size[1]} 字节。请核对芯片型号，选择占用更小的算法或器件包提供的更大 RAM 区域。`,
+    `The flash algorithm needs ${size[2]} bytes of RAM. This region has ${size[1]} bytes. Check the chip and select a smaller algorithm or a larger Pack RAM region.`), 'FLM_RAM_SIZE')
   const timedOut = raw.match(/Multiplex .*?timed out; outcome unknown.*?opcode=(0x[\da-f]+), request=(\d+), epoch=(\d+)/i)
   if (timedOut) return diagnostic(tr('下载器没有及时回复。请检查 USB 连接，先核对设备状态和原任务记录，不要重复写入或复位。',
     'The probe timed out. Check USB, device state and the original job before another write or reset.'), 'MUX TIMEOUT · ' + timedOut[1] + ' · ' + timedOut[2] + '/' + timedOut[3])

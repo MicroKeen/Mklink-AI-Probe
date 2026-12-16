@@ -27,11 +27,16 @@ Var MklinkShortcutName
 
 !macro NSIS_HOOK_PREINSTALL
   Call MklinkCheckElevationUser
-  ; GUIINIT is not called in silent mode. Resolve before replacing any files,
-  ; and refresh OUTDIR because Tauri set it before invoking this hook.
+  ; GUIINIT is not called in silent mode. Resolve and check the final
+  ; destination before selecting it as the extraction directory.
   Call MklinkResolveInstallLocation
-  SetOutPath "$INSTDIR"
   Call MklinkWaitForUpgradeFiles
+  ClearErrors
+  SetOutPath "$INSTDIR"
+  IfErrors 0 +4
+    Call MklinkReleaseInstallLock
+    SetErrorLevel 2
+    Abort "无法进入安装目录 / Cannot enter installation folder: $INSTDIR"
   Call MklinkCleanDistributionMetadata
   ; Tauri owns uninstall/reinstall. In /UPDATE mode it deliberately overwrites
   ; in place and preserves shortcuts. Launching another uninstaller here races

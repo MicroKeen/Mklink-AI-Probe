@@ -4,6 +4,19 @@ import { setLanguage } from '../composables/useLanguage'
 
 const attach = 'Multiplex target status 5; target access failed. Check target power and the debug connection. (opcode 0x13)'
 
+it('distinguishes missing and ambiguous FLM metadata from actual RAM exhaustion', () => {
+  const unknown = requestError({ detail: 'No exact target RAM workspace for chip.FLM' }, 422, '')
+  expect(unknown).toContain('无法确认 chip.FLM')
+  expect(unknown).toContain('FLM_RAM_UNKNOWN')
+  expect(displayError('Ambiguous target RAM workspace for chip.FLM')).toContain('多个可用的 RAM')
+  const failure = 'FLM does not fit in target RAM [0x20000000, 0x20000800): 2048 bytes available, 2312 required (image 1032, page buffer 256, stack 1024, alignment 0)'
+  expect(displayError(failure)).toContain('需要 2312 字节 RAM，所选区域只有 2048 字节')
+  try {
+    setLanguage('en')
+    expect(displayError(failure)).toContain('needs 2312 bytes')
+  } finally { setLanguage('zh') }
+})
+
 it('explains the released desktop and remote attach failures with the original diagnostic numbers', () => {
   const expected = requestError({ detail: attach }, 500, '/api/device/connect')
   expect(expected).toContain('下载器已响应')

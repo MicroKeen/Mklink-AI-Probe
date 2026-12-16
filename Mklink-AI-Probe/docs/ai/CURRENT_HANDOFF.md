@@ -4,13 +4,13 @@
 
 ## 当前断点
 
-- 更新时间：`2026-12-13`
-- 分支：`codex/v0.5.6-v3-auto-board`
-- HEAD：`0.5.6 的 d2e2d9c9 已本地安装。后续仅归档台架与安装说明。`
-- 远端 HEAD：`microkeen/codex/v0.5.6-v3-auto-board 已推送 d2e2d9c9，草稿 #110 基于 401ba034。`
-- 工作树：独立开发副本。原工作区、未跟踪文件和 stash 保持不变。
-- 当前任务：[V3 自动换板](../spec/probes-cases.md#v3-自动换板开发验证)支持 ARM MKP1 制包、部署、机身按键启动与 USB 测试一板。V3.8.3 无能力，V3.8.4 为固件开发版。
-- 状态：`Windows 桌面和完整 Skill 已覆盖为 0.5.6 的 d2e2d9c9，正式渠道仍为 0.5.5。[原 0.5.6 性能复测](../spec/watch-prepare.md#056-本地安装与联合复测)首次开采多等约 4 ms。[错误说明](../spec/runtime.md#面向用户的错误说明)保留故障码。detail=7 不能定位具体复位步骤。N32G031K8 待现场复核。[Keil 重载](../spec/keil-refresh.md)已验证真实编译文件，实板首组新值待验。`
+- 更新时间：`2026-12-16`
+- 分支：`codex/v0.5.6-flm-workspace`
+- HEAD：`0.5.6 的 10ab1be4 已本地安装，后续归档验证结果。`
+- 远端 HEAD：`基于 microkeen/main 的 74b16e9a。`
+- 工作树：在独立导出副本中构建及验证，原工作区和恢复备份保持不变。
+- 当前任务：[覆盖安装与脱机制包](../verification/v056-overwrite-flm.md)已验证两次原位覆盖、四种芯片 V3/V4 制包和 H743 在线烧录、MKP 恢复、RTT 与 SuperWatch 并发。PY32 待实板验证，真实 UAC 交互未验。
+- 状态：`Windows 桌面和完整 Skill 已覆盖为 0.5.6 的 10ab1be4，未发布。[V3 自动换板](../spec/probes-cases.md#v3-自动换板开发验证)需固件能力位。[原 0.5.6 性能复测](../spec/watch-prepare.md#056-本地安装与联合复测)首次开采多等约 4 ms。[错误说明](../spec/runtime.md#面向用户的错误说明)保留故障码。detail=7 不能定位具体复位步骤。N32G031K8 待现场复核。[Keil 重载](../spec/keil-refresh.md)已验证真实编译文件，实板首组新值待验。`
 
 ## 里程碑
 
