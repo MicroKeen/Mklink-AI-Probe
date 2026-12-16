@@ -75,7 +75,11 @@ ISP link probe 仅观察连接丢失/恢复；成功不等于烧录成功。不�
 python -m mklink offline-package project.json --output MKLINK.MKP
 ```
 
-工程使用 UTF-8 JSON，设置 `model` 为 `V3` 或 `V4`、`task_format` 为 `mkp_v1`，并提供 `target_part`。本地 `source_path` 相对于工程文件，`firmwares[].algorithm_id` 对应 `algorithms[].id`。普通包省略 `max_success_count`。板数是单次生产运行的换板次数。
+工程使用 UTF-8 JSON，设置 `model` 为 `V3` 或 `V4`、`task_format` 为 `mkp_v1`，并提供 `target_part`。本地 `source_path` 相对于工程文件，`firmwares[].algorithm_id` 对应 `algorithms[].id`。普通包省略 `max_success_count`。固定板数决定一次启动烧录几板，成功上限控制这个批次累计能成功几次。
+
+要让 V3 更换目标板后自动继续，在「脱机烧录」勾选「自动烧录（换板后继续）」，或在上述命令加 `--automatic-programming`。工程也可设 `"automatic_programming": true`，省略 `auto_download_count` 或填 1。自动换板可配合计数、序列号或加密限次。限次包请使用下方配对部署流程。下载器须支持自动换板（PROBE_INFO 扩展页 1 bit 4）。如提示不支持，请先核对固件，或明确取消自动换板后重新制包。
+
+部署后短按一次 V3 按键启动。每板成功后先移走原板，等下载器确认离板再接下一板。两板之间长按停止，当前板会执行完。失败或成功额度用尽时也会停止。电脑端「测试一板」会实际擦写目标，成功时按包内设置计数，随后结束。在线槽 `MKLJOB.MKP` 不接受自动换板作业。
 
 V3 按键作业使用设备根目录 `MKLINK.MKP`，V4 使用部署回执中的作业路径。在线 SDK 使用独立的 `MKLJOB.MKP`。每次原生触发都核对目标下载器和包 CRC；收到结果未知时，先查询原作业记录。
 

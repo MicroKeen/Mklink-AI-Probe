@@ -21,6 +21,21 @@ it('explains the released desktop and remote attach failures with the original d
   } finally { setLanguage('zh') }
 })
 
+it('keeps the flash receipt and distinguishes generic detail 7 from a reset stage', () => {
+  const receipt = 'record=0x2, detail=7, address=0x08000000'
+  const failure = attach.replace('0x13', '0x1C') + '; ' + receipt
+  const message = displayError(failure)
+  expect(message).toContain('未报告具体失败步骤')
+  expect(message).toContain('勿重复烧录')
+  expect(message).toContain('MUX 5 · 0x1C · ' + receipt)
+  expect(message).not.toMatch(/SYSRESETREQ|VECTRESET|超时/)
+  const stage = 'FLM 准备复位 VECTRESET [7] 等待 S_HALT 超时'
+  const detailed = displayError(failure.replace('; record=', ' · ' + stage + '; record=').replace('detail=7', 'detail=131079'))
+  expect(detailed).toContain(stage)
+  expect(detailed).toContain('detail=131079')
+  expect(detailed).not.toContain('未报告具体失败步骤')
+})
+
 it('distinguishes memory read, busy, unconfirmed write, and access denied', () => {
   const read = displayError('读取目标内存 0x20000120（64 字节）失败。 Multiplex target status 5; target access failed. (opcode 0x16)')
   expect(read).toContain('0x20000120 / 64 字节')
