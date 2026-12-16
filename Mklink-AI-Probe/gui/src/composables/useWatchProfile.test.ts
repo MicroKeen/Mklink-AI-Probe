@@ -42,7 +42,7 @@ it('reports a stale-source conflict without retrying or overwriting another ELF'
     : { ok: true, json: async () => payload('three.axf') }))
   await current.load()
   await current.save('viewer', { bufferPoints: 100000 })
-  expect(current.error.value).toContain('AXF changed')
+  expect(current.error.value).toContain('变量地址可能已变化')
   expect(current.profile.value?.viewer.viewer.bufferPoints).toBe(50000)
   expect(vi.mocked(fetch)).toHaveBeenCalledTimes(2)
 })

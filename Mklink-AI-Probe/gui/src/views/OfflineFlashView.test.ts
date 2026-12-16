@@ -2,7 +2,7 @@ import { hpmFlashPreset } from '../lib/hpmFlashConfig'
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { readFileSync } from 'node:fs'
-import { h, KeepAlive, ref } from 'vue'
+import { h, KeepAlive, ref, toRaw } from 'vue'
 import OfflineFlashView from './OfflineFlashView.vue'
 import DeviceConfigurationPanel from '../components/DeviceConfigurationPanel.vue'
 import * as downloads from '../lib/downloadTextFile'
@@ -307,6 +307,87 @@ describe('OfflineFlashView', () => {
       expect(wrapper.get<HTMLInputElement>('[data-testid="offline-verify"]').element.checked).toBe(false)
     } finally { wrapper.unmount() }
   })
+  it('keeps a V3 automatic selection visible and blocked when an older probe appears', async () => {
+    offlineMocks.getStatus.mockResolvedValue({ available: false })
+    pickerMocks.pickFlmFile.mockResolvedValue(new File(['algorithm'], 'Device.FLM'))
+    const wrapper = mount(OfflineFlashView)
+    await flushPromises()
+    const field = (id: string) => wrapper.get<HTMLInputElement>(`[data-testid="offline-${id}"]`)
+    await field('model').setValue('V3')
+    await field('add-flm').trigger('click')
+    await flushPromises()
+    const input = field('firmware-input')
+    Object.defineProperty(input.element, 'files', { value: [new File(['hex'], 'sample.hex')] })
+    await input.trigger('change')
+    await field('automatic-count').setValue('5')
+    await field('auto-program').setValue(true)
+    expect(field('auto-help').text()).toContain('长按退出')
+    expect(wrapper.find('[data-testid="offline-automatic-count"]').exists()).toBe(false)
+    expect(field('export').element.disabled).toBe(false)
+    offlineMocks.getStatus.mockResolvedValue({ available: true, model: 'V3', probe_id: 'p', mkp_v1: true,
+      counter_v1: true, option_feature_page1: 0x73e07 })
+    await field('refresh-probe').trigger('click')
+    await flushPromises()
+    expect(field('auto-warning').text()).toContain('升级固件')
+    expect(field('auto-program').element.checked).toBe(true)
+    expect(field('deploy').element.disabled).toBe(true)
+    await field('auto-program').setValue(false)
+    expect(field('auto-program').element.disabled).toBe(true)
+    expect(field('automatic-count').element.value).toBe('5')
+    expect(field('deploy').element.disabled).toBe(false)
+    expect(offlineMocks.deploy).not.toHaveBeenCalled()
+  })
+
+  it.each([0, 4])('deploys a V3 automatic fixed-slot job with success limit %i and tests one board', async limit => {
+    offlineMocks.getStatus.mockResolvedValue({ available: true, model: 'V3', probe_id: 'p', mkp_v1: true,
+      counter_v1: true, option_feature_page1: 0x73e17 })
+    pickerMocks.pickFlmFile.mockResolvedValue(new File(['algorithm'], 'Device.FLM'))
+    offlineMocks.deploy.mockResolvedValue({ model:'V3', task_format:'mkp_v1', script_name:'MKLINK.MKP',
+      status:'deployed', max_success_count:limit, used:0, package_crc:0x12345678 })
+    const wrapper = mount(OfflineFlashView)
+    await flushPromises()
+    const field = (id: string) => wrapper.get<HTMLInputElement>(`[data-testid="offline-${id}"]`)
+    await field('add-flm').trigger('click')
+    await flushPromises()
+    const input = field('firmware-input')
+    Object.defineProperty(input.element, 'files', { value: [new File(['hex'], 'sample.hex')] })
+    await input.trigger('change')
+    await field('automatic-count').setValue('3')
+    await field('auto-program').setValue(true)
+    expect(wrapper.find('[data-testid="offline-job-folder"]').exists()).toBe(false)
+    const key = new File([new Uint8Array(32)], 'bench.mkkey')
+    if (limit) {
+      await field('count-limit').setValue(String(limit))
+      const file = field('issuer-file')
+      Object.defineProperty(file.element, 'files', { value: [key] })
+      await file.trigger('change')
+      const panel = wrapper.getComponent({ name: 'WorkVolumePanel' })
+      panel.vm.$emit('blocked', true)
+      await flushPromises()
+      expect(field('deploy').element.disabled).toBe(true)
+      panel.vm.$emit('blocked', false)
+      await flushPromises()
+    }
+    expect(field('deploy').element.disabled).toBe(false)
+    await field('deploy').trigger('click')
+    await flushPromises()
+    const call = offlineMocks.deploy.mock.lastCall!
+    expect(call[0]).toMatchObject({ model:'V3', task_format:'mkp_v1', auto_download_count:1,
+      automatic_programming:true, max_success_count:limit })
+    expect(call[0].package_directory).toBeUndefined()
+    if (limit) expect(toRaw(call[5])).toBe(key)
+    expect(offlineMocks.trigger).not.toHaveBeenCalled()
+    expect(field('trigger').text()).toBe('测试一板')
+    await field('trigger').trigger('click')
+    await flushPromises()
+    expect(offlineMocks.trigger).toHaveBeenCalledTimes(1)
+    expect(offlineMocks.trigger.mock.lastCall?.slice(0,2)).toEqual(['V3','MKLINK.MKP'])
+    expect(offlineMocks.trigger.mock.lastCall?.slice(-2)).toEqual([0x12345678,'mkp_v1'])
+    await field('auto-program').setValue(false)
+    expect(field('trigger').element.disabled).toBe(true)
+    expect(field('automatic-count').element.value).toBe('3')
+  })
+
   it('keeps the finite replacement settings for V3', async () => {
     const part = 'STM32F103RE'
     onlineMocks.searchTargets.mockResolvedValue([{ part_number: part, vendor: part.startsWith('HPM') ? 'HPMicro' : 'STMicroelectronics', installed: true, source: 'builtin' }])
@@ -929,6 +1010,7 @@ describe('OfflineFlashView', () => {
     ['deploy', 'offline file operation failed: Device.FLM: file is in use', 'U 盘文件更新失败'],
     ['trigger', 'Unable to connect to MKLink CDC port', '无法连接下载器命令串口'],
     ['trigger', 'Unexpected device response', 'Unexpected device response'],
+    ['trigger', 'Multiplex target status 5 (opcode 0x1C); record=0x2, detail=7, address=0x08000000', '未报告具体失败步骤'],
   ])('shows actionable details for %s errors: %s', async (operation, detail, expected) => {
     pickerMocks.pickFlmFile.mockResolvedValue(new File(['algorithm'], 'Device.FLM'))
     if (operation === 'deploy') offlineMocks.deploy.mockRejectedValueOnce(new Error(detail))
@@ -947,6 +1029,8 @@ describe('OfflineFlashView', () => {
       if (operation === 'trigger') {
         await wrapper.get('[data-testid="offline-trigger"]').trigger('click')
         await flushPromises()
+        expect(wrapper.find('.alert-success').exists()).toBe(false)
+        expect(wrapper.get('[data-testid="trigger-output"]').text()).toContain('本次测试未确认成功')
       }
       expect(wrapper.text()).toContain(expected)
       expect(wrapper.get('.technical-error').text()).toContain(detail)

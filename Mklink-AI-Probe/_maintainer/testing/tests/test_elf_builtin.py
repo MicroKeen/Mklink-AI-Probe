@@ -1,4 +1,5 @@
 import pytest
+from elftools.dwarf.dwarf_expr import DWARFExprParser
 from elftools.dwarf.structs import DWARFStructs
 
 from mklink.elf_backend import (
@@ -348,12 +349,13 @@ def test_fixed_address_and_member_offset_accept_only_constant_expressions():
         bytes([0x03, 0x20, 0x00, 0x00, 0x20, 0x94, 0x01, 0x9F]),
     )
 
-    assert _fixed_address(address, structs) == 0x20000020
-    assert _fixed_address(address_with_offset, structs) == 0x20000024
-    assert _fixed_address(composite, structs) is None
-    assert _fixed_address(dynamic, structs) is None
-    assert _member_offset(member, structs) == 4
-    assert _member_offset(dynamic_member, structs) is None
+    parser = DWARFExprParser(structs)
+    assert _fixed_address(address, parser) == 0x20000020
+    assert _fixed_address(address_with_offset, parser) == 0x20000024
+    assert _fixed_address(composite, parser) is None
+    assert _fixed_address(dynamic, parser) is None
+    assert _member_offset(member, parser) == 4
+    assert _member_offset(dynamic_member, parser) is None
 
 
 def test_builtin_dwarf_preserves_both_bit_location_encodings(tmp_path):

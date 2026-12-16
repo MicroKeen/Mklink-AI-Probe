@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { displayError } from '../../lib/requestError'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { RefreshCw, Sun } from '@lucide/vue'
 import { tr } from '../../composables/useLanguage'
@@ -83,7 +84,7 @@ async function run(action: Action) {
     }
     if (!edited.value && (live || current.value === null)) draft.value = pct
   } catch (e) {
-    if (active) error.value = e instanceof Error ? e.message : String(e)
+    if (active) error.value = displayError(e)
   } finally {
     if (active) { pending.value = false; emit('busy', false) }
   }

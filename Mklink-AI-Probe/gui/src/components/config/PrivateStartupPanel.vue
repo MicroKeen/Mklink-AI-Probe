@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { displayError } from '../../lib/requestError'
 import { computed, onBeforeUnmount, ref } from 'vue'
 import { tr } from '../../composables/useLanguage'
 import ConfirmationDialog from '../ConfirmationDialog.vue'
@@ -79,7 +80,7 @@ async function run(save: boolean) {
     brightness.value = result.led_brightness_pct
     if (save) message.value = tr('已保存，下次开机生效。', 'Saved for the next startup.')
   } catch (e) {
-    if (active) { saved.value = null; error.value = String(e instanceof Error ? e.message : e) }
+    if (active) { saved.value = null; error.value = displayError(e) }
   } finally {
     if (active) { pending.value = false; emit('busy', false) }
   }

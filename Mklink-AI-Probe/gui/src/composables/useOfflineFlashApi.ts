@@ -27,8 +27,7 @@ function resourceOwnerLabel(owner: unknown): string {
   return owner
 }
 
-function detailMessage(detail: unknown, fallback: string): string {
-  if (typeof detail === 'string') return detail
+function detailMessage(detail: unknown, fallback: string, status = 0): string {
   if (detail && typeof detail === 'object') {
     const value = detail as Record<string, unknown>
     if (value.reason === 'job_history_invalid') {
@@ -38,10 +37,8 @@ function detailMessage(detail: unknown, fallback: string): string {
     if (value.code === 'PROBE_BUSY') {
       return tr(`探针正在执行 ${resourceOwnerLabel(value.conflict_owner ?? value.owner)} 的操作，请等待操作完成。`, `The probe is executing an operation for ${resourceOwnerLabel(value.conflict_owner ?? value.owner)}. Wait for it to finish.`)
     }
-    if (typeof value.message === 'string') return value.message
-    try { return JSON.stringify(value) } catch { return fallback }
   }
-  return fallback
+  return requestError(detail || fallback, status, 'Offline Flash')
 }
 
 export class OfflineFlashApiError extends Error {
@@ -54,7 +51,7 @@ export class OfflineFlashApiError extends Error {
 
 async function responseError(response: Response): Promise<Error> {
   const payload = await response.json().catch(() => null)
-  return new OfflineFlashApiError(requestError(detailMessage(payload?.detail, ''), response.status, 'Offline Flash'),
+  return new OfflineFlashApiError(detailMessage(payload?.detail, '', response.status),
     response.headers.get('X-MKLink-Submission') === 'not-started')
 }
 

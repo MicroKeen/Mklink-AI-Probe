@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { requestError } from '../lib/requestError'
 import { onMounted, onBeforeUnmount, ref, watch } from 'vue'
 import { selectDownloadProbe } from '../lib/downloadProbe'
 import { frontendFetch } from '../lib/frontendControl'
@@ -29,7 +30,7 @@ async function request(action: 'status' | 'submit', fields = {}): Promise<Status
     body: JSON.stringify({ probe_id: props.probeId, ...fields }),
   })
   const data = await response.json()
-  if (!response.ok) throw new Error(typeof data.detail === 'string' ? data.detail : data.detail?.message || 'HTTP ' + response.status)
+  if (!response.ok) throw new Error(requestError(data.detail, response.status, 'USB'))
   if (data.probe_id !== props.probeId) throw new Error(tr('下载器身份已改变。', 'Probe identity changed.'))
   return data
 }

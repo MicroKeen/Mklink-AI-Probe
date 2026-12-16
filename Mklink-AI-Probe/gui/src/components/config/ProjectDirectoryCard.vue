@@ -38,7 +38,7 @@
         <button class="btn btn-sm" @click="$emit('clearInitResult')">{{ tr('关闭', 'Close') }}</button>
       </div>
       <pre v-if="initResult.output" class="init-output">{{ initResult.output }}</pre>
-      <div v-if="initResult.error" class="alert alert-error">{{ initResult.error }}</div>
+      <div v-if="initResult.error" class="alert alert-error">{{ displayError(initResult.error) }}</div>
     </div>
     <div v-if="rootError" class="alert alert-error" style="margin-top:8px">{{ rootError }}</div>
 
@@ -48,6 +48,7 @@
 </template>
 
 <script setup lang="ts">
+import { displayError } from '../../lib/requestError'
 import { ref, computed, onMounted, onUnmounted } from 'vue'
 import { useProjectHistory } from '../../composables/useProjectHistory'
 import { tr } from '../../composables/useLanguage'

@@ -26,6 +26,13 @@ def source(tmp_path, monkeypatch):
     return app, device, axf, control
 
 
+def explicit_reload(app):
+    client = TestClient(app, base_url='http://127.0.0.1:8765', headers={'X-Auth-Token': 'fixture'})
+    response = client.post('/api/symbols/reload-sources')
+    assert response.status_code == 200, response.text
+    assert response.json()['state'] == 'applied'
+
+
 def test_background_linker_replacement_is_silent_and_recovers_after_persistent_error(source, monkeypatch):
     app, device, axf, control = source
     now = [0.0]
@@ -56,18 +63,20 @@ def test_background_linker_replacement_is_silent_and_recovers_after_persistent_e
     axf.write_bytes(b'partial output')
     poll(2)
     axf.write_bytes(b'complete output')
-    poll(3)
-    poll(4)
+    poll(2.2)
+    poll(2.42)
     assert app.state.mklink_state['file_source_change'] is None and parses == []
-    poll(5)
+    poll(2.46)
     first = dict(app.state.mklink_state['file_source_change'])
     assert first['state'] == 'awaiting-reload' and parses == []
     poll(10)
     assert app.state.mklink_state['file_source_change']['sequence'] == first['sequence']
-    asyncio.run(app.state.check_file_sources(apply=True))
+    explicit_reload(app)
     assert parses == [b'complete output']
     axf.unlink()
     poll(11)
+    poll(15)
+    assert app.state.mklink_state['file_source_change']['state'] == 'applied'
     poll(16)
     assert app.state.mklink_state['file_source_change']['state'] == 'awaiting-reload'
     assert len(parses) == 1
@@ -76,7 +85,7 @@ def test_background_linker_replacement_is_silent_and_recovers_after_persistent_e
     poll(19)
     assert app.state.mklink_state['file_source_change']['state'] == 'awaiting-reload'
     assert len(parses) == 1
-    asyncio.run(app.state.check_file_sources(apply=True))
+    explicit_reload(app)
     assert parses == [b'complete output', b'next complete build']
 
 
@@ -157,7 +166,7 @@ def test_reload_keeps_invalidated_or_explicitly_stopped_capture_stopped(source, 
     else:
         rtt._running = False  # IDE download invalidates a worker without a user stop.
         rtt._start_info = {}
-    asyncio.run(app.state.check_file_sources(apply=True))
+    explicit_reload(app)
     assert app.state.mklink_state['file_source_change']['state'] == 'applied'
     start.assert_not_called()
 
@@ -227,6 +236,29 @@ def test_reload_rebinds_superwatch_addresses_removes_renamed_items_while_preserv
     event = app.state.mklink_state['file_source_change']
     assert event['state'] == 'applied' and event['symbols_reloaded']
     assert event['rebind']['removed'] == ['removed']
+
+def test_reload_does_not_acknowledge_next_build_during_rtt_lookup(source, monkeypatch):
+    from types import SimpleNamespace
+    app, device, axf, _ = source
+    axf.write_bytes(b'first')
+    asyncio.run(app.state.check_file_sources())
+
+    def parse(*args, **kwargs):
+        device.symbol_catalog = SymbolCatalog.from_dwarf(device._dwarf_info, axf_path=str(axf), generation=2)
+        return {'loaded': True, 'axf_path': str(axf)}
+
+    def diagnose(path):
+        axf.write_bytes(b'second')
+        asyncio.run(app.state.check_file_sources())
+        return SimpleNamespace(addr=None)
+
+    monkeypatch.setattr(device, 'parse_axf', parse)
+    monkeypatch.setattr('mklink.rtt_addr.diagnose_rtt_addr', diagnose)
+    explicit_reload(app)
+    asyncio.run(app.state.check_file_sources())
+    assert app.state.mklink_state['file_source_change']['state'] == 'awaiting-reload'
+    assert device.symbol_catalog.is_stale()
+
 
 def test_timestamp_only_rebuild_requires_manual_reload_without_preview(source, monkeypatch):
     import os

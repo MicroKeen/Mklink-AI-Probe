@@ -1,5 +1,6 @@
 import { ref, inject, getCurrentInstance } from 'vue'
 import { workbenchActivityKey, activitySourceKey } from '../lib/workbenchActivity'
+import { displayError } from '../lib/requestError'
 
 export interface Toast {
   id: number
@@ -16,6 +17,7 @@ export function useToast() {
   const source = getCurrentInstance() ? inject(activitySourceKey, '') : ''
   function show(type: Toast['type'], message: string, duration = 4000) {
     const id = nextId++
+    if (type === 'error' || type === 'warn') message = displayError(message)
     toasts.value.push({ id, type, message, duration })
     if (activity && source) activity.append({ kind: type === 'error' ? 'error' : 'note', source, title: message.slice(0, 200), text: message.length > 200 ? message.slice(0, 4000) : '', status: type === 'error' ? 'failed' : type === 'success' ? 'completed' : type })
     if (duration > 0) {

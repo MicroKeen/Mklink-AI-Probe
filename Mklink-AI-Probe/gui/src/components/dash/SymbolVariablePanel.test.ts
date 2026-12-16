@@ -456,7 +456,7 @@ describe('SymbolVariablePanel', () => {
       await vi.advanceTimersByTimeAsync(2000)
       await flushPromises()
       expect(mocks.refreshStatus).toHaveBeenCalledOnce()
-      expect(mocks.ensureLoaded).toHaveBeenCalledTimes(2)
+      expect(mocks.ensureLoaded).toHaveBeenCalledOnce()
       expect(mocks.toastSuccess).toHaveBeenCalledWith('符号已重新加载', 2500)
       expect(wrapper.find('.stale-banner').exists()).toBe(false)
       wrapper.unmount()
@@ -494,6 +494,37 @@ describe('SymbolVariablePanel', () => {
       expect(fetch).toHaveBeenCalledWith('/api/symbols/reload-sources', expect.objectContaining({ method: 'POST' }))
       expect(mocks.toastSuccess).toHaveBeenCalledWith('符号已重新加载', 2500)
       expect(wrapper.get('[data-testid="reparse-symbols"]').text()).not.toContain('重新加载')
+    } finally {
+      wrapper.unmount()
+      mocks.refreshStatus.mockReset()
+      vi.useRealTimers()
+    }
+  })
+
+  it('does not let a timer poll consume the refresh after an explicit reload', async () => {
+    vi.useFakeTimers()
+    const wrapper = mount(SymbolVariablePanel, { props: { deviceConnected: true, latestValues: {} } })
+    try {
+      await flushPromises()
+      mocks.refreshStatus.mockResolvedValue({ file_source_change: { sequence: 1, state: 'awaiting-reload' } })
+      await vi.advanceTimersByTimeAsync(2000)
+      let finish!: () => void
+      vi.mocked(fetch).mockImplementationOnce(() => new Promise(resolve => {
+        finish = () => resolve(okJson({ state: 'applied' }))
+      }))
+      await wrapper.get('.source-reload-banner button').trigger('click')
+      await flushPromises()
+      await vi.advanceTimersByTimeAsync(2000)
+      expect(mocks.refreshStatus).toHaveBeenCalledOnce()
+      mocks.refreshStatus.mockImplementationOnce(async () => {
+        mocks.generation.value++
+        return { file_source_change: { sequence: 2, state: 'applied' } }
+      })
+      finish()
+      await flushPromises()
+      expect(mocks.refreshStatus).toHaveBeenCalledTimes(2)
+      expect(wrapper.find('.source-reload-banner').exists()).toBe(false)
+      expect(mocks.ensureLoaded).toHaveBeenCalledOnce()
     } finally {
       wrapper.unmount()
       mocks.refreshStatus.mockReset()

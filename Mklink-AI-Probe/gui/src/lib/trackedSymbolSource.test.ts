@@ -27,7 +27,7 @@ describe('browser symbol tracking', () => {
     const { actions } = await setup()
     await vi.advanceTimersByTimeAsync(1100)
     expect(trackedSymbolPending.value).toBe(0)
-    await vi.advanceTimersByTimeAsync(6000)
+    await vi.advanceTimersByTimeAsync(150)
     expect(trackedSymbolPending.value).toBeGreaterThan(0)
     expect(actions.upload).not.toHaveBeenCalled()
     expect(actions.reload).not.toHaveBeenCalled()
@@ -39,6 +39,18 @@ describe('browser symbol tracking', () => {
     expect(trackedSymbolPending.value).toBe(0)
     await vi.advanceTimersByTimeAsync(2000)
     expect(actions.upload).toHaveBeenCalledOnce()
+  })
+
+  it('rechecks a changing linker output before announcing the last version', async () => {
+    const { getFile, actions } = await setup()
+    await vi.advanceTimersByTimeAsync(1000)
+    getFile.mockResolvedValue(new File(['end'], 'app.axf', { lastModified: 1 }))
+    await vi.advanceTimersByTimeAsync(250)
+    expect(trackedSymbolPending.value).toBe(0)
+    await vi.advanceTimersByTimeAsync(250)
+    expect(trackedSymbolPending.value).toBeGreaterThan(0)
+    expect(actions.reload).not.toHaveBeenCalled()
+    expect(actions.upload).not.toHaveBeenCalled()
   })
 
   it('continues watching the chosen browser file when identical bytes matched a backend path', async () => {

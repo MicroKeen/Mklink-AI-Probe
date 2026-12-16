@@ -29,6 +29,7 @@ RESOURCE_RELEASE_PATHS = frozenset({'/api/resources/release-all', '/api/resource
 PROBE_MAINTENANCE_PATHS = frozenset({'/api/probe/firmware-upgrade', '/api/probe/factory-reset/submit',
                                      '/api/probe/work-volume/submit'})
 UART_EXCLUSIVE_PATHS = RESOURCE_RELEASE_PATHS | PROBE_MAINTENANCE_PATHS
+SYMBOL_FILE_PATHS = frozenset({'/api/device/parse-axf', '/api/symbols/reparse', '/api/symbols/reload-sources'})
 # These POSTs parse host files and cache immutable image snapshots. They neither
 # access the probe nor change the active job. In particular, a replacement
 # inspection must not fail while a cancelled inspection is still finishing.
@@ -408,15 +409,12 @@ class RuntimeControl:
             raise HTTPException(409, 'Symbols changed; reconnect explicitly before reading the new target layout')
         return session
 
-    def require_symbol_change(self, *, stop_acquisition=False, identity_checked=False):
+    def _require_layout_idle(self):
         from mklink.remote.dashboards import active_bridge_dashboards
-        self.prune()
-        if not stop_acquisition and not identity_checked:
-            self.require_identity()
-        if self.target_sessions and not stop_acquisition:
+        if self.target_sessions:
             raise HTTPException(409, 'Detach shared clients before changing symbols')
         active = active_bridge_dashboards()
-        if active and not stop_acquisition:
+        if active:
             raise HTTPException(409, {'busy': active, 'hint': 'Stop acquisition explicitly before changing symbols'})
 
     async def wait_for_shared_slot(self):
@@ -433,7 +431,10 @@ class RuntimeControl:
         Check and reserve without an await gap. Cancellation retains ownership
         until the worker settles; no caller may bypass this by invoking a handler.
         """
-        if configuration and name not in {'/api/device/parse-axf', '/api/symbols/reparse', '/api/symbols/reload-sources'}:
+        # File reloads handle live capture in the rebind transaction. A C layout
+        # override still needs the selected probe and exclusive access.
+        needs_idle = configuration and name not in SYMBOL_FILE_PATHS
+        if needs_idle:
             await self.require_identity_async()
         from mklink.runtime_jobs import executing_job
         own_job = self.jobs and self.jobs.active and executing_job.get() == self.jobs.active['job_id']
@@ -480,8 +481,8 @@ class RuntimeControl:
         if configuration:
             if self.attach_lock.locked():
                 raise HTTPException(409, 'Wait for the attaching client before changing symbols')
-            # Discovery completed before the atomic admission checks above.
-            self.require_symbol_change(stop_acquisition=name in {'/api/device/parse-axf', '/api/symbols/reparse', '/api/symbols/reload-sources'}, identity_checked=True)
+            if needs_idle:
+                self._require_layout_idle()
         session = self.validate_session(session_id) if session_id else None
         async with self.operation_lock:
             started = time.monotonic()
@@ -900,7 +901,7 @@ class RuntimeGate:
                 if prepare:
                     scope['mklink_prepared_symbols'] = await prepare(QueryParams(scope.get('query_string', b'')))
             await c.run_operation(path, operation, session_id=session_id,
-                                  configuration=path in {'/api/device/parse-axf', '/api/symbols/reparse', '/api/symbols/reload-sources', '/api/symbols/c-layout'},
+                                  configuration=path in SYMBOL_FILE_PATHS or path == '/api/symbols/c-layout',
                                   online_stop=online_stop)
         except HTTPException as exc:
             return await reject(exc.status_code, exc.detail)

@@ -26,7 +26,6 @@
 </template>
 
 <script setup lang="ts">
-import { requestError } from '../../lib/requestError'
 import type { SemanticExecutionContext } from '../../lib/frontendControl'
 import { mountDetailsMenu } from '../../lib/detailsMenu'
 
@@ -40,6 +39,7 @@ import viewerUrl from '../../assets/rtt_viewer.js?url'
 import { DESKTOP_SETTINGS_STORAGE_KEY } from '../../lib/desktopSettings'
 import { signalFormula, compileSignalFormula } from '../../lib/signalFormula'
 import { formatWatchValue } from '../../lib/formatWatchValue'
+import { displayError, requestError } from '../../lib/requestError'
 import { language, tr } from '../../composables/useLanguage'
 import { API_BASE } from '../../lib/runtimeEndpoint'
 import { superwatchOperatorHeaders } from '../../lib/sharedRuntimeView'
@@ -721,6 +721,7 @@ function buildTemplate(mode: string): string {
   </div>
 </div>
 <div id="interval-error" role="alert" hidden></div>
+<div id="capture-error" role="alert" hidden></div>
 <div id="trigger-toolbar">
   <button id="trigger-enable-btn" data-i18n="trigger">Trigger</button>
   <span id="trigger-state-badge" class="trigger-state-idle" data-i18n="idle">Idle</span>
@@ -899,7 +900,7 @@ function injectScripts(el: HTMLDivElement, mode: string) {
   ;(window as any).__mklinkSignalFormula = signalFormula
   ;(window as any).__mklinkCompileSignalFormula = compileSignalFormula
   const config = {
-    formatWatchValue, superwatchOperatorHeaders, confirmSharedStop,
+    formatWatchValue, superwatchOperatorHeaders, confirmSharedStop, displayError, requestError,
     minPoints: mode === 'SuperWatch' ? 50000 : 2,
     maxPoints: mode === 'SuperWatch' ? 50000 : 10000,
     title: `MKLink ${mode}`, mode, panelId: viewerKey,

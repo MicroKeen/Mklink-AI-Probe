@@ -4,7 +4,7 @@
   <button v-if="name !== 'Serial' && status.path" class="panel-btn" data-testid="record-convert" :disabled="busy || status.active || status.export_state === 'generating' || status.export_state === 'completed'" @click="convert">{{ status.export_state === 'failed' ? tr('重新转换', 'Retry export') : name === 'SuperWatch' ? tr('转换为 Excel', 'Convert to Excel') : tr('转换为 TXT', 'Convert to TXT') }}</button>
   <span v-if="status.export_state && status.export_state !== 'pending'" class="record-result" data-testid="record-export-status" :title="status.export_path">{{ status.export_state === 'completed' ? tr('转换完成', 'Export ready') : status.export_state === 'failed' ? tr('转换失败', 'Export failed') : tr('转换中', 'Converting') }}{{ status.export_parts ? ` · ${status.export_parts} ${tr('段', 'parts')}` : '' }}</span>
   <span v-if="status.export_error" role="alert" class="record-error">{{ status.export_error }}</span>
-  <span v-if="error || status.error" role="alert" class="record-error">{{ error || status.error }}</span>
+  <span v-if="error || status.error" role="alert" class="record-error">{{ displayError(error || status.error) }}</span>
   <Teleport :to="guiScope?.ownerDocument?.().body || 'body'">
     <dialog ref="dialog" class="record-dialog" :data-gui-panel-owner="guiScope?.id" @keydown.stop>
       <form @submit.prevent="start">
@@ -23,7 +23,7 @@
 </template>
 
 <script setup lang="ts">
-import { requestError } from '../../lib/requestError'
+import { displayError, requestError } from '../../lib/requestError'
 import { frontendFetch as fetch } from '../../lib/frontendControl'
 
 import type { SemanticExecutionContext } from '../../lib/frontendControl'

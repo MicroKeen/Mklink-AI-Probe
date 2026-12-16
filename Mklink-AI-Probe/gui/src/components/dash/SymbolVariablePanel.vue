@@ -919,6 +919,8 @@ const reloadingSources = ref(false)
 async function reloadSources(strict: unknown = false, context?: SemanticExecutionContext): Promise<void> {
   reloadingSources.value = true
   try {
+    await statusRequest
+    if (disposed) return
     await flushWatchProfile()
     if (!await reloadTrackedSymbolSource(context)) await request('/api/symbols/reload-sources', { method: 'POST' }, context)
     await refreshSourceStatus()
@@ -952,12 +954,11 @@ function formatValue(value: number | boolean | undefined): string {
 }
 
 let statusTimer: ReturnType<typeof setInterval> | undefined
-let statusBusy = false
+let statusRequest: Promise<void> | undefined
 let disposed = false
 let lastSourceError = 0
 async function refreshSourceStatus(): Promise<void> {
-  if (disposed || statusBusy || (!props.deviceConnected && !props.symbolLoaded)) return
-  statusBusy = true
+  if (disposed || (!props.deviceConnected && !props.symbolLoaded)) return
   try {
     if (!props.symbolLoaded) { await refreshSelection(); return }
     const previousGeneration = catalog.generation.value
@@ -975,24 +976,19 @@ async function refreshSourceStatus(): Promise<void> {
       toast.success(tr('符号已重新加载', 'Symbols reloaded'), 2500)
       editing.value = null
       for (const path of Object.keys(writeSuccess)) delete writeSuccess[path]
-      await loadWorkspace()
-      const search = query.value.trim()
-      if (search) {
-        const requestId = ++searchRequest
-        const items = await catalog.searchSymbols(search)
-        if (!disposed && requestId === searchRequest) searchItems.value = items
-      }
     }
   } catch {
     // Connection and parse errors are already surfaced by the dashboard.
-  } finally {
-    statusBusy = false
   }
 }
 onMounted(() => {
   window.addEventListener('mklink:watch-profile-loaded', loadWorkspace)
   void loadWorkspace()
-  statusTimer = setInterval(() => { void refreshSourceStatus() }, 2000)
+  statusTimer = setInterval(() => {
+    if (!statusRequest && !reloadingSources.value) {
+      statusRequest = refreshSourceStatus().finally(() => { statusRequest = undefined })
+    }
+  }, 2000)
 })
 onUnmounted(() => {
   window.removeEventListener('mklink:watch-profile-loaded', loadWorkspace)

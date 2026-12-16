@@ -194,6 +194,23 @@ def test_map_explicit_project_root_supports_nested_build_output(map_source):
     assert MapSourceSnapshot.load(str(nested), str(axf.parent)).resolve('value') == (0x80330, 'float', 4)
 
 
+def test_map_checks_total_size_before_loading_any_c_file(map_source, monkeypatch):
+    from mklink import watch as module
+    axf, source, mapping = map_source
+    header = source.with_name('last.h')
+    header.write_bytes(b'// header')
+    size = sum(p.stat().st_size for p in (mapping, source, header))
+    monkeypatch.setattr(module, '_MAX_SOURCE_BYTES', size)
+    assert MapSourceSnapshot.load(str(axf)).resolve('value') == (0x80330, 'float', 4)
+
+    monkeypatch.setattr(module, '_MAX_SOURCE_BYTES', size - 1)
+    snapshot = Mock(wraps=module._source_snapshot)
+    monkeypatch.setattr(module, '_source_snapshot', snapshot)
+    result = MapSourceSnapshot.load(str(axf))
+    assert 'byte limit' in result.error
+    assert [call.args[0] for call in snapshot.call_args_list] == [mapping]
+
+
 @pytest.mark.parametrize('limit', ['_MAX_SOURCE_BYTES', '_MAX_SOURCE_FILES', '_MAX_ENTRIES'])
 def test_source_limits_disable_only_map_fallback(watch, map_source, monkeypatch, limit):
     from mklink import watch as module

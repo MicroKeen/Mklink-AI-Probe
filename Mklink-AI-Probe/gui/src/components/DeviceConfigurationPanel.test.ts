@@ -106,7 +106,7 @@ describe('DeviceConfigurationPanel', () => {
     expect(wrapper.get('[data-testid="configuration-plan"]').text()).toContain('解锁并擦除 → 烧录固件 → 加锁')
     await wrapper.get('button').trigger('click')
     await flushPromises()
-    expect(wrapper.get('[role="alert"]').text()).toContain('Device not connected')
+    expect(wrapper.get('[role="alert"]').text()).toContain('尚未连接目标芯片')
     expect(wrapper.find('[data-testid="configuration-timestamp"]').exists()).toBe(false)
     expect(wrapper.text()).not.toContain('未保护')
     wrapper.unmount()

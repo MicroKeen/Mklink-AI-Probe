@@ -46,6 +46,7 @@
 </template>
 
 <script setup lang="ts">
+import { requestError } from '../../lib/requestError'
 import { frontendFetch as fetch } from '../../lib/frontendControl'
 
 import type { SemanticExecutionContext } from '../../lib/frontendControl'
@@ -262,7 +263,7 @@ async function searchRttAddress(): Promise<void> {
         })
         const info = await response.json()
         if (disposed || generation !== searchGeneration) return
-        if (!response.ok) throw new Error(typeof info.detail === 'string' ? info.detail : tr('RTT 控制块读取失败', 'Could not read RTT control block'))
+        if (!response.ok) throw new Error(requestError(info.detail, response.status, 'RTT'))
         inspectedChannels.value = { address: result.addr, channels: info.channels, up_buffers: info.up_buffers }
         if (!statusRunning.value) {
           activeChannels.value = info.channels
@@ -288,7 +289,7 @@ async function reloadSources(): Promise<void> {
     if (!result) {
       const response = await fetch(`${API_BASE}/api/symbols/reload-sources?scope=rtt`, { method: 'POST' })
       const body = await response.json()
-      if (!response.ok) throw new Error(body.detail || tr('地址检查失败', 'Address check failed'))
+      if (!response.ok) throw new Error(requestError(body.detail, response.status, 'RTT'))
       result = body
     }
     if (!result || !result.rtt_addr || !isRttAddress(result.rtt_addr)) throw new Error(tr('文件中未找到 RTT 控制块', 'No RTT control block found in file'))

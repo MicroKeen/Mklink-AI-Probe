@@ -15,11 +15,11 @@
       <label>{{ tr('循环次数（0 为持续）', 'Cycles (0 continues)') }}<input v-model.number="repeat" type="number" min="0" max="1000000" step="1" :disabled="locked" data-testid="sequence-repeat"></label>
       <button type="button" data-testid="sequence-start" :disabled="locked || !running || !port" @click="start">{{ tr('开始队列', 'Start sequence') }} · {{ port || '--' }}</button>
     </div>
-    <p v-if="localError || error" role="alert">{{ localError || error }}</p>
+    <p v-if="localError || error" role="alert">{{ displayError(localError || error) }}</p>
     <table v-if="Object.keys(statuses).length" data-testid="sequence-status">
       <thead><tr><th>{{ tr('端口', 'Port') }}</th><th>{{ tr('状态', 'State') }}</th><th>{{ tr('已发送命令数', 'Commands sent') }}</th><th>{{ tr('操作', 'Action') }}</th></tr></thead>
       <tbody><tr v-for="(status, name) in statuses" :key="name" :data-port="name">
-        <td>{{ name }}</td><td>{{ label(status.state) }}<span v-if="status.error" class="error"> · {{ status.error }}</span></td><td>{{ status.sent || 0 }}</td>
+        <td>{{ name }}</td><td>{{ label(status.state) }}<span v-if="status.error" class="error"> · {{ displayError(status.error) }}</span></td><td>{{ status.sent || 0 }}</td>
         <td><button type="button" :disabled="busy || !status.active" @click="emit('stop', String(name))">{{ tr('停止队列', 'Stop sequence') }}</button></td>
       </tr></tbody>
     </table>
@@ -27,6 +27,7 @@
 </template>
 
 <script setup lang="ts">
+import { displayError } from '../../lib/requestError'
 import { computed, ref } from 'vue'
 import { tr } from '../../composables/useLanguage'
 export interface SerialSequenceStatus { state: string; active: boolean; sent?: number; error?: string }

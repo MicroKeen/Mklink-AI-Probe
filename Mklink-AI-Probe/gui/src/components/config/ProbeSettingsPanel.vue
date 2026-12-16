@@ -15,6 +15,7 @@ export interface ProbeSettings {
 </script>
 
 <script setup lang="ts">
+import { displayError, requestError } from '../../lib/requestError'
 import { computed, onUnmounted, ref, watch } from 'vue'
 import { tr } from '../../composables/useLanguage'
 import { frontendFetch } from '../../lib/frontendControl'
@@ -95,8 +96,7 @@ async function request(path: string, body: Record<string, unknown>) {
     body: JSON.stringify(body),
   })
   const result = await response.json()
-  if (!response.ok) throw new Error(typeof result?.detail === 'string' ? result.detail
-    : result?.detail?.hint || result?.detail?.message || `HTTP ${response.status}`)
+  if (!response.ok) throw new Error(requestError(result?.detail, response.status, 'MKLink'))
   return result
 }
 
@@ -114,7 +114,7 @@ async function readIdentity() {
     }
     queriedSettings.value = result
   } catch (e) {
-    if (current === revision) error.value = String(e instanceof Error ? e.message : e)
+    if (current === revision) error.value = displayError(e)
   } finally { if (current === revision) pending.value = false }
 }
 
@@ -141,7 +141,7 @@ async function apply(confirmed: boolean) {
     }
     receipt.value = tr('下载器已确认供电命令。请读取实测值核对输出。', 'Probe acknowledged the command. Read the measurement to verify the output.')
   } catch (e) {
-    if (current === revision) error.value = tr('请核对实际供电状态。', 'Check the actual power state.') + ' ' + String(e instanceof Error ? e.message : e)
+    if (current === revision) error.value = tr('请核对实际供电状态。', 'Check the actual power state.') + ' ' + displayError(e)
   } finally { if (current === revision) pending.value = false }
 }
 
@@ -164,7 +164,7 @@ async function readPower() {
     }
     measurement.value = result
   } catch (e) {
-    if (current === revision) error.value = String(e instanceof Error ? e.message : e)
+    if (current === revision) error.value = displayError(e)
   } finally { if (current === revision) pending.value = false }
 }
 function measured(value: number | null, unit: string) {

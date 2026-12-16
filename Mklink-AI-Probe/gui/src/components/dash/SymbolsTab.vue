@@ -176,7 +176,9 @@ async function loadCatalog(): Promise<void> {
     await catalog.refreshStatus().catch(() => undefined)
   } catch (cause) {
     const message = cause instanceof Error ? cause.message : String(cause)
-    if (!message.includes('No DWARF')) toast.error(message)
+    // The missing catalog is already explained inline. Match the server detail before localization.
+    const detail = cause instanceof Error && 'detail' in cause ? cause.detail : message
+    if (typeof detail !== 'string' || !detail.includes('No DWARF')) toast.error(message)
   }
 }
 

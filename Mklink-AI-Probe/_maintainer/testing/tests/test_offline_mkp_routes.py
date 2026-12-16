@@ -732,3 +732,109 @@ def test_continuous_multi_flm_export_requires_board_change_feature(dual_flash):
     del config['max_success_count']
     config['model'] = 'V3'
     assert export().status_code == 422
+    del config['package_directory']
+    v3 = inspect_package(export().content)
+    assert v3['required_feature_page1'] == 0x10 and v3['policy']['board_count'] == 0
+
+
+@pytest.mark.parametrize('flag', [False, True])
+def test_v3_cli_automatic_job_matches_http_and_avoids_probe(project, tmp_path, monkeypatch, capfd, flag):
+    import sys
+    from mklink import cli
+    app, config, files = project
+    config.update(automatic_programming=True, auto_download_count=1)
+    response = TestClient(app).post('/api/offline-download/export-host-package',
+                                    data={'config_json': json.dumps(config)}, files=files)
+    assert response.status_code == 200
+    for item, (_, (name, data)) in zip([*config['firmwares'], *config['algorithms']], files):
+        (tmp_path / name).write_bytes(data)
+        item.pop('upload_index')
+        item['source_path'] = name
+    if flag:
+        del config['automatic_programming']
+    project_path = tmp_path / 'job.json'
+    out = tmp_path / 'MKLINK.MKP'
+    project_path.write_text(json.dumps(config))
+    monkeypatch.setattr('mklink.probes.select_probe', lambda *_: pytest.fail('CLI accessed a probe'))
+    monkeypatch.setattr('mklink.probe_volumes.resolve_volume', lambda *_: pytest.fail('CLI opened a volume'))
+    monkeypatch.setattr('mklink.remote.online_flash_api.create_default_online_flash_services',
+                        lambda _: app.state.online_flash)
+    args = ['mklink', 'offline-package', str(project_path), '--output', str(out)]
+    monkeypatch.setattr(sys, 'argv', args + (['--automatic-programming'] if flag else []))
+    cli.main()
+    info = json.loads(capfd.readouterr().out)
+    assert info['probe_path'] == out.name and info['automatic_programming']
+    assert info['policy']['board_count'] == 0 and info['required_feature_page1'] == 16
+    assert out.read_bytes() == response.content
+    config['auto_download_count'] = 2
+    project_path.write_text(json.dumps(config))
+    with pytest.raises(SystemExit) as failed:
+        cli.main()
+    assert failed.value.code == 2 and 'auto_download_count' in capfd.readouterr().err
+    assert out.read_bytes() == response.content
+
+
+@pytest.mark.parametrize('change', [
+    {'model': 'V2', 'task_format': 'script'}, {'task_format': 'script'}, {'task_format': 'hpm_v1'},
+    {'auto_download_count': 0}, {'auto_download_count': 2}, {'automatic_programming': 'true'},
+])
+def test_reject_unsupported_automatic_config(project, change):
+    from mklink.offline_download import OfflineDownloadError, parse_offline_config
+    _, config, _ = project
+    config['automatic_programming'] = True
+    with pytest.raises(OfflineDownloadError):
+        parse_offline_config({**config, **change})
+
+
+def test_v3_board_change_capability_before_deploy_and_usb_test(project, native, monkeypatch):
+    import struct
+    from mklink.mkp_transport import completion_timeout
+    app, config, files = project
+    config.update(automatic_programming=True)
+    bridge, link, disk, row = native
+    app.state.mklink_state['device'] = SimpleNamespace(connected=True, port=row['port'], _bridge=bridge)
+    async def record(request_id, fingerprint, run):
+        return dict(job_id='job', request_id=request_id, state='succeeded', result=await run())
+    app.state.shared_runtime = SimpleNamespace(info=row, app=app, require_identity=lambda: None,
+                                              jobs=SimpleNamespace(record_deployment=record))
+    monkeypatch.setattr('mklink.probes.select_probe', lambda key: row.copy())
+    monkeypatch.setattr('mklink.probe_volumes.resolve_volume', lambda key: {'root': str(disk), 'probe_id': key})
+    page = 0x73e07
+    monkeypatch.setattr(bridge, 'read_feature_page1', lambda: page)
+    client = TestClient(app)
+    base = '/api/offline-download/'
+    dest = disk / 'MKLINK.MKP'
+    previous = client.post(base+'package?download=true',
+                           data={'config_json':json.dumps(dict(config, automatic_programming=False))}, files=files)
+    assert previous.status_code == 200
+    dest.write_bytes(previous.content)
+    def deploy(request_id):
+        return client.post(base+'deploy', data={'config_json':json.dumps(config), 'request_id':request_id}, files=files)
+    denied = deploy('old')
+    assert denied.status_code == 422 and '自动换板' in denied.text
+    assert dest.read_bytes() == previous.content
+    page |= 0x10
+    result = deploy('new')
+    assert result.status_code == 200, result.text
+    m = inspect_package(dest.read_bytes())
+    assert m['required_features'] == 1 << 17 and m['required_feature_page1'] == 0x10
+    assert m['policy']['board_count'] == 0
+    assert result.json()['script_name'] == dest.name and result.json()['slot'] == 1
+    args = dict(model='V3', task_format='mkp_v1', script_name=dest.name, package_crc=m['crc32'])
+    page &= ~0x10
+    denied = client.post(base+'trigger', json=args)
+    assert denied.status_code == 422 and denied.json()['detail']['not_started']
+    assert '自动换板' in denied.text
+    page |= 0x10
+    assert not any(f[0] == 0x1c for f in link.frames)
+    submit = bridge._claimed_probe_request
+    sent = []
+    def capture(op, request, *a, **kw):
+        if op == 0x1c:
+            sent.append((request, kw['job_timeout']))
+        return submit(op, request, *a, **kw)
+    monkeypatch.setattr(bridge, '_claimed_probe_request', capture)
+    tested = client.post(base+'trigger', json=args)
+    assert tested.status_code == 200, tested.text
+    assert sent == [(struct.pack('<BBHI', 1, 1, 0, m['crc32']), completion_timeout(m, single_board=True))]
+    assert not (disk / 'MKLJOB.MKP').exists()

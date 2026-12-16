@@ -258,8 +258,9 @@ def parse_offline_config(
         raise OfflineDownloadError("probe model could not be detected")
 
     automatic = _strict_bool(payload.get("automatic_programming", False), "automatic programming")
-    if automatic and (model != 'V4' or payload.get('task_format') not in ('mkp_v1', 'hpm_v1')):
-        raise OfflineDownloadError('Automatic board replacement requires a native V4 job')
+    native_arm = model in ('V3', 'V4') and payload.get('task_format') == 'mkp_v1'
+    if automatic and not (native_arm or (model == 'V4' and payload.get('task_format') == 'hpm_v1')):
+        raise OfflineDownloadError('Automatic board replacement requires a V3/V4 native MKP or a V4 HPM job')
     count = _positive_int(
         payload.get("auto_download_count", 1),
         "automatic download count",
@@ -267,7 +268,8 @@ def parse_offline_config(
         9999,
     )
     if automatic and count != 1:
-        raise OfflineDownloadError('Continuous automatic programming cannot have a finite board count')
+        raise OfflineDownloadError('自动换板不能同时设置固定板数，请将 auto_download_count 设为 1。'
+                                   ' / Automatic board replacement requires auto_download_count=1.')
     if model == "V2" and count != 1:
         raise OfflineDownloadError("V2 automatic download count must be 1")
     timeout = _positive_int(
@@ -292,7 +294,6 @@ def parse_offline_config(
     target_part = str(payload.get("target_part") or "").strip() or None
     from mklink import stm32h743_options as h7
     from mklink import stm32h7_field_options as h7fields, stm32_stop_options as stops
-    native_arm = model in ('V3', 'V4') and payload.get('task_format') == 'mkp_v1'
     register_job = native_arm and h7.matches(target_part)
     recovery_only = False
     if (native_arm and not payload.get('firmwares')
@@ -896,6 +897,8 @@ def validate_hpm_firmwares(config, sources):
 
 
 def _require_script_options(config):
+    if config.automatic_programming and not config.native_hpm_job:
+        raise OfflineDownloadError('自动换板需要原生 MKP 烧录包，不能导出或部署为脚本。')
     if config.hpm_binary:
         raise OfflineDownloadError('HPM 限次加密包和序列号须通过 HPM1 二进制制包入口。')
     from mklink import stm32h743_options as h7

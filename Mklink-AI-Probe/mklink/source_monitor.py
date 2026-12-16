@@ -6,6 +6,8 @@ from mklink.file_content import source_fingerprint
 
 
 class SourceMonitor:
+    RECHECK = 0.25
+
     def __init__(self):
         self.device = None
         self.previous = {}
@@ -14,13 +16,13 @@ class SourceMonitor:
         self._settling_since = 0.0
 
     def settled(self, snapshot):
-        """Wait through linker replacement/partial writes before background parsing."""
+        """Confirm changed bytes twice before prompting. Allow longer for missing files."""
         now = time.monotonic()
         if snapshot != self._settling:
             self._settling = dict(snapshot)
             self._settling_since = now
             return False
-        delay = 5.0 if any(value is None for value in snapshot.values()) else 2.0
+        delay = 5.0 if None in snapshot.values() else self.RECHECK
         return now - self._settling_since >= delay
 
     def acknowledge(self, device, snapshot):

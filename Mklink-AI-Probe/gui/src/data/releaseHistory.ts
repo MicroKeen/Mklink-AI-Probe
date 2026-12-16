@@ -9,6 +9,27 @@ export interface ReleaseHistoryEntry {
 
 export const releaseHistory: ReleaseHistoryEntry[] = [
   {
+    version: '0.5.6', date: '2026-12-13',
+    summary: '本地开发版 · V3 自动换板、变量刷新与采样连续性',
+    summaryEn: 'Local development build · V3 automatic board changes, variable refresh and sampling continuity',
+    changes: [
+      '支持自动换板的 V3 固件可用 ARM 脱机包连续烧录。短按启动，换板后自动继续，两板之间长按停止。电脑端测试只烧录一板。',
+      '烧录失败时保留下载器返回的记录编号、故障详情码和地址，便于排查。',
+      'Keil 编译后更快刷新监控变量，减少重复读取工程文件。',
+      'SuperWatch 和 VOFA 批量写入波形数据，减少逐点处理。',
+      'Windows 在 SuperWatch 开始前准备接收缓冲，减少电脑短时繁忙造成的采样空档。首次开采可能多等几毫秒。',
+      '连接失败或采样停止时，显示故障说明和排查步骤，保留故障码以便反馈。',
+    ],
+    changesEn: [
+      'With compatible V3 firmware, start an offline ARM job with one press. Swap boards to continue automatically. Hold between boards to stop. PC tests program one board.',
+      'Flash failures retain the record number, detail code and address returned by the probe.',
+      'Refresh watched variables sooner after a Keil build and avoid redundant project file reads.',
+      'Append SuperWatch and VOFA waveform data in batches to reduce per-point processing.',
+      'On Windows, prepare reads before SuperWatch starts to reduce gaps during brief host stalls. The first capture may take a few extra milliseconds to start.',
+      'Connection and sampling errors now explain what happened and what to check, with diagnostic codes for support.',
+    ],
+  },
+  {
     version: '0.5.5', date: '2026-12-10',
     summary: '脱机下载新增加密限次和逐板序列号',
     summaryEn: 'Encrypted flash limits and per-board serial numbers',

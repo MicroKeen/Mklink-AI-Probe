@@ -799,17 +799,16 @@ class SymbolCatalog:
         limit: int = 200,
     ) -> dict:
         query_key = query.strip().casefold()
-        filtered = [
+        filtered = self.items if not query_key and not writable else [
             item
             for item in self.items
             if (not query_key or query_key in item.path.casefold() or query_key in item.type_name.casefold())
             and (not writable or item.writable)
         ]
-        filtered_containers = [
+        filtered_containers = self.containers if not query_key else [
             item
             for item in self.containers
-            if not query_key
-            or query_key in item.path.casefold()
+            if query_key in item.path.casefold()
             or query_key in item.type_name.casefold()
         ]
         start = max(0, int(offset))

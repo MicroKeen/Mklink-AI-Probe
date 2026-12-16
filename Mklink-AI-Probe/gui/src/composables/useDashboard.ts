@@ -1,8 +1,7 @@
-import { requestError } from '../lib/requestError'
+import { displayError, requestError } from '../lib/requestError'
 import { frontendFetch as fetch } from '../lib/frontendControl'
 import { ref, shallowRef, readonly } from 'vue'
 import { API_BASE } from '../lib/runtimeEndpoint'
-import { tr } from './useLanguage'
 
 async function api(path: string, options?: RequestInit) {
   const res = await fetch(`${API_BASE}${path}`, {
@@ -14,18 +13,7 @@ async function api(path: string, options?: RequestInit) {
   })
   if (!res.ok) {
     const err = await res.json().catch(() => null)
-    const detail = err?.detail
-    if (Array.isArray(detail?.busy) && detail.busy.length) {
-      const labels: Record<string, string> = { rtt: 'RTT View', superwatch: 'SuperWatch', systemview: 'RTOS Trace', vofa: 'VOFA+' }
-      const names = detail.busy.map((name: string) => labels[name] || name).join(', ')
-      throw new Error(tr(`${names} 正在采集，请先在后台设置的“会话与采集”中停止采集，再执行此操作。`, `${names} is capturing. Stop acquisition under Backend settings → Sessions and captures before this operation.`))
-    }
-    if (detail?.code === 'PROBE_BUSY') {
-      const owner = String(detail.conflict_owner ?? '').split(':').at(-1)
-      const name = ({ rtt: 'RTT View', superwatch: 'SuperWatch', systemview: 'RTOS Trace', vofa: 'VOFA+' } as Record<string, string>)[owner ?? ''] ?? owner
-      throw new Error(tr(`请先停止 ${name || '当前采集'}，再启动此功能。`, `Stop ${name || 'the current capture'} before starting this feature.`))
-    }
-    throw new Error(requestError(detail, res.status, path))
+    throw new Error(requestError(err, res.status, path))
   }
   return res.json()
 }
@@ -48,7 +36,7 @@ export function useDashboard(type: string) {
       state.value = 'running'
       return true
     } catch (e: unknown) {
-      error.value = e instanceof Error ? e.message : String(e)
+      error.value = displayError(e)
       state.value = 'error'
       return false
     }
@@ -61,7 +49,7 @@ export function useDashboard(type: string) {
       error.value = null
       return true
     } catch (e: unknown) {
-      error.value = e instanceof Error ? e.message : String(e)
+      error.value = displayError(e)
       return false
     }
   }
@@ -71,7 +59,7 @@ export function useDashboard(type: string) {
       await api(`/api/dash/${type}/pause`, { method: 'POST' })
       state.value = 'paused'
     } catch (e: unknown) {
-      error.value = e instanceof Error ? e.message : String(e)
+      error.value = displayError(e)
     }
   }
 
@@ -80,7 +68,7 @@ export function useDashboard(type: string) {
       await api(`/api/dash/${type}/resume`, { method: 'POST' })
       state.value = 'running'
     } catch (e: unknown) {
-      error.value = e instanceof Error ? e.message : String(e)
+      error.value = displayError(e)
     }
   }
 

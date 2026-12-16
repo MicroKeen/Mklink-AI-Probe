@@ -103,6 +103,15 @@ describe('SymbolsTab', () => {
     })
   })
 
+  it('does not duplicate a missing symbol hint after translating the backend error', async () => {
+    mocks.ensureLoaded.mockRejectedValueOnce(Object.assign(new Error('尚未加载变量信息。'), { detail: 'No DWARF info loaded (need AXF/ELF)' }))
+    const wrapper = mount(SymbolsTab, { props: { deviceConnected: true } })
+    await flushPromises()
+    expect(mocks.ensureLoaded).toHaveBeenCalledOnce()
+    expect(mocks.toastError).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
   it('shows valid catalog variables immediately when opened', async () => {
     const wrapper = mount(SymbolsTab, { props: { deviceConnected: true } })
     await flushPromises()

@@ -11,12 +11,13 @@
       <button type="button" data-testid="recording-stop" :disabled="busy || !status.active" @click="emit('stop')">{{ tr('停止并保存', 'Stop and save') }}</button>
     </div>
     <p v-if="status.path" data-testid="recording-result">{{ status.path }} · {{ status.format?.toUpperCase() }} · {{ status.ports?.join(', ') }}</p>
-    <p v-if="error || status.error" role="alert">{{ error || status.error }}</p>
+    <p v-if="error || status.error" role="alert">{{ displayError(error || status.error) }}</p>
     <p class="hint">{{ tr('已有文件不会被覆盖。磁盘过慢或历史溢出会标记记录不完整；不包含 YMODEM 传输。', 'Existing files are never overwritten. Slow disks or history overflow can make recording incomplete. YMODEM traffic is excluded.') }}</p>
   </details>
 </template>
 
 <script setup lang="ts">
+import { displayError } from '../../lib/requestError'
 import { computed, ref } from 'vue'
 import { tr } from '../../composables/useLanguage'
 export interface SerialRecordingStatus {

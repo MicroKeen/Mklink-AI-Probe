@@ -25,7 +25,7 @@ describe('RTT API contracts', () => {
   it('retains structured disconnect conflicts so the UI can show the owners', async () => {
     const detail = { reason: 'shared_clients_attached', message: 'Shared device', clients: [{ name: 'IDE', kind: 'mcp' }] }
     fetchMock.mockResolvedValueOnce({ ok: false, status: 409, json: async () => ({ detail }) })
-    await expect(useMklinkApi().disconnectDevice()).rejects.toMatchObject({ message: 'Shared device', status: 409, detail })
+    await expect(useMklinkApi().disconnectDevice()).rejects.toMatchObject({ message: expect.stringMatching(/仍在使用.*IDE/), status: 409, detail })
     expect(fetchMock).toHaveBeenCalledTimes(1)
   })
 

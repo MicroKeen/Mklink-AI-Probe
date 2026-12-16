@@ -150,9 +150,13 @@ class MuxTargetError(RuntimeError):
         elif status in (3, 4) and op in (POWER_GET_COMMAND, POWER_SET_COMMAND):
             message = f'Probe rejected the power request (status {status}); reconnect explicitly'
         elif status == 6:
-            message = ('Multiplex target busy or access preparation incomplete (status 6); '
+            message = ('芯片暂时无法访问。请检查是否有调试或下载任务正在运行，等设备空闲后再操作。'
+                       'Multiplex target busy or access preparation incomplete (status 6); '
                        'debugger ownership is one possible cause, not confirmed by this status. '
                        'Retry explicitly when available; the request was not replayed')
+        elif status == 5 and op == 0x13:
+            message = ('下载器已响应，但未能通过 SWD 连接目标芯片。请检查目标板供电、共地和 SWDIO、SWCLK 接线，'
+                       '再降低 SWD 频率尝试连接。Multiplex target status 5')
         elif status == 5 and op in (0x11, 0x16):
             location = ''
             if len(payload) == 6:
@@ -162,11 +166,11 @@ class MuxTargetError(RuntimeError):
                        '再读取一个已知可读的 Flash 或 RAM 地址作对照。'
                        ' Multiplex target status 5; target access failed.')
         elif status == 5 and op == SLEEP_ACCESS_COMMAND:
-            message = 'Sleep access or restoration of the original core state was not confirmed; submitted writes must not be replayed'
+            message = ('低功耗访问或芯片状态恢复结果不明。请先检查芯片运行状态，切勿重复写入。'
+                       'Sleep access or restoration of the original core state was not confirmed; submitted writes must not be replayed')
         elif status == 5:
-            message = 'Multiplex target status 5; target access failed. Check target power and the debug connection.'
-            if op not in (0x11, 0x13, 0x16):
-                message += ' A submitted write or reset may have an unknown outcome.'
+            message = ('下载器无法访问目标芯片。写入或复位可能已经执行，请先核对芯片状态，不要重复操作。'
+                       'Multiplex target status 5; target access failed. A submitted write or reset may have an unknown outcome.')
         else:
             message = f'Multiplex target status {status}; failed writes may have an unknown outcome'
         if op is not None:
@@ -275,13 +279,13 @@ class MuxTransport:
     SOFTWARE_RESET_CAPABILITY = 1 << 5
     SOFTWARE_RESET_COMMAND = 0x15
     MAX_QUEUE_BYTES = 65536
-    # ~160 ms at 200k 4-byte samples/s (timestamp + value). RTT queues keep
+    # Base budget for 0x41/0x42. Only large 0x41 events get extra space. RTT queues keep
     # their original limit; replies bypass event queues. Still drop oldest on
     # sustained overload, never block the sole USB reader or command replies.
     WATCH_QUEUE_BYTES = 262144
 
     def __init__(self, write, command_lock=None, *, diagnostic_context=None, command_timeout=3.0,
-                 background_heartbeats=False):
+                 background_heartbeats=False, prepare_watch=None):
         if (isinstance(command_timeout, bool) or not isinstance(command_timeout, (int, float))
                 or not math.isfinite(command_timeout) or command_timeout <= 0):
             raise ValueError('MUX command timeout must be finite and positive')
@@ -291,6 +295,7 @@ class MuxTransport:
         self._heartbeats = {}
         self._closing = False
         self._write = write
+        self._prepare_watch = prepare_watch
         self._condition = threading.Condition()
         self._commands = command_lock or threading.RLock()
         self._rx = bytearray()
@@ -351,7 +356,7 @@ class MuxTransport:
         if self._error:
             raise self._error
 
-    def _send(self, op, payload, heartbeat=False, *, background=False, job_deadline=None):
+    def _send(self, op, payload, heartbeat=False, *, background=False, job_deadline=None, delivery_deadline=None):
         if op == SLEEP_ACCESS_COMMAND and not self.supports_atomic_sleep:
             raise ValueError(upgrade_message('Atomic Cortex-M sleep access', 'MUX HELLO 0x1000'))
         if self.sleep_access and self.supports_atomic_sleep and op in (0x20, 0x23, 0x32, 0x33, 0x34, 0x36):
@@ -361,6 +366,12 @@ class MuxTransport:
         if op == 0x24 and (self.transfer_quantum != self.FAST_TRANSFER_BYTES
                           or not 2 <= len(payload) <= 1 + self.FAST_TRANSFER_BYTES):
             raise ValueError('Fast RTT write requires negotiated 480-byte capability')
+        # Only admitted WATCH starts need the worker. Posting the first reads
+        # takes time, so recheck the caller's deadline before sending START.
+        if op in (0x32, 0x33, 0x36) and self._prepare_watch is not None:
+            self._prepare_watch()
+            if delivery_deadline is not None and time.monotonic() >= delivery_deadline:
+                raise TimeoutError('Memory capture deadline expired before command delivery')
         self._next_id += 1
         if self._next_id > 0xffffffff:
             raise MuxError('Request IDs exhausted; close and create a new session')
@@ -420,6 +431,8 @@ class MuxTransport:
                     raise TimeoutError('Memory capture deadline expired before command delivery')
                 if op == NATIVE_JOB_COMMAND and deadline is not None:
                     self._send(op, payload, job_deadline=deadline)
+                elif deadline is not None:
+                    self._send(op, payload, delivery_deadline=deadline)
                 else:
                     self._send(op, payload)
             finally:
@@ -693,6 +706,13 @@ class MuxTransport:
                     budget = self.WATCH_QUEUE_BYTES if op in (0x41, 0x42) else self.MAX_QUEUE_BYTES
                     lost = 0
                     while queue and size+len(payload) > budget:
+                        # Absorb a burst of large packed Watch events without
+                        # inflating the small-event count. With default limits
+                        # allow 1024 events of <=1024 B or the original 256 KiB.
+                        # Evaluate again after eviction so a single new frame
+                        # cannot collapse a full burst back to the base budget.
+                        if op == 0x41 and len(queue) < budget // 256:
+                            break
                         removed = queue.popleft()
                         size -= len(removed)
                         self.dropped_bytes[key] = self.dropped_bytes.get(key, 0)+len(removed)-(40 if op == 0x42 else 6)

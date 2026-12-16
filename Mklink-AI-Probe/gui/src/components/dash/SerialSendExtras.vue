@@ -14,11 +14,12 @@
     </div>
     <p class="hint">{{ tr('原始数据最多 64 KiB，HEX 文本文件最多 256 KiB。文件分段提交到上方命令队列，可在那里查看和停止；不会自动重试，也不代表目标已确认接收。', 'Raw payload: up to 64 KiB; HEX text file: up to 256 KiB. Files use the command sequence above for progress and stop. No automatic retry or target acknowledgement.') }}</p>
     <p v-if="notice" data-testid="send-extras-notice">{{ notice }}</p>
-    <p v-if="localError || error" role="alert">{{ localError || error }}</p>
-    <ul v-if="results" data-testid="broadcast-results"><li v-for="(result, name) in results" :key="name">{{ name }}: {{ result.ok ? tr('写入完成', 'Written') : result.error }}</li></ul>
+    <p v-if="localError || error" role="alert">{{ displayError(localError || error) }}</p>
+    <ul v-if="results" data-testid="broadcast-results"><li v-for="(result, name) in results" :key="name">{{ name }}: {{ result.ok ? tr('写入完成', 'Written') : displayError(result.error) }}</li></ul>
   </details>
 </template>
 <script setup lang="ts">
+import { displayError } from '../../lib/requestError'
 import { ref } from 'vue'
 import { tr } from '../../composables/useLanguage'
 export interface BroadcastResult { ok: boolean; error?: string; bytes?: number }

@@ -37,6 +37,25 @@ body, .waveform-viewer {
   overflow: hidden;
 }
 .waveform-viewer { height: 100%; }
+.waveform-viewer #capture-error:not([hidden]) {
+  flex: 0 0 auto;
+  max-height: 7em;
+  text-wrap: pretty;
+  overflow: auto;
+  padding: 6px 12px;
+  border-left: 3px solid var(--danger);
+  background: color-mix(in srgb, var(--danger) 9%, var(--surface));
+  color: var(--fg);
+  font-size: 13px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.waveform-viewer #capture-error > span {
+  display: inline-block;
+  max-width: 100%;
+  font-weight: 600;
+}
 .waveform-viewer header {
   background: var(--surface);
   border-bottom: 1px solid var(--border);

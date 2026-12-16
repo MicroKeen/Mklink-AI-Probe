@@ -175,6 +175,7 @@ describe('DashboardView layout classes', () => {
     await wrapper.get('[data-testid="device-quick-action"]').trigger('click')
     await flushPromises()
     expect(wrapper.get('.device-quick-error').text()).toContain('first failure')
+    expect(toastMock.error).not.toHaveBeenCalled()
 
     await wrapper.get('[data-testid="dismiss-connection-error"]').trigger('click')
     expect(wrapper.find('.device-quick-error').exists()).toBe(false)

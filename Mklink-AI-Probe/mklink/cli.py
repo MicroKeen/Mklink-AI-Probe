@@ -2934,13 +2934,16 @@ def main():
     offline_package = subparsers.add_parser('offline-package', help='Export an offline job for the selected probe model without connecting hardware')
     offline_package.add_argument('project', help='UTF-8 offline configuration JSON; source_path is relative to this file')
     offline_package.add_argument('--output', required=True, help='Output .MKP path, or .zip for jobs with companion files')
+    offline_package.add_argument('--automatic-programming', action='store_true',
+                                 help='Enable automatic board changes after the first button press (V3/V4 ARM MKP, auto_download_count=1). Requires compatible probe firmware.')
     args = parser.parse_args()
     if args.command == 'offline-package':
         from mklink.remote.offline_download_api import export_local_project
         from mklink.cmsis_dap.errors import FlashError
         import json
         try:
-            print(json.dumps(export_local_project(args.project, args.output), ensure_ascii=False, indent=2))
+            result = export_local_project(args.project, args.output, automatic_programming=args.automatic_programming)
+            print(json.dumps(result, ensure_ascii=False, indent=2))
         except (ValueError, OSError, RuntimeError, FlashError) as error:
             parser.exit(2, f'{error}\n')
         return

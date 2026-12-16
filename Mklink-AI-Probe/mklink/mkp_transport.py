@@ -120,12 +120,16 @@ def completion_timeout(manifest, *, single_board=False):
         return per_board
     count = 1 if single_board else policy['board_count']
     if not count:
-        raise ValueError('Continuous packages start at the probe; use a named single-board test')
+        raise ValueError('Continuous packages start at the probe; use a single-board test')
     wait = (2 * count - 1) * policy['wait_ms'] / 1000
     return wait + count * (per_board + policy['beep_ms'] / 1000 + 5)
 
 
 def _submit(bridge, manifest, slot, *, path=None, hpm=False):
+    # V3 runs the automatic policy only from its button. A fixed-slot USB
+    # test uses the existing CRC request, and finite V3 batches stay finite.
+    single_board = path is not None or (
+        slot == 1 and manifest.get('policy', {}).get('board_count') == 0 and bridge._native_product_id == 1)
     if path is None:
         request = struct.pack('<BBHI', 1, slot, 0, manifest['crc32'])
     else:
@@ -134,7 +138,7 @@ def _submit(bridge, manifest, slot, *, path=None, hpm=False):
         request = struct.pack('<BBHI', 2, kind, len(encoded), manifest['crc32']) + encoded
     try:
         return bridge._claimed_probe_request(NATIVE_JOB_COMMAND, request, _connection(bridge), _decode_receipt,
-                                             job_timeout=completion_timeout(manifest, single_board=path is not None))
+                                             job_timeout=completion_timeout(manifest, single_board=single_board))
     except MuxTargetError as exc:
         if len(exc.response) == _RECEIPT.size:
             record, detail, address = _RECEIPT.unpack(exc.response)
@@ -168,6 +172,9 @@ def _check_job_capabilities(bridge, manifest, slot):
             raise JobNotStarted('当前下载器固件不支持所选 HPM 下载方式的加密限次与序列号。')
         return
     required = manifest.get('required_features', 0)
+    automatic = manifest.get('policy', {}).get('board_count') == 0
+    if automatic and slot != 1:
+        raise JobNotStarted('自动换板只能用于脱机作业，不能使用在线槽 MKLJOB.MKP。')
     if manifest.get('serial_number'):
         if slot != 1 or getattr(bridge, '_native_product_id', None) not in (1, 2, 3):
             raise JobNotStarted('写入序列号需要支持该功能的V3/V4 脱机烧录固件。')
@@ -182,10 +189,17 @@ def _check_job_capabilities(bridge, manifest, slot):
             raise ValueError('该下载器未声明 OPTION_POWER_CYCLE_V1')
         snapshot = getattr(bridge, '_native_feature_snapshot', None)
         if slot != 1 or not snapshot or snapshot[0] != bridge.live_connection_token or snapshot[1] & required != required:
+            if automatic:
+                raise JobNotStarted('未确认当前下载器支持此自动换板作业，请重新连接并检查固件版本。')
             raise ValueError(f'固件不满足脱机任务所需的原生能力 REQUIRE_FEATURES 0x{required:08X}')
     page1 = manifest.get('required_feature_page1', 0)
     if page1:
         supported = bridge.read_feature_page1()
+        if automatic:
+            from mklink.probe_info import AUTOMATIC_BOARD_CHANGE
+            if not supported & AUTOMATIC_BOARD_CHANGE:
+                raise JobNotStarted('当前下载器固件不支持自动换板。请升级固件，或取消自动换板后重新制包。'
+                                    '【PROBE_INFO 1 · 0x10】')
         if manifest.get('serial_number') and not supported & FLASH_SERIAL_NUMBER:
             raise JobNotStarted('写入序列号需要支持该功能的V3/V4 脱机烧录固件。')
         if manifest.get('preparation_reset') == 'vectreset' and not supported & PREPARE_VECTRESET:

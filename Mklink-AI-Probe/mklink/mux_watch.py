@@ -250,10 +250,11 @@ class MuxWatchSession:
                 and now - self._read_failure_since >= self._read_failure_timeout
                 and not (self._wait_after_sample and self.samples > self._generation_start_samples)
                 and not result):
+            seconds = f'{self._read_failure_timeout:g}'
             raise RuntimeError(
-                f'SuperWatch target read failed continuously (status 5); '
-                f'no valid sample for {self._read_failure_timeout:g}s. Capture stopped; '
-                'check the target connection, selected addresses and sampling debug speed.'
+                f'SuperWatch 已停止采集，连续 {seconds} 秒没有读到有效数据。'
+                '请检查目标板供电和调试接线，确认所选变量与板上程序一致，再降低调试频率或只选一个变量试采。'
+                f'SuperWatch target read failed continuously (status 5); no valid sample for {seconds}s.'
             )
         return result
 

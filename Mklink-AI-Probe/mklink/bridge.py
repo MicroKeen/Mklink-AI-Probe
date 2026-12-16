@@ -396,6 +396,7 @@ class MKLinkSerialBridge:
         if recover_stream and self._mux_marker.exists():
             from mklink.mux import MuxTransport
             transport = self._mux = MuxTransport(self._serial.write, self._cmd_lock,
+                                               prepare_watch=getattr(self._serial, 'prepare_watch', None),
                                                diagnostic_context={'connection': self._diagnostic_id, 'port': self._port})
             try:
                 if can_discover:
@@ -1151,6 +1152,7 @@ class MKLinkSerialBridge:
         from mklink.mux import MuxTransport
 
         transport = MuxTransport(self._serial.write, self._cmd_lock,
+                                 prepare_watch=getattr(self._serial, 'prepare_watch', None),
                                  command_timeout=getattr(self, 'mux_timeout', 3.0),
                                  background_heartbeats=getattr(self, 'mux_background_heartbeats', False),
                                  diagnostic_context={'connection': getattr(self, '_diagnostic_id', None),

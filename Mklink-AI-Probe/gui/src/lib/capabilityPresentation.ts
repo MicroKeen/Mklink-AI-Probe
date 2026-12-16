@@ -1,4 +1,5 @@
 import type { JsonObject } from './frontendControl'
+import { displayError } from './requestError'
 
 const labels: Record<string, string> = {
   args_json: '操作参数', arguments_json: '操作参数', confirm: '确认本次执行', paused: '暂停显示',
@@ -28,13 +29,8 @@ export function display(value: unknown, key?: string): string {
     failed: '失败', unknown: '结果待确认', stopped: '已停止', pending: '等待处理', generating: '生成中', ok: '成功' }
   return typeof value === 'string' ? states[value] || labels[value] || value : String(value)
 }
-export function errorText(value: any): string {
-  if (typeof value === 'string') {
-    try { return errorText(JSON.parse(value)) } catch { return value.replace(/^Error: /, '') }
-  }
-  if (Array.isArray(value)) return value.map(errorText).join('；')
-  return value?.message ? errorText(value.message) : value?.hint ? errorText(value.hint)
-    : value?.detail ? errorText(value.detail) : value?.msg ? errorText(value.msg) : '操作未完成，请查询当前状态。'
+export function errorText(value: unknown): string {
+  return displayError(value) || '操作未完成，请查询当前状态。'
 }
 export interface OperationField { key: string; schema: JsonObject; required: boolean; kind: string }
 export function operationFields(capability?: JsonObject): { fields: OperationField[]; guided: boolean } {

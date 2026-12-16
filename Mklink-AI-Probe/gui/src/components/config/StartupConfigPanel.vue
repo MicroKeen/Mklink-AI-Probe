@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { displayError, requestError } from '../../lib/requestError'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { tr } from '../../composables/useLanguage'
 import { frontendFetch } from '../../lib/frontendControl'
@@ -86,8 +87,7 @@ async function run(action: 'read' | 'save' | 'boot-record') {
     })
     const result = await response.json()
     if (!active) return
-    if (!response.ok) throw new Error(typeof result?.detail === 'string' ? result.detail
-      : result?.detail?.hint || result?.detail?.message || `HTTP ${response.status}`)
+    if (!response.ok) throw new Error(requestError(result?.detail, response.status, 'MKLink'))
     const record = parseRecord(result, action !== 'boot-record')
     if (action === 'boot-record') { boot.value = record; return }
     if (action === 'save' && (record.source !== 'new' || record.vout_mv !== requested.vout_mv ||
@@ -98,7 +98,7 @@ async function run(action: 'read' | 'save' | 'boot-record') {
     if (action === 'save') receipt.value = tr('MKLINK.CFG 已保存，将在下次启动时使用。', 'MKLINK.CFG saved for the next startup.')
   } catch (e) {
     if (active) {
-      const reason = String(e instanceof Error ? e.message : e)
+      const reason = displayError(e)
       if (action === 'boot-record') error.value = reason
       else {
         saved.value = null

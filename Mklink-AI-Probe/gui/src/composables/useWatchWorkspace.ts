@@ -1,4 +1,4 @@
-import { requestError } from '../lib/requestError'
+import { displayError, requestError } from '../lib/requestError'
 import { ref } from 'vue'
 import { API_BASE } from '../lib/runtimeEndpoint'
 export interface Section { id: string; name: string; collapsed: boolean; height: number }
@@ -30,7 +30,7 @@ async function load() {
     try {
       const data = await request()
       workspace.value = data.workspace; revision = data.revision; ready.value = true; error.value = ''; publish()
-    } catch (e) { error.value = String(e); ready.value = false }
+    } catch (e) { error.value = displayError(e); ready.value = false }
     finally { loading = null }
   })()
   return loading
@@ -48,7 +48,7 @@ function update(change: (value: WatchWorkspace) => void): Promise<boolean> {
       const data = await request({ method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ workspace: next, revision }) })
       workspace.value = data.workspace; revision = data.revision; error.value = ''; publish()
       return true
-    } catch (e) { error.value = String(e); return false }
+    } catch (e) { error.value = displayError(e); return false }
   }).finally(() => { pendingWrites--; busy.value = pendingWrites > 0 })
   writeQueue = operation
   return operation

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { displayError } from '../../lib/requestError'
 import { useGuiId } from '../../lib/guiAutomation'
 const guiId = useGuiId()
 import { computed } from 'vue'
@@ -118,7 +119,7 @@ const parserBackend = computed(() => {
     <p v-if="browserSymbolUpload" class="hint">{{ tr('当前使用上传副本及其 SuperWatch 配置。如需桌面端的变量和分组，请输入桌面端所用 AXF/ELF 的完整路径并解析。', 'This upload has its own SuperWatch settings. To use existing desktop watches and groups, enter and parse the original AXF/ELF path.') }}</p>
     <div v-if="trackedSymbolError && isSameFileSourcePath(trackedSymbolPath, symbolPath)" role="alert">{{ tr('符号文件跟踪失败：', 'Symbol file tracking failed: ') + trackedSymbolError }}</div>
 
-    <div v-if="symbolStatus.error" class="alert alert-error">{{ symbolStatus.error }}</div>
+    <div v-if="symbolStatus.error" class="alert alert-error">{{ displayError(symbolStatus.error) }}</div>
 
     <footer class="panel-actions">
       <span class="action-state" data-testid="files-auto-save">{{ tr('路径修改后自动保存', 'Path is saved automatically') }}</span>

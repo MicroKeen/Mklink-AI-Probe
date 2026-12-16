@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { hpmGeometryKnown, ispUuidSupported } from '../lib/hpmFlashConfig'
-import { requestError } from '../lib/requestError'
+import { displayError, requestError } from '../lib/requestError'
 import { frontendFetch as fetch } from '../lib/frontendControl'
 
 import { useGuiId } from '../lib/guiAutomation'
@@ -223,10 +223,11 @@ const pairRdpSupport = computed(() => hostNative.value ? true : capability('opti
 const pairRequested = computed(() => pairRdpRequested.value || (securityCapability.value?.apply_method === 'option-pairs' && Object.keys(optionByteChanges.value).length > 0))
 const directSupport = computed(() => hostNative.value ? true : capability('option_direct_word_v1'))
 const userWordPage = computed(() => Object.keys(optionByteChanges.value).length ? securityCapability.value?.field_page1 ?? 0 : 0)
-const featurePage = computed(() => hostNative.value ? (model.value === 'V4' ? 0x7fdff : 0x73e07) : capability('option_feature_page1'))
+const featurePage = computed(() => hostNative.value ? (model.value === 'V4' ? 0x7fdff : 0x73e17) : capability('option_feature_page1'))
 const ispCounterSupport = computed(() => featurePage.value == null ? null : !!(featurePage.value & 64))
 const nativeClockAvailable = computed(() => !!(Number(featurePage.value) & 128))
 const autoAvailable = computed(() => {
+  if (effectiveModel.value === 'V3') return nativePackage.value && !!(Number(featurePage.value) & 0x10)
   if (!directoryJob.value) return false
   if (ispMode.value) return !ispOfflineOtp.value && !ispOtpPending.value && ispUuidSupported(targetPart.value)
     && ispCounterSupport.value === true
@@ -281,6 +282,9 @@ const counterEligible = computed(() => (nativePackage.value && !hpmMode.value)
   || (nativeHpmJob.value && !hpmOfflineOtp.value && !ispOfflineOtp.value && !ispOtpPending.value
     && counterSupport.value === true))
 const effectiveAuto = computed(() => automaticProgramming.value && autoAvailable.value)
+// A host-only selection must not silently turn into a finite batch when a
+// connected V3 reports older firmware. Allow the user to clear the selection.
+const autoBlocked = computed(() => effectiveModel.value === 'V3' && automaticProgramming.value && !autoAvailable.value)
 const trackPackage = computed({
   get() {
     if (trackOverride.value === true && Number(maxSuccessCount.value) > 0) return true
@@ -373,6 +377,7 @@ watch([targetPart, model], () => {
   if (!hpmMode.value || model.value !== 'V4') programmingProtocol.value = 'debug'
   if (hpmMode.value) resetAfterDownload.value = true
 })
+watch(model, () => { automaticProgramming.value = false })
 watch(programmingProtocol, () => {
   hpmOfflineOtp.value = undefined
   automaticProgramming.value = false
@@ -427,7 +432,7 @@ const canBuild = computed(() => (
   && (directoryJob.value || nativePackage.value || !!disk.value?.available || (hostMode.value && model.value === 'V2' && !hpmMode.value))
   && (!selectedJtagClock.value || offlineClocks.value.includes(selectedJtagClock.value))
   && (!customGeometry.value || (Number(norSize.value) > 0 && Number(norSector.value) > 0))
-  && validCount.value && !folderError.value && !serialError.value
+  && validCount.value && !folderError.value && !serialError.value && !autoBlocked.value
   && (!serialEnabled.value || (serialMode.value && verifyAfterDownload.value && firmwares.value.length > 0))
   && (!finiteQuota.value || (!issuerError.value && firmwares.value.length > 0))
   && !(protectedBatch.value && workVolumeBlocked.value)
@@ -451,6 +456,7 @@ const canBuild = computed(() => (
 ))
 const canTrigger = computed(() => (
   !!disk.value?.available
+  && !autoBlocked.value
   && !deploymentUncertain.value
   && !triggerUncertain.value
   && !!deployedScriptName.value
@@ -501,7 +507,7 @@ function setError(value: unknown): void {
   const raw = message(value)
   error.value = raw
   errorTitle.value = ''
-  errorDetail.value = raw
+  errorDetail.value = displayError(raw)
   if (/offline file operation failed/i.test(raw)) {
     errorTitle.value = tr('U 盘文件更新失败', 'USB file update failed')
     errorDetail.value = tr('内容相同的文件会直接复用。请查看技术详情中的文件名；若需要替换，请关闭占用它的程序，并确认 U 盘可写后重试。', 'Identical files are reused. Check the file name in Technical details; if replacement is needed, close programs using it and confirm the USB drive is writable before retrying.')
@@ -604,7 +610,7 @@ async function refreshDisk(quiet = false, force = false): Promise<void> {
     if (detected && ['V2', 'V3', 'V4'].includes(detected)) {
       if (model.value !== detected) { model.value = detected; modelChanged() }
       if ((force || (previous?.probe_id !== status.probe_id && currentFormatSupport.value === true)) && packageModel.value && (currentFormatSupport.value == null ||
-        currentFormatSupport.value && (force || effectiveModel.value === 'V4' || finiteQuota.value || serialEnabled.value || pairRdpRequested.value || userWordPage.value) && featurePage.value == null)) {
+        currentFormatSupport.value && featurePage.value == null)) {
         void checkPackageCapability()
       }
     } else if (hostMode.value && !model.value) {
@@ -1257,8 +1263,8 @@ function buildRequest(): {
         } : {}),
       } : {}),
       ...(directoryJob.value ? { package_directory: packageDirectory.value } : {}),
-      script_name: directoryJob.value ? packageFilename.value : scriptName.value,
-      auto_download_count: effectiveModel.value === 'V4' ? 1 : Number(automaticCount.value),
+      script_name: directoryJob.value ? packageFilename.value : nativePackage.value ? 'MKLINK.MKP' : scriptName.value,
+      auto_download_count: effectiveModel.value === 'V4' || effectiveAuto.value ? 1 : Number(automaticCount.value),
       ...(effectiveAuto.value ? { automatic_programming: true } : {}),
       ...(selectedJtagClock.value ? { jtag_clock_hz: selectedJtagClock.value } : {}),
       ...(nativeHpmJob.value ? {} : {
@@ -1335,6 +1341,7 @@ async function deploy(): Promise<void> {
     if ((nativePackage.value || hpmBinary.value) && checked?.manifest) request.payload.expected_package_sha256 = checked.manifest.sha256
     deploymentRequestId.value = crypto.randomUUID()
     deploymentUncertain.value = true
+    triggerLines.value = []
     deployedScriptName.value = ''
     deployedModel.value = ''
     const result = protectedBatch.value
@@ -1429,6 +1436,7 @@ async function triggerOffline(): Promise<void> {
   operationBusy.value = true
   invalidateOtp()
   clearError()
+  notice.value = ''
   followOutput = true
   triggerLines.value = []
   ispConnection.value = 'idle'
@@ -1451,13 +1459,16 @@ async function triggerOffline(): Promise<void> {
     } else if (result.lines.length) triggerLines.value = result.lines
     triggerUncertain.value = result.status === 'unknown'
     ispConnection.value = 'idle'
-    notice.value = result.status === 'completed' ? tr('脱机下载执行完成', 'Offline flashing completed')
-      : result.status === 'unknown' ? tr('未收到最终结果，请在下载器确认状态，不要自动重试。', 'No final result received. Check the probe; do not automatically retry.')
-        : tr('脱机下载执行失败', 'Offline flashing failed')
+    if (result.status === 'completed') notice.value = tr('脱机下载执行完成', 'Offline flashing completed')
+    else setError(result.status === 'unknown'
+      ? tr('未收到最终结果，请在下载器确认状态，不要自动重试。', 'No final result received. Check the probe; do not automatically retry.')
+      : tr('脱机下载执行失败', 'Offline flashing failed'))
+    if (!triggerLines.value.length) triggerLines.value = [notice.value || errorDetail.value]
     if (result.acquisition?.errors.length) setError(tr(`采集恢复失败：${result.acquisition.errors.join('; ')}`, `Capture restore failed: ${result.acquisition.errors.join('; ')}`))
   } catch (value) {
     if (value instanceof OfflineFlashApiError && value.notStarted) triggerUncertain.value = false
     setError(value)
+    if (!triggerLines.value.length) triggerLines.value = [tr('本次测试未确认成功，请查看上方错误说明。', 'Test success was not confirmed. See the error above.')]
   }
   finally { operationBusy.value = false; ispConnection.value = 'idle' }
 }
@@ -1640,9 +1651,13 @@ onBeforeUnmount(() => {
               <label v-if="resetMode === 'power_cycle'" class="setting-row"><span>{{ tr('VCC 恢复电压', 'VCC restore voltage') }}</span><select v-model.number="resetVoltageMv" data-testid="offline-reset-voltage" class="form-select"><option :value="1800">1.8V</option><option :value="3300">3.3V</option><option :value="5000">5V</option></select></label>
             </template>
           </template>
-          <label v-if="effectiveModel !== 'V4'" class="setting-row"><span>{{ tr('自动烧录次数', 'Automatic Flash Count') }}</span><input v-model.number="automaticCount" data-testid="offline-automatic-count" type="number" min="1" max="9999" class="form-input" :disabled="effectiveModel === 'V2'"></label>
-          <label v-if="effectiveModel !== 'V4' && automaticCount > 1" class="setting-row"><span>{{ tr('目标连接／换板等待时间（ms）', 'Connection / board replacement timeout (ms)') }}</span><input v-model.number="idcodeTimeout" data-testid="offline-connection-timeout" type="number" min="500" max="600000" step="500" class="form-input"></label>
-          <label v-if="effectiveModel === 'V4'" class="security-option"><input :checked="effectiveAuto" :disabled="!autoAvailable" @change="automaticProgramming = ($event.target as HTMLInputElement).checked" type="checkbox" data-testid="offline-auto-program">{{ tr('自动烧录（换板后继续）', 'Auto program each new board after the first button press') }}</label>
+          <label v-if="packageModel" class="security-option"><input :checked="effectiveAuto || autoBlocked" :disabled="!autoAvailable && !autoBlocked" @change="automaticProgramming = ($event.target as HTMLInputElement).checked" type="checkbox" data-testid="offline-auto-program">{{ tr('自动烧录（换板后继续）', 'Auto program each new board after the first button press') }}</label>
+          <template v-if="effectiveModel === 'V3'">
+            <p v-if="!autoAvailable" class="warning" data-testid="offline-auto-warning">{{ tr('当前 V3 未确认支持自动换板。请刷新下载器状态或升级固件。取消自动换板后可按固定板数烧录。', 'Automatic board changes are not confirmed for this V3. Refresh probe status or update firmware. Clear the option to use a fixed batch size.') }}</p>
+            <p v-else-if="effectiveAuto" class="security-reason" data-testid="offline-auto-help">{{ tr('需使用支持自动换板的 V3 固件。短按一次启动，换板后自动继续。两板之间长按退出，失败或达到成功上限时停止。电脑端仅测试一板。', 'Requires V3 firmware with automatic board changes. Press once to start. Replace each board to continue. Hold between boards to stop. A failure or the success limit stops the run. PC tests run one board.') }}</p>
+          </template>
+          <label v-if="effectiveModel !== 'V4' && !automaticProgramming" class="setting-row"><span>{{ tr('自动烧录次数', 'Automatic Flash Count') }}</span><input v-model.number="automaticCount" data-testid="offline-automatic-count" type="number" min="1" max="9999" class="form-input" :disabled="effectiveModel === 'V2'"></label>
+          <label v-if="effectiveModel !== 'V4' && !automaticProgramming && automaticCount > 1" class="setting-row"><span>{{ tr('目标连接／换板等待时间（ms）', 'Connection / board replacement timeout (ms)') }}</span><input v-model.number="idcodeTimeout" data-testid="offline-connection-timeout" type="number" min="500" max="600000" step="500" class="form-input"></label>
           <p v-if="effectiveModel === 'V4' && !autoAvailable" class="warning">{{ ispMode && !ispUuidSupported(targetPart) ? tr('此型号尚未确认可用出厂 UUID 识别换板。', 'Board changes require a verified factory UUID for this target.') : tr('当前下载方式或固件不支持自动换板。', 'Automatic board changes are unavailable for this mode or firmware.') }}</p>
           <template v-if="packageModel">
             <label class="security-option count-toggle"><input v-model="trackPackage" :disabled="(!finiteQuota && (!counterEligible || counterSupport === false)) || (ispMode && effectiveAuto)" type="checkbox" data-testid="offline-count-track">{{ tr('限制成功次数（自动加密）', 'Limit successful runs (encrypt package)') }}</label>
@@ -1806,7 +1821,7 @@ onBeforeUnmount(() => {
           <span v-if="needsHpmFilenameUpdate" class="warning" data-testid="offline-hpm-filename-update">{{ tr('请升级下载器固件，以部署同名 .MKP 烧录包。', 'Update the probe firmware to deploy HPM jobs with the .MKP filename.') }}</span>
           <span v-else-if="directoryJob && featurePage != null && !(featurePage & 8)" class="muted">{{ tr('当前固件需在下载器屏幕上启动此目录中的任务。', 'Start this folder’s job on the probe screen with this firmware.') }}</span>
           <span v-if="directoryJob && deployedScriptName" class="muted">{{ deployedScriptName }}</span>
-          <button class="btn" data-testid="offline-trigger" :disabled="!canTrigger" @click="triggerOffline">{{ tr('触发测试', 'Run Test') }}</button>
+          <button class="btn" data-testid="offline-trigger" :disabled="!canTrigger" @click="triggerOffline">{{ effectiveAuto ? tr('测试一板', 'Test one board') : tr('触发测试', 'Run Test') }}</button>
         </div>
         <p v-if="ispMode && ispConnection !== 'idle'" role="status" data-testid="isp-connection" :class="ispConnection === 'waiting' ? 'bad' : 'ok'">
           <span aria-hidden="true">{{ ispConnection === 'waiting' ? '○' : '●' }}</span>

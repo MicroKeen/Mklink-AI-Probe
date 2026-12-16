@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { displayError, requestError } from '../../lib/requestError'
 import { computed, onUnmounted, ref, watch } from 'vue'
 import { tr } from '../../composables/useLanguage'
 import { frontendFetch } from '../../lib/frontendControl'
@@ -37,7 +38,7 @@ async function request(action: 'status' | 'submit', fields: Record<string, unkno
     body: JSON.stringify({ probe_id: props.probeId, ...fields }),
   })
   const data = await response.json()
-  if (!response.ok) throw new Error(typeof data.detail === 'string' ? data.detail : data.detail?.hint || data.detail?.message || `HTTP ${response.status}`)
+  if (!response.ok) throw new Error(requestError(data.detail, response.status, 'MKLink'))
   if (data.probe_id !== props.probeId || !/^[0-9A-F]{16}$/.test(data.uid))
     throw new Error(tr('下载器身份未确认，请重新选择。', 'Probe identity could not be confirmed. Select the probe again.'))
   return data
@@ -73,7 +74,7 @@ async function check(open = false) {
       message.value = ''
       confirmation.value = status
     }
-  } catch (error) { if (!disposed) message.value = String(error instanceof Error ? error.message : error) }
+  } catch (error) { if (!disposed) message.value = displayError(error) }
   finally { if (!disposed) loading.value = false }
 }
 function poll() {
@@ -97,7 +98,7 @@ async function answer(confirmed: boolean) {
     message.value = tr('正在等待下载器重启并核对结果。', 'Waiting for the probe to restart and report completion.')
     await request('submit', { ...p, confirm: true })
   } catch (error) {
-    if (!disposed) message.value = String(error instanceof Error ? error.message : error)
+    if (!disposed) message.value = displayError(error)
   } finally {
     if (!disposed) { loading.value = false; attempts = 0; poll() }
   }
