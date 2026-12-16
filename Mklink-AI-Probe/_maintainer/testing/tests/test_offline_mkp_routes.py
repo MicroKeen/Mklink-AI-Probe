@@ -703,6 +703,71 @@ def test_public_standalone_recovery_uses_only_the_authorized_option_recipe(proje
         assert submit().status_code == 422
 
 
+@pytest.mark.parametrize('model', ['V3', 'V4'])
+@pytest.mark.parametrize('source', ['upload', 'pack'])
+def test_custom_flm_uses_exact_bank_workspace_without_changing_payload(project, monkeypatch, tmp_path, model, source):
+    import hashlib
+    from mklink.cmsis_dap.algorithm_catalog import FlashAlgorithm
+    from mklink.flm_compiler import compile_flm
+
+    app, config, files = project
+    data = files[-1][1][1]
+    path = tmp_path / 'local.flm'
+    path.write_bytes(data)
+    digest = hashlib.sha256(data).hexdigest()
+    part = config['target_part']
+    token = 'custom:U1RNMzJGMTAzUkU:' + digest
+    custom = FlashAlgorithm(digest, part, 'local.FLM', 0x08000000, 4096, 0, 0, False,
+                            'custom-flm', 'local', token, custom_path=str(path), custom_sha256=digest)
+    def peer(base, size):
+        return FlashAlgorithm('other', part, 'different.FLM', 0x08000000, 4096, base, size,
+                              True, 'installed-pack', 'Example', 'different-token')
+    bank = [custom, peer(0x24000000, 4096), peer(0x24000000, 2048)]
+    _configure_offline_target_metadata(app, monkeypatch, algorithms=bank)
+    config['model'] = model
+    row = config['algorithms'][0]
+    row.update(source_kind=source, ram_base=0)
+    if source == 'pack':
+        row.pop('upload_index')
+        row.update(source_token=token)
+        files = files[:-1]
+    client = TestClient(app)
+    def submit():
+        return client.post('/api/offline-download/package?download=true',
+                           data={'config_json': json.dumps(config)}, files=files)
+    result = submit()
+    assert result.status_code == 200, result.text[:160] if not result.is_success else ''
+    expected = compile_flm(data, ram_start=0x24000000, ram_size=2048).to_mkla()
+    assert inspect_package(result.content)['algorithms'][0]['sha256'] == hashlib.sha256(expected).hexdigest()
+    bank.reverse()
+    assert submit().content == result.content
+    bank.append(peer(0x20000000, 8192))
+    assert 'Ambiguous target RAM' in submit().text
+    row['ram_base'] = 0x24000000
+    assert submit().content == result.content
+    row['ram_base'] = 0x20010000
+    assert 'No exact target RAM' in submit().text
+    row['ram_base'] = 0
+    bank[:] = [custom, peer(0x24000000, 128)]
+    assert '128 bytes available' in submit().text
+    bank[:] = [custom]
+    assert 'No exact target RAM' in submit().text
+
+
+def test_missing_or_mismatched_pack_token_cannot_borrow_workspace():
+    from mklink.offline_mkp import _workspace, OfflineDownloadError
+    peer = SimpleNamespace(flash_start=0x08000000, source_kind='installed-pack', source_token='known',
+                           ram_start=0x20000000, ram_size=8192)
+    selected = SimpleNamespace(flash_base=peer.flash_start, source_kind='pack', source_token='other',
+                               ram_base=peer.ram_start, file_name='local.FLM')
+    with pytest.raises(OfflineDownloadError, match='No exact target RAM'):
+        _workspace(selected, [peer], False)
+    selected.source_token = 'known'
+    selected.ram_base = 0
+    with pytest.raises(OfflineDownloadError, match='No exact target RAM'):
+        _workspace(selected, [peer], False)
+
+
 def test_algorithm_token_only_normalizes_part_letter_case():
     from mklink.offline_mkp import _same_algorithm_token
     from base64 import urlsafe_b64encode

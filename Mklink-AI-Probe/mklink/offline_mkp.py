@@ -74,6 +74,45 @@ def _same_algorithm_token(selected, catalog_token):
             and target_from_source_token(selected).casefold() == target_from_source_token(catalog_token).casefold())
 
 
+def _workspace(selected, catalog, external):
+    """Keep FLM identity and Flash limits separate from the source of RAM bounds."""
+    bank = [item for item in catalog if item.flash_start == selected.flash_base]
+    records = bank
+    if selected.source_kind == 'pack':
+        records = [item for item in bank if _same_algorithm_token(selected.source_token, item.source_token)]
+
+    # CustomFlmRecord stores Flash geometry only. Older clients also pass its
+    # zero placeholder when re-uploading that file. Never substitute another
+    # algorithm for a missing Pack token, or override a configured RAM base.
+    custom = (selected.source_kind == 'pack' and len(records) == 1
+              and getattr(records[0], 'source_kind', None) == 'custom-flm'
+              and records[0].ram_size == 0)
+    upload = selected.source_kind == 'upload'
+    start = selected.ram_base
+    if custom or upload:
+        peers = [item for item in bank if getattr(item, 'source_kind', None) != 'custom-flm']
+        if not start:
+            windows = {(item.ram_start, getattr(item, 'processor', None))
+                       for item in peers if item.ram_size > 0}
+            if len(windows) > 1:
+                raise OfflineDownloadError(f'Ambiguous target RAM workspace for {selected.file_name}')
+            if windows:
+                start, _ = windows.pop()
+        workspace = [item for item in peers if item.ram_start == start]
+        # A custom memory map may shadow a smaller device bank. Keep both limits.
+        records = records + workspace if custom else workspace
+    else:
+        records = [item for item in records if item.ram_start == start]
+        workspace = records
+    if external and upload and not records:
+        # An explicit board loader can cover external memory absent from the DFP.
+        workspace = [item for item in catalog if item.ram_start == start and item.ram_size > 0
+                     and getattr(item, 'source_kind', None) != 'custom-flm']
+    if not workspace or any(item.ram_size <= 0 for item in workspace):
+        raise OfflineDownloadError(f'No exact target RAM workspace for {selected.file_name}')
+    return records, start, min(item.ram_size for item in workspace)
+
+
 def _can_fill_flash_pages(algorithm, file_name, records, regions, board_external):
     """Accept the validated firmware window, including an external board loader."""
     start = algorithm.flash_base
@@ -144,19 +183,10 @@ def compile_project(payload, config, firmware_sources, algorithm_sources, servic
 
     for firmware, selected, additions in image_parts():
         if selected.id not in groups:
-            records = [item for item in catalog if item.flash_start == selected.flash_base
-                       and item.ram_start == selected.ram_base]
-            if selected.source_kind == 'pack':
-                records = [item for item in records if _same_algorithm_token(selected.source_token, item.source_token)]
-            # An explicitly supplied board loader can describe external memory absent from the MCU DFP.
             external = 0x60000000 <= selected.flash_base < 0xA0000000
-            workspace = records
-            if external and not records and selected.source_kind == 'upload':
-                workspace = [item for item in catalog if item.ram_start == selected.ram_base and item.ram_size > 0]
-            if not workspace or any(item.ram_size <= 0 for item in workspace):
-                raise OfflineDownloadError(f'No exact target RAM workspace for {selected.file_name}')
-            algorithm = compile_flm(algorithm_sources[selected.id].read_bytes(), ram_start=selected.ram_base,
-                                    ram_size=min(item.ram_size for item in workspace))
+            records, ram_start, ram_size = _workspace(selected, catalog, external)
+            algorithm = compile_flm(algorithm_sources[selected.id].read_bytes(), ram_start=ram_start,
+                                    ram_size=ram_size)
             region_end = next((end for start, end in flash_ranges if start <= selected.flash_base < end), None)
             board_external = (external and selected.source_kind == 'upload') or (
                 selected.source_kind == 'pack' and records and selected.flash_base >= 0x60000000)
