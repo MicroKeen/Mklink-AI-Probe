@@ -282,16 +282,24 @@ Function PageReinstall
     !endif
     ${NSD_OnClick} $R3 PageReinstallUpdateSelection
 
-    ; Check the first radio button if this the first time
-    ; we enter this page or if the second button wasn't
-    ; selected the last time we were on this page
+    ; Prefer an in-place NSIS upgrade. Preserve an explicit choice on Back,
+    ; the same-version repair default and mandatory WiX migration.
+    ${If} $ReinstallPageCheck == ""
+    ${AndIf} $R0 == 1
+    ${AndIf} $WixMode != 1
+      StrCpy $ReinstallPageCheck 2
+    ${EndIf}
     ${If} $ReinstallPageCheck <> 2
       SendMessage $R2 ${BM_SETCHECK} ${BST_CHECKED} 0
     ${Else}
       SendMessage $R3 ${BM_SETCHECK} ${BST_CHECKED} 0
     ${EndIf}
 
-    ${NSD_SetFocus} $R2
+    ${If} $ReinstallPageCheck == 2
+      ${NSD_SetFocus} $R3
+    ${Else}
+      ${NSD_SetFocus} $R2
+    ${EndIf}
     nsDialogs::Show
   ${EndIf}
 FunctionEnd
@@ -632,16 +640,15 @@ Section WebView2
 SectionEnd
 
 Section Install
-  SetOutPath $INSTDIR
-
   !ifmacrodef NSIS_HOOK_PREINSTALL
     !insertmacro NSIS_HOOK_PREINSTALL
+  !else
+    SetOutPath $INSTDIR
   !endif
 
   !insertmacro CheckIfAppIsRunning "${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
 
-  ; Copy main executable
-  File "${MAINBINARYSRCPATH}"
+  !insertmacro MKLINK_REPLACE_MAIN "${MAINBINARYSRCPATH}" "${MAINBINARYNAME}.exe"
 
   ; Copy resources
   {{#each resources_dirs}}
