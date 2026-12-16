@@ -4,7 +4,7 @@
 
 ## 版本定位
 
-2026-12-12 核对官方 `microkeen/main`、Git 标签所指的提交和腾讯云 [stable 清单](https://download.microkeenai.com/mklink/stable/latest.json)。上位机 0.5.5 覆盖 Windows x64、Linux x64、macOS Intel/Apple Silicon、完整 Skill。Web 嵌在包内，远端现场服务另验。渠道和发布状态以对应日期回执为准。
+2026-12-16 核对 [0.5.6 正式版](../verification/v056-release-handoff.md)的标签、腾讯云和 GitHub 清单。覆盖 Windows x64、Linux x64、macOS Intel 与 Apple Silicon、完整 Skill。桌面与 Skill 内含 Web，现场代理独立提供 Windows 便携包。
 
 | 可复现版本 | 提交 | 与本规格有关的变化及定位 |
 |---|---|---|
@@ -15,16 +15,16 @@
 | 0.5.3 | `1f12602e` | [正式安装](../verification/v053-release-install.md)、原生握手、私有设置、固定槽与命名作业 |
 | 0.5.4 候选 | `0990da77`、`354b04f6`、`3f524f99`、`c155c5bb`、`008418cf` | 依次为早期计数语义、Windows 和 Skill 候选、Linux 测试包、开始前重检、重复点击测试。远端无 v0.5.4 正式标签。其他私发包需原摘要，不能只按版本合并。 |
 | 0.5.5 正式 | `63c373cc` 准备，`51ec0b1d`、`3324c0ab`、`88629462` 等合入 `6541a90b` | [正式说明](../../references/release-notes-v0.5.5.md)，重点复核 P08、P16–23、A103、A110–112。`formal/channel-receipt.json` 记录双源校验。 |
-| 0.5.6 开发 | 从 `6541a90b` 分出，实测 `4c028041`，安装 `0a68b02b` | [本机 Windows 及完整 Skill](watch-prepare.md#056-本地安装与联合复测)已更新，尚未发布。 |
+| 0.5.6 正式 | 开发实测 `4c028041`，覆盖安装及制包修复 `10ab1be4`，正式 `b11178e2` | [功能和实板验证](../verification/v056-overwrite-flm.md)、[正式包与双源验收](../verification/v056-release-handoff.md)。同版本开发包需比对摘要。 |
 
 ## 配套固件与已证明范围
 
-下表以 [UF2 清单](https://download.microkeenai.com/mklink/firmware/latest.json) 和 `formal/firmware-provenance.json` 的**发布文件**为准。构建提交、发布标签和主线合并提交可不同。完整 SHA-256 用于辨别同名候选。产品码与能力页按 P01 读取，不能按容量、版本字符串或 Family ID 单独选固件。
+下表以 [UF2 清单](https://download.microkeenai.com/mklink/firmware/latest.json) 和 [正式包验收](../verification/v056-release-handoff.md) 的**发布文件**为准。构建提交、发布标签和主线合并提交可不同。完整 SHA-256 用于辨别同名候选。产品码与能力页按 P01 读取，不能按容量、版本字符串或 Family ID 单独选固件。 8.3 为 12 月 15 日晚的 SWDR 构建，表内历史实测仍以原测试版本为准。
 
 | 项目 | 普通 V3 | 普通 V4 | 专用 HPMLink |
 |---|---|---|---|
-| 版本 / 构建源码 | V3.8.2 / `6fc8ffc9` | V4.8.2 / `dba0c9ce` | V4.8.2 / `5b64b9e1` |
-| UF2 的 SHA-256 | `a046c30335e3a46502e7d988a4c5bddbb5400932a945db7705c4882e0e8e6a8d` | `efd6c1e224f920020d64283a1d0340a25aefb73244a66ff0222297c81a7dc6f7` | `680a5d443bbc4821d1415c8c073c4d9bafe6a551c7c8a5e74db9371b203462b8` |
+| 版本 / 构建源码 | V3.8.3 / `cc1b1df4` | V4.8.3 / `03a3008f` | V4.8.3 / `03a3008f` |
+| UF2 的 SHA-256 | `9d0c2d1565ba0c977152f7f31fb18d736570e48c4e6fc0c4d48d62f721b41a2b` | `58c3202dfbfbb902e5fb4eafd20e1d27217bfee7e8e66b7a08064b12f35578b3` | `9eaeaf807ce0a1682aca1db023359280263852a2808078d7d7995e200e1ebc30` |
 | 作业与提示 | 根槽、按键、灯，无屏 | 一级命名目录、屏幕、背光 | 独立镜像，一级命名目录、屏幕、背光 |
 | ARM SWD 16/32 混采 | 按能力，SW10 板测为 3.8.1 测试版 | 按能力，4.8.2 板测 | 按能力，4.8.2 独立板测 |
 | 绑定加密限次 | 按能力，V3 历史实板 | 按能力，普通 V4 独立记录 | 按能力，H743 有实板和一次回执异常 |

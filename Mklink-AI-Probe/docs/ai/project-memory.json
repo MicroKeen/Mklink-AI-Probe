@@ -4,36 +4,45 @@
   "repository": {
     "url": "https://github.com/MicroKeen/Mklink-AI-Probe",
     "project_root": "Mklink-AI-Probe",
-    "branch": "codex/v0.5.6-flm-workspace",
-    "head": "0.5.6 的 10ab1be4 已本地安装，后续归档验证结果。",
-    "remote_head": "基于 microkeen/main 的 74b16e9a。",
-    "working_tree": "在独立导出副本中构建及验证，原工作区和恢复备份保持不变。"
+    "branch": "main",
+    "head": "0.5.6 正式标签与发布源码均为 b11178e2。",
+    "remote_head": "已合入 PR #111 和 #112。发布后文档通过单独的 PR 归档。",
+    "working_tree": "正式包从已合并的 main 构建。后续工作从最新 microkeen/main 建分支，旧工作副本和恢复备份独立保留。"
   },
   "mission": {
     "product": "维护 MKLink 烧录、调试、桌面/Web、Skill/CLI/MCP。"
   },
   "current_session": {
-    "current_task": "[覆盖安装与脱机制包](../verification/v056-overwrite-flm.md)已验证两次原位覆盖、四种芯片 V3/V4 制包和 H743 在线烧录、MKP 恢复、RTT 与 SuperWatch 并发。PY32 待实板验证，真实 UAC 交互未验。",
-    "status": "Windows 桌面和完整 Skill 已覆盖为 0.5.6 的 10ab1be4，未发布。[V3 自动换板](../spec/probes-cases.md#v3-自动换板开发验证)需固件能力位。[原 0.5.6 性能复测](../spec/watch-prepare.md#056-本地安装与联合复测)首次开采多等约 4 ms。[错误说明](../spec/runtime.md#面向用户的错误说明)保留故障码。detail=7 不能定位具体复位步骤。N32G031K8 待现场复核。[Keil 重载](../spec/keil-refresh.md)已验证真实编译文件，实板首组新值待验。"
+    "current_task": "[0.5.6 正式发布验收](../verification/v056-release-handoff.md)完成。后续按客户复现情况复核 PY32 实板烧录、N32 复位和极快重复搜索时的提示。",
+    "status": "腾讯云和 GitHub 已同步桌面、Web、完整 Skill、现场代理及三款 8.3 固件。V2 保持 2.9.5。Windows 已完成覆盖安装。H743 功能回归使用较早的固件，最终三款固件未重做长稳测试。Windows 首次启动 SuperWatch 可能增加约 4 ms。detail=7 无法单独定位复位阶段。"
   },
   "milestones": [
     {
+      "name": "0.5.6 与 V3.8.3、V4.8.3",
+      "status": "已发布",
+      "notes": "[正式版](https://github.com/MicroKeen/Mklink-AI-Probe/releases/tag/v0.5.6)覆盖 Windows x64、Linux x64、macOS Intel 和 Apple Silicon。8 个包均核对 SVD、HPM 寄存器描述及 FLM。固件选择见[版本与产品](../spec/versions.md)。"
+    },
+    {
       "name": "上位机与完整 Skill 0.5.5",
       "status": "已发布",
-      "notes": "[PR #107](https://github.com/MicroKeen/Mklink-AI-Probe/pull/107) 已合入。[版本与产品](../spec/versions.md)列出正式 UF2、构建来源、主机候选和兼容范围。"
+      "notes": "[PR #107](https://github.com/MicroKeen/Mklink-AI-Probe/pull/107) 已合入。历史版本的正式固件及兼容范围见[0.5.5 规格快照](https://github.com/MicroKeen/Mklink-AI-Probe/blob/74b16e9a/Mklink-AI-Probe/docs/spec/versions.md)。"
     },
     {
       "name": "上位机与完整 Skill 0.5.3",
       "status": "已发布",
-      "notes": "[PR #105](https://github.com/MicroKeen/Mklink-AI-Probe/pull/105) 已合入。Windows x64、Linux x64、macOS Intel / Apple Silicon 与完整 Skill 已同步到[腾讯云](https://download.microkeenai.com/)和 [GitHub](https://github.com/MicroKeen/Mklink-AI-Probe/releases/tag/v0.5.3)。功能变化见[更新日志](../releases/v0.5.3.md)。"
+      "notes": "[PR #105](https://github.com/MicroKeen/Mklink-AI-Probe/pull/105) 已合入。Windows x64、Linux x64、macOS Intel / Apple Silicon 与完整 Skill 已同步到[腾讯云](https://download.microkeenai.com/)和 [GitHub](https://github.com/MicroKeen/Mklink-AI-Probe/releases/tag/v0.5.3)。功能变化见[更新日志](../releases/v0.5.3.md)。 双源完整下载校验通过。Windows 已在本机覆盖安装并从原快捷方式启动，0.5.2 桌面能收到升级提示。完整 Skill 经主源及备用源升级，保留用户文件，MCP 验证通过。[跨平台构建](https://github.com/MicroKeen/Mklink-AI-Probe/actions/runs/47673023777) · [签名更新验收](https://github.com/MicroKeen/Mklink-AI-Probe/actions/runs/47676261239)。"
     },
     {
-      "name": "下载器固件",
+      "name": "8.0 固件历史记录",
       "status": "已发布",
       "notes": "普通 V3 为 V3.8.0，普通 V4 和 HPMLink 为 V4.8.0，两款 V4 各有独立 UF2。见[公开固件](https://github.com/MicroKeen/Mklink-AI-Probe/releases/tag/firmware-assets)。"
     }
   ],
   "verification": [
+    {
+      "area": "0.5.6 正式包与固件",
+      "result": "[验收记录](../verification/v056-release-handoff.md)列出正式文件哈希、三平台签名更新、芯片资料及实测边界。双端各 20 个文件均逐字节回读。Windows 与本机完整 Skill 已覆盖，新启动的 MCP 报告 0.5.6。 [覆盖安装和 H743](../verification/v056-overwrite-flm.md)与 [Windows 采集](../spec/watch-prepare.md#056-本地安装与联合复测)分别记录测试版本和实板范围。"
+    },
     {
       "area": "0.5.6 开发版 · V3 脱机、故障提示、符号重载及采集",
       "result": "[V3 固定槽](../spec/probes-cases.md#v3-自动换板开发验证)由 Edge 和 CLI 生成相同普通包。固件会话验证旧版拒绝、模型按键换板、开发板 USB 只执行一板、计数及全片读回。机身短按后再接同板自动继续，最终固件长按退出后第一次握手正常。恢复原作业且未触发。安装后双端 MCP 和制包已核对。主机见 F:/MKLink-Build/v3-auto-board-20261213/验证.md，台架见 F:/MKLink-Build/v3-auto-1213/验收报告.md。[SuperWatch 接收复测](../spec/watch-prepare.md)含原补丁与集成版本两轮。0.5.6 在 39 个受控停顿窗口中最大间隔 92 µs。完整 Skill 在普通 V3、V4 上各三次启停，最长 44、49 µs。原始证据见 F:/MKLink-Build/reports/v056-local-0a68b02b/ 和 F:/MKLink-Build/superwatch83/。[旧版报错复测](../spec/runtime-cases.md#旧版报错复测)覆盖请求、状态、故障码和结果不明时的单次提交。截图和测试报告在 F:/MKLink-Build/v056-spec/user-errors/。[Keil 复测](../spec/keil-refresh.md)比较 H743、F103RE 解析及目录内容，缩短变更提示等待，保留手动重载、占用与旧代次写入检查。[基线证据](../spec/verification.md)含桌面、完整包、MCP 和 Edge。[入口验收](../spec/runtime-cases.md)含重检镜像与共享停止。[H05 和 Edge Worker 对照](../spec/ring-results.md)中追加与快照中位耗时降低，整窗提取受运行顺序影响，汇总中位与 P95 上升，尚未确认无损。"
@@ -59,10 +68,6 @@
       "result": "V3 + XMC4800-E196x2048 的内置目录名和厂商 DFP 名生成相同的合成样包（CRC32 C5912176），V4 同芯片和 V3 F144 对照包与 10aa9790 基线逐字节一致。444 项相关测试通过。固件模型在命令和按键入口均先校验 SCU_IDCHIP，随后完成准备复位和擦写；错误芯片 ID 在复位前退出。旧 V3.8.0 解析器拒绝新包。注入读取 DHCSR、等待停核和停核复核故障可区分三个阶段。"
     },
     {
-      "area": "正式包",
-      "result": "双源完整下载校验通过。Windows 已在本机覆盖安装并从原快捷方式启动；0.5.2 桌面能收到升级提示。完整 Skill 经主源及备用源升级，保留用户文件，MCP 验证通过。[跨平台构建](https://github.com/MicroKeen/Mklink-AI-Probe/actions/runs/47673023777) · [签名更新验收](https://github.com/MicroKeen/Mklink-AI-Probe/actions/runs/47676261239)。"
-    },
-    {
       "area": "连续记录",
       "result": "RTT 默认采集取消 24 小时时限；RTT、UART、SuperWatch 在后台电脑本地日期变化后，收到下一条数据时切换日志。已用模拟输入跨过实际零点，48 小时场景使用模拟时钟。[跨日验收](../verification/v053-daily-capture.md)。"
     }
@@ -80,7 +85,7 @@
     "有现场复现或发布验收需要时，先核对台架使用权和镜像，再测重载后首组有效值、串口助手与 RTT 并发。按[原工况](../spec/performance.md)复测整窗选点、实际绘图、长录和资源峰值。",
     "用候选 V3 固件及含 XMC4800 制包修复的上位机，复测 XMC4800-E196x2048 的首次擦除、实际写入、回读与完成复位。联调用 MKP 为合成测试数据，仅用于模型。",
     "待用户用原始 HEX 和相同 FLM 在 V4 上复测部署到 U 盘、脱机烧录及校验。",
-    "固件、桌面或 Skill 的发布与签名另行授权。MCXA154 的复位反馈由下载器固件另行跟踪。"
+    "下一版本的签名与发布需要单独授权。MCXA154 的复位反馈由下载器固件另行跟踪。"
   ],
   "known_limits": [
     "Linux/macOS 原生签名更新已有 CI 验收；实物 USB、Gatekeeper 首装和交互式提权仍待验证。Windows 使用 Tauri 更新签名，macOS 正式包未经 Apple 公证。",
