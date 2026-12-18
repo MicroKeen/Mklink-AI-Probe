@@ -1,20 +1,20 @@
 {
   "schema_version": 1,
-  "updated_at": "2026-12-16",
+  "updated_at": "2026-12-18",
   "repository": {
     "url": "https://github.com/MicroKeen/Mklink-AI-Probe",
     "project_root": "Mklink-AI-Probe",
-    "branch": "main",
-    "head": "0.5.6 正式标签与发布源码均为 b11178e2。",
-    "remote_head": "已合入 PR #111 和 #112。发布后文档通过单独的 PR 归档。",
-    "working_tree": "正式包从已合并的 main 构建。后续工作从最新 microkeen/main 建分支，旧工作副本和恢复备份独立保留。"
+    "branch": "codex/v0.5.7-development",
+    "head": "界面实现 4d4f22d7，正式版仍为 0.5.6（b11178e2）。",
+    "remote_head": "基于 microkeen/main 的 6bafdc2b 开发，功能提交已推送到同名分支。",
+    "working_tree": "独立工作树，保留原有源码、资源及 stash。未更新正式包和跟踪的 gui/dist。"
   },
   "mission": {
     "product": "维护 MKLink 烧录、调试、桌面/Web、Skill/CLI/MCP。"
   },
   "current_session": {
-    "current_task": "[0.5.6 正式发布验收](../verification/v056-release-handoff.md)完成。后续按客户复现情况复核 PY32 实板烧录、N32 复位和极快重复搜索时的提示。",
-    "status": "腾讯云和 GitHub 已同步桌面、Web、完整 Skill、现场代理及三款 8.3 固件。V2 保持 2.9.5。Windows 已完成覆盖安装。H743 功能回归使用较早的固件，最终三款固件未重做长稳测试。Windows 首次启动 SuperWatch 可能增加约 4 ms。detail=7 无法单独定位复位阶段。"
+    "current_task": "0.5.7 开发分支已完成[小窗布局与多图实测](../verification/v057-responsive-layout.md)，等待评审。发布基线见[0.5.6 验收](../verification/v056-release-handoff.md)。",
+    "status": "GUI 1,642 项通过。Web 与 Windows 桌面均通过 V4.8.3 和 STM32H7 四通道实测。多图联动按最新采样点的相对时间计算。未覆盖安装、合并或发布。原有 PY32、N32、快速重复搜索和固件长稳待复核项仍保留。"
   },
   "milestones": [
     {
