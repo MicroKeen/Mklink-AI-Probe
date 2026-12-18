@@ -27,7 +27,8 @@
 
 <script setup lang="ts">
 import type { SemanticExecutionContext } from '../../lib/frontendControl'
-import { mountDetailsMenu } from '../../lib/detailsMenu'
+import { display } from '../../composables/useDisplayLayout'
+import { mountAnchoredPopover, mountDetailsMenu } from '../../lib/detailsMenu'
 
 import { ref, nextTick, onMounted, onUnmounted, watch } from 'vue'
 import { useBinaryStream } from '../../composables/useBinaryStream'
@@ -74,6 +75,7 @@ const getViewer = () => (window as any).__waveformViewers?.[viewerKey]
 const recordingControl = ref<any>()
 const viewError = ref('')
 const container = ref<HTMLDivElement>()
+let disposeToolbar: (() => void) | undefined
 let disposeLogMenu: (() => void) | undefined
 let mountedContainer: HTMLDivElement | undefined
 const recordHost = ref<HTMLElement>()
@@ -141,8 +143,9 @@ async function openCacheMenu(event: MouseEvent) {
   await nextTick()
   const menu = cacheMenu.value
   if (!menu) return
-  menuAt.value = { left: Math.max(0, Math.min(event.clientX, window.innerWidth - menu.offsetWidth)) + 'px',
-    top: Math.max(0, Math.min(event.clientY, window.innerHeight - menu.offsetHeight)) + 'px' }
+  const zoom = display.scale / 100
+  menuAt.value = { left: Math.max(0, Math.min(event.clientX / zoom, window.innerWidth / zoom - menu.offsetWidth)) + 'px',
+    top: Math.max(0, Math.min(event.clientY / zoom, window.innerHeight / zoom - menu.offsetHeight)) + 'px' }
   menu.querySelector('button')?.focus()
 }
 function closeCacheMenu() { menuAt.value = undefined }
@@ -608,6 +611,7 @@ onUnmounted(() => {
   el?.removeEventListener('mklink:replay-panes', onReplayPanes)
   el?.removeEventListener('mklink:visibility', onVisibility)
   disposeReplay?.()
+  disposeToolbar?.()
   disposeLogMenu?.()
   disposed = true
   document.removeEventListener('pointerdown', dismissOutside, true)
@@ -669,6 +673,74 @@ function compactSuperwatchControls(el: HTMLElement): void {
   extra.className = 'watch-extra-actions'
   actions.prepend(extra)
   actionsHost.value = extra
+  const more = document.createElement('button')
+  more.type = 'button'
+  more.className = 'panel-btn watch-more'
+  more.textContent = '•••'
+  const secondary = actions as HTMLElement
+  const buffer = control.querySelector('#buffer-input')!
+  const bufferGroup = document.createElement('span')
+  bufferGroup.className = 'watch-buffer-settings'
+  const bufferLabel = control.querySelector('label')!
+  buffer.before(bufferGroup)
+  bufferGroup.append(bufferLabel, buffer, control.querySelector('.buffer-unit')!,
+    control.querySelector('#buffer-memory-estimate')!, control.querySelector('#btn-apply-buffer')!)
+  row.append(more)
+  const setTitle = () => {
+    more.title = tr('更多波形工具', 'More waveform tools')
+    more.setAttribute('aria-label', more.title)
+  }
+  setTitle()
+  const stopLabel = watch(language, setTitle)
+  let compact = false
+  let popup: ReturnType<typeof mountAnchoredPopover> | undefined
+  function hide() { more.setAttribute('aria-expanded', 'false') }
+  hide()
+  more.onclick = () => {
+    if (more.getAttribute('aria-expanded') === 'true') { popup?.close(); return }
+    popup?.show()
+    more.setAttribute('aria-expanded', 'true')
+    secondary.querySelector<HTMLElement>('input, button:not(:disabled)')?.focus()
+  }
+  function fit() {
+    if (!el.clientWidth || !el.clientHeight || secondary.contains(document.activeElement) || more === document.activeElement
+        || bufferGroup.contains(document.activeElement) || logs.open || dialog.open
+        || more.getAttribute('aria-expanded') === 'true') return
+    const next = el.clientWidth < (compact ? 1390 : 1350) || el.clientHeight < (compact ? 465 : 435)
+    if (compact === next) return
+    compact = next
+    row.classList.toggle('condensed', compact)
+    if (compact) {
+      secondary.prepend(bufferGroup)
+      popup = mountAnchoredPopover(more, secondary, hide)
+    } else {
+      popup?.dispose()
+      popup = undefined
+      secondary.removeAttribute('popover')
+      secondary.removeAttribute('style')
+      control.querySelector('#interval-group')!.before(bufferGroup)
+    }
+  }
+  const observer = new ResizeObserver(fit)
+  observer.observe(el)
+  const refit = () => void nextTick(fit)
+  function finishAction(event: MouseEvent) {
+    const target = (event.target as HTMLElement).closest('button')
+    if (!target || logs.contains(target) || target.id === 'btn-cursor-toggle' || bufferGroup.contains(target)) return
+    popup?.close()
+  }
+  secondary.addEventListener('click', finishAction)
+  row.addEventListener('focusout', refit)
+  dialog.addEventListener('close', refit)
+  fit()
+  disposeToolbar = () => {
+    popup?.dispose()
+    observer.disconnect()
+    secondary.removeEventListener('click', finishAction)
+    row.removeEventListener('focusout', refit)
+    dialog.removeEventListener('close', refit)
+    stopLabel()
+  }
 }
 
 function buildTemplate(mode: string): string {

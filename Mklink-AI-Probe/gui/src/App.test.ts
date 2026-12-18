@@ -1,7 +1,6 @@
 import { shallowMount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { nextTick, ref } from 'vue'
-import { readFileSync } from 'node:fs'
 import App from './App.vue'
 import VersionHistoryPopover from './components/VersionHistoryPopover.vue'
 import FirmwareUpdatePrompt from './components/FirmwareUpdatePrompt.vue'
@@ -67,6 +66,7 @@ function mountApp() {
   return shallowMount(App, {
     global: {
       stubs: {
+        ResponsiveStrip: false,
         DashboardView: true,
         StatusBar: true,
         ToastContainer: true,
@@ -235,15 +235,16 @@ describe('App version footer', () => {
     wrapper.unmount()
   })
 
-  it('contains the narrow-window header overflow guard', () => {
-    const source = readFileSync('src/App.vue', 'utf8')
-
-    expect(source).toContain('@media (max-width: 1120px)')
-    expect(source).toContain('grid-template-columns: auto minmax(0, 1fr)')
-    expect(source).toContain('.header-right .status-bar')
-    expect(source).toMatch(/\.header-right \.status-bar\s*\{[^}]*max-width:\s*100%[^}]*flex-wrap:\s*wrap/s)
-    expect(source).toMatch(/\.nav-tab\s*\{[^}]*white-space:\s*nowrap/s)
-    expect(source).toMatch(/@media \(max-width: 1120px\)[\s\S]*\.store-menu-panel\s*\{[^}]*position:\s*fixed[^}]*top:\s*46px[^}]*right:\s*8px/s)
+  it('retains all destinations and an explicit way back from collapsed navigation', async () => {
+    const wrapper = mountApp()
+    await wrapper.get('.strip-pin').trigger('click')
+    expect(wrapper.get('.strip-trigger').attributes('aria-expanded')).toBe('false')
+    await wrapper.get('.strip-trigger').trigger('click')
+    expect(wrapper.get('.strip-trigger').attributes('aria-expanded')).toBe('true')
+    expect(wrapper.findAll('.nav-tab')).toHaveLength(5)
+    await wrapper.get('.strip-viewport .strip-trigger').trigger('click')
+    expect(wrapper.get('.strip-pin').exists()).toBe(true)
+    wrapper.unmount()
   })
 
   it('does not mount route views or poll device state before the backend API is ready', async () => {

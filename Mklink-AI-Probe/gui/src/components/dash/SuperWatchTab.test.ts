@@ -109,7 +109,9 @@ describe('SuperWatchTab', () => {
     expect(wrapper.get('.superwatch-workspace').classes()).not.toContain('compact')
     expect(wrapper.get('.superwatch-workspace').classes()).not.toContain('catalog-hidden')
     expect(wrapper.get('.superwatch-workspace').attributes('style')).toContain('420px')
-    expect(wrapper.get('.workspace-actions').findAll('button')).toHaveLength(1)
+    expect(wrapper.get('.workspace-actions').findAll('button')).toHaveLength(2)
+    wrapper.get('[data-testid=arrange-waveforms]').element.dispatchEvent(new Event('click'))
+    expect(wrapper.emitted('arrange')).toHaveLength(1)
     expect(wrapper.find('#superwatch-speed').exists()).toBe(false)
     wrapper.unmount()
   })
@@ -176,4 +178,23 @@ describe('SuperWatchTab', () => {
     expect(wrapper.findComponent(SymbolVariablePanel).props('hiddenChannels')).toEqual(new Set())
     expect(wrapper.findComponent(WaveformViewer).props('hiddenChannels')).toEqual(new Set())
   })
+})
+
+it('keeps the signal catalog and viewer mounted while folded and surfaces symbol errors', async () => {
+  const wrapper = mount(SuperWatchTab, {
+    props: { deviceConnected:true, symbolError:'Missing test symbols' },
+    global: { stubs: { SymbolVariablePanel:true, PeripheralWatchPanel:true, WaveformViewer:true } },
+  })
+  try {
+    const pane = wrapper.get('.watch-catalog-pane').element
+    const viewer = wrapper.get('waveform-viewer-stub').element
+    const button = wrapper.get('[data-testid=toggle-signals]')
+    await button.trigger('click')
+    expect(button.attributes('aria-expanded')).toBe('false')
+    expect(wrapper.get('.symbol-warning').text()).toContain('Missing test symbols')
+    await button.trigger('click')
+    expect(button.attributes('aria-expanded')).toBe('true')
+    expect(wrapper.get('.watch-catalog-pane').element).toBe(pane)
+    expect(wrapper.get('waveform-viewer-stub').element).toBe(viewer)
+  } finally { wrapper.unmount() }
 })

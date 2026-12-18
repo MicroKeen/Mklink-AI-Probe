@@ -4472,6 +4472,31 @@ function clampAxisOffset(value) {
   return Math.max(0, Math.min(1, value));
 }
 
+// Live viewers may join at different times. Link span and lag from the
+// newest sample, never their local epochs, buffers, replay or acquisition.
+function linkedWorkbench() {
+  if (!IS_SUPERWATCH_MODE || replaySession || renderPaused || collectionState !== 'running') return null;
+  return root && root.closest && root.closest('.workbench[data-link-time="true"]');
+}
+function publishLiveViewport() {
+  var group = linkedWorkbench();
+  if (!group) return;
+  window.dispatchEvent(new CustomEvent('mklink:live-viewport', {detail: {
+    group: group, from: root, span: superwatchTimelineSpan, lag: superwatchTimelineLag
+  }}));
+}
+addViewerGlobalListener(window, 'mklink:live-viewport', function(event) {
+  var group = linkedWorkbench(), value = event.detail;
+  if (!group || !value || value.group !== group || value.from === root) return;
+  if (!(value.span === null || value.span === Infinity || (Number.isFinite(value.span) && value.span > 0))
+      || !Number.isFinite(value.lag) || value.lag < 0) return;
+  superwatchTimelineSpan = value.span;
+  superwatchTimelineLag = value.lag;
+  superwatchTimelineUserAdjusted = true;
+  drawChart();
+  drawMinimap();
+});
+
 function captureSuperwatchTimelineLag() {
   if (!IS_SUPERWATCH_MODE || collectionState !== 'running') return;
   var full = getFullTimeRange();
@@ -4482,6 +4507,7 @@ function captureSuperwatchTimelineLag() {
     : fullRange / timelineView.zoom;
   var available = Math.max(0, fullRange - visibleRange);
   superwatchTimelineLag = (1 - clampAxisOffset(timelineView.offset)) * available;
+  publishLiveViewport();
 }
 
 function zoomTimelineAt(clientX, deltaY) {
@@ -4650,6 +4676,7 @@ if (xAxisHit && yAxisHit) {
 
   xAxisHit.addEventListener('dblclick', function() {
     resetTimelineView();
+    publishLiveViewport();
     drawChart();
     drawMinimap();
     requestBinaryVisibleRangeAfterTimelineChange();
@@ -4726,7 +4753,8 @@ function drawChart() {
   var activePanes=activeWorkspacePanes();
   var workspaceWrap=document.getElementById('chart-wrap');
   if (activePanes && workspaceWrap) {
-    var desiredHeight=Math.max(240,activePanes.length*130)+'px';
+    // A single live plot must fit a compact grid cell, including the time axis.
+    var desiredHeight = Math.max(142, activePanes.length * 130) + 'px';
     if (workspaceWrap.style.minHeight!==desiredHeight) workspaceWrap.style.minHeight=desiredHeight;
   }
   if (!resize()) return;
@@ -6900,6 +6928,7 @@ async function executeSemanticAction(action, args, context) {
     if (args.offset !== undefined) timelineView.offset = args.offset;
     var full = getFullTimeRange(), span = superwatchTimelineSpan || (full.tMax - full.tMin) / timelineView.zoom;
     superwatchTimelineLag = Math.max(0, (full.tMax - full.tMin - span) * (1 - timelineView.offset));
+    publishLiveViewport();
     requestBinaryVisibleRangeAfterTimelineChange();
   } else if (action === 'waveform.y') {
     var y = args.name ? ensureChannelYState(args.name) : globalYView;

@@ -1,6 +1,7 @@
 <template>
-  <div ref="workspace" class="superwatch-workspace" :class="{ focused: focusMode }" :style="{ gridTemplateColumns: `${panelWidth}px 5px minmax(0, 1fr)` }">
-    <div class="watch-catalog-pane">
+  <div ref="workspace" class="superwatch-workspace" :class="{ focused: focusMode, 'catalog-folded': folded, 'catalog-overlay': overlay }"
+    :style="{ gridTemplateColumns: folded || overlay ? '24px minmax(0, 1fr)' : `${visibleWidth}px 6px minmax(0, 1fr)` }">
+    <div v-show="!folded" ref="catalogPane" class="watch-catalog-pane" @focusout="deferMeasure">
       <div v-if="replayChannels" class="replay-catalog">
         <strong>{{ tr('日志通道', 'Log channels') }}</strong>
         <form class="replay-group-editor" @submit.prevent="addReplayGroup">
@@ -46,12 +47,22 @@
         </template>
       </SymbolVariablePanel>
     </div>
-    <div class="workspace-resizer" role="separator" tabindex="0" aria-orientation="vertical"
-      :aria-valuenow="panelWidth" :aria-valuemin="280" :aria-valuemax="maxPanelWidth()"
+    <div class="catalog-edge">
+      <button type="button" class="catalog-toggle" data-testid="toggle-signals" :aria-expanded="!folded"
+        :title="toggleLabel" :aria-label="toggleLabel" @click="toggleCatalog">
+        <ChevronRight v-if="folded" :size="16" /><ChevronLeft v-else :size="16" />
+        <span v-if="folded">{{ tr('信号', 'Signals') }}</span>
+      </button>
+    </div>
+    <div v-show="!folded && !overlay" class="workspace-resizer" role="separator" tabindex="0" aria-orientation="vertical"
+      :aria-valuenow="visibleWidth" :aria-valuemin="280" :aria-valuemax="maxPanelWidth()"
       :aria-label="tr('调整变量目录宽度', 'Resize variable catalog')"
       :title="tr('拖动或使用方向键调整目录宽度', 'Drag or use arrow keys to resize catalog')"
       @mousedown.prevent="startResize" @keydown="resizeByKey"></div>
     <div class="waveform-pane">
+      <div v-if="folded && symbolError" class="symbol-warning" role="alert">
+        <button type="button" class="panel-btn" @click="toggleCatalog">{{ tr('查看符号文件', 'Show symbols') }}</button> {{ symbolError }}
+      </div>
       <div v-if="!panelId && watchProfile.profile.value?.path" class="profile-status" :title="watchProfile.profile.value.path">
         {{ watchProfile.saving.value ? tr('配置保存中', 'Saving settings') : tr('随 AXF/ELF 保存配置', 'Settings beside AXF/ELF') }}
         <span v-if="watchProfile.error.value" role="alert">{{ tr('配置未保存：', 'Settings not saved: ') }}{{ watchProfile.error.value }}</span>
@@ -77,6 +88,7 @@
         <template #actions>
           <span class="workspace-actions">
             <button type="button" class="panel-btn" @click="focusMode = !focusMode">{{ focusMode ? tr('退出专注', 'Exit focus') : tr('展开工作区', 'Focus workspace') }}</button>
+            <button v-if="!panelId" type="button" class="panel-btn" data-testid="arrange-waveforms" @click="$emit('arrange')">{{ tr('多图布局', 'Arrange plots') }}</button>
           </span>
         </template>
       </WaveformViewer>
@@ -90,7 +102,9 @@ import { frontendFetch as fetch } from '../../lib/frontendControl'
 
 import type { SemanticExecutionContext } from '../../lib/frontendControl'
 
-import { onBeforeUnmount, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
+import { ChevronLeft, ChevronRight } from '@lucide/vue'
+import { display, needsCollapse, type Placement } from '../../composables/useDisplayLayout'
+import { computed, nextTick, onBeforeUnmount, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
 import SymbolVariablePanel from './SymbolVariablePanel.vue'
 import PeripheralWatchPanel from './PeripheralWatchPanel.vue'
 import WaveformViewer from './WaveformViewer.vue'
@@ -100,6 +114,7 @@ import { DESKTOP_SETTINGS_STORAGE_KEY } from '../../lib/desktopSettings'
 import { domainAction, pathArg, boolArg, requireDomain, type DomainArgs } from '../../lib/domainActions'
 import { flushWatchProfile, useWatchProfile } from '../../composables/useWatchProfile'
 
+defineEmits<{ arrange: [] }>()
 const props = withDefaults(defineProps<{
   active?: boolean
   deviceConnected: boolean
@@ -117,12 +132,45 @@ const focusMode = ref(false)
 const symbolPanel = ref<InstanceType<typeof SymbolVariablePanel>>()
 const peripheralPanel = ref<InstanceType<typeof PeripheralWatchPanel>>()
 const waveformPanel = ref<InstanceType<typeof WaveformViewer>>()
-function exitFocus(event: KeyboardEvent) { if (event.key === 'Escape') focusMode.value = false }
+function exitFocus(event: KeyboardEvent) {
+  if (event.key !== 'Escape' || event.defaultPrevented || !props.active) return
+  if (overlay.value && !folded.value) toggleCatalog()
+  else focusMode.value = false
+}
 onMounted(() => window.addEventListener('keydown', exitFocus))
 onUnmounted(() => window.removeEventListener('keydown', exitFocus))
-const panelWidth = ref(340)
+const defaultWidth = 340
+const panelWidth = ref(defaultWidth)
+function resetCatalog() {
+  localPin.value = 'auto'
+  panelWidth.value = defaultWidth
+}
+onMounted(() => window.addEventListener('mklink:reset-display', resetCatalog))
+onUnmounted(() => window.removeEventListener('mklink:reset-display', resetCatalog))
 const workspace = ref<HTMLElement | null>(null)
 let workspaceObserver: ResizeObserver | undefined
+const available = ref(0)
+const catalogPane = ref<HTMLElement>()
+const autoFold = ref(false)
+const overlay = computed(() => available.value > 0 && available.value < 540)
+const localPin = ref<Placement>('auto')
+const pin = computed(() => props.panelId ? localPin.value : display.signals)
+const folded = computed(() => pin.value === 'auto' ? autoFold.value : pin.value === 'closed')
+const visibleWidth = computed(() => available.value ? Math.min(panelWidth.value, maxPanelWidth()) : panelWidth.value)
+const toggleLabel = computed(() => folded.value ? tr('展开信号与外设', 'Show signals & peripherals') : tr('收起信号与外设', 'Hide signals & peripherals'))
+function toggleCatalog() {
+  const value = folded.value ? 'open' : 'closed'
+  if (props.panelId) localPin.value = value
+  else display.signals = value
+}
+function measureWorkspace() {
+  const width = workspace.value?.clientWidth
+  if (!width) return
+  available.value = width
+  if (catalogPane.value?.contains(document.activeElement) || catalogPane.value?.querySelector('details[open],dialog[open]') || resizing) return
+  autoFold.value = needsCollapse(width, 850, autoFold.value)
+}
+function deferMeasure() { void nextTick(measureWorkspace) }
 const source = ref('variables')
 const latestValues = shallowRef<Record<string, number | boolean>>({})
 const replayChannels = shallowRef<string[] | null>(null)
@@ -185,7 +233,7 @@ watch(() => watchProfile.profile.value?.layout.revision, () => {
   if (props.panelId) return
   const saved = watchProfile.profile.value?.layout.layout
   if (!saved || !watchProfile.profile.value?.path || watchProfile.profile.value.available === false) return
-  panelWidth.value = clampPanelWidth(saved.panelWidth)
+  panelWidth.value = Math.max(280, saved.panelWidth)
   source.value = saved.source
   hiddenChannels.value = new Set(saved.hidden)
 }, { immediate: true })
@@ -197,6 +245,7 @@ watch([panelWidth, source, hiddenChannels], () => {
   } catch { /* Do not block the shared viewer when storage is unavailable. */ }
 })
 const snapshotPath = ref<string | null>(null)
+let resizing = false
 let resizeStartX = 0
 let resizeStartWidth = 0
 
@@ -217,13 +266,14 @@ function clearChannelVisibility(path: string): void {
 
 function startResize(event: MouseEvent): void {
   resizeStartX = event.clientX
-  resizeStartWidth = panelWidth.value
+  resizing = true
+  resizeStartWidth = visibleWidth.value
   document.addEventListener('mousemove', resizePanel)
   document.addEventListener('mouseup', stopResize, { once: true })
 }
 
 function resizePanel(event: MouseEvent): void {
-  panelWidth.value = clampPanelWidth(resizeStartWidth + event.clientX - resizeStartX)
+  panelWidth.value = clampPanelWidth(resizeStartWidth + Math.round((event.clientX - resizeStartX) * 100 / display.scale))
 }
 
 function maxPanelWidth(): number {
@@ -236,8 +286,8 @@ function clampPanelWidth(width: number): number {
 }
 
 function resizeByKey(event: KeyboardEvent): void {
-  if (event.key === 'ArrowLeft') panelWidth.value = clampPanelWidth(panelWidth.value - 40)
-  else if (event.key === 'ArrowRight') panelWidth.value = clampPanelWidth(panelWidth.value + 40)
+  if (event.key === 'ArrowLeft') panelWidth.value = clampPanelWidth(visibleWidth.value - 40)
+  else if (event.key === 'ArrowRight') panelWidth.value = clampPanelWidth(visibleWidth.value + 40)
   else if (event.key === 'Home') panelWidth.value = 280
   else if (event.key === 'End') panelWidth.value = maxPanelWidth()
   else return
@@ -245,11 +295,13 @@ function resizeByKey(event: KeyboardEvent): void {
 }
 
 onMounted(() => {
-  workspaceObserver = new ResizeObserver(() => { panelWidth.value = clampPanelWidth(panelWidth.value) })
+  workspaceObserver = new ResizeObserver(measureWorkspace)
   if (workspace.value) workspaceObserver.observe(workspace.value)
 })
 
 function stopResize(): void {
+  resizing = false
+  measureWorkspace()
   document.removeEventListener('mousemove', resizePanel)
 }
 
@@ -288,7 +340,7 @@ function catalog() {
 }
 function read() {
   const symbols = symbolPanel.value?.read?.(), peripherals = peripheralPanel.value?.read?.(), waveform = waveformPanel.value?.read?.()
-  const view = { source: source.value, panelWidth: panelWidth.value, hidden: [...hiddenChannels.value], symbols: symbols?.view, peripherals: peripherals?.view, waveform: waveform?.view }
+  const view = { ...(props.panelId ? { catalogPin: localPin.value } : {}), source: source.value, panelWidth: panelWidth.value, hidden: [...hiddenChannels.value], symbols: symbols?.view, peripherals: peripherals?.view, waveform: waveform?.view }
   return { view, source: source.value, focused: focusMode.value, panelWidth: panelWidth.value, hidden: [...hiddenChannels.value], snapshotPath: snapshotPath.value, symbols, peripherals, waveform }
 }
 async function execute(action: string, args: DomainArgs = {}, context?: SemanticExecutionContext) {
@@ -309,7 +361,8 @@ async function execute(action: string, args: DomainArgs = {}, context?: Semantic
 }
 function restore(view: DomainArgs) {
   if (view.source === 'variables' || view.source === 'peripherals') source.value = view.source
-  if (Number.isFinite(view.panelWidth)) panelWidth.value = clampPanelWidth(view.panelWidth)
+  if (props.panelId && ['open', 'closed', 'auto'].includes(view.catalogPin)) localPin.value = view.catalogPin
+  if (Number.isFinite(view.panelWidth)) panelWidth.value = Math.max(280, view.panelWidth)
   if (Array.isArray(view.hidden)) hiddenChannels.value = new Set(view.hidden.filter((path: unknown) => typeof path === 'string').slice(0, 500))
   if (view.symbols) symbolPanel.value?.restore(view.symbols)
   if (view.peripherals) peripheralPanel.value?.restore(view.peripherals)
@@ -320,7 +373,7 @@ defineExpose({ catalog, read, execute, restore })
 
 <style scoped>
 .panel-profile-actions { display:flex; align-items:center; flex-wrap:wrap; gap:8px; padding:8px 0; font-size:12px; }
-.focused { position:fixed; inset:0; z-index:900; background:var(--bg); height:100dvh !important; padding:8px; box-sizing:border-box; }
+.focused { position:fixed; inset:0; z-index:900; background:var(--bg); height:var(--app-height, 100dvh) !important; padding:8px; box-sizing:border-box; }
 .workspace-actions { display:inline-flex; flex-shrink:0; }
 
 .watch-catalog-pane { display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; }
@@ -340,6 +393,7 @@ defineExpose({ catalog, read, execute, restore })
 .watch-source-tabs button.active { color: var(--accent); box-shadow: inset 0 -2px var(--accent); }
 .superwatch-workspace {
   display: grid;
+  grid-template-rows: minmax(0, 1fr);
   width: 100%;
   height: 100%;
   min-height: 0;
@@ -362,12 +416,16 @@ defineExpose({ catalog, read, execute, restore })
 .profile-status { display:flex; flex-wrap:wrap; align-items:center; gap:8px; padding:4px 8px; color:var(--muted); font-size:12px; }
 .profile-status [role="alert"] { color:var(--danger, #f87e66); }
 
-@media (max-width: 760px) {
-  .superwatch-workspace {
-    grid-template-columns: 1fr !important;
-    grid-template-rows: minmax(220px, 38vh) minmax(360px, 1fr);
-    overflow: auto;
-  }
-  .workspace-resizer { display: none; }
-}
+.catalog-edge,.workspace-resizer { grid-column:2; grid-row:1; }
+.catalog-edge { position:relative; z-index:6; pointer-events:none; }
+.watch-catalog-pane { grid-row:1; grid-column:1; }
+.waveform-pane { grid-row:1; grid-column:3; }
+.catalog-toggle { position:absolute; top:50%; left:50%; transform:translate(-50%,-50%); display:flex; align-items:center; flex-direction:column; gap:4px; min-height:44px; justify-content:center; border-radius:6px; border:1px solid var(--border); color:var(--muted); background:var(--surface); cursor:pointer; pointer-events:auto; }
+.catalog-toggle:hover { color:var(--accent); border-color:var(--accent); }
+.catalog-toggle span { writing-mode:vertical-rl; font-size:12px; letter-spacing:1px; }
+.catalog-folded .catalog-toggle { padding:8px 2px; }
+:is(.catalog-folded,.catalog-overlay) .catalog-edge { grid-column:1; }
+:is(.catalog-folded,.catalog-overlay) .waveform-pane { grid-column:2; }
+.catalog-overlay .watch-catalog-pane { grid-column:2; z-index:5; background:var(--surface); overflow:auto; }
+.symbol-warning { padding:5px; color:var(--danger); font-size:12px; overflow-wrap:anywhere; max-height:25%; overflow:auto; }
 </style>

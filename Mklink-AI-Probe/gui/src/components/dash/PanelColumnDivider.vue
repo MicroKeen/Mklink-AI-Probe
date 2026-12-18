@@ -9,7 +9,7 @@ function start(e: PointerEvent) {
   const el = e.currentTarget as HTMLElement
   const grid = el.closest('.workbench-grid')
   if (e.button !== 0 || drag || !grid?.clientWidth) return
-  drag = { pointer: e.pointerId, x: e.clientX, width: props.width, step: grid.clientWidth / 12 }
+  drag = { pointer: e.pointerId, x: e.clientX, width: props.width, step: (grid.getBoundingClientRect().width || grid.clientWidth) / 12 }
   el.setPointerCapture(e.pointerId)
 }
 function bounded(n: number) { return Math.max(props.minimum, Math.min(props.maximum, n)) }

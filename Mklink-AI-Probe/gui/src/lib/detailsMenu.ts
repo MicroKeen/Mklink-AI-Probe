@@ -10,10 +10,13 @@ export function mountAnchoredPopover(summary: HTMLElement, menu: HTMLElement, on
     if (anchor.width === 0 && anchor.height === 0) { close(); return; }
     const box = menu.getBoundingClientRect();
     const { innerWidth, innerHeight } = summary.ownerDocument.defaultView || window;
+    const zoom = Number.parseFloat(getComputedStyle(menu.ownerDocument.documentElement).getPropertyValue('--ui-scale')) || 1;
+    menu.style.maxWidth = (innerWidth - 16) / zoom + 'px';
+    menu.style.maxHeight = (innerHeight - 16) / zoom + 'px';
     const left = anchor.left + box.width <= innerWidth - 8 ? anchor.left : anchor.right - box.width;
     const top = anchor.bottom + 4 + box.height <= innerHeight - 8 ? anchor.bottom + 4 : anchor.top - box.height - 4;
-    menu.style.left = `${Math.max(8, Math.min(left, innerWidth - box.width - 8))}px`;
-    menu.style.top = `${Math.max(8, Math.min(top, innerHeight - box.height - 8))}px`;
+    menu.style.left = `${Math.max(8, Math.min(left, innerWidth - box.width - 8)) / zoom}px`;
+    menu.style.top = `${Math.max(8, Math.min(top, innerHeight - box.height - 8)) / zoom}px`;
   }
   function show() {
       listen(summary.ownerDocument);

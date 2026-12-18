@@ -267,3 +267,25 @@ export function removePanel(layout: WorkbenchLayout, id: string) {
   detach(layout, id)
   layout.panels = layout.panels.filter(panel => panel.id !== id)
 }
+
+export const waveformPresets = { single: [1, 1], columns: [2, 1], rows: [1, 2], grid: [2, 2] } as const
+export type WaveformPreset = keyof typeof waveformPresets
+
+/** Arrange standalone plots. Preserve dock groups, view state, bindings and extra windows. */
+export function arrangeWaveforms(input: WorkbenchLayout, preset: WaveformPreset, signals: string[] = []) {
+  const layout = upgradeLayout(input)
+  const [cols, rows] = waveformPresets[preset]
+  const windows = visibleWindows(layout).sort((a,b) => a.y - b.y || a.x - b.x)
+  const plots = windows.filter(p => p.type === 'watch' && !dockFor(layout, p.id)).slice(0, cols * rows)
+  const rest = windows.filter(p => !plots.includes(p))
+  while (plots.length < cols * rows) {
+    const name = signals[plots.length]
+    plots.push(addPanel(layout, { type: 'watch', title: name && name.length <= 200 ? name : 'SuperWatch ' + (plots.length + 1), signals: name ? [name] : [] }))
+  }
+  const h = 8 / rows
+  plots.forEach((p,i) => Object.assign(p, { w: 12 / cols, h, x: i % cols * (12 / cols), y: Math.floor(i / cols) * h }))
+  // Translate the remaining windows as a block so repeated presets never push them off the grid.
+  const offset = 8 - (rest[0]?.y ?? 8)
+  for (const panel of rest) panel.y += offset
+  return validateLayout(layout)
+}

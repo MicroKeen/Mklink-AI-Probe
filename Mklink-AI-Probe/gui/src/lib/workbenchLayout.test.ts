@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { addPanel, migrateLegacyWorkbench, placePanel, validateLayout, upgradeLayout, dockPanel, undockPanel, removePanel, moveWindow, splitPanels, windowPanel, type WorkbenchLayout } from './workbenchLayout'
+import { arrangeWaveforms, addPanel, migrateLegacyWorkbench, placePanel, validateLayout, upgradeLayout, dockPanel, undockPanel, removePanel, moveWindow, splitPanels, windowPanel, type WorkbenchLayout } from './workbenchLayout'
 
 describe('composable layouts', () => {
   it('upgrades old overlapping windows without overwriting the original configuration', () => {
@@ -103,4 +103,38 @@ it('pairs separated windows, snaps a shared divider and preserves dock members a
   expect(() => splitPanels(layout, left.id, right.id, 9)).toThrow()
   expect(() => splitPanels(layout, rtt.id, right.id)).toThrow()
   expect(JSON.stringify(validateLayout(layout))).toBe(before)
+})
+
+describe('waveform arrangements', () => {
+  it('keeps identities, sources, dock groups and the input layout across all four presets', () => {
+    let layout = upgradeLayout({ version: 1, revision: 7, panels: [] })
+    const a = addPanel(layout, { type: 'watch', title: 'A', signals: ['rpm'] })
+    a.view = { paused: true, legend: true }
+    const b = addPanel(layout, { type: 'variables', title: 'B' })
+    const c = addPanel(layout, { type: 'log', title: 'C' })
+    dockPanel(layout, b.id, c.id)
+    const original = JSON.stringify(layout)
+    let next = arrangeWaveforms(layout, 'grid', ['rpm', 'temperature', 'volts', 'amps'])
+    expect(JSON.stringify(layout)).toBe(original)
+    expect(next.panels.filter(p => p.type === 'watch').map(p => [p.x,p.y,p.w,p.h])).toEqual([
+      [0,0,6,4],[6,0,6,4],[0,4,6,4],[6,4,6,4],
+    ])
+    expect(next.panels.at(-1)?.source.signals).toEqual(['amps'])
+    for (const preset of ['rows','columns','single','grid'] as const) {
+      layout = arrangeWaveforms(next, preset)
+      expect(layout.panels).toHaveLength(6)
+      expect(layout.panels[0]).toMatchObject({ id:a.id, source:a.source, view:a.view })
+      expect(layout.docks).toEqual(next.docks)
+      expect(layout.revision).toBe(7)
+      expect(arrangeWaveforms(layout, preset)).toEqual(layout)
+      next = layout
+    }
+  })
+  it('leaves a full workspace alone when a preset needs more slots', () => {
+    const layout = upgradeLayout({ version: 1, revision: 1, panels: [] })
+    for(let i=0;i<32;i++) addPanel(layout, {type:'variables', title:String(i)})
+    const copy = JSON.stringify(layout)
+    expect(() => arrangeWaveforms(layout, 'grid')).toThrow(/32/)
+    expect(JSON.stringify(layout)).toBe(copy)
+  })
 })

@@ -393,3 +393,20 @@ it('places each Agent message at its owning panel without moving keyboard focus'
     expect(article.find('[role="alert"]').exists()).toBe(false)
   } finally { wrapper.unmount() }
 })
+
+it('arranges and undoes live plots without replacing the original viewer or saving automatically', async () => {
+  const wrapper = mount(WorkbenchTab, { props:{ deviceConnected:true, symbolLoaded:true }, attachTo:document.body })
+  try {
+    await flushPromises()
+    await wrapper.vm.execute('panel.add', {type:'watch', title:'Existing', signals:['rpm']})
+    await nextTick()
+    const original = wrapper.get('.panel-fixture').element
+    await wrapper.get('[data-testid=waveform-presets]').setValue('grid')
+    expect(wrapper.findAll('.panel-fixture')).toHaveLength(4)
+    expect(wrapper.get('.panel-fixture').element).toBe(original)
+    await wrapper.get('[data-testid=undo-layout]').trigger('click')
+    expect(wrapper.findAll('.panel-fixture')).toHaveLength(1)
+    expect(wrapper.get('.panel-fixture').element).toBe(original)
+    expect(writes).toEqual([])
+  } finally { wrapper.unmount() }
+})

@@ -1576,3 +1576,17 @@ tr.watch-child-row td[data-col="value"] {
 .chart-legend-eye:hover { background: color-mix(in srgb, var(--accent) 10%, transparent); }
 .chart-legend-eye[aria-pressed="false"] { color: var(--muted); }
 .chart-legend-eye:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+
+.watch-buffer-settings { display:inline-flex; align-items:center; gap:4px; }
+.watch-toolbar-row .watch-more { display:none; }
+.watch-toolbar-row.condensed { flex-wrap:nowrap; gap:3px; min-height:34px; }
+.watch-toolbar-row.condensed .watch-more { display:inline-flex; flex:none; align-self:flex-start; margin:4px; min-height:26px; align-items:center; }
+.waveform-viewer.superwatch-desktop .watch-toolbar-row.condensed .header-actions {
+  z-index:990; padding:10px; gap:6px; border-radius:8px; border:1px solid var(--border);
+  color:var(--fg); background:var(--surface); box-shadow:0 6px 18px #0004;
+  width:min(360px, 90vw)!important;
+}
+.waveform-viewer.superwatch-desktop .watch-toolbar-row.condensed #control-toolbar { flex:1; gap:4px; }
+.watch-toolbar-row.condensed #interval-input { width:76px; }
+.watch-toolbar-row.condensed .ctrl-btn { padding-inline:6px; min-height:25px; }
+.watch-toolbar-row.condensed .watch-buffer-settings { flex-basis:100%; }
