@@ -6,11 +6,11 @@
 
 - 更新时间：`2026-12-18`
 - 分支：`codex/v0.5.7-development`
-- HEAD：`界面实现 4d4f22d7，正式版仍为 0.5.6（b11178e2）。`
-- 远端 HEAD：`基于 microkeen/main 的 6bafdc2b 开发，功能提交已推送到同名分支。`
+- HEAD：`界面与布局恢复实现 5f5af302，正式版仍为 0.5.6（b11178e2）。`
+- 远端 HEAD：`基于 microkeen/main 的 6bafdc2b 开发，PR #114 草稿待评审。`
 - 工作树：独立工作树，保留原有源码、资源及 stash。未更新正式包和跟踪的 gui/dist。
-- 当前任务：0.5.7 开发分支已完成[小窗布局与多图实测](../verification/v057-responsive-layout.md)，等待评审。发布基线见[0.5.6 验收](../verification/v056-release-handoff.md)。
-- 状态：`GUI 1,642 项通过。Web 与 Windows 桌面均通过 V4.8.3 和 STM32H7 四通道实测。多图联动按最新采样点的相对时间计算。未覆盖安装、合并或发布。原有 PY32、N32、快速重复搜索和固件长稳待复核项仍保留。`
+- 当前任务：0.5.7 开发分支已补齐[旧布局恢复、小窗交互和桌面重启验证](../verification/v057-responsive-layout.md)，见[草稿 PR #114](https://github.com/MicroKeen/Mklink-AI-Probe/pull/114)。正式发布基线见[0.5.6 验收](../verification/v056-release-handoff.md)。
+- 状态：`GUI 1,645 项及布局存储和前端会话 172 项通过。V4.8.3 和 STM32H7 四通道实测通过。缺少面板时保护旧布局，支持另存。实时图按最新采样点的相对时间联动。未覆盖安装、合并或发布。原有 PY32、N32、快速重复搜索和固件长稳待复核项仍保留。`
 
 ## 里程碑
 
