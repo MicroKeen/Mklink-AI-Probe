@@ -260,7 +260,11 @@ const rowHeight = computed(() => {
   if (!viewportHeight.value || narrow.value || reading.value) return gridRowHeight
   const top = visibleWindows(layout.value).filter(p => p.y < 8)
   if (!top.length || top.some(p => p.type !== 'watch' || dockFor(layout.value, p.id) || p.y + p.h > 8)) return gridRowHeight
-  return Math.min(gridRowHeight, Math.max(68, Math.floor(viewportHeight.value / 8)))
+  // Four rows need a 190px viewer, the card header and the grid gutters.
+  // The shared toolbar already sits outside the measured viewport.
+  const minPlotRow = display.density === 'compact' ? 59 : 62
+  const minimum = top.some(panel => panel.h < 4) ? 68 : minPlotRow
+  return Math.min(gridRowHeight, Math.max(minimum, Math.floor(viewportHeight.value / 8)))
 })
 useWorkbenchGrid(grid, () => layout.value.panels.filter(panel => !dockFor(layout.value, panel.id) || dockFor(layout.value, panel.id)?.active === panel.id).map(panel => {
   const host = windowPanel(layout.value, panel.id), min = windowMinimum(layout.value, panel.id)
