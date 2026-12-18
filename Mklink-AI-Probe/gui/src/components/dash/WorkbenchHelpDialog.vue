@@ -8,6 +8,7 @@ defineEmits<{ close: [] }>()
 const title = computed(() => tr('灵活面板帮助', 'Flexible Panels help'))
 const sections = computed(() => [
   [tr('观察数据', 'Observe data'), tr('把变量、SuperWatch 波形、RTT 和日志放在同一工作区。“定位面板”可跳到指定卡片；“专注查看”可放大一张卡，按 Esc 返回。', 'Keep variables, SuperWatch waveforms, RTT and logs in one workspace. Use Go to panel to jump to a card, or Enlarge panel to focus on it. Press Esc to return.')],
+  [tr('实时波形', 'Live plots'), tr('顶部统一控制采集和采样间隔。“暂停显示”只冻结实时图，后台继续采样。“停止”会结束共享采集。标题栏的“•••”打开单图工具，回放独立控制。', 'Use the top bar to control capture and the sampling interval. Pause plots freezes all live plots while sampling continues. Stop ends shared capture. Open ••• in a panel title for plot tools. Replay has separate controls.')],
   [tr('调整布局', 'Arrange panels'), tr('拖动标题移动卡片，拖动边缘调整大小。进入“编辑布局”可添加面板；把标题旁的把手拖到另一张卡的左侧、右侧或中央，可分栏或合并为标签。', 'Drag a title to move a card or an edge to resize it. Open Edit layout to add panels. Drag a title grip to the left, right or center of another card to split the space or group the cards as tabs.')],
   [tr('保存和找回', 'Save and restore'), tr('布局有改动时，“保存布局”会亮起。“另存为”可保存到工程或全局模板库。误关的卡片可从“最近关闭”恢复；保存布局后，关闭记录也会保留。', 'Save layout becomes available when the layout changes. Use Save as to keep a named project layout or a global template. Reopen a card from Recently closed. Saving the layout also keeps this history.')],
 ])

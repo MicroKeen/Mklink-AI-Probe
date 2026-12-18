@@ -1590,3 +1590,10 @@ tr.watch-child-row td[data-col="value"] {
 .watch-toolbar-row.condensed #interval-input { width:76px; }
 .watch-toolbar-row.condensed .ctrl-btn { padding-inline:6px; min-height:25px; }
 .watch-toolbar-row.condensed .watch-buffer-settings { flex-basis:100%; }
+.workbench-capture #control-toolbar { border:0; padding:0; background:transparent; gap:5px; max-height:none; overflow:visible; }
+.workbench-capture .ctrl-btn { padding-inline:8px; }
+.workbench-capture #interval-input { width:86px; }
+.workbench-capture #sample-rate-badge { min-width:92px; text-align:center; }
+.watch-toolbar-row.condensed.shared-watch { min-height:0; border:0; }
+.shared-watch .watch-capture-controls { flex:1; min-width:0; }
+.shared-watch #interval-group, .shared-watch #sample-rate-badge { display:none; }

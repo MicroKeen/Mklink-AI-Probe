@@ -30,7 +30,8 @@ import type { SemanticExecutionContext } from '../../lib/frontendControl'
 import { display } from '../../composables/useDisplayLayout'
 import { mountAnchoredPopover, mountDetailsMenu } from '../../lib/detailsMenu'
 
-import { ref, nextTick, onMounted, onUnmounted, watch } from 'vue'
+import { inject, ref, nextTick, onMounted, onUnmounted, watch } from 'vue'
+import { workbenchCaptureKey } from '../../lib/workbenchCapture'
 import { useBinaryStream } from '../../composables/useBinaryStream'
 import { RenderScheduler } from '../../lib/stream/renderScheduler'
 import type { WorkerOutput } from '../../workers/streamDecoder.worker'
@@ -71,6 +72,9 @@ const emit = defineEmits<{
 }>()
 
 const viewerKey = props.panelId || props.mode
+const capture = props.mode === 'SuperWatch' && props.panelId ? inject(workbenchCaptureKey, null) : null
+const replaying = ref(false)
+let captureControls: HTMLElement | undefined
 const getViewer = () => (window as any).__waveformViewers?.[viewerKey]
 const recordingControl = ref<any>()
 const viewError = ref('')
@@ -322,6 +326,7 @@ function onVisibility(event: Event) {
 function onReplay(event: Event) {
   numericSamples.reset()
   const detail = (event as CustomEvent).detail
+  replaying.value = detail.channels !== null
   emit('replay-channels', detail.channels)
   emit('latest-values', detail.values)
 }
@@ -692,6 +697,22 @@ function compactSuperwatchControls(el: HTMLElement): void {
   }
   setTitle()
   const stopLabel = watch(language, setTitle)
+  let unregister: (() => void) | undefined
+  if (capture) {
+    row.classList.add('shared-watch')
+    captureControls = document.createElement('div')
+    captureControls.className = 'watch-capture-controls'
+    captureControls.append(control, el.querySelector('#interval-error')!)
+    unregister = capture.register({
+      id: viewerKey, active: () => props.active, replay: () => replaying.value,
+      controls: captureControls, row, more,
+      setPaused(paused) {
+        const viewer = getViewer()
+        const state = viewer?.getDisplayState?.()
+        if (state && !state.replay && state.state !== 'stopped' && state.paused !== paused) viewer.setDisplayPaused(paused)
+      },
+    })
+  }
   let compact = false
   let popup: ReturnType<typeof mountAnchoredPopover> | undefined
   function hide() { more.setAttribute('aria-expanded', 'false') }
@@ -703,10 +724,10 @@ function compactSuperwatchControls(el: HTMLElement): void {
     secondary.querySelector<HTMLElement>('input, button:not(:disabled)')?.focus()
   }
   function fit() {
-    if (!el.clientWidth || !el.clientHeight || secondary.contains(document.activeElement) || more === document.activeElement
+    if ((!capture && (!el.clientWidth || !el.clientHeight)) || secondary.contains(document.activeElement) || more === document.activeElement
         || bufferGroup.contains(document.activeElement) || logs.open || dialog.open
         || more.getAttribute('aria-expanded') === 'true') return
-    const next = el.clientWidth < (compact ? 1390 : 1350) || el.clientHeight < (compact ? 465 : 435)
+    const next = !!capture || el.clientWidth < (compact ? 1390 : 1350) || el.clientHeight < (compact ? 465 : 435)
     if (compact === next) return
     compact = next
     row.classList.toggle('condensed', compact)
@@ -734,6 +755,7 @@ function compactSuperwatchControls(el: HTMLElement): void {
   dialog.addEventListener('close', refit)
   fit()
   disposeToolbar = () => {
+    unregister?.()
     popup?.dispose()
     observer.disconnect()
     secondary.removeEventListener('click', finishAction)
@@ -973,6 +995,7 @@ function injectScripts(el: HTMLDivElement, mode: string) {
   ;(window as any).__mklinkCompileSignalFormula = compileSignalFormula
   const config = {
     formatWatchValue, superwatchOperatorHeaders, confirmSharedStop, displayError, requestError,
+    captureControls, workbenchCapture: capture,
     minPoints: mode === 'SuperWatch' ? 50000 : 2,
     maxPoints: mode === 'SuperWatch' ? 50000 : 10000,
     title: `MKLink ${mode}`, mode, panelId: viewerKey,

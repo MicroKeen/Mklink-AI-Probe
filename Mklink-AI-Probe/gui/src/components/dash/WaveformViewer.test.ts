@@ -2,7 +2,8 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { flushPromises, mount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { nextTick, shallowRef } from 'vue'
+import { nextTick, ref, shallowRef } from 'vue'
+import { provideWorkbenchCapture } from '../../lib/workbenchCapture'
 import WaveformViewer from './WaveformViewer.vue'
 import { formatWatchValue } from '../../lib/formatWatchValue'
 import { displayError, requestError } from '../../lib/requestError'
@@ -4385,6 +4386,81 @@ describe('VOFA viewer typed-ring runtime', () => {
 
 
 describe('independent semantic waveform panels', () => {
+  it('routes one live toolbar across focus, pause, replay and closing the first plot', async () => {
+    const posts: string[] = []
+    let state = 'running'
+    const request = vi.fn(async (url, opts) => {
+      if (opts?.method === 'POST') {
+        const action = String(url).split('/').pop()!
+        posts.push(action)
+        if (action === 'stop') state = 'stopped'
+        if (action === 'start') state = 'running'
+      }
+      return new Response(JSON.stringify({ state, interval: 0.001, items: [] }))
+    })
+    const main = await loadRttViewerRuntime('SuperWatch', 100, request, 'main')
+    const ids = ref(['a', 'b']), reading = ref('')
+    const app = mount({
+      components: { WaveformViewer },
+      setup() {
+        const host = ref<HTMLElement | null>(null)
+        const tools = provideWorkbenchCapture(host, reading)
+        return { host, ids, tools }
+      },
+      template: '<main><div class="bar" ref="host"></div><article v-for="id in ids" :key="id"><span class="tools" :ref="el => tools(id, el)"></span><WaveformViewer :panel-id="id" mode="SuperWatch" :device-connected="true"/></article></main>',
+    })
+    try {
+      const viewers = (window as any).__waveformViewers
+      for (const root of app.findAll('.waveform-viewer')) {
+        root.get('script').element.dispatchEvent(new Event('load'))
+        const script = root.findAll('script').at(-1)!.element as any
+        ;(window as any).__mklinkCreateWaveformViewer(script.__mklinkContext.config, root.element)
+      }
+      await flushPromises()
+      expect(app.findAll('#control-toolbar')).toHaveLength(1)
+      expect(app.findAll('.tools .watch-more')).toHaveLength(2)
+      expect(app.find('article #btn-start').exists()).toBe(false)
+      await app.get('.bar #btn-pause').trigger('click')
+      expect([viewers.a, viewers.b, main.viewer].map(v => v.getDisplayState().paused)).toEqual([true, true, false])
+      expect(posts).toEqual([])
+      await app.get('.bar #interval-input').setValue('0.003')
+      reading.value = 'b'
+      await nextTick()
+      viewers.b.updateAcquisitionStatus({state: 'running', interval: 0.001})
+      expect((app.get('.bar #interval-input').element as HTMLInputElement).value).toBe('0.003')
+      await app.get('.bar #btn-pause').trigger('click')
+      expect(viewers.a.getDisplayState().paused || viewers.b.getDisplayState().paused).toBe(false)
+      await app.get('.bar #btn-apply-interval').trigger('click')
+      await flushPromises()
+      expect(posts).toEqual(['interval'])
+      reading.value = ''
+      const a = app.get('article .waveform-viewer').element
+      const control = vi.fn()
+      viewers.a.beginReplay({ duration: 1, rows: 2, channels: [{ name: 'offline' }] }, control)
+      a.dispatchEvent(new CustomEvent('mklink:replay', {detail: {channels:['offline']}}))
+      await nextTick()
+      await app.get('article #btn-stop').trigger('click')
+      expect(control).toHaveBeenCalledWith('stop')
+      await app.get('.bar #btn-pause').trigger('click')
+      expect(viewers.b.getDisplayState().paused).toBe(true)
+      expect(control).not.toHaveBeenCalledWith('toggle')
+      viewers.a.endReplay()
+      a.dispatchEvent(new CustomEvent('mklink:replay', {detail: {channels:null}}))
+      await nextTick()
+      expect(viewers.a.getDisplayState().paused).toBe(true)
+      ids.value = ['b']
+      await nextTick()
+      await app.get('.bar #btn-stop').trigger('click')
+      await flushPromises()
+      await app.get('.bar #btn-start').trigger('click')
+      await flushPromises()
+      expect(posts).toEqual(['interval', 'stop', 'start'])
+      ids.value = []
+      await nextTick()
+      expect(app.find('#control-toolbar').exists()).toBe(false)
+    } finally { app.unmount(); main.cleanup() }
+  })
+
   it('follows shared group moves while retaining unrelated local splits across restore', async () => {
     const { viewer, cleanup } = await loadRttViewerRuntime('SuperWatch', 100, undefined, 'flex-watch')
     try {

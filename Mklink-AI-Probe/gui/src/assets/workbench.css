@@ -64,7 +64,8 @@ html[data-theme=light]:not([data-edition=eternal]) :is(.workbench, .workbench-se
 }
 
 /* Keep plot controls compact, with the same inset as panel headers and forms. */
-.workbench .waveform-viewer .watch-toolbar-row { padding: 4px 8px; }
+.workbench .waveform-viewer .watch-toolbar-row:not(.shared-watch) { padding: 4px 8px; }
+.workbench .workbench-capture .ctrl-btn.active { color: var(--on-solid); }
 .workbench .waveform-viewer .sw-replay-inline {
   padding: 8px 12px;
   flex-wrap: wrap;

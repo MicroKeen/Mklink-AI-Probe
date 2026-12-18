@@ -3,7 +3,16 @@
 function createWaveformViewer(CONFIG, root) {
 var nativeDocument = window.document;
 var document = root ? new Proxy(nativeDocument, { get: function(target, key) {
-  if (key === 'getElementById') return function(id) { return root.querySelector('[id="' + id + '"]'); };
+  // Workbench capture controls can be docked above the grid or parked during
+  // another panel's live session. Never resolve another viewer's duplicate IDs.
+  var controls = CONFIG.captureControls;
+  if (key === 'getElementById') return function(id) {
+    var selector = '[id="' + id + '"]';
+    return root.querySelector(selector) || controls?.querySelector(selector) || null;
+  };
+  if (key === 'querySelectorAll' && controls && !root.contains(controls)) return function(selector) {
+    return Array.from(root.querySelectorAll(selector)).concat(Array.from(controls.querySelectorAll(selector)));
+  };
   if (key === 'querySelector' || key === 'querySelectorAll') return root[key].bind(root);
   var value = Reflect.get(target, key, target);
   return typeof value === 'function' ? value.bind(target) : value;
@@ -1024,13 +1033,17 @@ function syncIntervalFromServer(value) {
   if (!Number.isFinite(normalized) || normalized <= 0 || normalized > 60) return;
   currentInterval = normalized;
   updateSampleTimingStatus();
-  if (!intervalDirty && !intervalUpdatePending) {
+  if (CONFIG.workbenchCapture && !intervalUpdatePending) {
+    var value = CONFIG.workbenchCapture.intervalDraft ?? String(normalized);
+    if (value !== intervalInput.value) intervalInput.value = value;
+  } else if (!intervalDirty && !intervalUpdatePending) {
     intervalInput.value = String(normalized);
   }
 }
 
 intervalInput.addEventListener('input', function() {
   intervalDirty = true;
+  if (CONFIG.workbenchCapture) CONFIG.workbenchCapture.intervalDraft = intervalInput.value;
   var value = intervalInput.valueAsNumber;
   if (Number.isFinite(value) && value >= (IS_SUPERWATCH_MODE ? SUPERWATCH_MIN_INTERVAL : 0) && value <= 60) setIntervalError(false);
 });
@@ -1177,7 +1190,12 @@ function syncDashboardStatus(d) {
     intervalDirty = false;
   }
   // A shared stop ends this display pause too; the next shared start must be visible.
-  if (nextState === 'stopped') renderPaused = false;
+  if (nextState === 'stopped') {
+    renderPaused = false;
+    if (CONFIG.workbenchCapture) CONFIG.workbenchCapture.stopped(viewerKey);
+  } else if (nextState === 'running' && CONFIG.workbenchCapture?.paused()) {
+    renderPaused = true;
+  }
   if (IS_BINARY_WAVEFORM_MODE && renderPaused && nextState === 'running') {
     nextState = 'paused';
   }
@@ -1211,9 +1229,15 @@ function updateCollectionUI(state) {
 
   btnStart.classList.toggle('active', state === 'running');
   btnPause.classList.toggle('active', state === 'paused');
-  btnPause.textContent = (state === 'paused') ? t('resume') : t('pause');
+  var pauseLabel = state === 'paused' ? 'resume' : 'pause';
+  if (CONFIG.workbenchCapture) pauseLabel += '_display';
+  btnPause.setAttribute('data-i18n', pauseLabel);
+  btnPause.textContent = t(pauseLabel);
 
-  btnStart.disabled = (state === 'running') || (typeof CONFIG !== 'undefined' && CONFIG.deviceConnected === false);
+  btnStart.disabled = (state === 'running') || (state === 'paused' && !!CONFIG.workbenchCapture) || (typeof CONFIG !== 'undefined' && CONFIG.deviceConnected === false);
+  if (CONFIG.workbenchCapture) btnPause.title = CONFIG.lang === 'en'
+    ? 'Pause or resume all live plots. Sampling continues.'
+    : '暂停或继续全部实时波形显示，采样不中断。';
   btnPause.disabled = (state === 'stopped');
   btnStop.disabled = (state === 'stopped');
 
@@ -1338,6 +1362,7 @@ document.getElementById('btn-start').addEventListener('click', function() { star
 document.getElementById('btn-pause').addEventListener('click', function() {
   if (replaySession) { replaySession.control('toggle'); return; }
   if (collectionState === 'stopped') return;
+  if (CONFIG.workbenchCapture) return CONFIG.workbenchCapture.pause(collectionState !== 'paused');
   renderPaused = collectionState !== 'paused';
   updateCollectionUI(renderPaused ? 'paused' : 'running');
 });
@@ -1365,6 +1390,7 @@ async function stopCollection(context, manual) {
     if (!reply.response.ok) throw new Error(apiErrorMessage(reply.result, reply.response.status));
     renderPaused = false;
     acquisitionState = 'stopped';
+    if (CONFIG.workbenchCapture) CONFIG.workbenchCapture.stopped(viewerKey);
     updateCollectionUI('stopped');
     notifyVofaStreamState('stopped');
     return reply.result;
@@ -1405,6 +1431,7 @@ function applyCollectionInterval(val, context) {
   setIntervalError(false);
   intervalDirty = false;
   intervalUpdatePending = true;
+  if (CONFIG.workbenchCapture) CONFIG.workbenchCapture.intervalDraft = null;
   return (context && context.fetch || fetch)(API_CTRL + 'interval', {
     method: 'POST',
     headers: {'Content-Type': 'application/json'},
@@ -3944,6 +3971,8 @@ function updateReplayControls() {
   var playing = replaySession.playing;
   document.getElementById('btn-start').disabled = playing;
   document.getElementById('btn-pause').disabled = false;
+  document.getElementById('btn-pause').setAttribute('data-i18n', playing ? 'pause' : 'resume');
+  document.getElementById('btn-pause').removeAttribute('title');
   document.getElementById('btn-pause').textContent = playing ? t('pause') : t('resume');
   document.getElementById('btn-stop').disabled = false;
   document.getElementById('btn-start').classList.toggle('active', playing);
@@ -6488,6 +6517,7 @@ addViewerGlobalListener(document, 'keydown', function(e) {
   if (helpOpen || isEditableKeyboardTarget(e.target)) return;
   if (e.key === 'p' || e.key === 'P') {
     if (replaySession) { replaySession.control('toggle'); return; }
+    if (CONFIG.workbenchCapture && collectionState !== 'stopped') return CONFIG.workbenchCapture.pause(collectionState !== 'paused');
     if (collectionState === 'running') {
       renderPaused = true;
       updateCollectionUI('paused');
@@ -6674,7 +6704,7 @@ if (IS_SUPERWATCH_MODE) {
         return ch && typeof ch.name === 'string';
       }).slice(0, 256);
       viewerPreferences = savedPreferences;
-      if (Number(savedPreferences.interval) >= SUPERWATCH_MIN_INTERVAL && Number(savedPreferences.interval) <= 60) {
+      if (!CONFIG.workbenchCapture && Number(savedPreferences.interval) >= SUPERWATCH_MIN_INTERVAL && Number(savedPreferences.interval) <= 60) {
         restoredInterval = Number(savedPreferences.interval);
         intervalInput.value = String(restoredInterval);
         intervalDirty = true;
@@ -6858,12 +6888,12 @@ function restorePanelView(state) {
     if (Number.isFinite(state.timeline.lag)) superwatchTimelineLag = Math.max(0, state.timeline.lag);
   }
   if (typeof state.legend === 'boolean') setChartLegendVisible(state.legend);
-  if (Number.isFinite(state.intervalInput) && state.intervalInput >= SUPERWATCH_MIN_INTERVAL && state.intervalInput <= 60) {
+  if (!CONFIG.workbenchCapture && Number.isFinite(state.intervalInput) && state.intervalInput >= SUPERWATCH_MIN_INTERVAL && state.intervalInput <= 60) {
     intervalInput.value = String(state.intervalInput);
     intervalDirty = true;
   }
   if (state.cursor) applyCursorSettings(state.cursor);
-  if (typeof state.paused === 'boolean') {
+  if (!CONFIG.workbenchCapture && typeof state.paused === 'boolean') {
     // A saved layout contains no retained samples to freeze after an offline
     // reload. Report the effective state immediately instead of a transient pause.
     renderPaused = state.paused && (acquisitionState === 'running' || !!replaySession);
