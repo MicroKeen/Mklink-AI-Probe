@@ -3,7 +3,7 @@ import { onMounted, ref } from 'vue';
 import WorkbenchSettingsDialog from '../WorkbenchSettingsDialog.vue';
 import { tr } from '../../composables/useLanguage';
 
-export interface SavedLayout { name: string; revision: number; updated_at: number; panel_count: number; builtin?: boolean }
+export interface SavedLayout { name: string; revision: number; updated_at: number; panel_count: number; builtin?: boolean; unavailable?: boolean }
 type Scope = 'project' | 'global';
 const props = defineProps<{
   mode: 'save' | 'load';
@@ -51,8 +51,8 @@ onMounted(search);
       <p v-if="!entries.length && !busy">{{ tr('没有匹配的布局。', 'No matching layouts.') }}</p>
       <ul class="layout-results" :aria-label="tr('已保存布局', 'Saved layouts')">
         <li v-for="entry in entries" :key="entry.name">
-          <button type="button" :disabled="busy || (mode === 'save' && entry.builtin)" :aria-pressed="name === entry.name && revision === entry.revision" @click="select(entry)">
-            <strong>{{ entry.name }}</strong><small>{{ entry.panel_count }} {{ tr('个面板', 'panels') }} · {{ entry.builtin ? tr('预置模板', 'Built-in template') : new Date(entry.updated_at * 1000).toLocaleString() }}</small>
+          <button type="button" :disabled="busy || (mode === 'save' && (entry.builtin || entry.unavailable))" :aria-pressed="name === entry.name && revision === entry.revision" @click="select(entry)">
+            <strong>{{ entry.name }}</strong><small v-if="entry.unavailable">{{ tr('部分面板不可用，原件只读', 'Some panels unavailable. Original is read-only.') }}</small><small>{{ entry.panel_count }} {{ tr('个面板', 'panels') }} · {{ entry.builtin ? tr('预置模板', 'Built-in template') : new Date(entry.updated_at * 1000).toLocaleString() }}</small>
           </button>
         </li>
       </ul>
@@ -82,4 +82,12 @@ onMounted(search);
 .layout-results button { width:100%; height:auto; min-height:56px; text-align:start; border:1px solid var(--border); border-radius:6px; background:var(--input-bg); color:var(--fg); padding:10px 12px; overflow-wrap:anywhere; }
 .layout-results small { display:block; color:var(--muted); margin-top:4px; }.layout-results [aria-pressed=true] { border-color:var(--accent); }
 .layout-submit { display:flex; flex-direction:column; gap:12px; }.layout-buttons { display:flex; flex-wrap:wrap; gap:8px; }
+@media (max-height:700px), (max-width:950px) {
+  .layout-library,.layout-submit { gap:8px; }
+  .layout-library label { gap:4px; }
+  .layout-results { max-height:calc(var(--app-height,100dvh) * .22); }
+  .layout-results button { padding:6px 8px; }
+  .layout-buttons { gap:4px; }
+  .layout-buttons .btn { padding-inline:9px; }
+}
 </style>

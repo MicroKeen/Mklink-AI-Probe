@@ -410,3 +410,21 @@ it('arranges and undoes live plots without replacing the original viewer or savi
     expect(writes).toEqual([])
   } finally { wrapper.unmount() }
 })
+
+it('shows the omitted panel names and protects the original through subsequent loads', async () => {
+  const wave = { id:'scope', type:'watch', title:'Scope', source:{signals:['rpm']}, x:0, y:0, w:6, h:4 }
+  saved = {version:2, revision:5, panels:[wave], docks:[], unavailable_panels:['Retired meter']}
+  const wrapper = mount(WorkbenchTab, { props:{deviceConnected:false, symbolLoaded:false}, attachTo:document.body })
+  try {
+    await flushPromises()
+    expect(wrapper.get('[data-testid=layout-recovery]').text()).toContain('Retired meter')
+    expect(wrapper.get('.workbench-locator option[value="scope"]').text()).toContain('rpm')
+    expect(wrapper.findAll('.panel-fixture')).toHaveLength(1)
+    await wrapper.vm.execute('layout.save', { name:'Copy' })
+    expect(library.Copy.layout.unavailable_panels).toBeUndefined()
+    await wrapper.vm.execute('layout.load', { name:'Copy' })
+    expect(wrapper.get('[data-testid=save-layout]').attributes('disabled')).toBeDefined()
+    await expect(wrapper.vm.execute('layout.save', {})).rejects.toThrow()
+    expect(writes.map(item => item.url)).toEqual(['/api/runtime/frontend/layouts'])
+  } finally { wrapper.unmount() }
+})

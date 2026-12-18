@@ -39,7 +39,10 @@ export function mountAnchoredPopover(summary: HTMLElement, menu: HTMLElement, on
     if (event.target instanceof Element && event.target.closest('dialog[open]') && !menu.contains(event.target)) return;
     event.preventDefault(); event.stopPropagation(); close(); summary.focus();
   }
-  function scroll(event: Event) { if (!menu.contains(event.target as Node)) close(); }
+  function scroll(event: Event) {
+    // A zoom or reflow can scroll a sibling chart without moving the anchor.
+    if (event.target instanceof Node && event.target.contains(summary)) close();
+  }
   let listening: Document | undefined;
   function listen(doc: Document) {
     if (listening === doc) return;

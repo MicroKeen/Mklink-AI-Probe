@@ -4,7 +4,7 @@
       <div class="workbench-locator"><strong>{{ tr('灵活面板', 'Flexible Panels') }}</strong>
         <select v-if="layout.panels.length" :aria-label="tr('定位面板', 'Go to panel')" :value="reading || ''" @change="jump(($event.target as HTMLSelectElement).value); ($event.target as HTMLSelectElement).value = reading">
           <option disabled value="">{{ tr('定位面板…', 'Go to panel…') }}</option>
-          <option v-for="panel in orderedPanels" :key="panel.id" :value="panel.id">{{ locatorLabel(panel) }}</option>
+          <option v-for="panel in orderedPanels" :key="panel.id" :value="panel.id" :title="panelOrigin(panel)">{{ locatorLabel(panel) }} · {{ panelOrigin(panel) }}</option>
         </select>
         <button v-if="locateTarget && layout.panels.some(panel => panel.id === locateTarget)" type="button" class="locate-update" @click="jump(locateTarget); clearLocator()">{{ tr('定位到图表', 'Go to updated chart') }}</button>
         <slot name="agent-action" />
@@ -26,12 +26,14 @@
           <input v-model="display.linkTime" data-testid="link-time" type="checkbox" />{{ tr('联动时间窗', 'Link live zoom') }}
         </label>
         <button v-if="undoLayout" type="button" class="btn btn-secondary" data-testid="undo-layout" @click="undoArrangement">{{ tr('撤销排布', 'Undo arrangement') }}</button>
-        <select v-if="layoutEditing" v-model="newType" :aria-label="tr('新面板类型', 'New panel type')"><option v-for="type in panelTypes.filter(type => type !== 'tool')" :key="type" :value="type">{{ labels[type] }}</option><optgroup :label="tr('完整功能视图', 'Complete GUI views')"><option v-for="tool in availableTools" :key="tool" :value="'tool:' + tool">{{ toolLabel(tool) }}</option></optgroup></select>
-        <button v-if="layoutEditing" class="btn btn-secondary" data-testid="add-panel" @click="userAdd">＋ {{ tr('添加面板', 'Add panel') }}</button>
-        <button class="btn" :class="dirty ? 'btn-primary' : 'btn-secondary'" :disabled="loading || saving || !dirty" :title="dirty ? tr('保存未保存的更改', 'Save pending changes') : tr('当前布局已保存', 'No pending changes')" data-testid="save-layout" @click="userSave">{{ saving ? tr('保存中…', 'Saving…') : tr('保存布局', 'Save layout') }}</button>
-        <button class="btn btn-secondary" :disabled="loading || saving" @click="libraryMode = 'save'">{{ tr('另存为…', 'Save as…') }}</button>
-        <button v-if="layout.closed?.length" class="btn btn-secondary" type="button" data-testid="recently-closed" @click="showClosed = true">{{ tr('最近关闭', 'Recently closed') }} ({{ layout.closed.length }})</button>
-        <button class="btn btn-secondary" :disabled="loading || saving" data-testid="load-layout" @click="libraryMode = 'load'">{{ tr('加载布局', 'Load layout') }}</button>
+        <WorkbenchMore :compact="shortToolbar" :editing="layoutEditing">
+          <select v-if="layoutEditing" v-model="newType" :aria-label="tr('新面板类型', 'New panel type')"><option v-for="type in addChoices" :key="type" :value="type">{{ labels[type] }}</option><optgroup :label="tr('完整功能视图', 'Complete GUI views')"><option v-for="tool in availableTools" :key="tool" :value="'tool:' + tool">{{ toolLabel(tool) }}</option></optgroup></select>
+          <button v-if="layoutEditing" class="btn btn-secondary" data-testid="add-panel" @click="userAdd">＋ {{ tr('添加面板', 'Add panel') }}</button>
+          <button class="btn btn-secondary" :disabled="loading || saving" @click="libraryMode = 'save'">{{ tr('另存为…', 'Save as…') }}</button>
+          <button v-if="layout.closed?.length" class="btn btn-secondary" type="button" data-testid="recently-closed" @click="showClosed = true">{{ tr('最近关闭', 'Recently closed') }} ({{ layout.closed.length }})</button>
+          <button class="btn btn-secondary" :disabled="loading || saving" data-testid="load-layout" @click="libraryMode = 'load'">{{ tr('加载布局', 'Load layout') }}</button>
+        </WorkbenchMore>
+        <button class="btn" :class="dirty ? 'btn-primary' : 'btn-secondary'" :disabled="loading || saving || !dirty || protectedCurrent" :title="protectedCurrent ? tr('原布局受保护，请另存为', 'Original protected. Use Save as.') : dirty ? tr('保存未保存的更改', 'Save pending changes') : tr('当前布局已保存', 'No pending changes')" data-testid="save-layout" @click="userSave">{{ saving ? tr('保存中…', 'Saving…') : tr('保存布局', 'Save layout') }}</button>
       </div>
     </header>
     <WorkbenchAgentFeedback :rejection="agentFeedback?.rejections.get('')" />
@@ -51,22 +53,27 @@
       {{ tr('恢复会替换当前未保存的面板配置。', 'Restoring replaces the current unsaved panel configuration.') }}
       <button class="btn btn-secondary" @click="userLoad">{{ tr('恢复', 'Restore') }}</button><button class="btn btn-secondary" @click="reloadPrompt = false">{{ tr('取消', 'Cancel') }}</button>
     </div>
+    <div v-if="missingPanels.length || protectedCurrent" class="workbench-notice recovery" role="status" data-testid="layout-recovery">
+      <span v-if="missingPanels.length">{{ tr('未能恢复的面板', 'Unavailable panels') }} · {{ missingPanels.join('、') }}</span>
+      <span>{{ tr('原布局已保留，可另存可用面板。', 'The original is protected. Save available panels as a copy.') }}</span>
+      <button class="btn btn-secondary" @click="libraryMode = 'save'">{{ tr('另存为…', 'Save as…') }}</button>
+    </div>
     <p v-if="error" class="workbench-error" role="alert">{{ error }}</p>
     <p v-if="notice && !(dirty && notice === savedNotice)" class="workbench-notice" role="status">{{ notice }}</p>
-    <p v-if="layoutEditing && !reading" class="workbench-notice layout-help">{{ tr('拖动标题移动，拖动把手到另一面板可分栏或合并标签。', 'Drag a title to move, or drag its grip onto another panel to split or group tabs.') }}</p>
-    <p v-if="layoutEditing && !reading" class="workbench-notice narrow-help">{{ tr('窄窗口可拖动标题排序，拖动底边调整高度。', 'Drag a title to reorder the column, or drag the bottom edge to adjust height.') }}</p>
+    <p v-if="layoutEditing && !reading" class="workbench-notice layout-help">{{ tr('拖动标题移动，或聚焦标题按 Alt + ↑ / ↓ 排序。拖动把手可分栏或合并。', 'Drag a title or press Alt + ↑ / ↓ on it to reorder. Drag the grip to split or group tabs.') }}</p>
+    <p v-if="layoutEditing && !reading" class="workbench-notice narrow-help">{{ tr('拖动标题或按 Alt + ↑ / ↓ 排序，拖动底边调整高度。', 'Drag a title or press Alt + ↑ / ↓ to reorder. Drag the bottom edge to resize.') }}</p>
     <p v-if="loading">{{ tr('正在加载布局…', 'Loading layout…') }}</p>
     <div ref="viewport" class="workbench-viewport">
     <div ref="grid" class="workbench-grid grid-stack" :aria-busy="loading">
-      <article :class="{ 'reading-card': reading === panel.id }" v-for="panel in orderedPanels" :key="restoreGeneration + ':' + panel.id + ':' + JSON.stringify(panel.source)" v-show="!dockFor(layout, panel.id) || dockFor(layout, panel.id)?.active === panel.id" class="grid-stack-item" @dragover="rowOver($event)" @drop="rowDrop($event, panel.id)" :data-panel-id="panel.id" :style="{ '--panel-height': windowPanel(layout, panel.id).h * gridRowHeight + 'px' }" :data-grid-id="(!dockFor(layout, panel.id) || dockFor(layout, panel.id)?.active === panel.id) ? windowPanel(layout, panel.id).id : undefined">
+      <article :class="{ 'reading-card': reading === panel.id }" v-for="panel in orderedPanels" :key="restoreGeneration + ':' + panel.id + ':' + JSON.stringify(panel.source)" v-show="!dockFor(layout, panel.id) || dockFor(layout, panel.id)?.active === panel.id" class="grid-stack-item" :data-row-insert="insertion(panel.id)" @dragover="rowOver($event, panel.id)" @drop="rowDrop($event, panel.id)" :data-panel-id="panel.id" :style="{ '--panel-height': windowPanel(layout, panel.id).h * gridRowHeight + 'px' }" :data-grid-id="(!dockFor(layout, panel.id) || dockFor(layout, panel.id)?.active === panel.id) ? windowPanel(layout, panel.id).id : undefined">
         <div class="grid-stack-item-content workbench-card" :data-agent-target="panel.id">
-        <header tabindex="0" aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown" class="workbench-card-header grid-drag-handle" :title="reading ? undefined : tr('拖动标题移动面板；Alt + 上下键调整顺序', 'Drag the title to move; Alt + Up or Down to reorder')" @keydown.alt.up.self.prevent="shiftRow(panel.id, -1)" @keydown.alt.down.self.prevent="shiftRow(panel.id, 1)">
+        <header tabindex="0" aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown" class="workbench-card-header grid-drag-handle" :aria-label="panel.title + ' · ' + panelOrigin(panel)" :title="reading ? undefined : tr('拖动标题移动面板；Alt + 上下键调整顺序', 'Drag the title to move; Alt + Up or Down to reorder')" @keydown.alt.up.self.prevent="shiftRow(panel.id, -1)" @keydown.alt.down.self.prevent="shiftRow(panel.id, 1)">
           <button v-if="layoutEditing && !reading" class="dock-grip" type="button" draggable="true" :aria-label="tr('吸附到面板', 'Snap to panel')" :title="tr('拖到另一面板分栏或合并标签，点击可选目标', 'Drag onto another panel to split or group tabs, or click to choose')"
             @click="edit(panel)" @dragstart.stop="startSnap($event, panel.id)" @dragend="snapSource = ''"><GripVertical :size="15" /></button>
-          <div class="panel-heading-text"><strong :title="panel.title" :draggable="narrow && !reading" @dragstart="rowStart($event, panel.id)" @dragend="rowSource = ''">{{ panel.title }}</strong>
+          <div class="panel-heading-text"><strong :title="panel.title" :draggable="narrow && !reading" @dragstart="rowStart($event, panel.id)" @dragend="clearRowDrag">{{ panel.title }}</strong>
             <WorkbenchAgentFeedback v-if="floating?.id !== panel.id" :update="agentFeedback?.updates.get(panel.id)" />
           </div>
-          <span v-if="panel.title !== (panel.source.tool ? toolLabel(panel.source.tool) : labels[panel.type])" class="panel-kind">{{ panel.source.tool ? toolLabel(panel.source.tool) : labels[panel.type] }}</span>
+          <span v-if="panel.title !== (panel.source.tool ? toolLabel(panel.source.tool) : labels[panel.type])" class="panel-kind" :title="panelOrigin(panel)">{{ panel.source.tool ? toolLabel(panel.source.tool) : labels[panel.type] }}</span>
           <div class="workbench-header-actions">
             <button type="button" :aria-label="tr('请求 Agent 分析', 'Ask Agent')" @click="emit('intent', panel.id)">Agent</button>
             <button v-if="!reading" type="button" class="panel-read" :aria-label="tr('专注查看', 'Enlarge panel')" :title="tr('专注查看', 'Enlarge panel')" @click="viewPanel(panel.id)"><Maximize2 :size="15" /></button>
@@ -122,6 +129,7 @@ import { computed, ref, reactive, onMounted, onUnmounted, nextTick, watch, provi
 import { tr } from '../../composables/useLanguage'
 import { API_BASE, IS_REMOTE } from '../../lib/runtimeEndpoint'
 import { frontendRequest, objectSchema, interaction, type JsonObject, type SemanticSurface, type SemanticAction, type SemanticExecutionContext } from '../../lib/frontendControl'
+import WorkbenchMore from './WorkbenchMore.vue'
 import { display, useNarrow } from '../../composables/useDisplayLayout'
 import { arrangeWaveforms, type WaveformPreset } from '../../lib/workbenchLayout'
 import { addPanel, splitPanels, visibleWindows, dockFor, dockPanel, undockPanel, removePanel, reopenPanel, reorderWindow, moveWindow, windowPanel, windowMinimum, upgradeLayout, geometrySchema, migrateLegacyWorkbench, panelInputSchema, panelSource, panelTypes, validateLayout, type PanelType, type WorkbenchLayout, type WorkbenchPanel as Panel } from '../../lib/workbenchLayout'
@@ -152,6 +160,7 @@ const reading = ref('')
 const closing = ref(''), showClosed = ref(false)
 const viewport = ref<HTMLElement | null>(null)
 const narrow = useNarrow(viewport, 860)
+const shortToolbar = useNarrow(viewport, 1160)
 const viewportHeight = ref(0)
 let heightObserver: ResizeObserver | undefined
 onMounted(() => {
@@ -160,18 +169,29 @@ onMounted(() => {
 })
 onUnmounted(() => heightObserver?.disconnect())
 const rowSource = ref('')
+const rowTarget = ref('')
+function clearRowDrag() { rowSource.value = ''; rowTarget.value = '' }
 function rowStart(e: DragEvent, id: string) {
   if (!narrow.value || reading.value || !e.dataTransfer) return
   rowSource.value = id
   e.dataTransfer.effectAllowed = 'move'
   e.dataTransfer.setData('application/x-mklink-row', id)
 }
-function rowOver(e: DragEvent) { if (rowSource.value) e.preventDefault() }
+function rowOver(e: DragEvent, target: string) {
+  if (!rowSource.value) return
+  e.preventDefault()
+  rowTarget.value = target
+}
+function insertion(id: string) {
+  if (id !== rowTarget.value || !rowSource.value || id === rowSource.value) return
+  const order = orderedPanels.value.map(panel => panel.id)
+  return order.indexOf(id) < order.indexOf(rowSource.value) ? 'before' : 'after'
+}
 function rowDrop(e: DragEvent, target: string) {
   const id = rowSource.value
   if (!id || e.dataTransfer?.getData('application/x-mklink-row') !== id) return
-  e.preventDefault(); rowSource.value = ''
-  reorder(id, target)
+  e.preventDefault(); clearRowDrag()
+  if (id !== target) reorder(id, target)
 }
 function reorder(id: string, target: string) {
   try { change(draft => reorderWindow(draft, id, target)); jump(id) } catch (cause) { error.value = String(cause) }
@@ -196,6 +216,17 @@ const orderedPanels = computed(() => [...layout.value.panels].sort((a, b) => {
   const first = windowPanel(layout.value, a.id), second = windowPanel(layout.value, b.id)
   return first.y - second.y || first.x - second.x
 }))
+function panelOrigin(panel: Panel) {
+  const { signals, channel, port, tool } = panel.source
+  if (tool) return toolLabel(tool)
+  if (panel.type === 'watch' || panel.type === 'variables') {
+    const source = signals?.length ? signals.join(', ') : tr('全部信号', 'All signals')
+    return labels.value[panel.type] + ' · ' + source
+  }
+  if (panel.type === 'rtt') return 'RTT · ' + (channel ?? 0)
+  if (port) return labels.value[panel.type] + ' · ' + port
+  return labels.value[panel.type]
+}
 function locatorLabel(panel: WorkbenchLayout['panels'][number]) {
   const matches = orderedPanels.value.filter(other => other.title === panel.title)
   return matches.length > 1 ? panel.title + ' (' + (matches.indexOf(panel) + 1) + '/' + matches.length + ')' : panel.title
@@ -203,6 +234,9 @@ function locatorLabel(panel: WorkbenchLayout['panels'][number]) {
 const restoreGeneration = ref(0)
 const loading = ref(false), saving = ref(false), error = ref(''), notice = ref(''), reloadPrompt = ref(false)
 const libraryMode = ref<'save' | 'load' | null>(null)
+const missingPanels = ref<string[]>([])
+const protectedCurrent = ref(false)
+const addChoices = computed(() => panelTypes.filter(type => type !== 'tool' && !(IS_REMOTE && type === 'serial')))
 const newType = ref<string>('watch'), editing = ref('')
 const dockTarget = ref('')
 const draft = reactive({ title: '', signals: '', channel: 0, port: '', x: 0, y: 0, w: 6, h: 4 })
@@ -360,7 +394,7 @@ const savedKey = ref(layoutKey(layout.value)), imported = ref(false)
 const dirty = computed(() => imported.value || changedViews.value || layoutKey(layout.value) !== savedKey.value)
 const savedNotice = computed(() => tr('布局已保存。恢复布局不会启动采集或连接设备。', 'Layout saved. Restoring it does not start acquisition or connect devices.'))
 function entries() { return layout.value.panels.map(panel => ({ id: panel.id, title: panel.title, type: panel.type, source: panel.source, surface: surfaces.get(panel.id) })) }
-function read() { return { layout: layout.value, dirty: dirty.value, snapshotPath: snapshotPath.value, loading: loading.value, saving: saving.value, error: error.value, editing: editing.value, enlarged: reading.value, floating: floating.value?.id || null } }
+function read() { return { layout: layout.value, unavailable_panels: missingPanels.value, protected: protectedCurrent.value, dirty: dirty.value, snapshotPath: snapshotPath.value, loading: loading.value, saving: saving.value, error: error.value, editing: editing.value, enlarged: reading.value, floating: floating.value?.id || null } }
 function find(id: string) { const panel = layout.value.panels.find(item => item.id === id); if (!panel) throw new Error('Panel no longer exists'); return panel }
 function change<T>(mutate: (draft: WorkbenchLayout) => T): T {
   const draft = JSON.parse(JSON.stringify(layout.value)) as WorkbenchLayout
@@ -394,7 +428,7 @@ function applyPreset(event: Event) {
       return panel.source.signals?.length ? panel.source.signals : preview.map((ch: { name: string }) => ch.name)
     }))]
     const next = arrangeWaveforms(layout.value, preset, signals.filter(name => name && name.length <= 512))
-    if (layoutKey(next) === layoutKey(layout.value)) return
+    if (layoutKey(next) === layoutKey(layout.value)) { if (viewport.value) viewport.value.scrollTop = 0; return }
     undoLayout.value = layout.value
     layout.value = next
     if (viewport.value) viewport.value.scrollTop = 0
@@ -470,6 +504,7 @@ function capture(): WorkbenchLayout {
   }) })
 }
 async function save(context?: SemanticExecutionContext) {
+  if (protectedCurrent.value) throw new Error(tr('当前布局有不可用面板，请另存为。', 'Current layout has unavailable panels. Save a named copy.'))
   saving.value = true; error.value = ''; notice.value = ''
   try {
     const payload = capture(), generation = restoreGeneration.value
@@ -498,11 +533,14 @@ async function saveNamed(name: string, revision = 0, scope = 'project', context?
 async function load(name?: string, scope = 'project', context?: SemanticExecutionContext) {
   loading.value = true; error.value = ''; notice.value = ''; reloadPrompt.value = false
   try {
-    const saved = name
-      ? { ...validateLayout((await frontendRequest(`layouts/item?scope=${scope}&name=${encodeURIComponent(name)}`, undefined, 'GET', context)).layout), revision: layout.value.revision }
-      : validateLayout(await frontendRequest('layout', undefined, 'GET', context))
+    const stored = name
+      ? (await frontendRequest(`layouts/item?scope=${scope}&name=${encodeURIComponent(name)}`, undefined, 'GET', context)).layout
+      : await frontendRequest('layout', undefined, 'GET', context)
+    // Recovery metadata is read-only. Never include it in saved projects or copies.
+    const { unavailable_panels: missing = [], ...content } = stored
+    const saved = validateLayout(name ? { ...content, revision: layout.value.revision } : content)
     let migration: ReturnType<typeof migrateLegacyWorkbench> | undefined
-    if (!name && saved.revision === 0 && saved.panels.length === 0) {
+    if (!name && !missing.length && saved.revision === 0 && saved.panels.length === 0) {
       const prefs = useWatchWorkspace()
       await prefs.load()
       if (!prefs.ready.value) throw new Error(prefs.error.value || 'Existing SuperWatch groups could not be read')
@@ -532,12 +570,14 @@ async function load(name?: string, scope = 'project', context?: SemanticExecutio
     if (!name) savedKey.value = layoutKey(upgraded)
     imported.value = !!name || !!migration?.migrated
     undoLayout.value = null
+    missingPanels.value = missing
+    if (!name) protectedCurrent.value = missing.length > 0
     layout.value = upgraded
-    if (name) notice.value = tr(`已加载“${name}”；点击“保存布局”可将它设为下次打开的当前布局。`, `Loaded “${name}”; Save layout to make it the current layout on next opening.`)
-    if (saved.version === 1 && !migration) notice.value = tr('旧布局已适配组件最小尺寸；保存后升级为版本 2。', 'Legacy layout adapted to component minimum sizes; save to upgrade to version 2.')
+    if (name && !missing.length && !protectedCurrent.value) notice.value = tr(`已加载“${name}”；点击“保存布局”可将它设为下次打开的当前布局。`, `Loaded “${name}”; Save layout to make it the current layout on next opening.`)
+    if (saved.version === 1 && !migration && !missing.length && !protectedCurrent.value) notice.value = tr('旧布局已适配组件最小尺寸；保存后升级为版本 2。', 'Legacy layout adapted to component minimum sizes; save to upgrade to version 2.')
     restoreGeneration.value++
     await nextTick()
-    return { revision: saved.revision, panels: layout.value.panels.length, layout_loaded: true, name: name || null, migrated: migration?.migrated || false, unsaved: !!name || migration?.migrated || false, view_restoration: 'Components restore display settings as they become ready; inspect each panel state.' }
+    return { revision: saved.revision, panels: layout.value.panels.length, layout_loaded: true, unavailable_panels: missing, name: name || null, migrated: migration?.migrated || false, unsaved: !!name || migration?.migrated || false, view_restoration: 'Components restore display settings as they become ready; inspect each panel state.' }
   } finally { loading.value = false }
 }
 async function userSave() { try { await save() } catch (cause) { error.value = String(cause) } }
@@ -648,6 +688,7 @@ async function refreshSnapshot() {
     }
   } catch { /* Existing snapshot selection remains visible during transient failure. */ }
 }
+watch(narrow, clearRowDrag)
 watch(() => props.active, active => { if (active === false && reading.value) viewPanel('') })
 watch(() => props.deviceConnected, () => { snapshotRevision++; void refreshSnapshot() })
 onMounted(() => { document.addEventListener('keydown', leaveReading); void userLoad(); void pollStatus() })
@@ -656,6 +697,17 @@ defineExpose({ catalog, read, execute, entries, load })
 </script>
 
 <style scoped>
+.single-column [data-row-insert="before"] { box-shadow:0 -4px var(--accent); }
+.single-column [data-row-insert="after"] { box-shadow:0 4px var(--accent); }
+
+.recovery { display:flex; gap:6px; align-items:center; flex-wrap:wrap; max-height:88px; flex:none; overflow:auto; overflow-wrap:anywhere; }
+.recovery span:first-child { color:var(--fg); }
+.single-column .workbench-locator strong { display:none; }
+.single-column .workbench-toolbar { justify-content:flex-start; }
+.single-column .workbench-actions { min-width:0; }
+.single-column .workbench-locator select { max-width:min(180px,25vw); }
+.workbench-error,.workbench-notice { max-height:72px; overflow:auto; flex:none; overflow-wrap:anywhere; }
+
 .workbench { display:flex; flex-direction:column; min-height:0; flex:1; gap:8px; padding:12px; overflow:hidden; }
 .workbench-toolbar,.workbench-actions { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
 .workbench-toolbar { justify-content:space-between; }.workbench-toolbar small { display:block; color:var(--muted); font-size:12px; margin-top:4px; }

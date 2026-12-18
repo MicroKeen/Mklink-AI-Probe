@@ -152,6 +152,11 @@ def validate_widget(widget, ids):
 
 
 def normalize_layout(value):
+    """All writes, including API and agent input, require a fully supported layout."""
+    return _validate_layout(value)
+
+
+def _validate_layout(value, unavailable=None):
     keys(value, {'version', 'revision', 'panels', 'docks', 'closed'}, {'version', 'revision', 'panels'})
     version = value['version']
     require(type(version) is int and version in (1, 2), message='Unsupported layout version')
@@ -179,8 +184,15 @@ def normalize_layout(value):
             require(identifier(panel['dockWith']) and panel['dockWith'] != panel['id'], message='Invalid archived dock target')
         ids.add(panel['id'])
         require(isinstance(panel['title'], str) and len(panel['title']) <= 200)
-        require(panel['type'] in (tuple(PANEL_MINIMUMS) if version == 2
-                                 else ('watch', 'variables', 'rtt', 'serial')), message='Unsupported panel type')
+        kind = panel['type']
+        require(identifier(kind), message='Invalid panel type')
+        if unavailable is not None and kind not in PANEL_MINIMUMS:
+            require(isinstance(panel['source'], dict))
+            validate_geometry(panel, maximum_height=200)
+            unavailable[panel['id']] = panel['title'] or kind
+            continue
+        require(kind in (tuple(PANEL_MINIMUMS) if version == 2
+                         else ('watch', 'variables', 'rtt', 'serial')), message='Unsupported panel type')
         require(panel['type'] == 'controls' or 'widgets' not in panel,
                 message='Only control panels may contain components')
         validate_geometry(panel, maximum_height=200)
@@ -200,7 +212,10 @@ def normalize_layout(value):
                     and not any(ord(c) < 32 for c in source['port']), message='Invalid UART port')
         elif panel['type'] == 'tool':
             keys(source, {'tool'})
-            require(source['tool'] in TOOL_TYPES, message='Unsupported GUI tool')
+            if unavailable is not None and identifier(source['tool']) and source['tool'] not in TOOL_TYPES:
+                unavailable[panel['id']] = panel['title'] or source['tool']
+            else:
+                require(source['tool'] in TOOL_TYPES, message='Unsupported GUI tool')
         elif panel['type'] in ('capability', 'log', 'information', 'chart'):
             keys(source, set())
         else:
@@ -216,7 +231,7 @@ def normalize_layout(value):
         panels_by_id = {panel['id']: panel for panel in value['panels']}
         docked = set()
         hidden = set()
-        minimums = {panel['id']: PANEL_MINIMUMS[panel['type']] for panel in value['panels']}
+        minimums = {panel['id']: PANEL_MINIMUMS.get(panel['type'], (1, 1)) for panel in value['panels']}
         for dock in value['docks']:
             keys(dock, {'id', 'panels', 'active'})
             require(identifier(dock['id']) and dock['id'] not in ids and dock['id'] not in RESERVED_PANEL_IDS,
@@ -230,7 +245,7 @@ def normalize_layout(value):
             require(identifier(dock['active']) and dock['active'] in members, message='Invalid active dock member')
             docked.update(members)
             hidden.update(members[1:])
-            member_minimums = [PANEL_MINIMUMS[panels_by_id[member]['type']] for member in members]
+            member_minimums = [PANEL_MINIMUMS.get(panels_by_id[member]['type'], (1, 1)) for member in members]
             minimums[members[0]] = tuple(max(size[axis] for size in member_minimums) for axis in (0, 1))
         widget_count = 0
         for panel in value['panels'] + closed:
@@ -245,21 +260,50 @@ def normalize_layout(value):
         for panel in visible:
             validate_geometry(panel, *minimums[panel['id']], maximum_height=200)
         for panel in closed:
-            validate_geometry(panel, *PANEL_MINIMUMS[panel['type']], maximum_height=200)
+            validate_geometry(panel, *PANEL_MINIMUMS.get(panel['type'], (1, 1)), maximum_height=200)
         reject_overlaps(visible)
     bounded_json(value, limit=MAX_BYTES, depth=16 if version == 2 else 12)
     return value
 
 
+def _readable_layout(value):
+    """Project unsupported saved panels out of a read, never out of the file."""
+    missing = {}
+    _validate_layout(value, missing)
+    if not missing:
+        return value
+    panels = {p['id']: dict(p) for p in value['panels']}
+    result = {**value, 'panels': [p for key, p in panels.items() if key not in missing]}
+    if value['version'] == 2:
+        result['docks'] = []
+        for group in value['docks']:
+            host = group['panels'][0]
+            members = [key for key in group['panels'] if key not in missing]
+            if not members:
+                continue
+            # The first tab owns the rectangle, even if another tab was selected.
+            if host in missing:
+                panels[members[0]].update({k: panels[host][k] for k in ('x', 'y', 'w', 'h')})
+            if len(members) > 1:
+                active = group['active'] if group['active'] in members else members[0]
+                result['docks'].append({**group, 'panels': members, 'active': active})
+        if 'closed' in value:
+            result['closed'] = [{k: v for k, v in panel.items() if k != 'dockWith' or v not in missing}
+                                for panel in value['closed'] if panel['id'] not in missing]
+    return {**normalize_layout(result), 'unavailable_panels': list(missing.values())}
+
+
 def load_layout(root):
     with _LOCK:
-        return normalize_layout(read_document(root, 'frontend_layout.json', {'version': 1, 'revision': 0, 'panels': []}))
+        return _readable_layout(read_document(root, 'frontend_layout.json', {'version': 1, 'revision': 0, 'panels': []}))
 
 
 def save_layout(root, layout, before_commit=None):
     layout = normalize_layout(layout)
     with _LOCK, _exclusive_guard(project_path(root, 'frontend_layout.lock'), timeout_s=4):
         current = load_layout(root)
+        if current.get('unavailable_panels'):
+            raise PreferencesConflict('Current layout contains unavailable panels. Save a named copy instead.')
         if current['revision'] != layout['revision']:
             raise PreferencesConflict('Layout changed in another window; reload and retry')
         require(integer(layout['revision'] + 1), message='Layout revision exhausted')
@@ -284,12 +328,15 @@ def layout_library(root, filename):
         name = layout_name(entry['name']).casefold()
         require(name not in names and integer(entry['revision'], 1) and finite_number(entry['updated_at']))
         names.add(name)
-        normalize_layout(entry['layout'])
+        _readable_layout(entry['layout'])
     return data
 
 
 def layout_summary(entry):
-    return {key: entry[key] for key in ('name', 'revision', 'updated_at')} | {'panel_count': len(entry['layout']['panels']), 'builtin': entry.get('builtin', False)}
+    summary = {key: entry[key] for key in ('name', 'revision', 'updated_at')}
+    if _readable_layout(entry['layout']).get('unavailable_panels'):
+        summary['unavailable'] = True
+    return {**summary, 'panel_count': len(entry['layout']['panels']), 'builtin': entry.get('builtin', False)}
 
 
 def library_location(root, scope):
@@ -330,7 +377,7 @@ def load_named_layout(root, name, scope='project'):
         entries = layout_library(root, filename)['layouts'] + (builtin_layouts() if scope == 'global' else [])
         entry = next((entry for entry in entries if entry['name'].casefold() == name.casefold()), None)
         require(entry is not None, code='NOT_FOUND', message='Saved layout not found', status=404)
-        return entry
+        return {**entry, 'layout': _readable_layout(entry['layout'])}
 
 
 def save_named_layout(root, value, before_commit=None):
@@ -345,6 +392,8 @@ def save_named_layout(root, value, before_commit=None):
     with _LOCK, _exclusive_guard(project_path(root, 'frontend_layouts.lock'), timeout_s=4):
         data = layout_library(root, filename)
         existing = next((entry for entry in data['layouts'] if entry['name'].casefold() == name.casefold()), None)
+        if existing and _readable_layout(existing['layout']).get('unavailable_panels'):
+            raise PreferencesConflict('Saved layout contains unavailable panels. Use a new name.')
         if value['revision'] != (existing['revision'] if existing else 0):
             raise PreferencesConflict('Saved layout changed or name already exists; search again before replacing it')
         require(integer(value['revision'] + 1), message='Layout revision exhausted')

@@ -39,6 +39,12 @@ function pin(value: 'open' | 'closed') {
   opened.value = false
   void nextTick(() => (value === 'closed' ? trigger.value : track.value?.querySelector<HTMLElement>('.active'))?.focus())
 }
+function escape(event: KeyboardEvent) {
+  if (!opened.value || event.defaultPrevented) return
+  event.preventDefault()
+  event.stopPropagation()
+  close(true)
+}
 function select(event: MouseEvent) {
   if (opened.value && (event.target as Element).closest('button,a')) close(true)
 }
@@ -74,7 +80,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div ref="host" class="responsive-strip" :class="{ folded, opened }" :data-region="region" @focusout="afterBlur" @keydown.esc="opened && close(true)">
+  <div ref="host" class="responsive-strip" :class="{ folded, opened }" :data-region="region" @focusout="afterBlur" @keydown.esc="escape">
     <button v-if="folded" ref="trigger" type="button" class="strip-trigger" :aria-expanded="opened" @click="toggle">
       <Menu :size="16" aria-hidden="true" />{{ title }}
     </button>
@@ -82,7 +88,7 @@ onBeforeUnmount(() => {
       <div ref="track" class="strip-track" @click="select"><slot /></div>
       <button v-if="opened" type="button" class="strip-trigger" @click="pin('open')">{{ tr('固定展开', 'Pin open') }}</button>
     </div>
-    <button v-if="!folded" type="button" class="strip-pin" :aria-label="tr('收起', 'Collapse') + ' · ' + title" :title="tr('收起', 'Collapse')" @click="pin('closed')"><ChevronsLeft :size="15" /></button>
+    <button v-if="!folded" type="button" class="strip-pin" aria-expanded="true" :aria-label="tr('收起', 'Collapse') + ' · ' + title" :title="tr('收起', 'Collapse')" @click="pin('closed')"><ChevronsLeft :size="15" /></button>
   </div>
 </template>
 

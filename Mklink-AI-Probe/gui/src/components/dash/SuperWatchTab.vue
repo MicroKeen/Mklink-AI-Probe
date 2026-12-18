@@ -48,7 +48,7 @@
       </SymbolVariablePanel>
     </div>
     <div class="catalog-edge">
-      <button type="button" class="catalog-toggle" data-testid="toggle-signals" :aria-expanded="!folded"
+      <button ref="catalogButton" type="button" class="catalog-toggle" data-testid="toggle-signals" :aria-expanded="!folded"
         :title="toggleLabel" :aria-label="toggleLabel" @click="toggleCatalog">
         <ChevronRight v-if="folded" :size="16" /><ChevronLeft v-else :size="16" />
         <span v-if="folded">{{ tr('信号', 'Signals') }}</span>
@@ -134,7 +134,12 @@ const peripheralPanel = ref<InstanceType<typeof PeripheralWatchPanel>>()
 const waveformPanel = ref<InstanceType<typeof WaveformViewer>>()
 function exitFocus(event: KeyboardEvent) {
   if (event.key !== 'Escape' || event.defaultPrevented || !props.active) return
-  if (overlay.value && !folded.value) toggleCatalog()
+  if (props.panelId && (!(event.target instanceof Node) || !workspace.value?.contains(event.target))) return
+  if (event.target instanceof Element && event.target.closest('dialog[open], details[open]')) return
+  if (overlay.value && !folded.value) {
+    toggleCatalog()
+    void nextTick(() => catalogButton.value?.focus())
+  }
   else focusMode.value = false
 }
 onMounted(() => window.addEventListener('keydown', exitFocus))
@@ -151,8 +156,9 @@ const workspace = ref<HTMLElement | null>(null)
 let workspaceObserver: ResizeObserver | undefined
 const available = ref(0)
 const catalogPane = ref<HTMLElement>()
+const catalogButton = ref<HTMLButtonElement>()
 const autoFold = ref(false)
-const overlay = computed(() => available.value > 0 && available.value < 540)
+const overlay = ref(false)
 const localPin = ref<Placement>('auto')
 const pin = computed(() => props.panelId ? localPin.value : display.signals)
 const folded = computed(() => pin.value === 'auto' ? autoFold.value : pin.value === 'closed')
@@ -167,6 +173,7 @@ function measureWorkspace() {
   const width = workspace.value?.clientWidth
   if (!width) return
   available.value = width
+  overlay.value = needsCollapse(width, 540, overlay.value)
   if (catalogPane.value?.contains(document.activeElement) || catalogPane.value?.querySelector('details[open],dialog[open]') || resizing) return
   autoFold.value = needsCollapse(width, 850, autoFold.value)
 }
