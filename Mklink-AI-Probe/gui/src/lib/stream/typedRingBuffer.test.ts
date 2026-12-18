@@ -223,6 +223,24 @@ describe('TypedRingBuffer', () => {
     expect(indices.slice(offsets[1], offsets[2])).toEqual(expect.arrayContaining([6, 8]))
   })
 
+  it('resets extrema without reusing output arrays across pans, resizes or nested selections', () => {
+    const ring = new TypedRingBuffer(4, 1)
+    ring.appendBatch(Float64Array.of(1, 2, 3, 4, 5), Float32Array.of(0, 30, -20, 10, 50))
+    const first = ring.selectMinMaxEnvelope(2, 5, 1, undefined, 1)
+    expect(Array.from(first.logicalIndices)).toEqual([1, 3])
+    expect(ring.selectMinMaxEnvelope(6, 7, 1).pointCount).toBe(0)
+    const nested = ring.selectMinMaxEnvelope(2, 5, 1, [value => {
+      ring.selectMinMaxEnvelope(4, 4, 1)
+      return -value
+    }])
+    expect(Array.from(nested.logicalIndices)).toEqual([1, 3])
+    expect(ring.selectMinMaxEnvelope(3, 4, 5).pointCount).toBe(2)
+    const last = ring.selectMinMaxEnvelope(2, 3, 1, undefined, 1)
+    expect(Array.from(last.logicalIndices)).toEqual([0, 1])
+    expect(last.timing!.columns).not.toBe(first.timing!.columns)
+    expect(Array.from(first.logicalIndices)).toEqual([1, 3])
+  })
+
   it('uses logical-order binary search and remains bounded after wrap', () => {
     const buffer = new TypedRingBuffer(5, 1)
     buffer.appendBatch(

@@ -7,8 +7,12 @@ import {
 } from '../lib/stream/protocol'
 import {
   StreamDecoder,
+  createDecoderRouter,
+  type DecoderPortCommand,
   type WorkerOutput,
 } from './streamDecoder.worker'
+
+import { createPlotWorkerPool } from '../lib/stream/plotWorkerPool'
 
 function frame(
   sequence: bigint,
@@ -1577,5 +1581,98 @@ describe('StreamDecoder worker controller', () => {
       transportDroppedBatches: 0,
       backendDroppedBatches: 0,
     })
+  })
+})
+
+describe('workbench decoder threads', () => {
+  it('shares a thread while isolating channels, buffers, pause and overlapping request IDs', async () => {
+    const route = createDecoderRouter(() => { throw new Error('Unexpected standalone reply') })
+    const ports = new Set<MessagePort>()
+    const worker = {
+      postMessage(message: DecoderPortCommand) {
+        if (message.type === 'open-decoder') ports.add(message.port)
+        route(message)
+      },
+      terminate: vi.fn(() => { for (const port of ports) port.close() }),
+    }
+    const make = vi.fn(() => worker as unknown as Worker)
+    const open = createPlotWorkerPool(make)
+    const plots = [open(), open()]
+    const updates: WorkerOutput[][] = [[], []]
+    try {
+      expect(make).toHaveBeenCalledOnce()
+      for (const [index, plot] of plots.entries()) {
+        plot.onmessage = event => updates[index]!.push(event.data)
+        plot.postMessage({ type: 'configure', capacity: 3, channelCount: 1, waveformSummaryOnly: true })
+        const metadata = new TextEncoder().encode(JSON.stringify({ version: 1, channels: [{ name: 'ch' + index }] }))
+        const send = (ticket: number, buffer: ArrayBuffer) => {
+          plot.postMessage({ type: 'frame', buffer, connectionGeneration: 1, frameTicket: ticket }, [buffer])
+          expect(buffer.byteLength).toBe(0)
+        }
+        send(1, frame(1n, 0, metadata, StreamType.SUPERWATCH, 1n, 2))
+        send(2, frame(2n, 2, floats(index, index + 10), StreamType.SUPERWATCH, 2000000n, 1))
+        if (index === 0) plot.postMessage({ type: 'waveform-freeze', frozen: true })
+        else plot.postMessage({ type: 'waveform-capacity', capacity: 2, requestId: 1 })
+        send(3, frame(3n, 3, floats(20, 30, 40), StreamType.SUPERWATCH, 5000000n, 1))
+        plot.postMessage({ type: 'history-snapshot', requestId: 2 })
+      }
+      await vi.waitFor(() => expect(updates.map(list => list.at(-1)?.type)).toEqual(['history-snapshot', 'history-snapshot']))
+      for (const [index, list] of updates.entries()) {
+        const snapshot = list.at(-1)
+        if (snapshot?.type !== 'history-snapshot') throw new Error('missing snapshot')
+        expect(snapshot.names).toEqual(['ch' + index])
+        expect(Array.from(new Float32Array(snapshot.values))).toEqual(index ? [30, 40] : [0, 10])
+      }
+      const fault = vi.spyOn(StreamDecoder.prototype, 'handle').mockImplementationOnce(() => { throw new RangeError('snapshot') })
+      try {
+        plots[0]!.onerror = vi.fn()
+        plots[0]!.postMessage({ type: 'history-snapshot', requestId: 3 })
+        await vi.waitFor(() => expect(plots[0]!.onerror).toHaveBeenCalledOnce())
+      } finally { fault.mockRestore() }
+      plots[0]!.terminate()
+      expect(worker.terminate).not.toHaveBeenCalled()
+      plots[1]!.postMessage({ type: 'history-snapshot', requestId: 3 })
+      await vi.waitFor(() => expect(updates[1]!.at(-1)).toMatchObject({ type: 'history-snapshot', requestId: 3 }))
+    } finally {
+      for (const plot of plots) plot.terminate()
+    }
+    expect(worker.terminate).toHaveBeenCalledOnce()
+  })
+
+  it('cleans up failed opens and retires a failed thread before accepting new plots', () => {
+    const broken = { postMessage() { throw new Error('port transfer failed') }, terminate: vi.fn() }
+    const make = vi.fn(() => ({ postMessage: vi.fn(), terminate: vi.fn() }) as unknown as Worker)
+      .mockReturnValueOnce(broken as unknown as Worker)
+    const open = createPlotWorkerPool(make)
+    expect(open).toThrow('port transfer failed')
+    expect(broken.terminate).toHaveBeenCalledOnce()
+    const a = open(), b = open()
+    const worker = make.mock.results[1]!.value as Worker
+    a.onerror = vi.fn()
+    b.onerror = vi.fn()
+    worker.onerror!(new ErrorEvent('error'))
+    expect(a.onerror).toHaveBeenCalledOnce()
+    expect(b.onerror).toHaveBeenCalledOnce()
+    expect(worker.terminate).toHaveBeenCalledOnce()
+    open().terminate()
+    expect(make).toHaveBeenCalledTimes(3)
+  })
+
+  it('reuses vacancies and releases each thread when its final plot closes', () => {
+    const make = vi.fn(() => ({ postMessage: vi.fn(), terminate: vi.fn() }) as unknown as Worker)
+    const open = createPlotWorkerPool(make)
+    const plots = Array.from({ length: 8 }, () => open())
+    try {
+      expect(make).toHaveBeenCalledTimes(2)
+      plots[0]!.terminate()
+      plots.push(open())
+      expect(make).toHaveBeenCalledTimes(2)
+      plots[7]!.terminate()
+      expect(make.mock.results[1]!.value.terminate).toHaveBeenCalledOnce()
+      expect(make.mock.results[0]!.value.terminate).not.toHaveBeenCalled()
+    } finally {
+      for (const plot of plots) plot.terminate()
+    }
+    expect(make.mock.results[0]!.value.terminate).toHaveBeenCalledOnce()
   })
 })

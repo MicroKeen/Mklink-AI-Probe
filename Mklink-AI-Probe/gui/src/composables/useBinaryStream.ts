@@ -28,6 +28,7 @@ export interface UseBinaryStreamOptions {
   readonly decoderMode?: DecoderMode
   readonly token?: string
   readonly autoStart?: boolean
+  readonly createWorker?: StreamClientOptions['createWorker']
   readonly createClient?: (options: StreamClientOptions) => BinaryStreamClient
 }
 
@@ -201,6 +202,7 @@ export function useBinaryStream(
   const createClient = options.createClient ?? (clientOptions => new StreamClient(clientOptions))
   const client = createClient({
     url: streamUrl(stream),
+    createWorker: options.createWorker,
     token: options.token,
     capacity: options.capacity,
     channelCount: options.channelCount,
@@ -219,6 +221,7 @@ export function useBinaryStream(
   }
 
   function start(): void {
+    if (workerFailed) return
     error.value = null
     client.start()
   }
@@ -229,6 +232,7 @@ export function useBinaryStream(
   }
 
   function reset(): void {
+    if (workerFailed) return
     clearPresentation()
     telemetry.value = null
     envelope.value = null

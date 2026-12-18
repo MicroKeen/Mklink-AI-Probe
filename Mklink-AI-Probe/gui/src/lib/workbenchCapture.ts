@@ -1,5 +1,6 @@
 import { provide, shallowReactive, watchPostEffect, type InjectionKey, type Ref } from 'vue'
 import { API_BASE } from './runtimeEndpoint'
+import { createPlotWorkerPool } from './stream/plotWorkerPool'
 
 type StatusListener = (status: Record<string, unknown> | null) => void
 
@@ -44,6 +45,7 @@ type CapturePanel = {
 }
 
 type Capture = {
+  openDecoder: ReturnType<typeof createPlotWorkerPool>
   subscribeStatus: ReturnType<typeof createStatusPoller>
   intervalDraft: string | null
   register: (panel: CapturePanel) => () => void
@@ -83,6 +85,7 @@ export function provideWorkbenchCapture(host: Ref<HTMLElement | null>, reading: 
     }
   })
   const capture: Capture = {
+    openDecoder: createPlotWorkerPool(),
     subscribeStatus: createStatusPoller(API_BASE + '/api/dash/superwatch/status'),
     intervalDraft: null,
     register(panel) {

@@ -32,6 +32,13 @@ export interface NumericEnvelopeSelection {
   }
 }
 
+function allocateBuckets(slots: number) {
+  return {
+    minIndices: new Int32Array(slots), maxIndices: new Int32Array(slots),
+    minValues: new Float64Array(slots), maxValues: new Float64Array(slots),
+  }
+}
+
 /**
  * Fixed-capacity, sample-major storage.
  *
@@ -51,6 +58,7 @@ export class TypedRingBuffer {
   private inactive = new Map<string, { end: number; values: Float32Array }>()
   private startSlot = 0
   private sampleCount = 0
+  private buckets?: ReturnType<typeof allocateBuckets>
 
   constructor(capacity: number, channelCount: number) {
     if (!Number.isInteger(capacity) || capacity <= 0) {
@@ -299,10 +307,11 @@ export class TypedRingBuffer {
     const afterLast = this.upperBound(end)
     const candidateSampleCount = afterLast - first
     const bucketSlots = pixelWidth * this.channelCount
-    const minIndices = new Int32Array(bucketSlots)
-    const maxIndices = new Int32Array(bucketSlots)
-    const minValues = new Float64Array(bucketSlots)
-    const maxValues = new Float64Array(bucketSlots)
+    // Only the temporary extrema are reusable. The caller can retain or
+    // transfer every array in the result, and transforms may reenter here.
+    const buckets = this.buckets?.minIndices.length === bucketSlots ? this.buckets : allocateBuckets(bucketSlots)
+    this.buckets = undefined
+    const { minIndices, maxIndices, minValues, maxValues } = buckets
     minIndices.fill(-1)
     maxIndices.fill(-1)
     minValues.fill(Number.POSITIVE_INFINITY)
@@ -399,6 +408,8 @@ export class TypedRingBuffer {
       }
     }
     channelOffsets[this.channelCount] = pointCount
+    // Retain at most one typical viewport (24 bytes per slot, 1.5 MiB max).
+    if (bucketSlots <= 65536) this.buckets = buckets
     return { logicalIndices, channelOffsets, pointCount, candidateSampleCount,
       ...(timing ? { timing, segmentIds: segmentIds!.subarray(0, pointCount) } : {}) }
   }

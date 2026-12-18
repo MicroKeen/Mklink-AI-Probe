@@ -103,7 +103,8 @@
 import ResponsiveStrip from '../components/ResponsiveStrip.vue'
 import CopyErrorButton from '../components/CopyErrorButton.vue'
 import { displayError } from '../lib/requestError'
-import { ref, computed, onUnmounted, watch } from 'vue'
+import { ref, computed, onUnmounted, provide, watch } from 'vue'
+import { createRecordingStatus, superWatchRecordingKey } from '../lib/recordingStatus'
 import { LoaderCircle, RefreshCw, RotateCcw, Unplug, Usb, X } from '@lucide/vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useMklinkApi } from '../composables/useMklinkApi'
@@ -156,6 +157,9 @@ watch(tab, value => { if (value === 'workbench') workbenchOpened.value = true })
 const superwatchSurface = ref<SemanticSurface | null>(null)
 const workbenchSurface = ref<InstanceType<typeof WorkbenchTab> | null>(null)
 const frontend = useFrontendWorkbench(tab, superwatchSurface, workbenchSurface)
+const recording = createRecordingStatus()
+provide(superWatchRecordingKey, recording)
+watch([() => deviceStatus.value.probe_id, () => deviceStatus.value.device_generation, frontend.sessionEpoch], recording.reset)
 const intentOpen = ref(false), intentObject = ref('workbench'), intentTitle = ref('')
 function askAgent(id: string) {
   intentObject.value = id

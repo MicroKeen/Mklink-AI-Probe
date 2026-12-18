@@ -28,6 +28,9 @@ var requestAnimationFrame = function(callback) {
   var id = window.requestAnimationFrame(function(time) { panelFrameIds.delete(id); callback(time); });
   panelFrameIds.add(id); return id;
 };
+var cancelAnimationFrame = function(id) {
+  if (panelFrameIds.delete(id)) window.cancelAnimationFrame(id);
+};
 // ============================================================
 // RingBuffer: Float64Array-based circular buffer (Task 7I)
 // Replaces Array push/shift with O(1) head/tail pointer ops.
@@ -896,19 +899,29 @@ if (chartLegendToggle) {
   }, { signal: viewerAbortController.signal });
 }
 
-function resize() {
-  var r = wrap.getBoundingClientRect();
-  var w = r.width || wrap.clientWidth;
-  var h = r.height || wrap.clientHeight;
+// Assigning canvas.width or height also clears the backing store when the
+// value is unchanged. Reuse both plot surfaces across incoming frames.
+function fitCanvas(surface, context, container) {
+  var r = container.getBoundingClientRect();
+  var w = r.width || container.clientWidth;
+  var h = r.height || container.clientHeight;
   if (!Number.isFinite(w) || !Number.isFinite(h) || w <= 0 || h <= 0) return false;
   var dpr = window.devicePixelRatio || 1;
-  canvas.width = Math.max(1, Math.round(w * dpr));
-  canvas.height = Math.max(1, Math.round(h * dpr));
-  canvas.style.width = w + 'px';
-  canvas.style.height = h + 'px';
-  ctx.setTransform(1,0,0,1,0,0);
-  ctx.scale(dpr, dpr);
+  var width = Math.max(1, Math.round(w * dpr));
+  var height = Math.max(1, Math.round(h * dpr));
+  if (surface.width !== width) surface.width = width;
+  if (surface.height !== height) surface.height = height;
+  // CSSOM can round fractional px values. Cache the measured size, not its serialization.
+  var last = canvasSizes.get(surface);
+  if (!last || last.w !== w) surface.style.width = w + 'px';
+  if (!last || last.h !== h) surface.style.height = h + 'px';
+  if (!last || last.w !== w || last.h !== h) canvasSizes.set(surface, { w: w, h: h });
+  context.setTransform(dpr, 0, 0, dpr, 0, 0);
   return true;
+}
+var canvasSizes = new WeakMap();
+function resize() {
+  return fitCanvas(canvas, ctx, wrap);
 }
 addViewerGlobalListener(window, 'resize', function() { resize(); drawChart(); });
 resize();
@@ -918,18 +931,7 @@ var minimapCanvas = document.getElementById('minimap-canvas');
 var minimapCtx = minimapCanvas.getContext('2d');
 
 function resizeMinimap() {
-  var mmWrap = document.getElementById('minimap-wrap');
-  var r = mmWrap.getBoundingClientRect();
-  var w = r.width || mmWrap.clientWidth;
-  var h = r.height || mmWrap.clientHeight;
-  if (!Number.isFinite(w) || !Number.isFinite(h) || w <= 0 || h <= 0) return;
-  var dpr = window.devicePixelRatio || 1;
-  minimapCanvas.width = Math.max(1, Math.round(w * dpr));
-  minimapCanvas.height = Math.max(1, Math.round(h * dpr));
-  minimapCanvas.style.width = w + 'px';
-  minimapCanvas.style.height = h + 'px';
-  minimapCtx.setTransform(1,0,0,1,0,0);
-  minimapCtx.scale(dpr, dpr);
+  return fitCanvas(minimapCanvas, minimapCtx, document.getElementById('minimap-wrap'));
 }
 
 // Auto-resize when panel toggles
@@ -1953,6 +1955,7 @@ function stopWatchColumnResize() {
     );
     if (th) th.classList.remove('resizing');
   }
+  if (watchColumnResize && watchColumnResizeRafId) _applyColumnWidthLive(watchColumnResize.key);
   watchColumnResize = null;
   if (watchColumnResizeRafId) {
     cancelAnimationFrame(watchColumnResizeRafId);
@@ -2011,6 +2014,7 @@ function bindWatchColumnResizers() {
 var _watchStructGen = 0;  // bumped on structural changes (add/remove channel)
 var _watchWrittenValues = {};  // name -> {displayText, time} for write highlight
 var _watchLastRenderGen = -1;
+var _watchNarrow = window.innerWidth <= 640;
 
 // Look up a specific tree node by dotted path (e.g. "heaterState.fanConfig")
 function _findTreeNode(path) {
@@ -2197,6 +2201,7 @@ function _rebuildWatchTable() {
   var tbody = document.getElementById('watch-tbody');
   // Skip rebuild if any row is being edited (dblclick editing in progress)
   if (tbody.querySelector('tr.watch-editing')) return;
+  renderWatchHeader();
   var names = sortedFieldNames();
   var html = '';
   for (var i = 0; i < names.length; i++) {
@@ -2373,16 +2378,17 @@ function _bindWatchDelegates(tbody) {
 
 function updateWatchTable() {
   var tbody = document.getElementById('watch-tbody');
-  var names = sortedFieldNames();
-  document.getElementById('watch-count').textContent = names.length + ' ch';
-  renderWatchHeader();
-
-  // Full rebuild only when structure changed (add/remove channel)
+  // A value update must not replace the header, its listeners or an active drag.
+  var narrow = window.innerWidth <= 640;
+  if (_watchNarrow !== narrow) {
+    _watchNarrow = narrow;
+    _watchStructGen++;
+  }
   if (_watchStructGen !== _watchLastRenderGen) {
+    document.getElementById('watch-count').textContent = sortedFieldNames().length + ' ch';
     _rebuildWatchTable();
     return;
   }
-  renderWatchColumnsMenu();
 
   // Lightweight: only update value cells and classification
   var rows = tbody.querySelectorAll('tr[data-channel]');
@@ -4132,6 +4138,9 @@ function disposeViewer() {
   stopWatchColumnResize();
   viewerResizeObserver.disconnect();
   viewerAbortController.abort();
+  // Edge can retain the last populated select. Detach it from the toolbar so
+  // its siblings and their event handlers can be collected with the panel.
+  root?.querySelector('#trigger-source')?.remove();
   if (es) es.close();
 }
 
@@ -4921,6 +4930,8 @@ function drawChart() {
   // Grid — horizontal lines and Y labels are independent per SuperWatch panel.
   ctx.strokeStyle = GRID_COLOR;
   ctx.lineWidth = 0.5;
+  var bodyStyle = getComputedStyle(document.body);
+  var monoFont = bodyStyle.getPropertyValue('--font-mono');
   function drawPanelGrid(panelTop, panelHeight, panelRange) {
     for (var panelTick = 0; panelTick <= 5; panelTick++) {
       var panelY = Math.round(panelTop + panelHeight * panelTick / 5) + 0.5;
@@ -4930,7 +4941,7 @@ function drawChart() {
       if (IS_SUPERWATCH_MODE && panelRange) {
         var panelValue = panelRange.yMax - (panelRange.yMax - panelRange.yMin) * panelTick / 5;
         ctx.fillStyle = TEXT_DIM;
-        ctx.font = '11px ' + getComputedStyle(document.body).getPropertyValue('--font-mono');
+        ctx.font = '11px ' + monoFont;
         ctx.textAlign = 'right';
         ctx.fillText(formatYAxisValue(panelValue, panelRange.yMax - panelRange.yMin), ml - 8, panelY + 4);
       }
@@ -4963,14 +4974,14 @@ function drawChart() {
     ctx.globalAlpha = 1;
     if (!tick.major) continue;
     ctx.fillStyle = TEXT_DIM;
-    ctx.font = '11px ' + getComputedStyle(document.body).getPropertyValue('--font-mono');
+    ctx.font = '11px ' + monoFont;
     ctx.textAlign = xp < ml+35 ? 'left' : xp > ml+pw-35 ? 'right' : 'center';
     ctx.fillText(arrayOnly
       ? String(arrayOnly.arrayStartIndex + Math.round((arrayOnly.arrayValues.length-1)*tick.index/5))
       : timingGrid ? timingGrid.label(xv)+' '+timingGrid.unit : formatTimeAxisValue(xv),xp,mt+ph+16);
   }
   ctx.fillStyle = TEXT_DIM;
-  ctx.font = '11px ' + getComputedStyle(document.body).getPropertyValue('--font-body');
+  ctx.font = '11px ' + bodyStyle.getPropertyValue('--font-body');
   ctx.textAlign = 'center';
   ctx.fillText(arrayOnly ? 'index' : timingGrid ? 'time ('+timingGrid.unit+') · '+timingGrid.division : 'time ('+timeUnit+')',ml+pw/2,H-4);
 
@@ -5104,7 +5115,7 @@ function drawChart() {
     var rng = chRange.yMax - chRange.yMin;
     var dec = (rng < 10) ? 2 : (rng < 1000 ? 1 : 0);
     ctx.fillStyle = chMeta.color;
-    ctx.font = 'bold 10px ' + getComputedStyle(document.body).getPropertyValue('--font-mono');
+    ctx.font = 'bold 10px ' + monoFont;
     ctx.textAlign = 'right';
     var lx = ml + pw - 4;
     // Max label at top area
@@ -5150,7 +5161,7 @@ function drawChart() {
       ctx.setLineDash([]);
 
       ctx.fillStyle = '#b53333';
-      ctx.font = 'bold 10px ' + getComputedStyle(document.body).getPropertyValue('--font-mono');
+      ctx.font = 'bold 10px ' + monoFont;
       ctx.textAlign = 'right';
       ctx.fillText('T: ' + triggerSettings.level.toFixed(2), W - mr - 4, trigY - 4);
 
@@ -5228,7 +5239,7 @@ function drawChart() {
       ctx.stroke();
       ctx.setLineDash([]);
       ctx.fillStyle = '#3898ec';
-      ctx.font = 'bold 9px ' + getComputedStyle(document.body).getPropertyValue('--font-mono');
+      ctx.font = 'bold 9px ' + monoFont;
       ctx.textAlign = 'center';
       ctx.fillText('A', cax, mt - 2);
       ctx.restore();
@@ -5247,7 +5258,7 @@ function drawChart() {
       ctx.stroke();
       ctx.setLineDash([]);
       ctx.fillStyle = '#c96442';
-      ctx.font = 'bold 9px ' + getComputedStyle(document.body).getPropertyValue('--font-mono');
+      ctx.font = 'bold 9px ' + monoFont;
       ctx.textAlign = 'center';
       ctx.fillText('B', cbx, mt - 2);
       ctx.restore();
@@ -6444,7 +6455,7 @@ function appendTriggerPoint(point) {
     }
   });
 
-  document.getElementById('trigger-source').addEventListener('change', function() {
+  addViewerGlobalListener(document.getElementById('trigger-source'), 'change', function() {
     triggerSettings.source = this.value;
     if (triggerSettings.enabled) {
       resetTrigger();
@@ -7031,6 +7042,9 @@ if (root) {
 return binaryViewer;
 }
 window.__mklinkCreateWaveformViewer = createWaveformViewer;
-var viewerContext = document.currentScript && document.currentScript.__mklinkContext;
-if (viewerContext) { if (!viewerContext.cancelled) createWaveformViewer(viewerContext.config, viewerContext.root); }
-else if (typeof CONFIG !== 'undefined') createWaveformViewer(CONFIG, null);
+// A classic script runs once per panel. Keep the host and its controls local.
+{
+  const viewerContext = document.currentScript?.__mklinkContext;
+  if (viewerContext) { if (!viewerContext.cancelled) createWaveformViewer(viewerContext.config, viewerContext.root); }
+  else if (typeof CONFIG !== 'undefined') createWaveformViewer(CONFIG, null);
+}

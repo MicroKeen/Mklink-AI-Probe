@@ -1,5 +1,6 @@
 import { mount, flushPromises } from '@vue/test-utils'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { createRecordingStatus, superWatchRecordingKey } from '../../lib/recordingStatus'
 import SuperWatchRecording from './SuperWatchRecording.vue'
 
 const environment = vi.hoisted(() => ({ native: true, remote: false, pickDirectory: vi.fn() }))
@@ -178,4 +179,128 @@ it.each([{ native: false, remote: true }, { native: true, remote: true }])('keep
     expect(HTMLDialogElement.prototype.showModal).toHaveBeenCalledOnce()
     expect(fetch).toHaveBeenLastCalledWith(expect.stringContaining('/api/project-root/browse?path='), undefined)
   } finally { wrapper.unmount() }
+})
+
+function dashboardRecording(feed: ReturnType<typeof createRecordingStatus>, props: Record<string, unknown> = {}) {
+  return mount(SuperWatchRecording, { props, global: { provide: { [superWatchRecordingKey]: feed } } })
+}
+const reply = (state: string, extra = {}) => Response.json({ state, active: state === 'recording', ...extra })
+
+it('polls once per dashboard, updates hidden/late controls, and stops on last unmount', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  const feed = createRecordingStatus()
+  let state = 'recording'
+  const request = vi.fn(async () => reply(state))
+  vi.stubGlobal('fetch', request)
+  const panels = Array.from({ length: 6 }, () => dashboardRecording(feed))
+  try {
+    await flushPromises()
+    expect(request).toHaveBeenCalledTimes(1)
+    panels.push(dashboardRecording(feed))
+    expect(panels.every(panel => panel.vm.read().active)).toBe(true)
+    expect(request).toHaveBeenCalledTimes(1)
+    panels.shift()!.unmount()
+    state = 'completed'
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(request).toHaveBeenCalledTimes(2)
+    expect(panels.every(panel => panel.vm.read().state === 'completed')).toBe(true)
+    while (panels.length) panels.pop()!.unmount()
+    await vi.advanceTimersByTimeAsync(3000)
+    expect(request).toHaveBeenCalledTimes(2)
+    expect(feed.status.value.state).toBe('idle')
+  } finally { panels.forEach(panel => panel.unmount()); vi.useRealTimers() }
+})
+
+it('publishes guarded actions immediately and ignores a poll that predates a shared start', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  const feed = createRecordingStatus()
+  let resolvePoll!: (value: Response) => void
+  const request = vi.fn(async (url: string) => {
+    if (url.endsWith('/export')) return reply('completed', { path: 'F:/one.mklog', export_state: 'generating' })
+    return new Promise<Response>(resolve => { resolvePoll = resolve })
+  })
+  const guarded = vi.fn(async (url: string) => url.endsWith('/stop') ? reply('completed', { path: 'F:/one.mklog' }) : reply('recording', { samples: 42 }))
+  const context = { frontendGuarded: true as const, fetch: guarded }
+  vi.stubGlobal('fetch', request)
+  const main = dashboardRecording(feed, { getWorkspace: () => ({ id: 'main' }) })
+  const plot = dashboardRecording(feed, { getWorkspace: () => ({ id: 'plot' }) })
+  const replay = dashboardRecording(feed, { disabled: true })
+  try {
+    await vi.advanceTimersByTimeAsync(2500)
+    expect(request).toHaveBeenCalledTimes(1)
+    await expect(replay.vm.execute('recording.start', { directory: 'F:/logs' }, context)).rejects.toThrow('replaying')
+    expect(guarded).not.toHaveBeenCalled()
+    const operation = plot.vm.execute('recording.start', { directory: 'F:/logs' }, context)
+    await expect(main.vm.execute('recording.start', { directory: 'F:/wrong' })).rejects.toThrow('busy')
+    await operation
+    expect(guarded).toHaveBeenCalledWith('/api/dash/superwatch/recording/start', expect.objectContaining({
+      body: JSON.stringify({ directory: 'F:/logs', workspace: { id: 'plot' } }),
+    }))
+    resolvePoll(reply('idle'))
+    await flushPromises()
+    expect(main.vm.read().active).toBe(true)
+    expect(replay.vm.read().active).toBe(true)
+    expect(main.vm.read().directory).toBe('')
+    expect((await main.vm.execute('recording.refresh', {}, context)).progress.samples).toBe(42)
+    expect(guarded).toHaveBeenLastCalledWith('/api/dash/superwatch/recording/status', undefined)
+    await main.vm.execute('recording.stop', {}, context)
+    expect(plot.vm.read().active).toBe(false)
+    await plot.get('[data-testid=record-convert]').trigger('click')
+    await flushPromises()
+    expect(request).toHaveBeenLastCalledWith('/api/dash/superwatch/recording/export', expect.objectContaining({
+      body: JSON.stringify({ path: 'F:/one.mklog', workspace: { id: 'plot' } }),
+    }))
+    expect(main.get('[data-testid=record-convert]').attributes('disabled')).toBeDefined()
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(request).toHaveBeenCalledTimes(3)
+    resolvePoll(reply('completed', { export_state: 'completed' }))
+    await flushPromises()
+    expect(main.get('[data-testid=record-export-status]').text()).toMatch(/转换完成|Export ready/)
+  } finally { main.unmount(); plot.unmount(); replay.unmount(); vi.useRealTimers() }
+})
+
+it('isolates recording state by dashboard, endpoint and channel, including after a project change', async () => {
+  const left = createRecordingStatus(), right = createRecordingStatus()
+  let resolveOld!: (value: Response) => void
+  const request = vi.fn(async () => reply('idle')).mockImplementationOnce(() => new Promise<Response>(resolve => { resolveOld = resolve }))
+  vi.stubGlobal('fetch', request)
+  const panels = [
+    dashboardRecording(left), dashboardRecording(right),
+    dashboardRecording(left, { name: 'RTT', endpoint: '/rtt', channel: 1 }),
+    dashboardRecording(left, { name: 'Serial', endpoint: '/serial', channel: 2 }),
+    dashboardRecording(left, { endpoint: '/other' }),
+  ]
+  try {
+    await flushPromises()
+    expect(request.mock.calls.map(call => call[0])).toEqual(['/api/dash/superwatch/recording/status',
+      '/api/dash/superwatch/recording/status', '/rtt/status?channel=1', '/serial/status?channel=2', '/other/status'])
+    request.mockResolvedValueOnce(reply('recording', { path: 'F:/new.mklog' }))
+    left.reset()
+    await flushPromises()
+    resolveOld(reply('completed', { path: 'F:/old.mklog' }))
+    await flushPromises()
+    expect(panels[0]!.vm.read().path).toBe('F:/new.mklog')
+    expect(panels.slice(1).every(panel => !panel.vm.read().active)).toBe(true)
+  } finally { panels.forEach(panel => panel.unmount()) }
+})
+
+it('does not start recording in a new workspace with a pending directory selection', async () => {
+  const feed = createRecordingStatus()
+  let select!: (value: string) => void
+  environment.pickDirectory.mockImplementation(() => new Promise<string>(resolve => { select = resolve }))
+  const request = vi.fn(async () => reply('idle'))
+  vi.stubGlobal('fetch', request)
+  const panel = dashboardRecording(feed)
+  try {
+    await flushPromises()
+    await panel.get('[data-testid=sw-record-toggle]').trigger('click')
+    await flushPromises()
+    expect(environment.pickDirectory).toHaveBeenCalledOnce()
+    feed.reset()
+    select('F:/old-project')
+    await flushPromises()
+    expect(request.mock.calls.some(([url]) => String(url).endsWith('/start'))).toBe(false)
+    expect(panel.vm.read().directory).toBe('')
+    expect(localStorage.setItem).not.toHaveBeenCalled()
+  } finally { panel.unmount() }
 })

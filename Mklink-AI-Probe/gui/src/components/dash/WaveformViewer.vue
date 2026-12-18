@@ -105,7 +105,7 @@ function updateRecordingLabel(state: string) {
 }
 const binary = useBinaryStream(
   props.mode === 'VOFA' ? 'vofa' : 'superwatch',
-  { capacity: props.mode === 'VOFA' ? 10000 : 50000, channelCount: 1 },
+  { capacity: props.mode === 'VOFA' ? 10000 : 50000, channelCount: 1, createWorker: capture?.openDecoder },
 )
 const numericSamples = createNumericSamples()
 function readValues() {
@@ -489,12 +489,12 @@ watch(() => binary.waveformSummary?.value, summary => {
 
 watch(() => binary.historySnapshot?.value, snapshot => {
   if (!snapshot || props.mode !== 'SuperWatch') return
-  if (waitingCache?.id === snapshot.requestId) {
-    waitingCache.resolve(snapshot)
+  try {
+    if (waitingCache?.id === snapshot.requestId) waitingCache.resolve(snapshot)
+    else getViewer()?.exportBinaryHistorySnapshot?.(snapshot)
+  } finally {
     binary.releaseHistorySnapshot?.(snapshot.requestId)
-    return
   }
-  ;getViewer()?.exportBinaryHistorySnapshot?.(snapshot)
 })
 
 watch(() => binary.envelope.value, envelope => {
