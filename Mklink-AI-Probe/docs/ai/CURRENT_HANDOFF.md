@@ -6,11 +6,11 @@
 
 - 更新时间：`2026-12-18`
 - 分支：`codex/v0.5.7-development`
-- HEAD：`灵活面板共享采集控制及高度适配 34313d64，正式版仍为 0.5.6（b11178e2）。`
+- HEAD：`灵活面板排布历史、混合预设、小窗及多图优化 ecbdd3ba，正式版仍为 0.5.6（b11178e2）。`
 - 远端 HEAD：`基于 microkeen/main 的 6bafdc2b 开发，PR #114 草稿待评审。`
 - 工作树：独立工作树，保留原有源码、资源及 stash。未更新正式包和跟踪的 gui/dist。
-- 当前任务：0.5.7 开发分支已补齐[实时波形统一控制、旧布局恢复、小窗交互和桌面重启验证](../verification/v057-responsive-layout.md)，见[草稿 PR #114](https://github.com/MicroKeen/Mklink-AI-Probe/pull/114)。正式发布基线见[0.5.6 验收](../verification/v056-release-handoff.md)。
-- 状态：`GUI 1,646 项、RTT 与 SuperWatch 202 项通过。V4.8.3 和 STM32H7 四通道实测统一启停、暂停显示、间隔切换和独立回放。缺少面板时保护旧布局，支持另存。实时图按最新采样点的相对时间联动。未覆盖安装、合并或发布。原有 PY32、N32、快速重复搜索和固件长稳待复核项仍保留。`
+- 当前任务：0.5.7 开发分支已补齐[分栏拖动与撤销重做、未打开页面重置、混合布局、小窗优化、六图及桌面重启验证](../verification/v057-responsive-layout.md)，见[草稿 PR #114](https://github.com/MicroKeen/Mklink-AI-Probe/pull/114)。正式发布基线见[0.5.6 验收](../verification/v056-release-handoff.md)。
+- 状态：`GUI 1,660 项、相关 Python 281 项通过。MKLink 和 STM32H743 实板核验单套采集控制、六图刷新、回放和重启。四图状态请求减少 75%。另有 36 个模拟页面场景。已本地覆盖并核验 3,852 个包文件。未合并或发布。长期内存趋势和原有 PY32、N32、快速重复搜索及固件长稳待复核项保留。`
 
 ## 里程碑
 
