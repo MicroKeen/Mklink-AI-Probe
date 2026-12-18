@@ -6,11 +6,11 @@
 
 - 更新时间：`2026-12-18`
 - 分支：`codex/v0.5.7-development`
-- HEAD：`灵活面板排布历史、混合预设、小窗及多图优化 ecbdd3ba，正式版仍为 0.5.6（b11178e2）。`
+- HEAD：`0.5.7 开发分支六图内存与面板释放优化 f17b9f38，正式版仍为 0.5.6（b11178e2）。`
 - 远端 HEAD：`基于 microkeen/main 的 6bafdc2b 开发，PR #114 草稿待评审。`
 - 工作树：独立工作树，保留原有源码、资源及 stash。未更新正式包和跟踪的 gui/dist。
-- 当前任务：0.5.7 开发分支已补齐[分栏拖动与撤销重做、未打开页面重置、混合布局、小窗优化、六图及桌面重启验证](../verification/v057-responsive-layout.md)，见[草稿 PR #114](https://github.com/MicroKeen/Mklink-AI-Probe/pull/114)。正式发布基线见[0.5.6 验收](../verification/v056-release-handoff.md)。
-- 状态：`GUI 1,660 项、相关 Python 281 项通过。MKLink 和 STM32H743 实板核验单套采集控制、六图刷新、回放和重启。四图状态请求减少 75%。另有 36 个模拟页面场景。已本地覆盖并核验 3,852 个包文件。未合并或发布。长期内存趋势和原有 PY32、N32、快速重复搜索及固件长稳待复核项保留。`
+- 当前任务：已完成[工作台与小窗布局、共享控制和六图内存优化](../verification/v057-responsive-layout.md)，见[草稿 PR #114](https://github.com/MicroKeen/Mklink-AI-Probe/pull/114)。发布基线见[0.5.6 验收](../verification/v056-release-handoff.md)。
+- 状态：`GUI 1,672 项、相关 Python 281 项通过。STM32H743 六图连续采集 35 分钟，未见丢样或读错误。第 10 分钟 Edge 渲染进程均值下降 30.2%。新版 Windows 包已核验，本机此前覆盖的是 ecbdd3ba。未合并或发布。保留通宵稳定性、PY32、N32、快速重复搜索及固件长稳待复核项。`
 
 ## 里程碑
 
