@@ -300,10 +300,11 @@ body {
 .app-header {
   background: var(--surface);
   border-bottom: 1px solid var(--border);
-  padding: 0 20px;
+  /* Keep the available navigation width monotonic across window sizes. */
+  padding: 0 clamp(8px, 5vw - 40px, 20px);
   display: flex;
   align-items: center;
-  gap: 16px;
+  gap: clamp(8px, 4vw - 30px, 16px);
   flex-shrink: 0;
   height: 56px;
 }
@@ -411,10 +412,6 @@ body {
   white-space: nowrap;
 }
 .language-toggle:hover { color: var(--accent); border-color: var(--accent); }
-@media (max-width: 1120px) {
-  .app-header { padding: 0 8px; gap:8px; }
-  .nav-tab,.external-link { padding-inline:8px; }
-}
 .app-main {
   flex: 1;
   min-height: 0;
