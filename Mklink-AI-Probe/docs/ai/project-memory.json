@@ -14,7 +14,7 @@
   },
   "current_session": {
     "current_task": "已完成[工作台与小窗布局、共享控制和六图内存优化](../verification/v057-responsive-layout.md)，见[草稿 PR #114](https://github.com/MicroKeen/Mklink-AI-Probe/pull/114)。发布基线见[0.5.6 验收](../verification/v056-release-handoff.md)。",
-    "status": "GUI 1,672 项、相关 Python 281 项通过。STM32H743 六图连续采集 35 分钟，未见丢样或读错误。第 10 分钟 Edge 渲染进程均值下降 30.2%。新版 Windows 包已核验，本机此前覆盖的是 ecbdd3ba。未合并或发布。保留通宵稳定性、PY32、N32、快速重复搜索及固件长稳待复核项。"
+    "status": "GUI 1,672 项、相关 Python 281 项通过。STM32H743 六图实板验证通过，Edge 35 分钟，桌面断开调试连接 15 分钟并重启，未见丢样或读错误。桌面后两段 5 分钟渲染进程均值为 258.3 和 258.1 MiB。新版 Windows 包已核验，本机此前覆盖的是 ecbdd3ba。未合并或发布。保留通宵稳定性、PY32、N32、快速重复搜索及固件长稳待复核项。"
   },
   "milestones": [
     {
