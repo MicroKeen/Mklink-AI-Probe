@@ -1466,8 +1466,8 @@ document.getElementById('btn-apply-interval').addEventListener('click', function
   applyCollectionInterval(parseFloat(intervalInput.value)).catch(function() {});
 });
 
-// Sync initial state from server
-fetch(API_CTRL + 'status')
+// Workbench plots receive their initial state from the same poll as their siblings.
+if (!CONFIG.workbenchCapture) fetch(API_CTRL + 'status')
   .then(function(r){return r.json()})
   .then(function(d){
     syncDashboardStatus(d);
@@ -3442,7 +3442,6 @@ function configureBinaryChannels(channels, continuing) {
   if (!IS_BINARY_WAVEFORM_MODE || !Array.isArray(channels)) return;
   if (replaySession) { replayLiveChannels = channels; return; }
   replayLiveChannels = channels;
-  if (binaryChannelNames.length) saveViewerPreferences();
   var metadata = {};
   var nextNames = [];
   var signatureRows = [];
@@ -3463,6 +3462,8 @@ function configureBinaryChannels(channels, continuing) {
   }
   var nextSignature = JSON.stringify(signatureRows);
   if (nextSignature === binaryChannelSignature) return;
+  // Summaries carry the same metadata on each frame. Save only before replacing channels.
+  if (binaryChannelNames.length) saveViewerPreferences();
 
   if (continuing && IS_SUPERWATCH_MODE) {
     nextNames.forEach(function(name) { delete _removedChannels[name]; });
@@ -4938,6 +4939,7 @@ function drawChart() {
   if (workspacePanels) workspacePanels.forEach(function(panel) {
     drawPanelGrid(panel.top,panel.height,panel.range);
     ctx.fillStyle=TEXT_DIM; ctx.textAlign='left';ctx.font='bold 11px sans-serif';
+    if (CONFIG.workbenchCapture && workspacePanels.length === 1 && panel.id === 'main' && panel.name === '默认分组') return;
     ctx.fillText(panel.name,ml+8,panel.top+12);
   });
   else drawPanelGrid(mainTop, mainHeight, IS_SUPERWATCH_MODE ? mainYRange : { yMin: yMin, yMax: yMax });

@@ -145,13 +145,13 @@ function exitFocus(event: KeyboardEvent) {
 onMounted(() => window.addEventListener('keydown', exitFocus))
 onUnmounted(() => window.removeEventListener('keydown', exitFocus))
 const defaultWidth = 340
-const panelWidth = ref(defaultWidth)
-function resetCatalog() {
-  localPin.value = 'auto'
-  panelWidth.value = defaultWidth
-}
-onMounted(() => window.addEventListener('mklink:reset-display', resetCatalog))
-onUnmounted(() => window.removeEventListener('mklink:reset-display', resetCatalog))
+// Reset changes only the local presentation. Keep the AXF width intact until an explicit resize.
+const savedWidth = ref(defaultWidth)
+const widthRevision = ref(0)
+const panelWidth = computed({
+  get: () => widthRevision.value === display.catalogReset ? savedWidth.value : defaultWidth,
+  set(value: number) { savedWidth.value = value; widthRevision.value = display.catalogReset },
+})
 const workspace = ref<HTMLElement | null>(null)
 let workspaceObserver: ResizeObserver | undefined
 const available = ref(0)
@@ -160,6 +160,7 @@ const catalogButton = ref<HTMLButtonElement>()
 const autoFold = ref(false)
 const overlay = ref(false)
 const localPin = ref<Placement>('auto')
+watch(() => display.catalogReset, () => { localPin.value = 'auto' })
 const pin = computed(() => props.panelId ? localPin.value : display.signals)
 const folded = computed(() => pin.value === 'auto' ? autoFold.value : pin.value === 'closed')
 const visibleWidth = computed(() => available.value ? Math.min(panelWidth.value, maxPanelWidth()) : panelWidth.value)
@@ -232,7 +233,8 @@ onBeforeUnmount(() => { clearInterval(profileTimer); if (!props.panelId) void fl
 const layoutStorageKey = DESKTOP_SETTINGS_STORAGE_KEY + '.superwatch-layout' + (props.panelId ? '.' + props.panelId : '')
 try {
   const saved = JSON.parse(localStorage.getItem(layoutStorageKey) || '{}')
-  if (Number.isFinite(saved?.panelWidth)) panelWidth.value = Math.max(280, saved.panelWidth)
+  if (Number.isFinite(saved?.panelWidth)) savedWidth.value = Math.max(280, saved.panelWidth)
+  if (Number.isSafeInteger(saved?.widthRevision)) widthRevision.value = saved.widthRevision
   if (saved?.source === 'variables' || saved?.source === 'peripherals') source.value = saved.source
   if (Array.isArray(saved?.hidden)) hiddenChannels.value = new Set(saved.hidden.filter((name: unknown) => typeof name === 'string').slice(0, 256))
 } catch { /* Local preferences are optional. */ }
@@ -240,15 +242,15 @@ watch(() => watchProfile.profile.value?.layout.revision, () => {
   if (props.panelId) return
   const saved = watchProfile.profile.value?.layout.layout
   if (!saved || !watchProfile.profile.value?.path || watchProfile.profile.value.available === false) return
-  panelWidth.value = Math.max(280, saved.panelWidth)
+  savedWidth.value = Math.max(280, saved.panelWidth)
   source.value = saved.source
   hiddenChannels.value = new Set(saved.hidden)
 }, { immediate: true })
-watch([panelWidth, source, hiddenChannels], () => {
-  if (!props.panelId) watchProfile.scheduleLayout({ panelWidth: panelWidth.value, source: source.value, hidden: [...hiddenChannels.value] })
+watch([savedWidth, widthRevision, source, hiddenChannels], () => {
+  const layout = { panelWidth: savedWidth.value, source: source.value, hidden: [...hiddenChannels.value] }
+  if (!props.panelId) watchProfile.scheduleLayout(layout)
   try {
-    localStorage.setItem(layoutStorageKey, JSON.stringify({ panelWidth: panelWidth.value, source: source.value,
-      hidden: [...hiddenChannels.value] }))
+    localStorage.setItem(layoutStorageKey, JSON.stringify({ ...layout, widthRevision: widthRevision.value }))
   } catch { /* Do not block the shared viewer when storage is unavailable. */ }
 })
 const snapshotPath = ref<string | null>(null)

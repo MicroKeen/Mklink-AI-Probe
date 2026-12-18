@@ -5,8 +5,8 @@ describe('presentation settings', () => {
   it('ignores invalid layout values, malformed storage and non-display keys', () => {
     expect(parseDisplay('{')).toEqual(parseDisplay(null))
     expect(parseDisplay('null')).toEqual(parseDisplay(null))
-    expect(parseDisplay(JSON.stringify({ scale:1, interval:1, density:'compact', signals:'closed', dashboard:'hidden', linkTime:'true' })))
-      .toEqual({ density:'compact', scale:100, navigation:'auto', dashboard:'auto', signals:'closed', linkTime:false })
+    expect(parseDisplay(JSON.stringify({ scale:1, interval:1, density:'compact', signals:'closed', dashboard:'hidden', linkTime:'true', catalogReset:-1 })))
+      .toEqual({ density:'compact', scale:100, navigation:'auto', dashboard:'auto', signals:'closed', linkTime:false, catalogReset:0 })
     expect(parseDisplay(JSON.stringify({ scale:125, navigation:'open', linkTime:true })))
       .toMatchObject({ scale:125, navigation:'open', linkTime:true })
   })

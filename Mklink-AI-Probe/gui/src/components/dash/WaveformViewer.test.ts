@@ -1282,6 +1282,27 @@ describe('WaveformViewer VOFA binary transport', () => {
     } finally { runtime.cleanup() }
   })
 
+  it('does not rewrite display preferences for every incoming SuperWatch summary', async () => {
+    const setItem = vi.fn()
+    vi.stubGlobal('localStorage', { getItem: () => null, setItem })
+    const runtime = await loadRttViewerRuntime('SuperWatch', 50000)
+    try {
+      runtime.viewer.configureBinaryChannels([{ name: 'speed' }])
+      setItem.mockClear()
+      for (let i = 1; i <= 50; i++) {
+        runtime.viewer.acceptBinarySummary({
+          sequence: BigInt(i), timestampNs: BigInt(i * 1000000),
+          collectedItemCount: 1, bufferedItemCount: i, channelCount: 1,
+          latestTimeMs: i, bufferStartMs: 0, bufferEndMs: i, latestValues: Float32Array.of(i).buffer,
+        }, [{ name: 'speed' }])
+      }
+      expect(setItem).not.toHaveBeenCalled()
+      runtime.viewer.configureBinaryChannels([{ name: 'torque' }])
+      expect(setItem).toHaveBeenCalledTimes(1)
+      expect(JSON.parse(setItem.mock.calls[0]![1]).channels[0].name).toBe('speed')
+    } finally { runtime.cleanup() }
+  })
+
   it('keeps a paused zoom span after a fresh acquisition grows beyond that span', async () => {
     const runtime = await loadRttViewerRuntime('SuperWatch', 50000)
     try {
@@ -1765,7 +1786,8 @@ describe('VOFA viewer hot path source guard', () => {
 
   it('routes waveform API calls through the runtime-selected backend origin', () => {
     expect(componentSource).toContain("import { API_BASE } from '../../lib/runtimeEndpoint'")
-    expect(componentSource).toContain('fetch(`${API_BASE}/api/dash/${')
+    expect(componentSource).toContain('createStatusPoller(')
+    expect(componentSource).toContain('`${API_BASE}/api/dash/${')
     expect(componentSource).toContain('apiBase: API_BASE')
     expect(source).toContain("var API_BASE = CONFIG.apiBase || '';")
     expect(source).toContain("var API_CTRL = API_BASE + '/api/dash/'")

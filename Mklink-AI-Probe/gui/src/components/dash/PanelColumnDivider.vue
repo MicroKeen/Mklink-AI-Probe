@@ -1,8 +1,8 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { onBeforeUnmount, ref } from 'vue'
 import { tr } from '../../composables/useLanguage'
 const props = defineProps<{ width: number; span: number; minimum: number; maximum: number }>()
-const emit = defineEmits<{ resize: [width: number] }>()
+const emit = defineEmits<{ resize: [width: number]; preview: [width: number | undefined] }>()
 const preview = ref<number>()
 let drag: { pointer: number; x: number; width: number; step: number } | undefined
 function start(e: PointerEvent) {
@@ -16,24 +16,27 @@ function bounded(n: number) { return Math.max(props.minimum, Math.min(props.maxi
 function move(e: PointerEvent) {
   if (drag && e.pointerId === drag.pointer) {
     const width = bounded(drag.width + Math.round((e.clientX - drag.x) / drag.step))
-    if (preview.value !== width) { preview.value = width; emit('resize', width) }
+    if (preview.value !== width) { preview.value = width; emit('preview', width) }
   }
 }
 function end(e: PointerEvent, cancel = false) {
   if (!drag || e.pointerId !== drag.pointer) return
-  if (cancel) emit('resize', drag.width)
-  else move(e)
+  if (!cancel) move(e)
+  const width = preview.value
   drag = undefined; preview.value = undefined
+  emit('preview', undefined)
+  if (!cancel && width !== undefined && width !== props.width) emit('resize', width)
 }
+onBeforeUnmount(() => { if (drag) emit('preview', undefined) })
 </script>
 <template>
   <div class="panel-column-divider" role="separator" tabindex="0" aria-orientation="vertical"
-    :aria-label="tr('调整左右分栏比例', 'Resize adjacent columns')" :aria-valuemin="minimum" :aria-valuemax="maximum" :aria-valuenow="width"
-    :aria-valuetext="width + ' / ' + (span - width)" :title="tr('拖动调整分栏，双击均分', 'Drag to resize columns; double-click to balance')"
+    :aria-label="tr('调整左右分栏比例', 'Resize adjacent columns')" :aria-valuemin="minimum" :aria-valuemax="maximum" :aria-valuenow="preview ?? width"
+    :aria-valuetext="(preview ?? width) + ' / ' + (span - (preview ?? width))" :title="tr('拖动调整分栏，双击均分', 'Drag to resize columns; double-click to balance')"
     @pointerdown="start" @pointermove="move" @pointerup="end($event)" @pointercancel="end($event, true)" @lostpointercapture="end($event, true)"
     @keydown.left.prevent="emit('resize', bounded(width - 1))" @keydown.right.prevent="emit('resize', bounded(width + 1))"
     @keydown.home.prevent="emit('resize', minimum)" @keydown.end.prevent="emit('resize', maximum)" @dblclick="emit('resize', bounded(Math.round(span / 2)))">
-    <span v-if="preview !== undefined">{{ width }} / {{ span - width }}</span>
+    <span v-if="preview !== undefined">{{ preview }} / {{ span - preview }}</span>
   </div>
 </template>
 <style scoped>

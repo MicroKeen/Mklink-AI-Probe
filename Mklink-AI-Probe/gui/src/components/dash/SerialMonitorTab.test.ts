@@ -140,6 +140,9 @@ describe('SerialMonitorTab', () => {
     await wrapper.get('button[title="刷新串口"]').trigger('click')
     await flushPromises()
     expect(wrapper.get('select').element.value).toBe(system)
+    expect(wrapper.get('select').attributes('title')).toBe(system)
+    expect(wrapper.attributes('tabindex')).toBe('0')
+    expect(wrapper.attributes('aria-label')).toBeTruthy()
     wrapper.unmount()
   })
   it('reports display gaps in batches and clears the notice when the counters reset', async () => {

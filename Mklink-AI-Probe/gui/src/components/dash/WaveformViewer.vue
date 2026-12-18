@@ -31,7 +31,7 @@ import { display } from '../../composables/useDisplayLayout'
 import { mountAnchoredPopover, mountDetailsMenu } from '../../lib/detailsMenu'
 
 import { inject, ref, nextTick, onMounted, onUnmounted, watch } from 'vue'
-import { workbenchCaptureKey } from '../../lib/workbenchCapture'
+import { createStatusPoller, workbenchCaptureKey } from '../../lib/workbenchCapture'
 import { useBinaryStream } from '../../composables/useBinaryStream'
 import { RenderScheduler } from '../../lib/stream/renderScheduler'
 import type { WorkerOutput } from '../../workers/streamDecoder.worker'
@@ -214,8 +214,10 @@ let visibleRangePending = false
 let visibleRangePendingInteractive = false
 const interactiveVisibleRequests = new Set<number>()
 let previousTransportPhase = 'stopped'
-let statusPollTimer: ReturnType<typeof setTimeout> | null = null
-let statusPollGeneration = 0
+const subscribeStatus = capture?.subscribeStatus ?? createStatusPoller(
+  `${API_BASE}/api/dash/${props.mode === 'VOFA' ? 'vofa' : 'superwatch'}/status`,
+)
+let unsubscribeStatus: (() => void) | undefined
 let latestVofaStatus: Record<string, unknown> | null = null
 let arraySnapshotTimer: ReturnType<typeof setTimeout> | null = null
 let arraySnapshotGeneration = 0
@@ -390,40 +392,27 @@ function resetVofaSession(): void {
 }
 
 function stopVofaStatusPolling(): void {
-  statusPollGeneration++
-  if (statusPollTimer !== null) {
-    clearTimeout(statusPollTimer)
-    statusPollTimer = null
-  }
-}
-
-async function pollVofaStatus(generation: number, startTransport: boolean): Promise<void> {
-  let status: Record<string, unknown> | null = null
-  try {
-    const response = await fetch(`${API_BASE}/api/dash/${props.mode === 'VOFA' ? 'vofa' : 'superwatch'}/status`)
-    status = response.ok ? await response.json() : null
-  } catch { /* retry on the bounded cadence below */ }
-  if (disposed || generation !== statusPollGeneration) return
-  if (status) {
-    latestVofaStatus = status
-    if (startTransport) {
-      const channels = props.mode === 'VOFA' ? status.channels : status.items
-      applyVofaChannels(Array.isArray(channels) ? channels : [])
-    }
-    ;getViewer()?.updateAcquisitionStatus?.(status)
-  }
-  if (startTransport) binary.start()
-  statusPollTimer = setTimeout(() => {
-    statusPollTimer = null
-    void pollVofaStatus(generation, false)
-  }, 1_000)
+  unsubscribeStatus?.()
+  unsubscribeStatus = undefined
 }
 
 function startVofaStatusPolling(startTransport: boolean): void {
   if (disposed) return
   stopVofaStatusPolling()
-  const generation = statusPollGeneration
-  void pollVofaStatus(generation, startTransport)
+  unsubscribeStatus = subscribeStatus(status => {
+    if (status) {
+      latestVofaStatus = status
+      if (startTransport) {
+        const channels = props.mode === 'VOFA' ? status.channels : status.items
+        applyVofaChannels(Array.isArray(channels) ? channels : [])
+      }
+      getViewer()?.updateAcquisitionStatus?.(status)
+    }
+    if (startTransport) {
+      startTransport = false
+      binary.start()
+    }
+  })
 }
 
 function onVofaStreamState(event: Event): void {
@@ -492,7 +481,8 @@ watch(() => binary.waveformSummary?.value, summary => {
     if (summary.collectedItemCount > 0) numericSamples.accept(summary.sequence, latest)
     emit('latest-values', latest)
   }
-  ;getViewer()?.acceptBinarySummary?.(summary, vofaChannels)
+  // applyVofaChannels and loadViewerScript already install the current channel metadata.
+  getViewer()?.acceptBinarySummary?.(summary)
   vofaScheduler?.recordCollection(summary.collectedItemCount)
   vofaScheduler?.invalidate('data')
 }, { flush: 'sync' })

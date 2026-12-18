@@ -7,9 +7,10 @@ type Preferences = Record<Region, Placement> & {
   density: 'normal' | 'compact'
   scale: typeof scales[number]
   linkTime: boolean
+  catalogReset: number
 }
 const key = 'mklink.display.v1'
-const defaults: Preferences = { density: 'normal', scale: 100, linkTime: false, navigation: 'auto', dashboard: 'auto', signals: 'auto' }
+const defaults: Preferences = { density: 'normal', scale: 100, linkTime: false, navigation: 'auto', dashboard: 'auto', signals: 'auto', catalogReset: 0 }
 
 export function parseDisplay(raw: string | null): Preferences {
   const value = { ...defaults }
@@ -17,6 +18,7 @@ export function parseDisplay(raw: string | null): Preferences {
     const input = JSON.parse(raw || '{}')
     if (input.density === 'compact') value.density = 'compact'
     value.linkTime = input.linkTime === true
+    if (Number.isSafeInteger(input.catalogReset) && input.catalogReset > 0) value.catalogReset = input.catalogReset
     if (scales.includes(input.scale)) value.scale = input.scale
     for (const name of ['navigation', 'dashboard', 'signals'] as const) {
       if (input[name] === 'open' || input[name] === 'closed') value[name] = input[name]
@@ -27,8 +29,8 @@ export function parseDisplay(raw: string | null): Preferences {
 
 export const display = reactive<Preferences>({ ...defaults })
 export function resetDisplay() {
-  Object.assign(display, defaults)
-  window.dispatchEvent(new Event('mklink:reset-display'))
+  // Invalidate old widths even for dashboards and embedded panels that haven't mounted yet.
+  Object.assign(display, defaults, { catalogReset: display.catalogReset + 1 })
 }
 export function useDisplayLayout() {
   try { Object.assign(display, parseDisplay(localStorage.getItem(key))) } catch { Object.assign(display, defaults) }

@@ -17,7 +17,7 @@
       </div>
       <div v-else class="workbench-actions">
         <button class="btn" :class="layoutEditing ? 'btn-primary' : 'btn-secondary'" :aria-pressed="layoutEditing" @click="layoutEditing = !layoutEditing"><LayoutDashboard :size="16" />{{ layoutEditing ? tr('完成布局', 'Done editing') : tr('编辑布局', 'Edit layout') }}</button>
-        <select data-testid="waveform-presets" :aria-label="tr('波形布局', 'Waveform layout')" :disabled="loading || saving" @change="applyPreset">
+        <select data-testid="waveform-presets" :title="tr('套用排布，保留其他面板在下方', 'Arrange panels and keep other panels below')" :aria-label="tr('波形布局', 'Waveform layout')" :disabled="loading || saving" @change="applyPreset">
           <option disabled selected value="">{{ tr('波形布局', 'Waveform layout') }}</option>
           <option v-for="(label, key) in presetLabels" :key="key" :value="key">{{ label }}</option>
         </select>
@@ -25,7 +25,11 @@
           :title="tr('仅联动实时波形的时间跨度和相对最新样本的位置，回放不参与。', 'Links live plot span and lag from latest sample. Replay is independent.')">
           <input v-model="display.linkTime" data-testid="link-time" type="checkbox" />{{ tr('联动时间窗', 'Link live zoom') }}
         </label>
-        <button v-if="undoLayout" type="button" class="btn btn-secondary" data-testid="undo-layout" @click="undoArrangement">{{ tr('撤销排布', 'Undo arrangement') }}</button>
+        <template v-if="layoutEditing || canUndo || canRedo">
+          <button type="button" class="btn btn-secondary" data-testid="undo-layout" :aria-label="tr('撤销排布', 'Undo arrangement')" :title="tr('撤销排布', 'Undo arrangement')" :disabled="!canUndo || loading || saving" @click="restoreArrangement('undo')"><Undo2 :size="16" /></button>
+          <button type="button" class="btn btn-secondary" data-testid="redo-layout" :aria-label="tr('重做排布', 'Redo arrangement')" :title="tr('重做排布', 'Redo arrangement')" :disabled="!canRedo || loading || saving" @click="restoreArrangement('redo')"><Redo2 :size="16" /></button>
+          <button v-if="layoutEditing" type="button" class="btn btn-secondary" data-testid="cancel-layout" :disabled="loading || saving" :title="tr('取消本轮排布，保留已保存的更改和面板配置', 'Cancel this arrangement, keeping saved changes and panel settings')" @click="restoreArrangement('cancel')">{{ tr('取消排布', 'Cancel edits') }}</button>
+        </template>
         <WorkbenchMore :compact="shortToolbar" :editing="layoutEditing">
           <select v-if="layoutEditing" v-model="newType" :aria-label="tr('新面板类型', 'New panel type')"><option v-for="type in addChoices" :key="type" :value="type">{{ labels[type] }}</option><optgroup :label="tr('完整功能视图', 'Complete GUI views')"><option v-for="tool in availableTools" :key="tool" :value="'tool:' + tool">{{ toolLabel(tool) }}</option></optgroup></select>
           <button v-if="layoutEditing" class="btn btn-secondary" data-testid="add-panel" @click="userAdd">＋ {{ tr('添加面板', 'Add panel') }}</button>
@@ -64,20 +68,20 @@
     <p v-if="layoutEditing && !reading" class="workbench-notice narrow-help">{{ tr('拖动标题或按 Alt + ↑ / ↓ 排序，拖动底边调整高度。', 'Drag a title or press Alt + ↑ / ↓ to reorder. Drag the bottom edge to resize.') }}</p>
     <p v-if="loading">{{ tr('正在加载布局…', 'Loading layout…') }}</p>
     <div class="workbench-capture watch-toolbar-row" role="group" :aria-label="tr('全部实时波形', 'All live plots')">
-      <strong>{{ tr('全部实时波形', 'All live plots') }}</strong>
+      <strong :title="tr('统一控制实时采集与显示暂停，回放独立', 'Live capture and display pause are shared. Replay is independent.')">{{ tr('全部实时波形', 'All live plots') }}</strong>
       <div ref="captureHost" class="capture-host"></div>
     </div>
     <div ref="viewport" class="workbench-viewport">
     <div ref="grid" class="workbench-grid grid-stack" :aria-busy="loading">
       <article :class="{ 'reading-card': reading === panel.id }" v-for="panel in orderedPanels" :key="restoreGeneration + ':' + panel.id + ':' + JSON.stringify(panel.source)" v-show="!dockFor(layout, panel.id) || dockFor(layout, panel.id)?.active === panel.id" class="grid-stack-item" :data-row-insert="insertion(panel.id)" @dragover="rowOver($event, panel.id)" @drop="rowDrop($event, panel.id)" :data-panel-id="panel.id" :style="{ '--panel-height': windowPanel(layout, panel.id).h * gridRowHeight + 'px' }" :data-grid-id="(!dockFor(layout, panel.id) || dockFor(layout, panel.id)?.active === panel.id) ? windowPanel(layout, panel.id).id : undefined">
         <div class="grid-stack-item-content workbench-card" :data-agent-target="panel.id">
-        <header tabindex="0" aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown" class="workbench-card-header grid-drag-handle" :aria-label="panel.title + ' · ' + panelOrigin(panel)" :title="reading ? undefined : tr('拖动标题移动面板；Alt + 上下键调整顺序', 'Drag the title to move; Alt + Up or Down to reorder')" @keydown.alt.up.self.prevent="shiftRow(panel.id, -1)" @keydown.alt.down.self.prevent="shiftRow(panel.id, 1)">
+        <header tabindex="0" aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown" class="workbench-card-header grid-drag-handle" :class="{ 'plot-heading': panel.type === 'watch' && !layoutEditing }" :aria-label="panel.title + ' · ' + panelOrigin(panel)" :title="reading ? undefined : tr('拖动标题移动面板；Alt + 上下键调整顺序', 'Drag the title to move; Alt + Up or Down to reorder')" @keydown.alt.up.self.prevent="shiftRow(panel.id, -1)" @keydown.alt.down.self.prevent="shiftRow(panel.id, 1)">
           <button v-if="layoutEditing && !reading" class="dock-grip" type="button" draggable="true" :aria-label="tr('吸附到面板', 'Snap to panel')" :title="tr('拖到另一面板分栏或合并标签，点击可选目标', 'Drag onto another panel to split or group tabs, or click to choose')"
             @click="edit(panel)" @dragstart.stop="startSnap($event, panel.id)" @dragend="snapSource = ''"><GripVertical :size="15" /></button>
           <div class="panel-heading-text"><strong :title="panel.title" :draggable="narrow && !reading" @dragstart="rowStart($event, panel.id)" @dragend="clearRowDrag">{{ panel.title }}</strong>
             <WorkbenchAgentFeedback v-if="floating?.id !== panel.id" :update="agentFeedback?.updates.get(panel.id)" />
           </div>
-          <span v-if="panel.title !== (panel.source.tool ? toolLabel(panel.source.tool) : labels[panel.type])" class="panel-kind" :title="panelOrigin(panel)">{{ panel.source.tool ? toolLabel(panel.source.tool) : labels[panel.type] }}</span>
+          <span v-if="panel.type !== 'watch' && !(panel.type === 'rtt' && panel.title === 'RTT ' + panel.source.channel) && panel.title !== (panel.source.tool ? toolLabel(panel.source.tool) : labels[panel.type])" class="panel-kind" :title="panelOrigin(panel)">{{ panel.source.tool ? toolLabel(panel.source.tool) : labels[panel.type] }}</span>
           <div class="workbench-header-actions">
             <span v-if="floating?.id !== panel.id" :ref="el => placeTools(panel.id, el)" class="plot-tools"></span>
             <button type="button" :aria-label="tr('请求 Agent 分析', 'Ask Agent')" @click="emit('intent', panel.id)">Agent</button>
@@ -122,7 +126,7 @@
         </Teleport>
         <NarrowPanelResize v-if="!reading" :height="windowPanel(layout, panel.id).h" :minimum="windowMinimum(layout, panel.id).h" @resize="height => resizePanel(panel.id, height)" />
         </div>
-        <PanelColumnDivider v-if="!reading && dividers[panel.id]" v-bind="dividers[panel.id]!" @resize="width => resizePair(panel.id, width)" />
+        <PanelColumnDivider v-if="!reading && dividers[panel.id]" v-bind="dividers[panel.id]!" @preview="width => previewPair(panel.id, width)" @resize="width => resizePair(panel.id, width)" />
       </article>
       <p v-if="!layout.panels.length" class="workbench-empty">{{ tr('添加波形、变量、RTT 或串口面板，组成你的工作区。', 'Add waveform, variable, RTT or serial panels to build your workspace.') }}</p>
     </div>
@@ -131,7 +135,8 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, reactive, onMounted, onUnmounted, nextTick, watch, provide } from 'vue'
+import { computed, ref, shallowRef, reactive, onMounted, onUnmounted, nextTick, watch, provide } from 'vue'
+import { useArrangementHistory } from '../../composables/useArrangementHistory'
 import { tr } from '../../composables/useLanguage'
 import { API_BASE, IS_REMOTE } from '../../lib/runtimeEndpoint'
 import { frontendRequest, objectSchema, interaction, type JsonObject, type SemanticSurface, type SemanticAction, type SemanticExecutionContext } from '../../lib/frontendControl'
@@ -152,7 +157,7 @@ import WorkbenchHelpDialog from './WorkbenchHelpDialog.vue'
 import '../../assets/workbench.css'
 import WorkbenchAgentFeedback from './WorkbenchAgentFeedback.vue'
 import type { PanelFeedback } from '../../composables/useFrontendWorkbench'
-import { Maximize2, GripVertical, SlidersHorizontal, X, LayoutDashboard } from '@lucide/vue'
+import { Maximize2, GripVertical, SlidersHorizontal, X, LayoutDashboard, Undo2, Redo2 } from '@lucide/vue'
 import { geometryKeys, geometryLabels, gridRowHeight, useWorkbenchGrid } from '../../composables/useWorkbenchGrid'
 import { layoutEditingKey } from '../../lib/workbenchControls'
 import { toolTypes, toolLabel, remoteTools, type WorkbenchTool } from '../../lib/workbenchTools'
@@ -221,6 +226,7 @@ provide(controlStateKey, controlState)
 const emit = defineEmits<{ intent: [panelId: string] }>()
 const labels = computed(() => ({ watch: 'SuperWatch', variables: tr('变量', 'Variables'), rtt: 'RTT', serial: tr('串口', 'Serial'), controls: tr('控制面板', 'Controls'), capability: tr('操作与信息', 'Actions and information'), tool: tr('功能面板', 'GUI tool'), log: tr('日志与问答', 'Log and conversation'), information: tr('信息面板', 'Information'), chart: tr('分析图表', 'Analysis chart') }))
 const layout = ref<WorkbenchLayout>({ version: 2, revision: 0, panels: [], docks: [] })
+const { canUndo, canRedo, record, reset: resetHistory, step } = useArrangementHistory(layout, layoutEditing, capture)
 const orderedPanels = computed(() => [...layout.value.panels].sort((a, b) => {
   const first = windowPanel(layout.value, a.id), second = windowPanel(layout.value, b.id)
   return first.y - second.y || first.x - second.x
@@ -259,15 +265,20 @@ let statusTimer: ReturnType<typeof setTimeout> | undefined, disposed = false
 const rowHeight = computed(() => {
   if (!viewportHeight.value || narrow.value || reading.value) return gridRowHeight
   const top = visibleWindows(layout.value).filter(p => p.y < 8)
-  if (!top.length || top.some(p => p.type !== 'watch' || dockFor(layout.value, p.id) || p.y + p.h > 8)) return gridRowHeight
+  if (!top.some(p => p.type === 'watch') || top.some(p =>
+    !['watch', 'variables', 'rtt'].includes(p.type) || dockFor(layout.value, p.id) || p.y + p.h > 8)) return gridRowHeight
   // Four rows need a 190px viewer, the card header and the grid gutters.
   // The shared toolbar already sits outside the measured viewport.
   const minPlotRow = display.density === 'compact' ? 59 : 62
   const minimum = top.some(panel => panel.h < 4) ? 68 : minPlotRow
   return Math.min(gridRowHeight, Math.max(minimum, Math.floor(viewportHeight.value / 8)))
 })
+// During pointer movement only the grid sees the provisional split. A save or undo
+// must never observe an intermediate width or a cancelled gesture.
+const splitPreview = shallowRef<WorkbenchLayout>()
+watch(layout, () => { splitPreview.value = undefined }, { flush: 'sync' })
 useWorkbenchGrid(grid, () => layout.value.panels.filter(panel => !dockFor(layout.value, panel.id) || dockFor(layout.value, panel.id)?.active === panel.id).map(panel => {
-  const host = windowPanel(layout.value, panel.id), min = windowMinimum(layout.value, panel.id)
+  const host = windowPanel(splitPreview.value || layout.value, panel.id), min = windowMinimum(layout.value, panel.id)
   return { id: host.id, x: host.x, y: host.y, w: host.w, h: host.h, minW: min.w, minH: min.h, maxW: 12, maxH: geometrySchema.h.maximum }
 }), computed(() => !reading.value && !narrow.value), positions => change(draft => {
   for (const position of positions) Object.assign(windowPanel(draft, position.id), position)
@@ -284,6 +295,13 @@ const dividers = computed(() => {
   }
   return result
 })
+function previewPair(left: string, width?: number) {
+  const pair = dividers.value[left]
+  if (!pair || width === undefined) { splitPreview.value = undefined; return }
+  const draft = { ...layout.value, panels: layout.value.panels.map(panel => ({ ...panel })) }
+  splitPanels(draft, left, pair.rightId, width)
+  splitPreview.value = draft
+}
 function resizePair(left: string, width: number) {
   const pair = dividers.value[left]
   if (pair) try { change(draft => splitPanels(draft, left, pair.rightId, width)) } catch (cause) { error.value = String(cause) }
@@ -413,23 +431,16 @@ function change<T>(mutate: (draft: WorkbenchLayout) => T): T {
   const draft = JSON.parse(JSON.stringify(layout.value)) as WorkbenchLayout
   const result = mutate(draft)
   const next = validateLayout(draft)
-  if (layoutKey(next) !== layoutKey(layout.value)) {
-    // Never revive removed tools or roll back a device binding when undoing geometry.
-    undoLayout.value = geometryOnly(layout.value, next) ? layout.value : null
-  }
-  layout.value = next
+  if (layoutKey(next) !== layoutKey(layout.value)) record(next)
+  else layout.value = next
   return result
 }
 const presetLabels = computed(() => ({
   single: tr('单图', 'Single plot'), columns: tr('左右双图', 'Side by side'),
-  rows: tr('上下双图', 'Stacked'), grid: tr('四宫格', '2 × 2 grid'),
+  rows: tr('上下双图', 'Stacked'), triple: tr('并排三图', 'Three across'),
+  large: tr('一大两小', 'One large, two small'), grid: tr('四宫格', '2 × 2 grid'),
+  six: tr('六宫格', '3 × 2 grid'), mixed: tr('变量 + 波形 + RTT', 'Variables + plot + RTT'),
 }))
-const undoLayout = ref<WorkbenchLayout | null>(null)
-function geometryOnly(a: WorkbenchLayout, b: WorkbenchLayout) {
-  const content = (layout: WorkbenchLayout) => JSON.stringify([layout.docks, layout.closed,
-    layout.panels.map(({ x, y, w, h, ...body }) => body)])
-  return content(a) === content(b)
-}
 function applyPreset(event: Event) {
   const select = event.target as HTMLSelectElement
   const preset = select.value as WaveformPreset
@@ -440,21 +451,23 @@ function applyPreset(event: Event) {
       const preview = surfaces.get(panel.id)?.read?.().channels?.preview || []
       return panel.source.signals?.length ? panel.source.signals : preview.map((ch: { name: string }) => ch.name)
     }))]
-    const next = arrangeWaveforms(layout.value, preset, signals.filter(name => name && name.length <= 512))
+    const next = arrangeWaveforms(layout.value, preset, signals.filter(name => name && name.length <= 512), {
+      variables: labels.value.variables, all: tr('全部信号', 'All signals'),
+    })
     if (layoutKey(next) === layoutKey(layout.value)) { if (viewport.value) viewport.value.scrollTop = 0; return }
-    undoLayout.value = layout.value
-    layout.value = next
+    record(next, true)
     if (viewport.value) viewport.value.scrollTop = 0
     error.value = ''
-    notice.value = tr('顶部统一控制实时采集与显示暂停，回放独立。其余面板保留在下方。', 'Live plots share capture and display pause. Replay is independent. Other panels remain below.')
+    notice.value = ''
   } catch (cause) { error.value = String(cause) }
 }
-function undoArrangement() {
-  if (!undoLayout.value) return
-  layout.value = { ...undoLayout.value, revision: layout.value.revision }
-  undoLayout.value = null
-  notice.value = ''
-  void nextTick(checkViews)
+function restoreArrangement(action: 'undo' | 'redo' | 'cancel') {
+  try {
+    step(action)
+    notice.value = ''
+    error.value = ''
+    void nextTick(checkViews)
+  } catch (cause) { error.value = String(cause) }
 }
 function remove(id: string) {
   if (snapSource.value === id) snapSource.value = ''
@@ -527,6 +540,7 @@ async function save(context?: SemanticExecutionContext) {
     for (const id of watchedViews.keys()) watchedViews.set(id, JSON.stringify(payload.panels.find(panel => panel.id === id)?.view))
     checkViews()
     layout.value.revision = saved.revision
+    resetHistory(payload)
     notice.value = savedNotice.value
     return { revision: saved.revision }
   } finally { saving.value = false }
@@ -582,10 +596,10 @@ async function load(name?: string, scope = 'project', context?: SemanticExecutio
     watchedViews.clear(); changedViews.value = false
     if (!name) savedKey.value = layoutKey(upgraded)
     imported.value = !!name || !!migration?.migrated
-    undoLayout.value = null
     missingPanels.value = missing
     if (!name) protectedCurrent.value = missing.length > 0
     layout.value = upgraded
+    resetHistory()
     if (name && !missing.length && !protectedCurrent.value) notice.value = tr(`已加载“${name}”；点击“保存布局”可将它设为下次打开的当前布局。`, `Loaded “${name}”; Save layout to make it the current layout on next opening.`)
     if (saved.version === 1 && !migration && !missing.length && !protectedCurrent.value) notice.value = tr('旧布局已适配组件最小尺寸；保存后升级为版本 2。', 'Legacy layout adapted to component minimum sizes; save to upgrade to version 2.')
     restoreGeneration.value++
@@ -731,6 +745,7 @@ defineExpose({ catalog, read, execute, entries, load })
 .workbench-toolbar { justify-content:space-between; }.workbench-toolbar small { display:block; color:var(--muted); font-size:12px; margin-top:4px; }
 .locate-update { flex:none; background:none; border:0; color:var(--accent); text-decoration:underline; cursor:pointer; }
 .workbench-card-header,.float-heading { position:relative; isolation:isolate; }
+.workbench-card-header.plot-heading { padding:4px 8px; min-height:36px; gap:5px; }
 .panel-heading-text { flex:1 1 4em; min-width:0; display:flex; align-items:baseline; overflow:hidden; gap:8px; }
 .workbench-viewport { min-height:0; flex:1; overflow:auto; scrollbar-gutter:stable; }
 .workbench-grid { min-height:350px; }
@@ -764,7 +779,13 @@ defineExpose({ catalog, read, execute, entries, load })
 .panel-heading-text > strong { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:14px; }.workbench-card-header button { display:inline-flex; align-items:center; justify-content:center; gap:5px; min-height:28px; min-width:28px; padding:4px 7px; background:transparent; color:var(--fg); border:1px solid var(--border); border-radius:4px; cursor:pointer; }
 .dock-tabs { display:flex; flex:none; gap:4px; padding:8px 12px; overflow:auto; border-bottom:1px solid var(--border); }.dock-tabs button { border:1px solid var(--border); border-radius:4px; padding:4px 8px; color:var(--fg); background:var(--surface); white-space:nowrap; cursor:pointer; }.dock-tabs button[aria-selected=true] { border-color:var(--accent); color:var(--accent); }
 .panel-kind { color:var(--muted); font-size:12px; }.drag-handle { color:var(--muted); }
-.workbench-card-content { position:relative; flex:1; min-height:0; overflow:auto; display:flex; flex-direction:column; }.workbench-card-content :deep(.symbol-panel) { width:100%; min-width:0; max-width:none; flex:1; }.workbench-card-content :deep(.waveform-viewer) { flex:1; min-height:190px; }.workbench-card-content :deep(.rtt-channel-panel) { flex:1; min-height:0; }
+.workbench-card-content { position:relative; flex:1; min-height:0; overflow:auto; display:flex; flex-direction:column; }.workbench-card-content :deep(.symbol-panel) { width:100%; min-width:0; max-width:none; flex:1; }.workbench-card-content :deep(.waveform-viewer) { flex:1; min-height:190px; }
+/* GridStack owns the outer size. Keep the RTT command row accessible inside short cards. */
+.workbench-card-content :deep(.rtt-channel-panel) { flex:1; min-height:0; resize:none; padding:6px 8px; border:0; }
+.workbench-card-content :deep(.rtt-channel-panel .resize-hint) { display:none; }
+.workbench-card-content :deep(.rtt-channel-panel .rtt-view-toolbar) { flex:none; }
+.workbench-card-content :deep(.rtt-channel-panel :is(.rtt-terminal-shell,.rtt-view-log)) { min-height:68px; flex:1 1 0; }
+.workbench-card-content :deep(.waveform-viewer.superwatch-desktop :is(#chart-wrap,#minimap-wrap)) { margin-inline:8px; }
 .panel-editor { padding:0; }.panel-editor label { display:flex; flex-direction:column; gap:8px; font-size:14px; margin-bottom:16px; }.panel-editor input { width:100%; min-width:0; box-sizing:border-box; }.geometry-fields { display:flex; gap:8px; }.geometry-fields label { flex:1; }.panel-editor button { margin-right:6px; }
 .workbench-error { color:var(--danger,#e76b6b); margin:0; }.workbench-notice { font-size:12px; color:var(--muted); margin:0; }.workbench-empty { grid-column:1/-1; color:var(--muted); padding:36px; text-align:center; }
 .workbench-actions > button { display:inline-flex; gap:6px; align-items:center; }
@@ -792,5 +813,5 @@ defineExpose({ catalog, read, execute, entries, load })
 .single-column:not(.is-reading) .workbench-grid > .grid-stack-item { position:relative!important; inset:auto!important; width:100%!important; height:var(--drag-height,var(--panel-height))!important; flex-shrink:0; }
 .single-column .workbench-card { inset:0!important; }
 .single-column .workbench-grid :deep(.ui-resizable-handle) { display:none; }
-.workbench-actions select { max-width:100%; min-height:28px; padding:4px; color:var(--fg); background:var(--surface); border:1px solid var(--border); border-radius:6px; }
+.workbench-actions select { max-width:100%; field-sizing:content; min-width:6.5em; min-height:28px; padding:4px; color:var(--fg); background:var(--surface); border:1px solid var(--border); border-radius:6px; }
 </style>

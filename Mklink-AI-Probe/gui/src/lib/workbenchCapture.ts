@@ -1,4 +1,37 @@
 import { provide, shallowReactive, watchPostEffect, type InjectionKey, type Ref } from 'vue'
+import { API_BASE } from './runtimeEndpoint'
+
+type StatusListener = (status: Record<string, unknown> | null) => void
+
+/** A single request chain per workbench. Never deliver an old response to a new session. */
+export function createStatusPoller(url: string) {
+  const listeners = new Set<StatusListener>()
+  let generation = 0
+  let timer: ReturnType<typeof setTimeout> | undefined
+  async function poll(current: number) {
+    let status = null
+    try {
+      const response = await fetch(url)
+      if (response.ok) status = await response.json()
+    } catch { /* Retry on the next tick. The stream can still start without status. */ }
+    if (current !== generation) return
+    timer = setTimeout(() => poll(current), 1_000)
+    for (const listener of [...listeners]) {
+      if (listeners.has(listener)) listener(status)
+    }
+  }
+  return (listener: StatusListener) => {
+    listeners.add(listener)
+    if (listeners.size === 1) void poll(++generation)
+    return () => {
+      listeners.delete(listener)
+      if (!listeners.size) {
+        generation++
+        clearTimeout(timer)
+      }
+    }
+  }
+}
 
 type CapturePanel = {
   id: string
@@ -11,6 +44,7 @@ type CapturePanel = {
 }
 
 type Capture = {
+  subscribeStatus: ReturnType<typeof createStatusPoller>
   intervalDraft: string | null
   register: (panel: CapturePanel) => () => void
   pause: (paused: boolean) => void
@@ -49,6 +83,7 @@ export function provideWorkbenchCapture(host: Ref<HTMLElement | null>, reading: 
     }
   })
   const capture: Capture = {
+    subscribeStatus: createStatusPoller(API_BASE + '/api/dash/superwatch/status'),
     intervalDraft: null,
     register(panel) {
       panels.add(panel)
