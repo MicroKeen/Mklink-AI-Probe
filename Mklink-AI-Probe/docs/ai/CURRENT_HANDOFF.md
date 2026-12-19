@@ -9,8 +9,8 @@
 - HEAD：`0.5.7 开发分支相邻 RAM 小变量采样优化 cb0eac48，正式版仍为 0.5.6（b11178e2）。`
 - 远端 HEAD：`基于 microkeen/main 的 6bafdc2b 开发，PR #114 草稿待评审。`
 - 工作树：独立工作树，保留原有源码、资源及 stash。未更新正式包和跟踪的 gui/dist。
-- 当前任务：已完成[相邻小变量采样优化和离线验证](../verification/v057-adjacent-ram.md)、[旧下载器连接和时钟处理](../verification/v057-probe-connection.md)、[布局和六图内存优化](../verification/v057-responsive-layout.md)，见[草稿 PR #114](https://github.com/MicroKeen/Mklink-AI-Probe/pull/114)。
-- 状态：`相邻 RAM 采样相关 Python 847 项通过，回放 1,105,408 组无错值或丢弃。首批仅自动核准 STM32F103xE 和 STM32H743xI 的指定片内 RAM，待两台下载器空闲并获准后实板验证。此次未操作硬件、覆盖安装或发布。旧连接修复的 Windows 验证对应 6ae73ec6，本机此前安装 ecbdd3ba。保留通宵稳定性、PY32、N32、快速重复搜索及固件长稳待复核项。`
+- 当前任务：已完成[相邻小变量采样优化和真机对照](../verification/v057-adjacent-ram.md)、[旧下载器连接和时钟处理](../verification/v057-probe-connection.md)、[布局和六图内存优化](../verification/v057-responsive-layout.md)，见[草稿 PR #114](https://github.com/MicroKeen/Mklink-AI-Probe/pull/114)。
+- 状态：`相邻 RAM 采样相关 Python 847 项通过，回放 1,105,408 组无错值或丢弃。STM32F103xE 和 STM32H743xI 指定片内 RAM 的相邻四字节由四区合为一区，V3.8.4 / V4.8.4 只读对照分别为 30.24 / 35.80 倍。各 30 秒逐组解码未见错值或丢弃。未覆盖安装或发布。旧连接修复的 Windows 验证对应 6ae73ec6，本机此前安装 ecbdd3ba。保留通宵稳定性、PY32、N32、快速重复搜索及固件长稳待复核项。`
 
 ## 里程碑
 
