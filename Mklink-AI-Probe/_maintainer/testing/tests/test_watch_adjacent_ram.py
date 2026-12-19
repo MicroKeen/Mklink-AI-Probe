@@ -305,3 +305,93 @@ def test_incomplete_group_with_unrelated_bitfield_does_not_expand():
     for ranges in ((), BOUNDS):
         blocks = build_read_blocks(items, max_gap=0, ram_ranges=ranges)
         assert [(b.address, b.size) for b in blocks] == FOUR[:3]
+
+
+@pytest.mark.parametrize('model,dp', [
+    ('GD32F103RE', 0x1BA01477),
+    ('GD32F303RE', 0x2BA01477),
+    ('STM32F407VET6', 0x2BA01477),
+    ('STM32F407VE', 0x2BA01477),
+    ('nRF52832_xxAA', 0x2BA01477),
+    ('MM32SPIN0280D4P', 0x0BB11477),
+    ('APM32E103RE', 0x1BA01477),
+])
+def test_multi_vendor_sram_keeps_exact_bank_boundaries(tmp_path, model, dp):
+    from mklink.watch_layout import sampling_word_banks
+
+    transport, _ = peer()
+    d = make_device(tmp_path, transport, model, dp)
+    assert sampling_word_ranges(d, FOUR) == BOUNDS
+    start, end = sampling_word_banks(d)[0]
+    assert start <= RAM < end
+    for addr in (start - 4, end):
+        d = make_device(tmp_path, transport, model, dp, ((addr, addr + 4),))
+        assert not sampling_word_ranges(d, [(addr+i, 1) for i in range(4)])
+    d._bridge.idcode = 0x6BA02477
+    assert not sampling_word_banks(d)
+
+
+def test_catalog_has_unique_profiles_and_no_overlapping_or_alias_banks():
+    from mklink.watch_layout import _word_profiles, internal_ram_window
+
+    profiles = _word_profiles()
+    assert profiles
+    for model, (canonical, ports, banks) in profiles.items():
+        assert profiles[canonical] == profiles[model]
+        assert ports and banks
+        assert all(internal_ram_window(a, b) and not (a % 4 or b % 4) for a, b in banks)
+        assert all(left[1] <= right[0] for left, right in zip(banks, banks[1:]))
+
+
+def test_corrupted_or_missing_catalog_disables_optimization(monkeypatch, tmp_path):
+    from mklink import watch_layout
+
+    monkeypatch.setattr(watch_layout, '__file__', str(tmp_path / 'watch_layout.py'))
+    load = watch_layout._word_profiles.__wrapped__
+    assert not load()
+    (tmp_path / 'watch_memory.json').write_text('{"regions": [1]}', encoding='utf8')
+    assert not load()
+
+
+@pytest.mark.parametrize('memory', [
+    'name="SRAM" access="r"', 'name="SRAM" access="rw" init="1"',
+    'name="SRAM" access="rw" alias="io"', 'name="PERIPHERAL" access="rwx"',
+    'name="SRAM" access="rw" external="1"', 'id="IRAM1" Pname="core2"',
+])
+def test_profile_generation_rejects_uncertain_memory(memory):
+    from xml.etree import ElementTree
+    from _maintainer.release.watch_memory import profiles
+
+    node = ElementTree.fromstring(
+        '<family><processor Dcore="Cortex-M3" Dendian="Little-endian"/>'
+        f'<device Dname="example"><memory {memory} start="0x20000000" size="0x1000"/></device></family>')
+    assert not list(profiles(node))
+
+
+def test_same_geometry_cannot_mask_identity_conflict(tmp_path):
+    from mklink.project_config import save_project_info
+
+    transport, _ = peer()
+    d = make_device(tmp_path, transport)
+    save_project_info(str(tmp_path), {'device': 'STM32F103xE', 'target_part': 'STM32F103RET6'})
+    assert sampling_word_ranges(d, FOUR) == BOUNDS
+    for target in ('GD32F103RE', 'STM32F103RE-extra', 'STM32F103', 'STM32F103xZ'):
+        save_project_info(str(tmp_path), {'device': target})
+        assert not sampling_word_ranges(d, FOUR)
+
+
+def test_inherited_ram_does_not_authorize_holes_aliases_or_partial_variants():
+    from xml.etree import ElementTree
+    from _maintainer.release.watch_memory import profiles
+
+    node = ElementTree.fromstring('''
+      <family><processor Dcore="Cortex-M3" Dendian="Little-endian"/>
+        <memory id="IRAM1" start="0x20000000" size="0x1000"/>
+        <memory id="IRAM2" start="0x22000000" size="0x1000"/>
+        <device Dname="part"><variant Dvariant="part1"/>
+          <variant Dvariant="part2"><memory name="IO" start="0x20000400" size="4"/></variant>
+        </device>
+      </family>''')
+    assert list(profiles(node)) == [('PART1', ('Cortex-M3', ((0x20000000, 0x20001000),)))]
+    node.find('processor').set('Dendian', 'Big-endian')
+    assert not list(profiles(node))

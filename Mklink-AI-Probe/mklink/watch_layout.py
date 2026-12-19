@@ -2,14 +2,43 @@
 from __future__ import annotations
 
 
-# Positive permission for internal SRAM banks only. The DP id is a consistency
-# check, never a chip selector. Do not infer RAM from the Cortex-M aperture.
-# STM32F103xE SRAM (mcu_profiles.json); STM32H743xI DTCM and AXI SRAM
-# (Keil.STM32H7xx_DFP 4.1.3, DTCMRAM and RAM_D1).
-_BANKS = {
-    'STM32F103xE': (0x1BA01477, ((0x20000000, 0x20010000),)),
-    'STM32H743xI': (0x6BA02477, ((0x20000000, 0x20020000), (0x24000000, 0x24080000))),
+from functools import lru_cache
+import hashlib
+import json
+from pathlib import Path
+
+
+# Generated from reviewed CMSIS memory declarations by _maintainer/release/watch_memory.py.
+# Check the packaged copy, never discover extra permissions in user-installed packs.
+_MEMORY_SHA256 = 'd04dedada169f45d8df85c4f2e6c49261be74e8e3444a1dff1dc2497bdf76e8a'
+# A debug port can rule out an incompatible core, never identify a chip by itself.
+_SWD_PORTS = {
+    'Cortex-M0': (0x0BB11477,),
+    'Cortex-M0+': (0x0BC11477,),
+    'Cortex-M3': (0x1BA01477, 0x2BA01477),
+    'Cortex-M4': (0x2BA01477, 0x7BA01477),
+    'Cortex-M7': (0x5BA02477, 0x6BA02477),
 }
+
+
+@lru_cache(maxsize=1)
+def _word_profiles():
+    try:
+        data = Path(__file__).with_name('watch_memory.json').read_text(encoding='utf8')
+    except (OSError, UnicodeError):
+        return {}
+    if hashlib.sha256(data.encode()).hexdigest() != _MEMORY_SHA256:
+        return {}
+    profiles = {}
+    for group in json.loads(data)['regions']:
+        bounds = tuple((int(a, 0), int(b, 0)) for a, b in group['banks'])
+        for row in group['models']:
+            names = row.split()
+            for name in names:
+                if name in profiles:
+                    return {}
+                profiles[name] = (names[0], _SWD_PORTS[group['core']], bounds)
+    return profiles
 
 
 def sampling_word_banks(device):
@@ -26,19 +55,24 @@ def sampling_word_banks(device):
         project = {}
     elif not isinstance(project, dict):
         return ()
-    from mklink.cmsis_dap.security import stm32f1_bundle_part, stm32h743_bundle_part
-    models = set()
+    profiles = _word_profiles()
+    selected = None
     for name in (getattr(device, '_mcu_hint', None), project.get('device'), project.get('target_part')):
-        if name:
-            if not isinstance(name, str):
-                return ()
-            models.add(stm32f1_bundle_part(name) or stm32h743_bundle_part(name))
-    if len(models) != 1:
+        if name is None or name == '':
+            continue
+        if not isinstance(name, str) or not name.isascii():
+            return ()
+        key = name.strip().upper()
+        profile = profiles.get(key)
+        if profile is None and key[-1:].isdigit():
+            # A terminal x in a declared ordering code denotes the grade digit.
+            profile = profiles.get(key[:-1] + 'X')
+        if not profile or (selected and selected != profile):
+            return ()
+        selected = profile
+    if not selected or getattr(bridge, 'idcode', None) not in selected[1]:
         return ()
-    approved = _BANKS.get(models.pop())
-    if not approved or getattr(bridge, 'idcode', None) != approved[0]:
-        return ()
-    return approved[1]
+    return selected[2]
 
 
 def qualified_word_ranges(ranges, banks):
