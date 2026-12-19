@@ -6,11 +6,11 @@
 
 - 更新时间：`2026-12-19`
 - 分支：`codex/v0.5.7-development`
-- HEAD：`0.5.7 开发分支目标板提示和 Windows 本地覆盖 0feaf60c，正式版仍为 0.5.6（b11178e2）。`
+- HEAD：`开发分支已统一为 0.5.7（8d805c72），正式版仍为 0.5.6（b11178e2）。`
 - 远端 HEAD：`基于 microkeen/main 的 6bafdc2b 开发，PR #114 草稿待评审。`
-- 工作树：独立工作树，保留原有源码、资源及 stash。未更新正式包和跟踪的 gui/dist。
-- 当前任务：已完成[共用 FLM 扇区修复和跨系列验证](../verification/v057-shared-flm.md)、[相邻小变量采样优化和真机对照](../verification/v057-adjacent-ram.md)、[旧下载器连接、目标板提示和本地安装](../verification/v057-probe-connection.md)、[布局和六图内存优化](../verification/v057-responsive-layout.md)，见[草稿 PR #114](https://github.com/MicroKeen/Mklink-AI-Probe/pull/114)。
-- 状态：`GD32F503xE 的 HEX 三种选择方式均识别 63 个扇区。内置 9 条和 Pack 52 条配置通过离线核对，未实烧。STM32F103xE 和 STM32H743xI 指定片内 RAM 的相邻四字节由四区合为一区，V3.8.4 / V4.8.4 只读对照分别为 30.24 / 35.80 倍。各 30 秒逐组解码未见错值或丢弃。Windows 已原位更新至 0.5.7 本地版 0feaf60c。V3、V4 模拟未接板提示、保存和重连通过，安装版预检同一 HEX 通过。未发布。保留通宵稳定性、PY32、N32、快速重复搜索及固件长稳待复核项。`
+- 工作树：独立工作树，保留原有源码、资源及 stash。正式分发文件和跟踪的 gui/dist 保持不变。
+- 当前任务：已完成[0.5.7 版本和更新记录](../verification/v057-version.md)、[共用 FLM 扇区修复和跨系列验证](../verification/v057-shared-flm.md)、[相邻小变量采样优化和真机对照](../verification/v057-adjacent-ram.md)、[旧下载器连接、目标板提示和本地安装](../verification/v057-probe-connection.md)、[布局和六图内存优化](../verification/v057-responsive-layout.md)，见[草稿 PR #114](https://github.com/MicroKeen/Mklink-AI-Probe/pull/114)。
+- 状态：`GD32F503xE 的 HEX 三种选择方式均识别 63 个扇区。内置 9 条和 Pack 52 条配置通过离线核对，未实烧。STM32F103xE 和 STM32H743xI 指定片内 RAM 的相邻四字节由四区合为一区，V3.8.4 / V4.8.4 只读对照分别为 30.24 / 35.80 倍。各 30 秒逐组解码未见错值或丢弃。本机桌面仍为 0.5.7 早期构建 0feaf60c。8d805c72 新增七条双语更新说明，本地 NSIS 解包核验通过，未再次替换安装。V3、V4 模拟未接板提示、保存和重连通过，上一安装版预检同一 HEX 通过。未发布。保留通宵稳定性、PY32、N32、快速重复搜索及固件长稳待复核项。`
 
 ## 里程碑
 
