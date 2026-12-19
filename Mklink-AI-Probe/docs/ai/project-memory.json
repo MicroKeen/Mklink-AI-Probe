@@ -5,7 +5,7 @@
     "url": "https://github.com/MicroKeen/Mklink-AI-Probe",
     "project_root": "Mklink-AI-Probe",
     "branch": "codex/v0.5.7-development",
-    "head": "0.5.7 发布候选。317d045a 将合并采样改为按片内 RAM 属性判断，双语更新说明按功能描述。",
+    "head": "0.5.7 发布候选。317d045a 按片内 RAM 属性合并采样，双语更新说明按功能描述。fae01451 补齐模拟下载器状态，覆盖慢速枚举时的后台恢复检查。",
     "remote_head": "基于 microkeen/main 的 6bafdc2b 开发，PR #114 草稿待评审。",
     "working_tree": "独立工作树，保留原有源码、资源及 stash。正式分发文件和跟踪的 gui/dist 保持不变。"
   },
@@ -14,7 +14,7 @@
   },
   "current_session": {
     "current_task": "已完成[0.5.7 版本和更新记录](../verification/v057-version.md)、[共用 FLM 扇区修复和跨系列验证](../verification/v057-shared-flm.md)、[相邻小变量采样优化和真机对照](../verification/v057-adjacent-ram.md)、[旧下载器连接、目标板提示和本地安装](../verification/v057-probe-connection.md)、[布局和六图内存优化](../verification/v057-responsive-layout.md)，见[草稿 PR #114](https://github.com/MicroKeen/Mklink-AI-Probe/pull/114)。",
-    "status": "共用烧录算法时按目标容量校验完整扇区，用户 HEX 的三种选择方式均识别 63 个扇区，未实烧。相邻采样与对齐 121 项通过。两份原实测 AXF 的读取计划复核一致。真机对照见采样报告，不能外推至所有器件。本机已安装 8d805c72 开发包和对应完整 Skill，正式分发前需核对最终构建、签名、软件和固件清单。保留通宵稳定性、PY32、N32 和快速重复搜索待复核项。"
+    "status": "共用烧录算法时按目标容量校验完整扇区，用户 HEX 的三种选择方式均识别 63 个扇区，未实烧。相邻采样与对齐 121 项通过。两份原实测 AXF 的读取计划复核一致。换板后使用最终 V3.8.4 只读核对 8019161 组，范围见采样报告。模拟下载器缺失字段引发的后台异常已复现并修正，相关 56 项通过，另测 12 轮共 36 次心跳均在 0.503 秒内，保留原 1.5 秒门限。本机已安装 8d805c72 开发包和对应完整 Skill，正式分发前需核对最终构建、签名、软件和固件清单。保留通宵稳定性、PY32、N32 和快速重复搜索待复核项。"
   },
   "milestones": [
     {
