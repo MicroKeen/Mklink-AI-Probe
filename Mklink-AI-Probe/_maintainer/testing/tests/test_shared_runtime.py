@@ -16,7 +16,9 @@ from mklink.remote.resource_manager import ResourceManager
 @pytest.fixture
 def runtime(monkeypatch, tmp_path):
     app = FastAPI()
-    device = SimpleNamespace(connected=True, port="COM9", axf_path=str(tmp_path / "test.axf"),
+    # The live recovery monitor snapshots these fields while discovery runs.
+    device = SimpleNamespace(connected=True, port="COM9", idcode=0x2BA01477, clock_hz=10_000_000,
+                             axf_path=str(tmp_path / "test.axf"),
                              axf_status={"axf_path": str(tmp_path / "test.axf")})
     app.state.mklink_state = {"device": device, "project_root": str(tmp_path), "last_device_connection": {},
                              "resource_manager": ResourceManager()}
