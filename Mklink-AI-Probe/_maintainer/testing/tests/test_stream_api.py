@@ -14,10 +14,12 @@ from mklink.remote.stream_protocol import StreamType, decode_frame
 
 def _receive_data_frame(websocket):
     """Ignore protocol heartbeats while waiting for the published batch."""
-    while True:
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
         frame = decode_frame(websocket.receive_bytes())
         if frame.stream_type is not StreamType.CONTROL:
             return frame
+    pytest.fail("Received only heartbeats while waiting for the published batch")
 
 
 @pytest.mark.parametrize('extended', [False, True])
@@ -200,6 +202,64 @@ def test_websocket_rejects_binary_auth_frame_with_policy_close(auth_payload):
                 websocket.receive_bytes()
     assert error.value.code == 1008
     assert app.state.stream_registry["rtt"].stats().active_clients == 0
+
+
+@pytest.mark.parametrize("name", ["vofa", "superwatch", "serial", "rtt", "rtt-bytes-0"])
+def test_first_batch_published_during_ready_send_is_delivered(name):
+    from mklink.remote.stream_api import STREAM_TYPES, stream_websocket
+    from mklink.remote.stream_hub import StreamHub
+
+    async def scenario():
+        hub = StreamHub(max_batches_per_client=2)
+        finished = asyncio.Event()
+        frames = []
+
+        class Peer:
+            query_params = {}
+
+            async def accept(self):
+                pass
+
+            async def send_bytes(self, data):
+                frames.append(decode_frame(data))
+                if len(frames) == 1:
+                    # The peer may see READY before the server's send returns.
+                    hub.publish(b"first", item_count=1)
+                    await asyncio.sleep(0)
+                elif frames[-1].stream_type != StreamType.CONTROL:
+                    finished.set()
+
+            async def receive(self):
+                await finished.wait()
+                return {"type": "websocket.disconnect"}
+
+        await asyncio.wait_for(
+            stream_websocket(Peer(), name, {name: hub}, STREAM_TYPES, None), 2,
+        )
+        assert frames[0].stream_type == StreamType.CONTROL
+        batches = [frame for frame in frames if frame.stream_type != StreamType.CONTROL]
+        assert [(f.stream_type, f.payload) for f in batches] == [(STREAM_TYPES[name], b"first")]
+        assert hub.stats().active_clients == 0
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("name", ["vofa", "rtt-bytes-0"])
+def test_cancel_during_ready_send_unsubscribes(name):
+    from mklink.remote.stream_api import STREAM_TYPES, stream_websocket
+    from mklink.remote.stream_hub import StreamHub
+
+    class CancelledPeer:
+        async def accept(self):
+            pass
+
+        async def send_bytes(self, data):
+            raise asyncio.CancelledError
+
+    hub = StreamHub(max_batches_per_client=2)
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(stream_websocket(CancelledPeer(), name, {name: hub}, STREAM_TYPES, None))
+    assert hub.stats().active_clients == 0
 
 
 def test_fanout_clients_share_publish_timestamp_and_batch_metadata(

@@ -137,21 +137,10 @@ async def stream_websocket(
         await websocket.close(code=1008, reason="Unauthorized")
         return
 
-    # Raw byte subscribers can trigger a target producer as soon as they see
-    # READY. Register first so that no bytes can fall through that boundary.
+    # Snapshot the sequence before subscribe can enqueue retained metadata.
+    # A peer may publish as soon as it sees READY, before send_bytes returns.
     ready_frame = _encoded_status_frame(stream_type, hub)
-    queue = hub.subscribe() if stream_name.startswith('rtt-bytes-') else None
-    # Keep the CONTROL frame as the subscription-ready barrier before a
-    # producer's subscribe callback can enqueue retained metadata.
-    try:
-        await websocket.send_bytes(ready_frame)
-    except Exception as exc:
-        if queue is not None:
-            hub.unsubscribe(queue)
-        logger.debug("Binary stream WebSocket closed before subscribe: %s", exc)
-        return
-    if queue is None:
-        queue = hub.subscribe()
+    queue = hub.subscribe()
 
     async def send_batches():
         next_status = time.monotonic() + HEARTBEAT_INTERVAL_SECONDS
@@ -193,6 +182,9 @@ async def stream_websocket(
                 return
 
     try:
+        # Keep CONTROL first on the wire and release the queue even if this
+        # first send fails or is cancelled.
+        await websocket.send_bytes(ready_frame)
         async with anyio.create_task_group() as tasks:
             tasks.start_soon(send_batches)
             try:
