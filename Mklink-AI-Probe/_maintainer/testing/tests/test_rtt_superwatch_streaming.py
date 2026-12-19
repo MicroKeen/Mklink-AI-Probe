@@ -1623,6 +1623,44 @@ def test_superwatch_mux_transient_read_failure_keeps_capture_and_connection():
     assert manager.get_status()['target_read_interrupted'] is False
 
 
+@pytest.mark.parametrize("packed", [False, True])
+def test_superwatch_mux_keeps_break_until_first_finite_row(packed):
+    from mklink.mux import packet
+    from test_watch_timing_v2 import bridge_for, peer
+
+    transport, _ = peer()
+    hub = _RecordingHub()
+    manager = SuperWatchStreamManager(stream_hub=hub, batch_samples=1)
+    manager._runtime = _MutableWatchRuntime()
+    header = bytes([0, 9, 1, 4]) if packed else bytes([0, 0])
+
+    def sample(seq, value):
+        return packet(0x41, 17, seq, header + struct.pack("<If", seq * 100, value))
+
+    manager.start(SimpleNamespace(_bridge=bridge_for(transport)))
+    try:
+        deadline = time.monotonic() + 2
+        while not transport.watch_running and time.monotonic() < deadline:
+            time.sleep(.001)
+        assert transport.watch_running
+        transport.feed(sample(1, 1.5) + packet(0x41, 17, 2, struct.pack("<BBI", 0, 5, 200))
+                       + sample(3, float("nan")))
+        while manager.get_status()["read_cycles"] < 1 and time.monotonic() < deadline:
+            time.sleep(.001)
+        transport.feed(sample(4, 2.5) + sample(5, 3.5))
+        while manager.get_status()["read_cycles"] < 3 and time.monotonic() < deadline:
+            time.sleep(.001)
+    finally:
+        manager.stop()
+
+    batches = [b for b in hub.snapshot() if b.flags == SUPERWATCH_CONTINUITY_FLOAT32]
+    row = struct.Struct("<QIIdf")  # continuity header, timestamp and one float channel
+    rows = [row.unpack_from(b.payload) for b in batches]
+    assert [value for _, _, _, _, value in rows] == [1.5, 2.5, 3.5]
+    assert [markers for _, markers, _, _, _ in rows] == [0, 1, 0]
+    assert [b.payload[row.size:] for b in batches] == [b"", struct.pack("<II", 0, 1), b""]
+
+
 def test_superwatch_rejects_bridge_without_dump_stream_instead_of_read_ram_fallback():
     manager = SuperWatchStreamManager()
     manager._runtime = SuperWatchRuntime(items=[
@@ -1846,7 +1884,7 @@ def test_superwatch_array_snapshot_reads_only_requested_slice(tmp_path):
         "samples[2]", "samples[3]", "samples[4]",
     ]
     assert [(block.address, block.size) for block in dump_blocks] == [
-        (0x20000024, 8),  # word padding stays in RAM; only 3 requested values are decoded
+        (0x20000024, 4), (0x20000028, 2),  # Do not fetch the unselected samples[5].
     ]
     assert manager._update_array_snapshot_locked([{
         "timestamp_us": 25,

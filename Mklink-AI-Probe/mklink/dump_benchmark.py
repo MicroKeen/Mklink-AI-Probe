@@ -44,11 +44,13 @@ def measurement_regions(regions):
 
 
 def measure(device, regions: list[tuple[int, int]], *, duration: float = 3,
-            period: float = 0.000001, speed_profile: str | None = None, protocol='mux', cancelled=None) -> dict:
+            period: float = 0.000001, speed_profile: str | None = None, protocol='mux', cancelled=None,
+            exact_width: bool = False) -> dict:
     """Measure complete samples, using the common assembler and stream lifecycle.
 
     Allow 2s for startup; duration begins at the first complete sample and
     includes the existing 200ms probe-timestamp warmup. No raw sample history.
+    Set exact_width=True for an unmerged measurement of the requested layout.
     """
     from mklink.dump_memory import DumpMemoryStreamSession, DumpSampleAssembler, check_capture_cancelled
     from mklink.mux_watch import PackedWatchSample
@@ -60,6 +62,9 @@ def measure(device, regions: list[tuple[int, int]], *, duration: float = 3,
     session = DumpMemoryStreamSession(device._bridge, regions, period, protocol=protocol)
     # MUX batches already contain validated complete samples. Avoid expanding
     # each one into region dictionaries and assembling it a second time.
+    if protocol == 'mux' and exact_width is False:
+        from mklink.watch_layout import sampling_word_ranges
+        session.word_read_ranges = sampling_word_ranges(device, regions)
     session.packed_frames = True
     intervals = Counter()
     first_seen = first = last = last_complete = None

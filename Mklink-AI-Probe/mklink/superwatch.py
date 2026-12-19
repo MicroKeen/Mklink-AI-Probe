@@ -105,6 +105,21 @@ class CompiledFrameDecoder:
             self._packed_fields.extend((offset + f.offset, f) for f in fields)
             offset += size
         self._packed_size = offset
+        self._word_unpack = None
+        if offset == 4 and len(region_fields) == 1 and len(self._packed_fields) > 1:
+            # A common four-byte sample can use one C-level unpack. Never use
+            # this for bit fields, holes, overlapping leaves or reordered data.
+            cursor = 0
+            formats = []
+            for index, (at, field) in enumerate(self._packed_fields):
+                if (field.channel_index != index or at != cursor or field.bit_mask is not None
+                        or field.unpacker.size != field.size):
+                    break
+                formats.append(field.unpacker.format.removeprefix("<"))
+                cursor += field.size
+            else:
+                if cursor == offset and len(formats) == len(channel_names):
+                    self._word_unpack = struct.Struct("<" + "".join(formats)).unpack_from
         self._packed_complete = {f.channel_index for _, f in self._packed_fields} == set(range(len(channel_names)))
 
     def decode(self, frame: dict | PackedWatchSample) -> list[float] | None:
@@ -112,6 +127,9 @@ class CompiledFrameDecoder:
             if (not self._packed_complete or not self._packed_size or frame.offset < 0
                     or frame.offset + self._packed_size > len(frame.payload)):
                 return None
+            if self._word_unpack is not None:
+                self._values[:] = map(float, self._word_unpack(frame.payload, frame.offset))
+                return self._values
             for offset, field in self._packed_fields:
                 value = field.unpacker.unpack_from(frame.payload, frame.offset + offset)[0]
                 if field.bit_mask is not None:
@@ -185,6 +203,44 @@ def parse_timestamped_read_ram_response(response: str) -> TimestampedRead:
     )
 
 
+def _exact_access(item):
+    meta = item.metadata
+    return (item.source != "ram" or meta.get("ordinary_ram", True) is not True
+            or meta.get("allow_word", True) is not True
+            or meta.get("exact_width") or meta.get("side_effects"))
+
+
+def _word_constraints(items):
+    """Protect neighbours of exact accesses and partial subword groups."""
+    protected, records = set(), set()
+    coverage = {}
+    scalars = 0
+    for item in items:
+        base = item.address & ~3
+        if _exact_access(item):
+            protected.update((base, (item.address + item.size - 1) & ~3))
+        elif item.metadata.get("bit_width") is not None:
+            parent, dot, _ = item.name.rpartition(".")
+            if dot:
+                records.add((base, parent))
+        elif item.size in (1, 2):
+            scalars += 1
+            mask = ((1 << item.size) - 1) << (item.address - base)
+            previous = coverage.get(base, 0)
+            if previous & mask:
+                protected.add(base)
+            coverage[base] = previous | mask
+    # Retain the established single-scalar alignment path. Partial groups
+    # including the first/last word of an unaligned run keep their widths.
+    if scalars > 1:
+        for base, mask in coverage.items():
+            if mask != 15:
+                protected.add(base)
+            if mask > 15:
+                protected.add(base + 4)
+    return protected, records
+
+
 def build_read_blocks(
     items: list[WatchItem], *, max_gap: int = 16,
     ram_ranges: tuple[tuple[int, int], ...] = (),
@@ -192,6 +248,8 @@ def build_read_blocks(
     if not items:
         return []
     sorted_items = sorted(items, key=lambda i: (i.source != "ram", i.address, i.size if i.source == "peripheral" else 0))
+    from mklink.watch_layout import internal_ram_window
+    protected, records = _word_constraints(items)
     blocks: list[ReadBlock] = []
     current_items: list[WatchItem] = []
     current_start = 0
@@ -215,15 +273,31 @@ def build_read_blocks(
         # packed values crossing a word boundary. Never widen MMIO accesses.
         aligned_start = item_start & ~3
         aligned_end = (item_end + 3) & ~3
-        if (item.source == "ram" and aligned_end - aligned_start <= 128
-                and any(start <= aligned_start and aligned_end <= end
-                        for start, end in ram_ranges)):
-            item_start, item_end = aligned_start, aligned_end
+        gap = max_gap
+        if item.source == "ram":
+            exact = _exact_access(item)
+            scalar = item.size in (1, 2)
+            pad = (not exact and aligned_end - aligned_start <= 128
+                   and not any(word in protected for word in range(aligned_start, aligned_end, 4))
+                   and any(start <= aligned_start and aligned_end <= end
+                           and (not scalar or internal_ram_window(start, end))
+                           for start, end in ram_ranges))
+            # Multiple bitfields can alias the same byte of a packed record.
+            # Keep its existing contiguous record read without adding padding.
+            record = bool(records) and (aligned_start, item.name.rpartition(".")[0]) in records
+            if record or scalar:
+                gap = 0
+            if exact or (scalar and not pad and not record):
+                flush()
+                blocks.append(ReadBlock(item_start, item_end - item_start, [item]))
+                continue
+            if pad and not (scalar and record):
+                item_start, item_end = aligned_start, aligned_end
         if (
             current_items
             and item.source == current_source
             and (item.source == "ram" or (item.address == current_start and item_end == current_end))
-            and item_start <= current_end + max_gap
+            and item_start <= current_end + gap
         ):
             current_items.append(item)
             current_end = max(current_end, item_end)

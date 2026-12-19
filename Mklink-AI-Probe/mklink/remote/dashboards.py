@@ -2026,6 +2026,7 @@ class SuperWatchStreamManager:
         self._write_requests = deque()
         self._live_write_supported = False
         self._live_write_ranges = ()
+        self._word_banks = None
         self._dump_restart = threading.Event()
         self._array_snapshot: dict[str, Any] | None = None
         self.set_stream_hub(stream_hub)
@@ -2094,6 +2095,7 @@ class SuperWatchStreamManager:
         with self._read_lock:
             device_changed = self._device is not device
             if device_changed:
+                self._word_banks = None
                 self.peripheral_revision += 1
                 self._catalog_pending = True
                 self._peripheral_selection = None
@@ -2227,7 +2229,8 @@ class SuperWatchStreamManager:
             disabled = self._sampling_disabled
         if scalar_items is None:
             scalar_items = tuple(self._runtime.items) if self._runtime is not None else ()
-            if snapshot is None and not disabled:
+            if (snapshot is None and not disabled and
+                    (self._word_banks is None or not any(item.size < 4 for item in scalar_items))):
                 blocks = tuple(self._runtime.blocks) if self._runtime is not None else ()
                 return scalar_items, scalar_items, blocks
         scalar_items = tuple(item for item in scalar_items if item.name not in disabled)
@@ -2235,12 +2238,18 @@ class SuperWatchStreamManager:
         for item in snapshot["items"] if snapshot is not None else ():
             items_by_name.setdefault(item.name, item)
         items = tuple(items_by_name.values())
+        ranges = getattr(runtime, "ram_ranges", ())
+        if self._word_banks is not None:
+            # A preview made before connection cannot authorize a live read.
+            # Re-evaluate catalog bounds on every snapshot and layout change.
+            from mklink.watch_layout import qualified_word_ranges
+            ranges = qualified_word_ranges(ranges, self._word_banks)
         return (
             scalar_items,
             items,
             tuple(build_read_blocks(
                 items, max_gap=SUPERWATCH_DUMP_MERGE_GAP,
-                ram_ranges=runtime.ram_ranges if runtime else (),
+                ram_ranges=ranges,
             )),
         )
 
@@ -2264,7 +2273,10 @@ class SuperWatchStreamManager:
                 return
             raise RuntimeError("SuperWatch worker thread is still active")
         self.prepare(device)
+        from mklink.watch_layout import sampling_word_banks
+        banks = sampling_word_banks(device) if catalog is not None else ()
         with self._read_lock:
+            self._word_banks = banks
             try:
                 self._validate_sampling_layout_locked(self._array_snapshot)
             except ValueError as exc:
@@ -2364,6 +2376,7 @@ class SuperWatchStreamManager:
                                 if last_mux_clock is not None:
                                     self._active_mux_watch.resume_sample_clock(last_mux_clock)
                                 self._acquisition_mode = "cdc-mux"
+                            pending_break = 0
                             while (
                                 not stop_event.is_set()
                                 and config_generation == self._config_generation
@@ -2412,9 +2425,11 @@ class SuperWatchStreamManager:
                                         completed = 0
                                         first_sample_time = None
                                         for frame in frames[offset:offset+256]:
+                                            # A rejected row must not consume a gap in the plotted trace.
+                                            packed = isinstance(frame, PackedWatchSample)
+                                            pending_break |= frame.break_before if packed else frame.get('break_before', 0)
                                             row = decoder.decode(frame)
-                                            timestamp_us = (frame.timestamp_us if isinstance(frame, PackedWatchSample)
-                                                            else int(frame["timestamp_us"]))
+                                            timestamp_us = frame.timestamp_us if packed else int(frame["timestamp_us"])
                                             sample_time_ms = (timestamp_us - origin_us) / 1000.0
                                             if row is None:
                                                 self._dropped_read_cycles += 1
@@ -2424,9 +2439,10 @@ class SuperWatchStreamManager:
                                                 channel_count=scalar_count,
                                                 sample_time=sample_time_ms,
                                                 batch_time=batch_time,
-                                                break_before=(frame.break_before if isinstance(frame, PackedWatchSample)
-                                                              else frame.get('break_before', 0)),
+                                                break_before=pending_break,
                                             )
+                                            if published:
+                                                pending_break = 0
                                             snapshot_updated = self._update_array_snapshot_values_locked(
                                                 row, decoder.channel_index, timestamp_us,
                                             )
