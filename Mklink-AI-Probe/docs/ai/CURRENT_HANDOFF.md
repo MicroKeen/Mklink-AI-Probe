@@ -4,13 +4,13 @@
 
 ## 当前断点
 
-- 更新时间：`2026-12-18`
+- 更新时间：`2026-12-19`
 - 分支：`codex/v0.5.7-development`
-- HEAD：`0.5.7 开发分支六图内存与面板释放优化 f17b9f38，正式版仍为 0.5.6（b11178e2）。`
+- HEAD：`0.5.7 开发分支旧下载器连接与时钟处理 6ae73ec6，正式版仍为 0.5.6（b11178e2）。`
 - 远端 HEAD：`基于 microkeen/main 的 6bafdc2b 开发，PR #114 草稿待评审。`
 - 工作树：独立工作树，保留原有源码、资源及 stash。未更新正式包和跟踪的 gui/dist。
-- 当前任务：已完成[工作台与小窗布局、共享控制和六图内存优化](../verification/v057-responsive-layout.md)，见[草稿 PR #114](https://github.com/MicroKeen/Mklink-AI-Probe/pull/114)。发布基线见[0.5.6 验收](../verification/v056-release-handoff.md)。
-- 状态：`GUI 1,672 项、相关 Python 281 项通过。STM32H743 六图实板验证通过，Edge 35 分钟，桌面断开调试连接 15 分钟并重启，未见丢样或读错误。桌面后两段 5 分钟渲染进程均值为 258.3 和 258.1 MiB。新版 Windows 包已核验，本机此前覆盖的是 ecbdd3ba。未合并或发布。保留通宵稳定性、PY32、N32、快速重复搜索及固件长稳待复核项。`
+- 当前任务：已完成[旧固件兼容及未接板时钟处理](../verification/v057-probe-connection.md)、[工作台布局、共享控制和六图内存优化](../verification/v057-responsive-layout.md)，见[草稿 PR #114](https://github.com/MicroKeen/Mklink-AI-Probe/pull/114)。发布基线见[0.5.6 验收](../verification/v056-release-handoff.md)。
+- 状态：`GUI 1,680 项、相关 Python 857 项通过。Windows 桌面和 Web 使用普通 V4.7.5、V4.8.3 及 STM32H743 实测。下载器已恢复原固件和配置。旧 V3 与未接板使用模拟串口。正常枚举下旧版也能连接，尚未确认现场漏检的唯一原因。开发安装包已核验，未覆盖原安装 ecbdd3ba。未合并或发布。保留通宵稳定性、PY32、N32、快速重复搜索及固件长稳待复核项。`
 
 ## 里程碑
 
