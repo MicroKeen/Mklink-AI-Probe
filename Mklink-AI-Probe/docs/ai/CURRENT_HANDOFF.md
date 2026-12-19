@@ -6,11 +6,11 @@
 
 - 更新时间：`2026-12-19`
 - 分支：`codex/v0.5.7-development`
-- HEAD：`0.5.7 开发分支旧下载器连接与时钟处理 6ae73ec6，正式版仍为 0.5.6（b11178e2）。`
+- HEAD：`0.5.7 开发分支相邻 RAM 小变量采样优化 cb0eac48，正式版仍为 0.5.6（b11178e2）。`
 - 远端 HEAD：`基于 microkeen/main 的 6bafdc2b 开发，PR #114 草稿待评审。`
 - 工作树：独立工作树，保留原有源码、资源及 stash。未更新正式包和跟踪的 gui/dist。
-- 当前任务：已完成[旧固件兼容及未接板时钟处理](../verification/v057-probe-connection.md)、[工作台布局、共享控制和六图内存优化](../verification/v057-responsive-layout.md)，见[草稿 PR #114](https://github.com/MicroKeen/Mklink-AI-Probe/pull/114)。发布基线见[0.5.6 验收](../verification/v056-release-handoff.md)。
-- 状态：`GUI 1,680 项、相关 Python 857 项通过。Windows 桌面和 Web 使用普通 V4.7.5、V4.8.3 及 STM32H743 实测。下载器已恢复原固件和配置。旧 V3 与未接板使用模拟串口。正常枚举下旧版也能连接，尚未确认现场漏检的唯一原因。开发安装包已核验，未覆盖原安装 ecbdd3ba。未合并或发布。保留通宵稳定性、PY32、N32、快速重复搜索及固件长稳待复核项。`
+- 当前任务：已完成[相邻小变量采样优化和离线验证](../verification/v057-adjacent-ram.md)、[旧下载器连接和时钟处理](../verification/v057-probe-connection.md)、[布局和六图内存优化](../verification/v057-responsive-layout.md)，见[草稿 PR #114](https://github.com/MicroKeen/Mklink-AI-Probe/pull/114)。
+- 状态：`相邻 RAM 采样相关 Python 847 项通过，回放 1,105,408 组无错值或丢弃。首批仅自动核准 STM32F103xE 和 STM32H743xI 的指定片内 RAM，待两台下载器空闲并获准后实板验证。此次未操作硬件、覆盖安装或发布。旧连接修复的 Windows 验证对应 6ae73ec6，本机此前安装 ecbdd3ba。保留通宵稳定性、PY32、N32、快速重复搜索及固件长稳待复核项。`
 
 ## 里程碑
 
