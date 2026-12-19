@@ -189,10 +189,12 @@ onUnmounted(() => { disposed = true; revision++; clearTimeout(timer); emit('busy
       </select>
       <button v-if="dirty || (matchingInterface && status?.apply_state === 'configured')" class="btn btn-sm" data-testid="apply-connection-clock" :disabled="!canApply" @click="apply">{{ busy ? tr('保存中…', 'Saving…') : status?.clock_deferred ? tr('保存', 'Save') : dirty ? tr('应用', 'Apply') : tr('重新应用', 'Apply again') }}</button>
       <span class="clock-state" data-testid="connection-clock-state">{{ effectiveLabel }}</span>
-      <span v-if="deviceConnected && !status?.clock_deferred" class="clock-state">{{ tr('当前接口：', 'Active interface: ') }}{{ activeInterface === 'unknown' ? tr('未确认', 'Unconfirmed') : activeInterface }}</span>
+      <span v-if="deviceConnected && status?.connected && !status.clock_deferred" class="clock-state">{{ tr('当前接口：', 'Active interface: ') }}{{ activeInterface === 'unknown' ? tr('未确认', 'Unconfirmed') : activeInterface }}</span>
     </div>
     <p v-if="customRange && dirty && !busy && !disabled && !canApply" class="clock-message" role="status">{{ tr('请输入 1 至 10,000,000 的整数 Hz，或 20,000,000、30,000,000。', 'Enter an integer from 1 to 10,000,000 Hz, or 20,000,000 or 30,000,000.') }}</p>
-    <p v-if="status?.clock_deferred" class="clock-help">{{ tr('SWD 和 JTAG 时钟分别保存，默认 10 MHz。接口启用后，重新连接时应用对应设置。', 'SWD and JTAG clocks are saved separately and default to 10 MHz. Reconnect with the interface enabled to apply its setting.') }}</p>
+    <p v-if="deviceConnected && status?.connected && status.clock_deferred" class="clock-message" role="status" data-testid="target-board-missing">
+      {{ tr('下载器已连接，未检测到目标板。请检查目标板供电和接线后重新连接。', 'Probe connected. No target board detected. Check the board power and wiring, then reconnect.') }}
+    </p>
     <p v-else class="clock-help">{{ tr('SWD/JTAG 分别保存，默认 10 MHz；连接后按下载器支持的档位应用，采集与内存访问共用。', 'SWD/JTAG settings are saved separately, defaulting to 10 MHz. Supported settings apply on connection and are shared by acquisition and memory access.') }}</p>
     <p v-if="clockRangeLimited" class="clock-message" role="status" data-testid="clock-range-limited">
       {{ tr('下载器未声明完整时钟档位，当前显示兼容档位。', 'The probe did not advertise its full clock range. The list shows compatible settings.') }}
