@@ -9,7 +9,7 @@ from mklink.remote.dispatcher import OperationDispatcher, dispatch_capability
 from mklink.remote.protocol import AgentOperationError, RequestValidationError
 from mklink.serial._monitor import SerialMonitor
 from mklink.uart_baud import COMMON_RATES
-from test_serial_autoreply import ports, wait_for
+from test_serial_autoreply import ports
 from test_shared_modbus_scan import scan_cli
 from test_runtime_uart import uart_app, client_factory
 from test_remote_capabilities import _running_agent, _request
@@ -77,10 +77,22 @@ def test_agent_list_uses_backend_without_starting_monitor(shared_serial, monkeyp
     assert not control.sessions and not factory.instances
 
 
-def test_two_remote_sockets_conflict_then_continue_on_same_gui_port(shared_serial, uart_app, tmp_path):
+def test_two_remote_sockets_conflict_then_continue_on_same_gui_port(shared_serial, uart_app, tmp_path, monkeypatch):
     http, control, _, factory = shared_serial
     manager = uart_app[2]['serial']
     assert http.post('/api/dash/serial/start', json={'ports': [{'port': 'TEST'}, {'port': 'OTHER'}]}).status_code == 200
+    # Hold the first exchange after the real TX and lock release, before its RX
+    # timeout starts. HTTP and WebSocket scheduling must not expire the owner.
+    sent, resume = threading.Event(), threading.Event()
+    record = manager._monitor._record_sent
+
+    def record_and_wait(port, data):
+        record(port, data)
+        if port == 'TEST' and not sent.is_set():
+            sent.set()
+            assert resume.wait(5)
+
+    monkeypatch.setattr(manager._monitor, '_record_sent', record_and_wait)
     dispatcher = OperationDispatcher(tmp_path)
     async def scenario():
         async with _running_agent(request_dispatcher=dispatcher) as agent:
@@ -88,13 +100,17 @@ def test_two_remote_sockets_conflict_then_continue_on_same_gui_port(shared_seria
                        websockets.connect(f'ws://127.0.0.1:{agent.port}') as second:
                 await handshake(first); await handshake(second)
                 await first.send(_request('serial.exchange', exchange(timeout=.3)))
-                await asyncio.to_thread(wait_for, lambda: bool(factory.instances[0].writes))
-                assert http.post('/api/dash/serial/stop').status_code == 409
-                assert http.post('/api/dash/serial/send', json={'port': 'TEST', 'data': 'interference'}).status_code >= 400
-                assert http.post('/api/dash/serial/send', json={'port': 'OTHER', 'data': 'neighbor'}).status_code == 200
-                await second.send(_request('serial.exchange', exchange(timeout=.01)))
-                assert 'error' in json.loads(await second.recv())
-                factory.instances[0].rx.put(b'ANSWER')
+                try:
+                    assert await asyncio.to_thread(sent.wait, 2)
+                    assert http.post('/api/dash/serial/stop').status_code == 409
+                    assert http.post('/api/dash/serial/send', json={'port': 'TEST', 'data': 'interference'}).status_code >= 400
+                    assert http.post('/api/dash/serial/send', json={'port': 'OTHER', 'data': 'neighbor'}).status_code == 200
+                    await second.send(_request('serial.exchange', exchange(timeout=.01)))
+                    assert 'error' in json.loads(await second.recv())
+                    assert [x[0] for x in factory.instances[0].writes] == [b'Q']
+                    factory.instances[0].rx.put(b'ANSWER')
+                finally:
+                    resume.set()
                 assert json.loads(await first.recv())['result'] == {'__bytes__': 'QU5TV0VS'}
                 await first.close()
                 await second.send(_request('serial.exchange', exchange(timeout=0), request_id=2))

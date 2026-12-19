@@ -1,6 +1,7 @@
 """Slow passive OS discovery must not stall leases or weaken identity admission."""
 import asyncio
 from functools import partial
+import gc
 import threading
 import time
 
@@ -62,6 +63,9 @@ def test_online_probe_inventory_does_not_block_gui_lease(runtime, services, monk
 
 
 def test_slow_identity_admission_keeps_heartbeat_responsive(runtime, monkeypatch, caplog):
+    # Collect cyclic fixtures from earlier suites before starting the timed
+    # discovery window. Automatic GC stays enabled throughout the test.
+    gc.collect()
     client, control, calls, _, _ = runtime
     session = attach(client)
     rows = bind(control)
