@@ -12,6 +12,12 @@ from mklink.remote.api import create_app
 from mklink.remote.stream_protocol import StreamType, decode_frame
 
 
+# Keep the accelerated heartbeat above the 15.625 ms Windows clock tick
+# on Python 3.12. Shorter asyncio deadlines can fire immediately and flood
+# TestClient's unbounded queues before a subscriber can read its first batch.
+TEST_HEARTBEAT_SECONDS = 0.05
+
+
 def _receive_data_frame(websocket):
     """Ignore protocol heartbeats while waiting for the published batch."""
     deadline = time.monotonic() + 5
@@ -95,7 +101,7 @@ def test_websocket_sends_binary_batch_with_hub_metadata(
 ):
     from mklink.remote import stream_api
 
-    monkeypatch.setattr(stream_api, "HEARTBEAT_INTERVAL_SECONDS", 0.01)
+    monkeypatch.setattr(stream_api, "HEARTBEAT_INTERVAL_SECONDS", TEST_HEARTBEAT_SECONDS)
     hub = app.state.stream_registry[stream_name]
     with client.websocket_connect(f"/ws/streams/{stream_name}") as websocket:
         assert decode_frame(websocket.receive_bytes()).stream_type is StreamType.CONTROL
@@ -117,11 +123,13 @@ def test_websocket_sends_binary_batch_with_hub_metadata(
 def test_idle_websocket_sends_compact_control_telemetry(client, app, monkeypatch):
     from mklink.remote import stream_api
 
-    monkeypatch.setattr(stream_api, "HEARTBEAT_INTERVAL_SECONDS", 0.01)
+    monkeypatch.setattr(stream_api, "HEARTBEAT_INTERVAL_SECONDS", TEST_HEARTBEAT_SECONDS)
     hub = app.state.stream_registry["vofa"]
     before = hub.stats()
 
     with client.websocket_connect("/ws/streams/vofa") as websocket:
+        ready = decode_frame(websocket.receive_bytes())
+        assert ready.stream_type is StreamType.CONTROL
         frame = decode_frame(websocket.receive_bytes())
 
     telemetry = json.loads(frame.payload.decode("utf-8"))
@@ -130,6 +138,7 @@ def test_idle_websocket_sends_compact_control_telemetry(client, app, monkeypatch
     assert frame.sequence == before.last_sequence
     assert frame.item_count == 0
     assert b" " not in frame.payload
+    assert telemetry["active_clients"] == 1
     assert telemetry["produced_batches"] == before.produced_batches
     assert telemetry["dropped_batches"] == before.dropped_batches
     assert hub.stats().produced_batches == before.produced_batches
@@ -139,7 +148,7 @@ def test_idle_websocket_sends_compact_control_telemetry(client, app, monkeypatch
 def test_websocket_accepts_existing_server_auth_token(monkeypatch):
     from mklink.remote import stream_api
 
-    monkeypatch.setattr(stream_api, "HEARTBEAT_INTERVAL_SECONDS", 0.01)
+    monkeypatch.setattr(stream_api, "HEARTBEAT_INTERVAL_SECONDS", TEST_HEARTBEAT_SECONDS)
     app = create_app(auth_token="secret", project_root=".")
     with TestClient(app) as client:
         with client.websocket_connect("/ws/streams/rtt") as websocket:
@@ -152,7 +161,7 @@ def test_websocket_accepts_existing_server_auth_token(monkeypatch):
 def test_websocket_accepts_private_authorization_header(monkeypatch):
     from mklink.remote import stream_api
 
-    monkeypatch.setattr(stream_api, "HEARTBEAT_INTERVAL_SECONDS", 0.01)
+    monkeypatch.setattr(stream_api, "HEARTBEAT_INTERVAL_SECONDS", TEST_HEARTBEAT_SECONDS)
     app = create_app(auth_token="secret", project_root=".")
     with (
         TestClient(app) as client,
@@ -267,7 +276,7 @@ def test_fanout_clients_share_publish_timestamp_and_batch_metadata(
 ):
     from mklink.remote import stream_api
 
-    monkeypatch.setattr(stream_api, "HEARTBEAT_INTERVAL_SECONDS", 0.01)
+    monkeypatch.setattr(stream_api, "HEARTBEAT_INTERVAL_SECONDS", TEST_HEARTBEAT_SECONDS)
     hub = app.state.stream_registry["vofa"]
     with (
         client.websocket_connect("/ws/streams/vofa") as first,
@@ -294,7 +303,7 @@ def test_websocket_rejects_unknown_stream_with_policy_close(client):
 def test_websocket_disconnect_unsubscribes_client(client, app, monkeypatch):
     from mklink.remote import stream_api
 
-    monkeypatch.setattr(stream_api, "HEARTBEAT_INTERVAL_SECONDS", 0.01)
+    monkeypatch.setattr(stream_api, "HEARTBEAT_INTERVAL_SECONDS", TEST_HEARTBEAT_SECONDS)
     hub = app.state.stream_registry["systemview"]
     with client.websocket_connect("/ws/streams/systemview") as websocket:
         websocket.receive_bytes()
@@ -309,7 +318,7 @@ def test_websocket_disconnect_unsubscribes_client(client, app, monkeypatch):
 def test_publish_from_external_thread_wakes_websocket(client, app, monkeypatch):
     from mklink.remote import stream_api
 
-    monkeypatch.setattr(stream_api, "HEARTBEAT_INTERVAL_SECONDS", 0.01)
+    monkeypatch.setattr(stream_api, "HEARTBEAT_INTERVAL_SECONDS", TEST_HEARTBEAT_SECONDS)
     hub = app.state.stream_registry["superwatch"]
     publisher = threading.Thread(
         target=lambda: hub.publish(b"thread", item_count=3), daemon=True,
@@ -398,7 +407,7 @@ def test_superwatch_locking_api_work_does_not_block_health(
     assert responses[0].status_code == 200
 
 
-def test_send_failure_unsubscribes_client(monkeypatch):
+def test_send_failure_unsubscribes_client():
     from mklink.remote.stream_api import stream_websocket
     from mklink.remote.stream_hub import StreamHub
 
@@ -412,9 +421,6 @@ def test_send_failure_unsubscribes_client(monkeypatch):
     hub = StreamHub(max_batches_per_client=2)
 
     async def exercise():
-        monkeypatch.setattr(
-            "mklink.remote.stream_api.HEARTBEAT_INTERVAL_SECONDS", 0.001,
-        )
         await stream_websocket(
             FailingWebSocket(), "systemview", {"systemview": hub},
             {"systemview": StreamType.SYSTEMVIEW}, None,
