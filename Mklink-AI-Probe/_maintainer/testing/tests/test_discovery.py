@@ -108,8 +108,31 @@ def test_discover_all_command_ports_skips_non_command_and_bluetooth(monkeypatch)
 def test_missing_interface_metadata_never_probes_serial_ports(monkeypatch):
     ports = [port('COM44', vid=0x0D28, pid=0x0202), port('COM45', hwid='USB OTHER')]
     monkeypatch.setattr(discovery.list_ports, 'comports', lambda: ports)
+    monkeypatch.setattr('mklink.usb_platform.windows_usb_interfaces', lambda: {})
     monkeypatch.setattr(discovery, '_probe_port', lambda *_: (_ for _ in ()).throw(AssertionError('unexpected serial I/O')))
     assert discovery.discover_mklink_command_ports() == []
+    assert discovery.find_mklink_cdc_port() is None
+
+
+def test_windows_legacy_discovery_uses_one_fresh_passive_snapshot(monkeypatch):
+    from mklink import usb_interfaces, usb_platform
+    monkeypatch.setattr(usb_interfaces.sys, 'platform', 'win32')
+    identity = (0x0D28, 0x0202, 'old')
+    ports = [port(f'COM{n}', vid=identity[0], pid=identity[1], serial_number='Old',
+                  description='MKLink Python Console') for n in (44, 45, 46)]
+    ports.append(port('COM47', description='MKLink Python Console', vid=0x1234, pid=0x0202))
+    snapshots = iter([
+        {'COM44': [(identity, 2)], 'COM45': [(identity, 4)], 'COM46': [(identity, 6)]},
+        {'COM45': [(identity, 2)], 'COM46': [(identity, 4)]},
+        {},
+    ])
+    def unexpected(*args, **kwargs):
+        raise AssertionError('Passive discovery must never open a serial port')
+    monkeypatch.setattr(discovery.list_ports, 'comports', lambda: ports)
+    monkeypatch.setattr(discovery.serial, 'Serial', unexpected)
+    monkeypatch.setattr(usb_platform, 'windows_usb_interfaces', lambda: next(snapshots))
+    assert discovery.discover_mklink_command_ports() == [ports[1]]
+    assert discovery.find_mklink_cdc_port('OLD') == 'COM46'
     assert discovery.find_mklink_cdc_port() is None
 
 

@@ -336,6 +336,7 @@ def test_explicit_idle_diagnostics_after_retained_hello(cold_probe, product, maj
 
 
 @pytest.mark.parametrize(('answer', 'fragment'), [
+    (b'Hello MicroKeen\r\n>>> ', 1), (b'hello microkeen V2.9.5\r\n>>> ', 1),
     (b'>>>', 1), (b'>>> \r\n', 256), (QUERY.rstrip() + b'\r\n>>> ', 1),
 ])
 def test_legacy_prompt_uses_same_window_and_preserves_version_order(cold_probe, answer, fragment):
@@ -379,6 +380,7 @@ def test_complete_invalid_version_never_poison_caches_on_live_handle(cold_probe)
 
 
 @pytest.mark.parametrize('answer', [
+    b'Hello MicroKeen\r\n', b'Hello MicroKeen\r\n' + ACK, b'hello microkeen V3.7.0 BUSY\r\n>>> ',
     b'MUX BUSY\r\n>>>', b'other ' + ACK, ACK + b'garbage', b'#MKLINK-MUX!2\n>>>',
     b'RTT payload >>> here\n', b' \t#MKLINK-MUX!1\n', b'MLX1\x00\x80\n',
 ])
@@ -684,6 +686,40 @@ def test_other_products_and_old_v3_use_existing_clock(clock_probe, product, majo
     bridge._cache_firmware_version(f'V{major}.7.3\nNATIVE_SWD_CLOCK_V1=1')
     MKLinkFlash(bridge).set_swd_clock(10_000_000)
     assert link.writes[-1] == b'cmd.set_swd_clock(10000000)\n'
+
+
+@pytest.mark.parametrize('product', ['v3', 'v4', 'pika-v4'])
+@pytest.mark.parametrize('config', [{}, {'swd_clock': '2000000'},
+                                    {'clock_interface': 'JTAG', 'swd_clock': '2000000', 'jtag_clock': '20000000'}])
+def test_disabled_debug_port_keeps_usb_and_clock_preferences(clock_probe, monkeypatch, product, config):
+    from mklink.capture_clock import clock_snapshot
+    from mklink.device import Device
+    bridge, link = clock_probe
+    link.hello = struct.pack('<IHH', 0xe103, 256, 1)
+    link.dp_identity = b'\x01'
+    link.target_status = bytes(17)  # Success, DAP_PORT_DISABLED
+    if product == 'v4':
+        features = (1 << 21) | (1 << 18) | (1 << 23) | 0x3fff
+        link.info = b'\0' + struct.pack('<8BI3B', 1, 2, 4, 8, 3, 2, 1, 1, features, 0, 0, 0)
+    elif product == 'pika-v4':
+        link.response = b'>>> '
+        link.version = b'V4.7.5\r\nMUX_TARGET=1\r\nSWD_CLOCK_ACK=1\r\nJTAG_CLOCK_ACK=1\r\n'
+        monkeypatch.setattr('mklink.device.initialize_target', lambda *args, **kwargs: 0)
+    device = Device(port=bridge._port, initialize_target_now=False)
+    monkeypatch.setattr('mklink.project_config.load_config', lambda _: config.copy())
+    monkeypatch.setattr('mklink.transport_factory.create_bridge', lambda _: bridge)
+    monkeypatch.setattr(device, '_hold_hil_lock', lambda *_: None)
+    try:
+        device._connect()
+        snap = clock_snapshot(device, config)
+        assert snap['connected'] and snap['warning'] is None
+        assert snap['clock_deferred'] and snap['active_interface'] == 'unknown'
+        assert snap['configured_hz'] is None and snap['applied_hz'] is None
+        assert snap['interfaces']['SWD']['requested_hz'] == int(config.get('swd_clock', 10000000))
+        assert sum(op == 0x10 for op, _, _ in link.frames) == 1
+        assert not any(b'clock' in w for w in link.writes)
+    finally:
+        device.close()
 
 
 def test_deferred_split_swd_connection_uses_native_clock_without_pika(clock_probe, monkeypatch):

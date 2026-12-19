@@ -78,12 +78,20 @@ def jtag_multiclock(bridge):
             and 'JTAG_CLOCKS=' + ','.join(map(str, V3_CLOCKS)) in lines)
 
 
+def clock_port_disabled(bridge):
+    # DAP_PORT_DISABLED, reported by the probe. A failed ID read alone
+    # does not prevent clock configuration on a working SWD or JTAG port.
+    return getattr(getattr(bridge, '_ctx', None), 'clock_interface', None) == 'disabled'
+
+
 def active_clock_interface(bridge):
     """Cached firmware mode only; a UI preference never changes this value."""
     context = getattr(bridge, '_ctx', None)
     mode = getattr(context, 'clock_interface', None)
     if mode in ('SWD', 'JTAG'):
         return mode
+    if clock_port_disabled(bridge):
+        return 'unknown'
     identity = getattr(bridge, 'idcode', None)
     if identity == 0x1000563D:
         return 'JTAG'
@@ -297,6 +305,7 @@ def clock_snapshot(device, config):
     selected = config.get('clock_interface')
     return {**options, 'connected': connected, 'requested_hz': requested,
             'active_interface': active_clock_interface(bridge) if connected else 'unknown',
+            'clock_deferred': clock_port_disabled(bridge),
             'selected_interface': selected if selected in interfaces else options['interface'],
             'interfaces': interfaces,
             **sleep_access_status(device),

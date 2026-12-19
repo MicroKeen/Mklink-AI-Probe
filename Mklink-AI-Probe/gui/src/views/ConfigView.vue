@@ -74,6 +74,13 @@ const localPortExplicit = ref(false)
 const selectedProbeId = ref('')
 const selectedProbeMissing = computed(() => sharedRuntime.value && localPortExplicit.value
   && !!selectedProbeId.value && !probePorts.value.some(port => port.probe_id === selectedProbeId.value))
+// Keep the missing identity distinct from Auto Search, including in the native
+// select. An explicit change to Auto Search must be able to clear this pin.
+const unavailableOption = '__unavailable__'
+const portChoice = computed({
+  get: () => selectedProbeMissing.value ? unavailableOption : localPort.value,
+  set: (value: string) => { if (value !== unavailableOption) void selectLocalPort(value) },
+})
 let localPortTouched = false
 const probePorts = ref<PortInfo[]>([])
 const selectedProbe = computed(() => probePorts.value.find(port => port.device === localPort.value))
@@ -155,10 +162,9 @@ async function loadConfig() {
   try {
     const loaded = await getConfig()
     if (disposed) return
-    // Initial loading must not overwrite edits made while the request was pending.
-    if (!localPortTouched) {
+    // A late config must not overwrite a user choice or a lost probe's pinned identity.
+    if (!localPortTouched && !localPortExplicit.value) {
       localPort.value = loaded.com_port || ''
-      localPortExplicit.value = false
     }
   } catch (error: any) {
     toast.error(tr('读取配置失败: ', 'Failed to load configuration: ') + error.message)
@@ -181,7 +187,8 @@ async function saveLocalConfig() {
   }
 }
 
-async function selectLocalPort() {
+async function selectLocalPort(value: string) {
+  localPort.value = value
   occupiedProbe.value = ''
   localPortTouched = true
   localPortExplicit.value = Boolean(localPort.value.trim())
@@ -196,6 +203,7 @@ async function connectLocal() {
   occupiedProbe.value = ''
   localPortTouched = true
   connecting.value = true
+  const automatic = !localPortExplicit.value
   try {
     if (selectedProbeMissing.value) {
       await refreshPorts()
@@ -203,8 +211,9 @@ async function connectLocal() {
         throw { detail: { reason: 'probe_missing' } }
       }
     }
-    const explicitPort = localPortExplicit.value ? localPort.value.trim() : ''
-    const probe = explicitPort ? selectedProbeId.value : ''
+    const explicitPort = automatic ? '' : localPort.value.trim()
+    // A disconnected probe may still be waiting for its refreshed COM number.
+    const probe = automatic ? '' : selectedProbeId.value
     const restoreLast = !explicitPort || (!!probe && probe === boundProbeId.value && !deviceStatus.value.connected)
     const result = await connectDevice({
       ...(explicitPort ? { port: explicitPort } : {}),
@@ -233,7 +242,7 @@ async function connectLocal() {
       await refreshPorts()
     }
     if (occupiedProbe.value) toast.warn(tr('另一后台已连接此下载器，可打开已有连接。', 'Another backend is connected to this probe. Open its existing connection.'))
-    else toast.error(tr('连接失败: ', 'Connection failed: ') + probeSelectionError(error))
+    else toast.error(tr('连接失败: ', 'Connection failed: ') + probeSelectionError(error, automatic))
   } finally {
     connecting.value = false
   }
@@ -525,18 +534,21 @@ async function downloadFirmware() {
   }
 }
 
+// Recovery can expire before port/config loading finishes or arrive later
+// without a connected -> disconnected transition. Pin before the next click.
+watch(() => !deviceStatus.value.connected && deviceStatus.value.connection_recovery?.state === 'expired'
+  ? boundProbeId.value : '', bound => {
+  if (!bound || localPortTouched) return
+  selectedProbeId.value = bound
+  localPortExplicit.value = true
+  localPort.value = probePorts.value.find(port => port.probe_id === bound)?.device || ''
+}, { immediate: true, flush: 'sync' })
+
 onMounted(async () => {
   // Firmware status is checked from the dedicated upgrade action. Avoid a
   // network manifest lookup during login so the local connection controls are
   // immediately responsive.
   await Promise.all([refreshPorts(), loadConfig()])
-  const bound = deviceStatus.value.probe_id
-  if (!localPortTouched && sharedRuntime.value && bound && bound !== 'lobby'
-      && !deviceStatus.value.connected && deviceStatus.value.connection_recovery?.state === 'expired') {
-    selectedProbeId.value = bound
-    localPortExplicit.value = true
-    localPort.value = probePorts.value.find(port => port.probe_id === bound)?.device || ''
-  }
   const restoredPort = localPort.value.trim()
   if (!localPortTouched && restoredPort && !portOptions.value.some(option => option.value === restoredPort)) {
     localPort.value = ''
@@ -576,7 +588,8 @@ onUnmounted(() => {
         </div>
         <div class="form-row">
           <label class="form-label" :for="guiId('local-port')">{{ tr('串口', 'Serial Port') }}</label>
-          <select :id="guiId('local-port')" v-model="localPort" class="form-select" data-testid="local-port" :disabled="savingLocal || savingClock || connecting || disconnecting" @change="selectLocalPort">
+          <select :id="guiId('local-port')" v-model="portChoice" class="form-select" data-testid="local-port" :disabled="savingLocal || savingClock || connecting || disconnecting">
+            <option v-if="selectedProbeMissing" :value="unavailableOption" disabled>{{ tr('原下载器已不可用', 'Selected probe unavailable') }}</option>
             <option value="">{{ tr('自动搜索', 'Auto Search') }}</option>
             <option v-for="port in portOptions" :key="port.value" :value="port.value">
               {{ port.label }}

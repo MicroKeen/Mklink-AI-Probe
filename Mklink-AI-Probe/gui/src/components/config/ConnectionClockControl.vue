@@ -14,6 +14,7 @@ interface ClockStatus {
   device_generation?: number
   interface: string
   active_interface?: string
+  clock_deferred?: boolean
   selected_interface?: string
   interfaces?: Record<string, { clocks_hz: number[]; custom_range_hz?: number[]; clock_source: string; requested_hz: number | null }>
   custom_range_hz?: number[]
@@ -43,7 +44,7 @@ function frequency(hz: number): string {
   return hz >= 1_000_000 ? `${hz / 1_000_000} MHz` : `${hz / 1000} kHz`
 }
 const activeInterface = computed(() => status.value?.active_interface ?? status.value?.interface ?? 'unknown')
-const matchingInterface = computed(() => props.deviceConnected && activeInterface.value === selectedInterface.value)
+const matchingInterface = computed(() => props.deviceConnected && !status.value?.clock_deferred && activeInterface.value === selectedInterface.value)
 const interfaceConfig = computed(() => status.value?.interfaces?.[selectedInterface.value] ?? status.value)
 const clockRangeLimited = computed(() => matchingInterface.value
   && ['legacy', 'hpm-profiles'].includes(interfaceConfig.value?.clock_source ?? ''))
@@ -59,6 +60,7 @@ const canApply = computed(() => status.value?.connected === props.deviceConnecte
 const effectiveLabel = computed(() => {
   const s = status.value
   if (!props.deviceConnected || !s?.connected) return tr('连接时使用：', 'On connection: ') + frequency(interfaceConfig.value?.requested_hz ?? 10_000_000)
+  if (s.clock_deferred) return tr('配置：', 'Setting: ') + frequency(interfaceConfig.value?.requested_hz ?? 10_000_000)
   if (!matchingInterface.value) return tr('已保存：', 'Saved: ') + frequency(interfaceConfig.value?.requested_hz ?? 10_000_000)
   if (s.apply_state === 'applied' && s.applied_hz) return tr('已应用：', 'Applied: ') + frequency(s.applied_hz)
   if (s.apply_state === 'configured' && s.configured_hz) return tr('已保存，待应用：', 'Saved, pending application: ') + frequency(s.configured_hz)
@@ -185,12 +187,13 @@ onUnmounted(() => { disposed = true; revision++; clearTimeout(timer); emit('busy
         <option v-if="legacyChoice" :value="selected" disabled>{{ frequency(Number(selected)) }} · {{ tr('旧配置，请重新选择', 'Previous setting; select a supported clock') }}</option>
         <option v-for="hz in clocks" :key="hz" :value="String(hz)">{{ frequency(hz) }}</option>
       </select>
-      <button v-if="dirty || (matchingInterface && status?.apply_state === 'configured')" class="btn btn-sm" data-testid="apply-connection-clock" :disabled="!canApply" @click="apply">{{ busy ? tr('保存中…', 'Saving…') : dirty ? tr('应用', 'Apply') : tr('重新应用', 'Apply again') }}</button>
+      <button v-if="dirty || (matchingInterface && status?.apply_state === 'configured')" class="btn btn-sm" data-testid="apply-connection-clock" :disabled="!canApply" @click="apply">{{ busy ? tr('保存中…', 'Saving…') : status?.clock_deferred ? tr('保存', 'Save') : dirty ? tr('应用', 'Apply') : tr('重新应用', 'Apply again') }}</button>
       <span class="clock-state" data-testid="connection-clock-state">{{ effectiveLabel }}</span>
-      <span v-if="deviceConnected" class="clock-state">{{ tr('当前接口：', 'Active interface: ') }}{{ activeInterface === 'unknown' ? tr('未确认', 'Unconfirmed') : activeInterface }}</span>
+      <span v-if="deviceConnected && !status?.clock_deferred" class="clock-state">{{ tr('当前接口：', 'Active interface: ') }}{{ activeInterface === 'unknown' ? tr('未确认', 'Unconfirmed') : activeInterface }}</span>
     </div>
     <p v-if="customRange && dirty && !busy && !disabled && !canApply" class="clock-message" role="status">{{ tr('请输入 1 至 10,000,000 的整数 Hz，或 20,000,000、30,000,000。', 'Enter an integer from 1 to 10,000,000 Hz, or 20,000,000 or 30,000,000.') }}</p>
-    <p class="clock-help">{{ tr('SWD/JTAG 分别保存，默认 10 MHz；连接后按下载器支持的档位应用，采集与内存访问共用。', 'SWD/JTAG settings are saved separately, defaulting to 10 MHz. Supported settings apply on connection and are shared by acquisition and memory access.') }}</p>
+    <p v-if="status?.clock_deferred" class="clock-help">{{ tr('SWD 和 JTAG 时钟分别保存，默认 10 MHz。接口启用后，重新连接时应用对应设置。', 'SWD and JTAG clocks are saved separately and default to 10 MHz. Reconnect with the interface enabled to apply its setting.') }}</p>
+    <p v-else class="clock-help">{{ tr('SWD/JTAG 分别保存，默认 10 MHz；连接后按下载器支持的档位应用，采集与内存访问共用。', 'SWD/JTAG settings are saved separately, defaulting to 10 MHz. Supported settings apply on connection and are shared by acquisition and memory access.') }}</p>
     <p v-if="clockRangeLimited" class="clock-message" role="status" data-testid="clock-range-limited">
       {{ tr('下载器未声明完整时钟档位，当前显示兼容档位。', 'The probe did not advertise its full clock range. The list shows compatible settings.') }}
     </p>

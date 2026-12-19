@@ -116,6 +116,34 @@ describe('ConfigView', () => {
     ]
   }
 
+  it.each([
+    { reason: 'probe_not_found' },
+    { reason: 'probe_missing', available_count: 0 },
+  ])('explains an empty Auto Search and allows the refreshed command port ($reason)', async detail => {
+    sharedRuntime.value = true
+    mocks.api.listPorts.mockResolvedValueOnce([]).mockResolvedValue([{
+      device: 'COM6', description: 'MKLink Python Console', manufacturer: 'MicroKeen',
+      probe_id: 'local-legacy', identity_stable: false,
+    }])
+    mocks.api.connectDevice.mockRejectedValueOnce({ detail })
+    const wrapper = await mountView()
+    await wrapper.get('[data-testid="connect-local"]').trigger('click')
+    await flushPromises()
+    expect(mocks.toastError).toHaveBeenCalledWith(expect.stringContaining('未发现 MKLink 命令端口'))
+    expect(mocks.api.connectDevice).toHaveBeenCalledExactlyOnceWith({
+      restore_last: true, axf: 'C:\\saved\\app.axf',
+    })
+    expect(wrapper.find('[data-testid="missing-probe"]').exists()).toBe(false)
+    await wrapper.get('[data-testid="local-port"]').setValue('COM6')
+    await wrapper.get('[data-testid="connect-local"]').trigger('click')
+    await flushPromises()
+    expect(mocks.api.connectDevice).toHaveBeenLastCalledWith(expect.objectContaining({
+      port: 'COM6', probe: 'local-legacy',
+    }))
+    expect(mocks.api.upgradeProbeFirmware).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
   it('opens a local connection without a model selector or MCU override', async () => {
     sharedRuntime.value = true
     mocks.api.listPorts.mockResolvedValue(identifiedPorts())
@@ -179,6 +207,103 @@ describe('ConfigView', () => {
     wrapper.unmount()
   })
 
+  it('pins an expired identity before the initial config request finishes', async () => {
+    sharedRuntime.value = true
+    Object.assign(mocks.deviceStatus, { probe_id: 'usb-b', connection_recovery: { state: 'expired', attempts: 0 } })
+    const config = deferred<{ com_port: string }>()
+    mocks.api.getConfig.mockReturnValueOnce(config.promise)
+    mocks.api.listPorts.mockResolvedValue([identifiedPorts()[0]])
+    const wrapper = await mountView()
+    await wrapper.get('[data-testid="connect-local"]').trigger('click')
+    await flushPromises()
+    expect(mocks.api.connectDevice).not.toHaveBeenCalled()
+    config.resolve({ com_port: 'TEST_PORT_A' })
+    await flushPromises()
+    expect(wrapper.get('[data-testid="missing-probe"]').exists()).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('pins late expired status until the user chooses Auto Search', async () => {
+    sharedRuntime.value = true
+    mocks.deviceStatus.probe_id = 'lobby'
+    mocks.api.listPorts.mockResolvedValue([identifiedPorts()[0]])
+    const wrapper = await mountView()
+    const status = reactive(mocks.deviceStatus)
+    status.probe_id = 'usb-b'
+    status.connection_recovery = { state: 'expired', attempts: 0 }
+    await wrapper.get('[data-testid="connect-local"]').trigger('click')
+    await flushPromises()
+    expect(mocks.api.connectDevice).not.toHaveBeenCalled()
+    await wrapper.get('[data-testid="local-port"]').setValue('')
+    status.connection_recovery = undefined
+    await nextTick()
+    status.connection_recovery = { state: 'expired', attempts: 1 }
+    await nextTick()
+    expect(wrapper.find('[data-testid="missing-probe"]').exists()).toBe(false)
+    await wrapper.get('[data-testid="connect-local"]').trigger('click')
+    await flushPromises()
+    expect(mocks.api.connectDevice).toHaveBeenCalledExactlyOnceWith({ restore_last: true, axf: 'C:\\saved\\app.axf' })
+    wrapper.unmount()
+  })
+
+  it('keeps the lost identity while its port refresh is pending and no COM number is known', async () => {
+    sharedRuntime.value = true
+    Object.assign(mocks.deviceStatus, { connected: true, port: 'TEST_PORT_B', probe_id: 'usb-b' })
+    mocks.api.getConfig.mockResolvedValue({})
+    mocks.api.listPorts.mockResolvedValue(identifiedPorts())
+    const wrapper = await mountView()
+    const ports = deferred<ReturnType<typeof identifiedPorts>>()
+    mocks.api.listPorts.mockReturnValueOnce(ports.promise)
+    reactive(mocks.deviceStatus).connected = false
+    await nextTick()
+    await wrapper.get('[data-testid="connect-local"]').trigger('click')
+    expect(mocks.api.connectDevice).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ probe: 'usb-b' }))
+    ports.resolve(identifiedPorts())
+    await flushPromises()
+    wrapper.unmount()
+  })
+
+  it('does not let a late saved COM replace a pinned probe after unexpected loss', async () => {
+    sharedRuntime.value = true
+    Object.assign(mocks.deviceStatus, { connected: true, port: 'TEST_PORT_B', probe_id: 'usb-b' })
+    const config = deferred<{ com_port: string }>()
+    mocks.api.getConfig.mockReturnValueOnce(config.promise)
+    mocks.api.listPorts.mockResolvedValue(identifiedPorts())
+    const wrapper = await mountView()
+    mocks.api.listPorts.mockResolvedValue([identifiedPorts()[0]])
+    reactive(mocks.deviceStatus).connected = false
+    await flushPromises()
+    config.resolve({ com_port: 'TEST_PORT_A' })
+    await flushPromises()
+    await wrapper.get('[data-testid="connect-local"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="missing-probe"]').exists()).toBe(true)
+    expect(mocks.api.connectDevice).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('requires an intentional switch from a missing selection to Auto Search', async () => {
+    sharedRuntime.value = true
+    mocks.api.listPorts.mockResolvedValue(identifiedPorts())
+    const wrapper = await mountView()
+    const ports = wrapper.get<HTMLSelectElement>('[data-testid="local-port"]')
+    await ports.setValue('TEST_PORT_B')
+    mocks.api.listPorts.mockResolvedValue([])
+    mocks.api.connectDevice.mockRejectedValueOnce({ detail: { reason: 'probe_missing', available_count: 0 } })
+    await wrapper.get('[data-testid="connect-local"]').trigger('click')
+    await flushPromises()
+    expect(mocks.toastError).toHaveBeenCalledWith(expect.stringContaining('不会自动连接其他下载器'))
+    expect(ports.element.selectedOptions[0]!.disabled).toBe(true)
+    expect(ports.element.value).not.toBe('')
+    await ports.setValue('')
+    expect(wrapper.find('[data-testid="missing-probe"]').exists()).toBe(false)
+    expect(mocks.api.connectDevice).toHaveBeenCalledOnce()
+    await wrapper.get('[data-testid="connect-local"]').trigger('click')
+    await flushPromises()
+    expect(mocks.api.connectDevice.mock.lastCall![0]).toEqual({ restore_last: true, axf: 'C:\\saved\\app.axf' })
+    wrapper.unmount()
+  })
+
   it('refreshes a lost selection without following a COM port reused by another probe', async () => {
     sharedRuntime.value = true
     mocks.api.listPorts.mockResolvedValue(identifiedPorts())
@@ -192,7 +317,7 @@ describe('ConfigView', () => {
     await flushPromises()
     expect(mocks.api.connectDevice).toHaveBeenCalledWith(expect.objectContaining({ probe: 'usb-b', port: 'TEST_PORT_B' }))
     expect(wrapper.get('[data-testid="missing-probe"]').text()).toContain('原下载器已不可用')
-    expect(wrapper.get<HTMLSelectElement>('[data-testid="local-port"]').element.value).toBe('')
+    expect(wrapper.get<HTMLSelectElement>('[data-testid="local-port"]').element.selectedOptions[0]!.disabled).toBe(true)
     await wrapper.get('[data-testid="connect-local"]').trigger('click')
     await flushPromises()
     expect(mocks.api.connectDevice).toHaveBeenCalledTimes(1)

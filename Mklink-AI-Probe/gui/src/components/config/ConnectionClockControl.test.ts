@@ -44,6 +44,34 @@ afterEach(() => {
 })
 
 describe('shared connection clock', () => {
+  it('saves the clock without attempting a write when the probe port is disabled', async () => {
+    Object.assign(data, { clock_deferred: true, active_interface: 'unknown', custom_range_hz: [1, 10_000_000],
+      configured_hz: null, applied_hz: null, apply_state: 'unknown' })
+    requests.mockImplementation(async (_url: string, init?: RequestInit) => {
+      if (init?.method === 'PUT') {
+        data.requested_hz = 1234567
+        return response({ clock_interface: 'SWD', swd_clock: '1234567' })
+      }
+      return response(structuredClone(data))
+    })
+    const wrapper = await setup()
+    expect(wrapper.get('[data-testid="connection-clock-state"]').text()).toBe('配置：10 MHz')
+    expect(wrapper.text()).not.toMatch(/未确认|已应用/)
+    expect(wrapper.find('[role="status"]').exists()).toBe(false)
+    await wrapper.get('input[data-testid="swd-clock"]').setValue('1234567')
+    const button = wrapper.get('[data-testid="apply-connection-clock"]')
+    expect(button.text()).toBe('保存')
+    await button.trigger('click')
+    await flushPromises()
+    const writes = requests.mock.calls.filter(([, init]) => init?.method && init.method !== 'GET')
+    expect(writes).toHaveLength(1)
+    expect(writes[0][0]).toMatch(/[/]api[/]config$/)
+    expect(writes[0][1].method).toBe('PUT')
+    expect(JSON.parse(writes[0][1].body)).toEqual({ clock_interface: 'SWD', clock_hz: 1234567 })
+    expect(wrapper.get('[data-testid="connection-clock-state"]').text()).toBe('配置：1.234567 MHz')
+    expect(wrapper.find('[role="status"]').exists()).toBe(false)
+  })
+
   it('accepts a custom native SWD rate only on explicit submission', async () => {
     Object.assign(data, { custom_range_hz: [1, 10_000_000] })
     const wrapper = await setup()
