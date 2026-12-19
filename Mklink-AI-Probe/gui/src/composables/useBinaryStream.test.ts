@@ -27,6 +27,11 @@ describe('useBinaryStream', () => {
       await rejected
       expect(client.dispose).toHaveBeenCalledOnce()
       expect(api!.state.value).toMatchObject({ phase: 'error', fatal: true })
+      api!.start()
+      api!.reset()
+      expect(client.start).not.toHaveBeenCalled()
+      expect(client.reset).not.toHaveBeenCalled()
+      expect(api!.error.value).toBeTruthy()
       options!.onWorkerMessage!({ type: 'waveform-capacity-result', requestId: 1, capacity: 2 })
       expect(client.configure).not.toHaveBeenCalled()
       await expect(api!.resizeWaveform(4)).rejects.toThrow('reload')

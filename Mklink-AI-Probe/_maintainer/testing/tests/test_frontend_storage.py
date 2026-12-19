@@ -1,6 +1,7 @@
 """Workspaces and user intent persistence never change acquisition state."""
 from concurrent.futures import ThreadPoolExecutor
 import copy
+import json
 from pathlib import Path
 
 import pytest
@@ -481,3 +482,50 @@ def test_recently_closed_roundtrip_and_constraints(tmp_path):
             normalize_layout(dict(saved, closed=bad))
     with pytest.raises(HTTPException):
         normalize_layout(dict(saved, docks=[dict(id='bad', panels=['wave_one', archived['id']], active='wave_one')]))
+
+
+def test_read_obsolete_dock_host_and_archived_tool_without_losing_source(tmp_path):
+    wave, _, rtt, serial = layout()['panels']
+    old = dict(wave, id='legacy', title='Old graph', type='legacy_plot', source={'future': 42}, x=6)
+    wave['x'] = 0
+    archived = dict(serial, type='tool', source={'tool': 'obsolete'}, title='Old tool', h=5)
+    value = dict(version=2, revision=7, panels=[old, wave, rtt], closed=[archived],
+                 docks=[dict(id='pair', panels=['legacy', 'wave_one'], active='legacy')])
+    path = tmp_path / '.mklink' / 'frontend_layout.json'
+    path.parent.mkdir()
+    path.write_text(json.dumps(value), encoding='utf8')
+    before = path.read_bytes()
+    preview = load_layout(tmp_path)
+    assert preview.pop('unavailable_panels') == ['Old graph', 'Old tool']
+    assert preview == dict(version=2, revision=7, panels=[dict(wave, x=6), rtt], closed=[], docks=[])
+    with pytest.raises(PreferencesConflict):
+        save_layout(tmp_path, preview)
+    with pytest.raises(HTTPException):
+        save_layout(tmp_path, value)
+    assert path.read_bytes() == before
+    value['panels'][1]['source']['signals'] = ['a', 'a']
+    path.write_text(json.dumps(value), encoding='utf8')
+    with pytest.raises(HTTPException):
+        load_layout(tmp_path)
+
+
+def test_named_layout_recovery_keeps_unavailable_entries_on_save_as(tmp_path):
+    from mklink.frontend_layout import load_named_layout, save_named_layout, search_layouts
+    wave = layout()['panels'][0]
+    unavailable = dict(wave, id='a', title='Removed', type='tool', source={'tool': 'retired'}, h=5)
+    retained = dict(wave, id='b')
+    original = dict(version=2, revision=2, panels=[wave, unavailable, retained],
+                    docks=[dict(id='group', panels=['a', 'b', wave['id']], active='a')])
+    old = dict(name='Old', updated_at=123, revision=2, layout=original)
+    path = tmp_path / '.mklink' / 'frontend_layouts.json'
+    path.parent.mkdir()
+    path.write_text(json.dumps(dict(version=1, layouts=[old])), encoding='utf8')
+    assert search_layouts(tmp_path)['layouts'][0]['unavailable']
+    view = load_named_layout(tmp_path, 'Old')['layout']
+    assert view.pop('unavailable_panels') == ['Removed']
+    assert view['docks'] == [dict(id='group', panels=['b', wave['id']], active='b')]
+    with pytest.raises(PreferencesConflict):
+        save_named_layout(tmp_path, dict(name='Old', revision=2, layout=view))
+    save_named_layout(tmp_path, dict(name='Copy', revision=0, layout=view))
+    assert load_named_layout(tmp_path, 'Copy')['layout'] == view
+    assert json.loads(path.read_text(encoding='utf8'))['layouts'][0] == old

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import sys
+from functools import cache
 from typing import Any
 
 
@@ -11,7 +12,7 @@ MKLINK_USB_VID_PID = (0x0D28, 0x0202)
 MKLINK_COMMAND_INTERFACE = 0x04
 
 
-def usb_interface_number(info: Any) -> int | None:
+def usb_interface_number(info: Any, *, _windows_snapshot=None) -> int | None:
     """Return a USB interface number from pyserial port metadata."""
     # A macOS location (e.g. 0-1.3.4.2.1) is physical topology, not an
     # interface. Never infer an interface from its final dotted component.
@@ -19,15 +20,33 @@ def usb_interface_number(info: Any) -> int | None:
         from mklink.usb_platform import macos_interface_number
         return macos_interface_number(info)
     hwid = str(getattr(info, "hwid", "") or "")
-    match = re.search(r"(?i)(?:^|[\\&\s])MI[_-]?([0-9a-f]{2})(?:$|[\\&\s])", hwid)
-    if match is not None:
-        return int(match.group(1), 16)
+    windows = sys.platform == 'win32' and is_mklink_usb_port(info)
+    numbers = re.findall(r"(?i)(?:^|[\\&\s])MI[_-]?([0-9a-f]{2})(?=$|[\\&\s])", hwid)
+    reported = int(numbers[0], 16) if numbers else None
+    if windows:
+        pairs = re.findall(r'(?i)(?:VID_|VID:PID=)([0-9a-f]{4})(?:&PID_|:)([0-9a-f]{4})', hwid)
+        if (any((int(v, 16), int(p, 16)) != MKLINK_USB_VID_PID for v, p in pairs)
+                or any(int(n, 16) != reported for n in numbers[1:])):
+            return None
+    if reported is not None and not windows:
+        return reported
     location = str(getattr(info, "location", "") or "")
     # pyserial Windows: 1-2:x.4; Linux: 1-2.3:1.4 (configuration.interface).
     match = re.fullmatch(r"[0-9]+-[0-9]+(?:\.[0-9]+)*:(?:x|[0-9]+)\.([0-9]+)", location, re.I)
+    if windows and not match:
+        # Windows pyserial can retain the configuration/interface suffix
+        # even if a legacy hub did not supply the full USB topology.
+        match = re.fullmatch(r"[0-9]*:x\.([0-9]{1,3})", location, re.I)
     if match:
         number = int(match.group(1), 10)
+        if reported is not None and number != reported:
+            return None
         return number if 0 <= number <= 255 else None
+    if reported is not None:
+        return reported
+    if windows:
+        from mklink.usb_platform import windows_interface_number, windows_usb_interfaces
+        return windows_interface_number(info, _windows_snapshot or windows_usb_interfaces)
     if sys.platform.startswith("linux"):
         from mklink.usb_platform import linux_interface_number
         return linux_interface_number(info)
@@ -44,6 +63,10 @@ def is_mklink_usb_port(info: Any) -> bool:
 def usb_interface_numbers(ports):
     """One fresh OS snapshot per enumeration; no stale cross-call cache."""
     ports = list(ports)
+    if sys.platform == 'win32':
+        from mklink.usb_platform import windows_usb_interfaces
+        snapshot = cache(windows_usb_interfaces)
+        return [usb_interface_number(p, _windows_snapshot=snapshot) for p in ports]
     if sys.platform == "darwin" and any(is_mklink_usb_port(p) for p in ports):
         from mklink.usb_platform import macos_interface_from_registry, macos_registry
         tree = macos_registry()

@@ -1,8 +1,11 @@
-import { flushPromises, shallowMount } from '@vue/test-utils'
+import { config, flushPromises, shallowMount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { readFileSync } from 'node:fs'
 import DashboardView from './DashboardView.vue'
 import { setLanguage } from '../composables/useLanguage'
+
+beforeEach(() => { config.global.stubs = { ...config.global.stubs, ResponsiveStrip: false } })
+afterEach(() => { Reflect.deleteProperty(config.global.stubs, 'ResponsiveStrip') })
 
 const routerMock = vi.hoisted(() => ({
   query: {} as Record<string, string>,
@@ -370,7 +373,7 @@ describe('DashboardView layout classes', () => {
   it('reveals an off-screen dashboard selection within its own tab strip', async () => {
     const wrapper = shallowMount(DashboardView)
     try {
-      const bar = wrapper.get('.tabs-bar').element as HTMLElement
+      const bar = wrapper.get('.strip-viewport').element as HTMLElement
       const buttons = wrapper.findAll('.tab-btn')
       const last = buttons[buttons.length - 1]!
       Object.defineProperties(bar, { clientWidth: { value: 300 }, scrollWidth: { value: 800 } })
@@ -424,7 +427,7 @@ describe('DashboardView layout classes', () => {
     })
 
     expect(wrapper.find('.dashboard-nav-row').exists()).toBe(true)
-    expect(wrapper.find('.dashboard-nav-row > .tabs-bar').exists()).toBe(true)
+    expect(wrapper.find('.dashboard-nav-row .tabs-bar').exists()).toBe(true)
     expect(wrapper.find('.card-title-row').exists()).toBe(false)
     expect(wrapper.find('.card-title').exists()).toBe(false)
     wrapper.unmount()

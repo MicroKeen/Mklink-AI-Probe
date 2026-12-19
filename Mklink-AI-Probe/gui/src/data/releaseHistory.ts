@@ -9,6 +9,29 @@ export interface ReleaseHistoryEntry {
 
 export const releaseHistory: ReleaseHistoryEntry[] = [
   {
+    version: '0.5.7', date: '2026-12-19',
+    summary: '小窗与多图布局、采样优化、下载器连接和烧录修复',
+    summaryEn: 'Adaptive layouts, multi-plot sampling, probe connections and programming fixes',
+    changes: [
+      '小窗口自动收起导航和信号栏，可固定展开或收起，也可调整界面缩放和间距。',
+      '灵活面板提供八种布局，支持拖动排布、撤销和重做。旧布局缺少面板时，可另存其余内容。',
+      'SuperWatch 多图共用采集按钮，支持时间窗联动。暂停显示时仍继续采样。',
+      '降低六图内存占用，关闭波形窗口后及时释放资源。修复刚订阅数据时偶发的首帧丢失。',
+      '在支持按字读取的片内 RAM 中，合并读取相邻小变量，提高采样速度。',
+      '改善旧版下载器固件的连接兼容性。未检测到目标板时提示检查供电和接线，仍可保存时钟设置。',
+      '修复不同容量的芯片共用烧录算法时，因扇区识别失败而无法开始烧录的问题。',
+    ],
+    changesEn: [
+      'Navigation and signal panels collapse in small windows. Pin them open or closed and adjust interface scale and spacing.',
+      'Choose from eight dashboard layouts, drag panels, and undo or redo edits. If panels are missing from an older layout, save the rest as a copy.',
+      'SuperWatch plots share one set of controls and can link their time windows. Pausing the display keeps sampling active.',
+      'Six-plot layouts use less memory. Closing a waveform view releases its resources. Fixed a race that could drop the first frame of a new subscription.',
+      'Sample adjacent small variables faster by combining reads in on-chip RAM that supports word access.',
+      'Improved connections to probes running older firmware. If no board is detected, check power and wiring. Clock settings can still be saved.',
+      'Fixed a sector detection failure that blocked programming when chips with different flash capacities shared a flash algorithm.',
+    ],
+  },
+  {
     version: '0.5.6', date: '2026-12-16',
     summary: '覆盖安装、脱机烧录、变量刷新与采样连续性',
     summaryEn: 'In-place upgrades, offline programming, variable refresh and sampling continuity',

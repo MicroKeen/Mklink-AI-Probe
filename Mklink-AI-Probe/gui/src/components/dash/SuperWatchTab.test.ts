@@ -5,7 +5,8 @@ import SuperWatchTab from './SuperWatchTab.vue'
 import SymbolVariablePanel from './SymbolVariablePanel.vue'
 import WaveformViewer from './WaveformViewer.vue'
 import { DESKTOP_SETTINGS_STORAGE_KEY } from '../../lib/desktopSettings'
-import { useWatchProfile } from '../../composables/useWatchProfile'
+import { flushWatchProfile, useWatchProfile } from '../../composables/useWatchProfile'
+import { display, resetDisplay, useDisplayLayout } from '../../composables/useDisplayLayout'
 
 describe('SuperWatchTab', () => {
   beforeEach(() => {
@@ -109,9 +110,81 @@ describe('SuperWatchTab', () => {
     expect(wrapper.get('.superwatch-workspace').classes()).not.toContain('compact')
     expect(wrapper.get('.superwatch-workspace').classes()).not.toContain('catalog-hidden')
     expect(wrapper.get('.superwatch-workspace').attributes('style')).toContain('420px')
-    expect(wrapper.get('.workspace-actions').findAll('button')).toHaveLength(1)
+    expect(wrapper.get('.workspace-actions').findAll('button')).toHaveLength(2)
+    wrapper.get('[data-testid=arrange-waveforms]').element.dispatchEvent(new Event('click'))
+    expect(wrapper.emitted('arrange')).toHaveLength(1)
     expect(wrapper.find('#superwatch-speed').exists()).toBe(false)
     wrapper.unmount()
+  })
+  it('resets unvisited catalogs across reloads and lets each panel resize independently afterwards', async () => {
+    const key = DESKTOP_SETTINGS_STORAGE_KEY + '.superwatch-layout'
+    const settings = { source: 'peripherals', hidden: ['gain'] }
+    const storage = new Map([key, key + '.embedded'].map(k => [k, JSON.stringify({ ...settings, panelWidth: 480 })]))
+    vi.stubGlobal('localStorage', { getItem: (k: string) => storage.get(k) ?? null, setItem: (k: string, value: string) => storage.set(k, value) })
+    const shell = () => mount(defineComponent({ setup() { useDisplayLayout(); return () => null } }))
+    const open = (panelId?: string) => mount(SuperWatchTab, { props: { deviceConnected: false, panelId },
+      global: { stubs: { SymbolVariablePanel: true, PeripheralWatchPanel: true, WaveformViewer: true } } })
+    const previous = { ...display }
+    let app = shell()
+    resetDisplay()
+    let main = open()
+    let embedded = open('embedded')
+    try {
+      await nextTick()
+      expect(main.get('.workspace-resizer').attributes('aria-valuenow')).toBe('340')
+      expect(main.vm.read()).toMatchObject({ ...settings, panelWidth: 340 })
+      expect(embedded.vm.read()).toMatchObject({ ...settings, panelWidth: 340 })
+      await embedded.get('.workspace-resizer').trigger('keydown', { key: 'ArrowRight' })
+      await embedded.get('[data-testid=toggle-signals]').trigger('click')
+      expect(embedded.vm.read().view.catalogPin).toBe('closed')
+      main.unmount()
+      embedded.unmount()
+      app.unmount()
+      Object.assign(display, previous)
+      app = shell()
+      main = open()
+      embedded = open('embedded')
+      expect(embedded.vm.read()).toMatchObject({ ...settings, panelWidth: 380 })
+      expect(main.vm.read().panelWidth).toBe(340)
+      await embedded.get('[data-testid=toggle-signals]').trigger('click')
+      resetDisplay()
+      await nextTick()
+      expect(embedded.vm.read().view).toMatchObject({ ...settings, panelWidth: 340, catalogPin: 'auto' })
+    } finally { main.unmount(); embedded.unmount(); app.unmount(); Object.assign(display, previous) }
+  })
+  it('keeps the reset width through AXF loading without saving it into the profile', async () => {
+    const { profile } = useWatchProfile()
+    const previous = { ...display }, previousProfile = profile.value
+    const saved = { panelWidth: 495, source: 'peripherals', hidden: ['gain'] }
+    const axf = { path: 'target.axf.superwatch.json', error: '', missing: [], viewer: { revision: 'v1', viewer: {} },
+      layout: { revision: 'l1', layout: saved } }
+    const writes: object[] = []
+    vi.mocked(fetch).mockImplementation(async (_, options) => {
+      if (options?.method !== 'PUT') return { ok: true, json: async () => axf } as Response
+      const { value } = JSON.parse(String(options.body))
+      writes.push(value)
+      return { ok: true, json: async () => ({ revision: 'saved-' + writes.length, layout: value }) } as Response
+    })
+    resetDisplay()
+    const wrapper = mount(SuperWatchTab, { props: { deviceConnected: false },
+      global: { stubs: { SymbolVariablePanel: true, PeripheralWatchPanel: true, WaveformViewer: true } } })
+    try {
+      await flushPromises()
+      expect(wrapper.vm.read()).toMatchObject({ ...saved, panelWidth: 340 })
+      resetDisplay()
+      await nextTick()
+      expect(wrapper.vm.read()).toMatchObject({ ...saved, panelWidth: 340 })
+      await flushWatchProfile()
+      expect(writes).toEqual([])
+      await wrapper.vm.execute('superwatch.catalog.set', { source: 'variables' })
+      await flushWatchProfile()
+      expect(writes).toEqual([{ ...saved, source: 'variables' }])
+      expect(wrapper.vm.read().panelWidth).toBe(340)
+      await wrapper.vm.execute('superwatch.width', { width: 415 })
+      await flushWatchProfile()
+      expect(writes[1]).toEqual({ ...saved, source: 'variables', panelWidth: 415 })
+      expect(wrapper.vm.read().panelWidth).toBe(415)
+    } finally { wrapper.unmount(); Object.assign(display, previous); profile.value = previousProfile }
   })
   it('uses the Dashboard clock without its own polling or setter', async () => {
     vi.useFakeTimers()
@@ -176,4 +249,24 @@ describe('SuperWatchTab', () => {
     expect(wrapper.findComponent(SymbolVariablePanel).props('hiddenChannels')).toEqual(new Set())
     expect(wrapper.findComponent(WaveformViewer).props('hiddenChannels')).toEqual(new Set())
   })
+})
+
+it('keeps the signal catalog and viewer mounted while folded and surfaces symbol errors', async () => {
+  vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, json: async () => ({}) })))
+  const wrapper = mount(SuperWatchTab, {
+    props: { deviceConnected:true, symbolError:'Missing test symbols' },
+    global: { stubs: { SymbolVariablePanel:true, PeripheralWatchPanel:true, WaveformViewer:true } },
+  })
+  try {
+    const pane = wrapper.get('.watch-catalog-pane').element
+    const viewer = wrapper.get('waveform-viewer-stub').element
+    const button = wrapper.get('[data-testid=toggle-signals]')
+    await button.trigger('click')
+    expect(button.attributes('aria-expanded')).toBe('false')
+    expect(wrapper.get('.symbol-warning').text()).toContain('Missing test symbols')
+    await button.trigger('click')
+    expect(button.attributes('aria-expanded')).toBe('true')
+    expect(wrapper.get('.watch-catalog-pane').element).toBe(pane)
+    expect(wrapper.get('waveform-viewer-stub').element).toBe(viewer)
+  } finally { wrapper.unmount(); vi.unstubAllGlobals() }
 })

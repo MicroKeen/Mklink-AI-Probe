@@ -18,6 +18,21 @@ beforeEach(() => {
   status.value = { probe_id: 'a', device_generation: 1 }
   api.readMemory.mockImplementation(async (address: string, size: number) => response(address, size))
 })
+it('keeps keyboard scrolling inside the result and labels the write fields independently', async () => {
+  const w = mount(MemoryTab, { props: { deviceConnected: true } })
+  try {
+    await w.get('form').trigger('submit')
+    await flushPromises()
+    const result = w.get('.hex-view')
+    expect(result.attributes('tabindex')).toBe('0')
+    expect(result.attributes('aria-label')).toBeTruthy()
+    const labels = w.findAll('.mem-write input').map(input => input.attributes('aria-label'))
+    expect(new Set(labels.filter(Boolean)).size).toBe(2)
+    expect(result.find('input').exists()).toBe(false)
+    expect(api.writeMemory).not.toHaveBeenCalled()
+  } finally { w.unmount() }
+})
+
 describe('Memory auto-refresh', () => {
   beforeEach(() => vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] }))
   afterEach(() => vi.useRealTimers())

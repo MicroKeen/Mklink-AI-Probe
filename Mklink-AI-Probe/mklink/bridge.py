@@ -512,6 +512,7 @@ class MKLinkSerialBridge:
         deadline = time.monotonic() + sum(_SYNC_TIMEOUTS)
         buf = bytearray()
         received = 0
+        legacy_greeting = False
         while time.monotonic() < deadline:
             part = self._serial.read(min(self._serial.in_waiting or 1, 256))
             if not part:
@@ -525,12 +526,16 @@ class MKLinkSerialBridge:
                 line, _, rest = buf.partition(b'\n')
                 buf = bytearray(rest)
                 line = line.removesuffix(b'\r')
-                if line == _NATIVE_DISCOVERY_ACK and not buf.strip(b'\r\n'):
+                if not legacy_greeting and line == _NATIVE_DISCOVERY_ACK and not buf.strip(b'\r\n'):
                     return 'native'
                 if line == b'MUX BUSY':
                     raise ConnectionError('Probe command interface is busy')
                 if line.strip() == b'>>>':
                     prompt = True
+                # Some older consoles greet the host before the prompt. The
+                # greeting alone never authorizes another command or MUX.
+                elif re.fullmatch(rb'hello microkeen(?: V\d+\.\d+\.\d+)?', line.strip(), re.I):
+                    legacy_greeting = True
                 # Old Pika may echo the comment, sometimes after its prompt.
                 elif line.strip() not in (b'', _NATIVE_DISCOVERY_QUERY.rstrip(),
                                           b'>>> ' + _NATIVE_DISCOVERY_QUERY.rstrip()):
@@ -997,6 +1002,7 @@ class MKLinkSerialBridge:
         from mklink.capture_clock import uses_native_target_identity
         native_identity = uses_native_target_identity(self)
         snapshot_needed = False
+        legacy_clock_status = False
         transport = None
         if native_identity:
             self._ctx.idcode = 0
@@ -1007,6 +1013,9 @@ class MKLinkSerialBridge:
                     raise FirmwareUpgradeRequired('SWD hardware identification', 'MUX HELLO 0x2000 + 0x4000')
                 snapshot_needed = True
             else:
+                # Pika V4 can report a disabled debug port in STATUS even
+                # though its text clock command omits the state in that case.
+                legacy_clock_status = 'JTAG_CLOCK_ACK=1' in (self._firmware_capabilities or ())
                 data = transport.request(SWD_IDENTITY_COMMAND)
                 if len(data) != 8:
                     raise MuxError('Invalid SWD identity reply')
@@ -1031,11 +1040,15 @@ class MKLinkSerialBridge:
         if profile is None:
             if expected:
                 raise TargetProfileError('swd_identity_unconfirmed', f'No documented S32K3 TARGETID for {expected}')
-            if native_identity and snapshot_needed and transport is not None and transport.ready:
-                # Under IDE ownership, read the probe's cached DP ID on this claim.
-                # STATUS neither takes the target lock nor attaches or selects an AP.
+            if (native_identity or legacy_clock_status) and snapshot_needed and transport is not None and transport.ready:
+                # STATUS reads the probe cache without attaching, touching
+                # an AP or taking the target lock. Preserve legacy ID discovery.
                 try:
-                    self._ctx.idcode = self._cache_target_status(transport.request(0x10))
+                    status = transport.request(0x10)
+                    if native_identity:
+                        self._ctx.idcode = self._cache_target_status(status)
+                    elif len(status) == 16 and status[15] == 0:
+                        self._ctx.clock_interface = 'disabled'
                 except MuxTargetError:
                     pass  # An unavailable target can still use probe configuration.
             self._finish_read_only_probe()
@@ -1283,7 +1296,11 @@ class MKLinkSerialBridge:
         from mklink.capture_clock import uses_v3_native_identity
         if len(status) != 16:
             raise ConnectionError('Malformed native target status')
+        if status[15] == 0:
+            self._ctx.clock_interface = 'disabled'
+            return 0
         if uses_v3_native_identity(self):
+            self._ctx.clock_interface = 'SWD' if status[15] == 1 else 'unknown'
             return self._swd_status_idcode(status)
         mode = {1: 'SWD', 2: 'JTAG'}.get(status[15], 'unknown')
         self._ctx.clock_interface = mode

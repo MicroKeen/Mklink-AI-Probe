@@ -27,7 +27,7 @@ onBeforeUnmount(() => { dialog.value?.close(); if (previous?.isConnected) previo
 </template>
 
 <style>
-.workbench-settings-dialog { margin:auto; width:min(560px,calc(100vw - 40px)); max-height:calc(100vh - 60px); padding:24px; box-sizing:border-box; border:1px solid var(--border); border-radius:10px; background:var(--surface); color:var(--fg); box-shadow:0 20px 70px #0008; }
+.workbench-settings-dialog { margin:auto; width:min(560px,calc(100vw / var(--ui-scale, 1) - 40px)); max-height:calc(100dvh / var(--ui-scale, 1) - 60px); padding:24px; box-sizing:border-box; border:1px solid var(--border); border-radius:10px; background:var(--surface); color:var(--fg); box-shadow:0 20px 70px #0008; }
 .workbench-settings-dialog::backdrop { background:rgb(0 0 0 / 55%); }
 .workbench-settings-dialog > header { display:flex; align-items:center; justify-content:space-between; gap:16px; margin-bottom:20px; }
 .workbench-settings-dialog h2 { margin:0; min-width:0; overflow-wrap:anywhere; font-size:18px; }
@@ -35,4 +35,8 @@ onBeforeUnmount(() => { dialog.value?.close(); if (previous?.isConnected) previo
 .workbench-settings-dialog > header button { display:grid; place-items:center; align-self:flex-start; flex-shrink:0; width:32px; border:1px solid var(--border); border-radius:4px; color:var(--fg); background:var(--input-bg); }
 .workbench-settings-dialog :is(input,select) { background:var(--input-bg); color:var(--fg); border:1px solid var(--border); border-radius:4px; }
 .workbench-settings-dialog :focus-visible { outline:2px solid var(--accent); outline-offset:3px; }
+@media (max-height:700px), (max-width:950px) {
+  .workbench-settings-dialog { padding:12px; max-height:calc(var(--app-height,100dvh) - 24px); }
+  .workbench-settings-dialog > header { margin-bottom:10px; }
+}
 </style>

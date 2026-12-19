@@ -486,6 +486,10 @@ class Device:
         # The configuration page's raw SWD clock also applies to deferred GUI
         # connections. Previously it was only consumed by flash(), so a new
         # connection silently inherited whatever clock the probe last used.
+        from mklink.capture_clock import clock_port_disabled
+        # The USB session and the saved SWD/JTAG preferences remain usable
+        # even when this firmware cannot accept a clock command yet.
+        apply_configured_clock = apply_configured_clock and not clock_port_disabled(bridge)
         split_clocks = config.get('clock_interface') in ('SWD', 'JTAG')
         if apply_configured_clock and not split_clocks and (config.get("swd_clock") or config.get("debug_speed")):
             try:
@@ -527,9 +531,8 @@ class Device:
                 if split_clocks:
                     from mklink.capture_clock import resolve_clock_interface, requested_clock
                     interface = resolve_clock_interface(bridge)
-                    if interface == 'unknown':
-                        raise ValueError('下载器接口尚未确认，已保留 SWD/JTAG 时钟配置；连接目标后重新应用。')
-                    self.set_debug_clock(requested_clock(config, interface), interface=interface)
+                    if interface != 'unknown':
+                        self.set_debug_clock(requested_clock(config, interface), interface=interface)
                 else:
                     self.set_debug_clock(10_000_000)
             except ValueError as error:

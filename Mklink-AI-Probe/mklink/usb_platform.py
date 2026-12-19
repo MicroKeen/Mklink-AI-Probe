@@ -2,8 +2,62 @@
 from __future__ import annotations
 
 import plistlib
+import re
 import subprocess
 from pathlib import Path
+
+
+def windows_usb_interfaces():
+    """Join present USB interface instances to COM names, never to display names."""
+    import ctypes
+    import winreg
+    from mklink.probe_volumes import usb_ancestor
+    from mklink.usb_interfaces import MKLINK_USB_VID_PID
+
+    # pyserial normalizes hwid and can lose MI if LocationPaths is absent.
+    # The registry also contains disconnected devices with reused COM numbers.
+    # Only read PortName for instances in this fresh, present-only PnP list.
+    cfg = ctypes.WinDLL('cfgmgr32')
+    flags = 0x001 | 0x100  # CM_GETIDLIST_FILTER_ENUMERATOR | CM_GETIDLIST_FILTER_PRESENT
+    length = ctypes.c_ulong()
+    if cfg.CM_Get_Device_ID_List_SizeW(ctypes.byref(length), "USB", flags) or not length.value:
+        return {}
+    devices = ctypes.create_unicode_buffer(length.value)
+    if cfg.CM_Get_Device_ID_ListW("USB", devices, length, flags):
+        return {}
+    vid, pid = MKLINK_USB_VID_PID
+    result = {}
+    for instance in devices[:].split('\0'):
+        match = re.fullmatch(rf'USB\\VID_{vid:04X}&PID_{pid:04X}&MI_([0-9a-f]{{2}})\\[^\\]+', instance, re.I)
+        if not match:
+            continue
+        key = rf'SYSTEM\CurrentControlSet\Enum\{instance}\Device Parameters'
+        try:
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, key, 0, winreg.KEY_QUERY_VALUE) as params:
+                port, kind = winreg.QueryValueEx(params, 'PortName')
+        except OSError:
+            continue
+        if kind == winreg.REG_SZ and re.fullmatch(r'COM[0-9]+', port, re.I):
+            result.setdefault(port.upper(), []).append((usb_ancestor(instance), int(match[1], 16)))
+    return result
+
+
+def windows_interface_number(info, snapshot):
+    """Require one live interface with the same physical USB identity."""
+    port = str(getattr(info, 'device', '')).upper()
+    if not re.fullmatch(r'COM[0-9]+', port):
+        return None
+    try:
+        matches = snapshot().get(port, [])
+    except (ImportError, OSError, AttributeError):
+        return None
+    if len(matches) != 1:
+        return None
+    parent, number = matches[0]
+    if parent is None or parent[:2] != (info.vid, info.pid):
+        return None
+    serial = str(getattr(info, 'serial_number', '') or '').strip().casefold()
+    return number if not serial or serial == parent[2] else None
 
 
 def macos_usb_device(node, parent=None):

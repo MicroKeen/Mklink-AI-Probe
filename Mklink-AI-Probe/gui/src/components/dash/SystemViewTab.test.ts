@@ -131,6 +131,20 @@ function desktopSettings(overrides: Partial<DesktopSettings> = {}): DesktopSetti
 }
 
 describe('SystemViewTab asynchronous lifecycle', () => {
+  it('exposes keyboard-scrollable trace tables and the event list expansion state', async () => {
+    const wrapper = mount(SystemViewTab, { props: { deviceConnected: true, active: false } })
+    try {
+      const toggle = wrapper.get('.sv-events-section button[aria-expanded]')
+      expect(toggle.attributes('aria-expanded')).toBe('true')
+      expect(wrapper.findAll('.sv-table-wrap[tabindex="0"][aria-label]')).toHaveLength(3)
+      await toggle.trigger('click')
+      expect(toggle.attributes('aria-expanded')).toBe('false')
+      expect(wrapper.find('.sv-events-table-wrap').exists()).toBe(false)
+      await toggle.trigger('click')
+      expect(wrapper.get('.sv-events-table-wrap').attributes('tabindex')).toBe('0')
+    } finally { wrapper.unmount() }
+  })
+
   it('does not subscribe or render a hidden view, and detaches only its consumer when hidden', async () => {
     mocks.dash.getStatus.mockResolvedValue({ running: true })
     const wrapper = mount(SystemViewTab, { props: { deviceConnected: true, active: false } })

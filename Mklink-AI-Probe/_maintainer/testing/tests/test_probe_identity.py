@@ -37,6 +37,15 @@ def test_two_probes_require_explicit_selection_and_unique_aliases(monkeypatch, t
         select_probe('unknown')
 
 
+@pytest.mark.parametrize(('selector', 'reason'), [(None, 'probe_not_found'), ('COM99', 'probe_missing')])
+def test_empty_inventory_reports_automatic_and_explicit_selection_separately(monkeypatch, selector, reason):
+    monkeypatch.setattr('mklink.probes.inventory', lambda: [])
+    with pytest.raises(RuntimeErrorResponse) as caught:
+        select_probe(selector)
+    assert caught.value.detail['reason'] == reason
+    assert caught.value.detail['available_count'] == 0
+
+
 def test_selection_errors_distinguish_missing_ambiguous_and_required(monkeypatch):
     rows = [dict(probe_id='one', port='COM1', alias='shared'),
             dict(probe_id='two', port='COM2', alias='shared')]

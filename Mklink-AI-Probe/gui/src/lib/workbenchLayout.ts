@@ -267,3 +267,50 @@ export function removePanel(layout: WorkbenchLayout, id: string) {
   detach(layout, id)
   layout.panels = layout.panels.filter(panel => panel.id !== id)
 }
+
+type PresetSlot = Pick<WorkbenchPanel, 'x' | 'y' | 'w' | 'h'> & { type: 'watch' | 'variables' | 'rtt' }
+
+function plotGrid(columns: number, rows: number): PresetSlot[] {
+  const w = 12 / columns, h = 8 / rows
+  return Array.from({ length: columns * rows }, (_, index) => ({
+    type: 'watch', w, h, x: index % columns * w, y: Math.floor(index / columns) * h,
+  }))
+}
+
+export const waveformPresets = {
+  single: plotGrid(1, 1), columns: plotGrid(2, 1), rows: plotGrid(1, 2), grid: plotGrid(2, 2),
+  triple: plotGrid(3, 1), six: plotGrid(3, 2),
+  large: [
+    { type: 'watch', x: 0, y: 0, w: 8, h: 8 },
+    { type: 'watch', x: 8, y: 0, w: 4, h: 4 },
+    { type: 'watch', x: 8, y: 4, w: 4, h: 4 },
+  ],
+  mixed: [
+    { type: 'variables', x: 0, y: 0, w: 4, h: 8 },
+    { type: 'watch', x: 4, y: 0, w: 8, h: 4 },
+    { type: 'rtt', x: 4, y: 4, w: 8, h: 4 },
+  ],
+} satisfies Record<string, PresetSlot[]>
+export type WaveformPreset = keyof typeof waveformPresets
+
+/** Reuse standalone windows in reading order. Never take a tab out of a dock. */
+export function arrangeWaveforms(input: WorkbenchLayout, preset: WaveformPreset, signals: string[] = [],
+  labels = { variables: 'Variables', all: 'All signals' }) {
+  const layout = upgradeLayout(input)
+  const rest = visibleWindows(layout).sort((a,b) => a.y - b.y || a.x - b.x)
+  let plots = 0
+  for (const { type, ...bounds } of waveformPresets[preset]) {
+    const index = rest.findIndex(p => p.type === type && !dockFor(layout, p.id))
+    const name = type === 'watch' ? signals[plots++] : undefined
+    const title = type === 'variables' ? labels.variables : type === 'rtt' ? 'RTT 0'
+      : name && name.length <= 200 ? name : 'SuperWatch ' + plots + (name ? '' : ' · ' + labels.all)
+    const panel = index >= 0 ? rest.splice(index, 1)[0]! : addPanel(layout, {
+      type, title, ...(name ? { signals: [name] } : {}),
+    })
+    Object.assign(panel, bounds)
+  }
+  // Translate the remaining windows as a block so repeated presets never push them off the grid.
+  const offset = 8 - (rest[0]?.y ?? 8)
+  for (const panel of rest) panel.y += offset
+  return validateLayout(layout)
+}

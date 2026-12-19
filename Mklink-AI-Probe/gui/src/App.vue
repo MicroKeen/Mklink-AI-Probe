@@ -3,6 +3,7 @@
     <RemoteSessionBar v-if="IS_REMOTE" />
     <header class="app-header">
       <h1 class="app-title">{{ probeBrand }}</h1>
+      <ResponsiveStrip region="navigation" :title="tabs.find(item => item.key === currentTab)?.label || probeBrand">
       <nav class="app-nav">
         <button
           v-for="tab in tabs" :key="tab.key"
@@ -36,7 +37,9 @@
           </div>
         </details>
       </nav>
+      </ResponsiveStrip>
       <div class="header-right">
+        <DisplayMenu :dashboard="currentTab === 'dashboard'" :tab="route.query?.tab" />
         <label class="theme-setting">
           <span>{{ tr('主题', 'Theme') }}</span>
           <select data-testid="theme-select" :aria-label="tr('界面主题', 'Appearance theme')"
@@ -131,6 +134,10 @@ import { Languages } from '@lucide/vue'
 import { IS_REMOTE } from './lib/runtimeEndpoint'
 import { useDownloadViewKey } from './lib/downloadProbe'
 import RemoteSessionBar from './components/RemoteSessionBar.vue'
+import DisplayMenu from './components/DisplayMenu.vue'
+import ResponsiveStrip from './components/ResponsiveStrip.vue'
+import { useDisplayLayout } from './composables/useDisplayLayout'
+import './assets/display.css'
 import StatusBar from './components/StatusBar.vue'
 import ToastContainer from './components/ToastContainer.vue'
 import AppUpdateBanner from './components/AppUpdateBanner.vue'
@@ -147,6 +154,7 @@ import { startSharedRuntimeView } from './lib/sharedRuntimeView'
 import { createGuiAutomation } from './lib/guiAutomation'
 import { hasNewerProbeFirmware, updateCoordinationKey } from './lib/updateCoordination'
 
+useDisplayLayout()
 const router = useRouter()
 // Stream viewers use persistent DOM references while sampling in the background.
 // Keep the dashboard attached (hidden) rather than detaching it with KeepAlive.
@@ -285,17 +293,18 @@ body {
   line-height: 1.5;
 }
 .app-root {
-  height: 100vh;
+  height: var(--app-height, 100dvh);
   display: flex;
   flex-direction: column;
 }
 .app-header {
   background: var(--surface);
   border-bottom: 1px solid var(--border);
-  padding: 0 20px;
+  /* Keep the available navigation width monotonic across window sizes. */
+  padding: 0 clamp(8px, 5vw - 40px, 20px);
   display: flex;
   align-items: center;
-  gap: 16px;
+  gap: clamp(8px, 4vw - 30px, 16px);
   flex-shrink: 0;
   height: 56px;
 }
@@ -359,10 +368,10 @@ body {
 }
 .store-menu > summary::-webkit-details-marker { display: none; }
 .store-menu-panel {
-  position: absolute;
+  position: fixed;
   z-index: 30;
-  top: calc(100% - 2px);
-  right: 0;
+  top: 44px;
+  right: auto;
   display: grid;
   min-width: 190px;
   padding: 4px;
@@ -403,44 +412,6 @@ body {
   white-space: nowrap;
 }
 .language-toggle:hover { color: var(--accent); border-color: var(--accent); }
-@media (max-width: 1120px) {
-  .app-header {
-    height: auto;
-    min-height: 48px;
-    padding: 0 8px;
-    display: grid;
-    grid-template-columns: auto minmax(0, 1fr);
-    gap: 0 8px;
-  }
-  .app-nav {
-    min-width: 0;
-    overflow-x: auto;
-    scrollbar-width: thin;
-  }
-  .nav-tab {
-    flex: 0 0 auto;
-    padding: 12px 8px;
-  }
-  .external-link { height: 44px; padding: 0 8px; }
-  .store-menu-panel {
-    position: fixed;
-    top: 46px;
-    right: 8px;
-  }
-  .header-right {
-    grid-column: 1 / -1;
-    width: 100%;
-    min-width: 0;
-    margin-left: 0;
-    padding-bottom: 6px;
-    flex-wrap: wrap;
-    row-gap: 4px;
-  }
-  .header-right .status-bar {
-    max-width: 100%;
-    flex-wrap: wrap;
-  }
-}
 .app-main {
   flex: 1;
   min-height: 0;

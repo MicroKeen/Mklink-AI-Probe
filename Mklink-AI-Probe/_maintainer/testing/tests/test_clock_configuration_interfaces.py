@@ -41,6 +41,41 @@ def test_native_swd_range_is_passive_and_interface_specific(api_clock, tmp_path)
     dev._bridge.send_command.assert_not_called()
 
 
+def test_save_with_port_disabled_then_apply_after_reconnect(api_clock, tmp_path, monkeypatch):
+    import struct
+    from mklink.bridge import MKLinkSerialBridge
+    from _maintainer.testing.tests.test_native_probe_handshake import ProbeSerial
+
+    client, dev, _ = api_clock
+    dev._bridge._ctx.clock_interface = 'disabled'
+    dev._bridge._native_swd_clock_token = ('connection', 1, 'probe')
+    assert client.get('/api/device/debug-speed').json()['clock_deferred']
+    response = client.put('/api/config', json={'clock_interface': 'SWD', 'clock_hz': 1234567})
+    assert response.status_code == 200, response.text
+    assert client.get('/api/device/debug-speed').json()['interfaces']['SWD']['requested_hz'] == 1234567
+    dev._bridge.send_command.assert_not_called()
+
+    link = ProbeSerial()
+    link.hello = struct.pack('<IHH', 0xe103, 256, 1)
+    link.info = b'\0' + struct.pack('<8BI3B', 1, 1, 3, 8, 3, 2, 1, 0, (1 << 18) | (1 << 4), 0, 0, 0)
+    command = b'swd clock 1234567\n'
+    link.console_replies[command] = b'set clock 1234567\r\nSWD clock_state=applied'
+    monkeypatch.setenv('MKLINK_LOCK_DIR', str(tmp_path))
+    monkeypatch.setattr('mklink.probes.require_runtime_port', lambda _: None)
+    monkeypatch.setattr('mklink.dap_recovery.reconcile_dap_owner', lambda _: None)
+    monkeypatch.setattr('mklink.bridge.serial.Serial', lambda *_a, **_kw: link)
+    monkeypatch.setattr(MKLinkSerialBridge, '_is_known_command_port', lambda _: True)
+    connected = Device(port='TEST_NATIVE_USB', project_root=str(tmp_path), initialize_target_now=False)
+    monkeypatch.setattr(connected, '_hold_hil_lock', lambda *_: None)
+    try:
+        connected._connect()
+        snapshot = clock_snapshot(connected, load_config(str(tmp_path)))
+        assert not snapshot['clock_deferred'] and snapshot['applied_hz'] == 1234567
+        assert link.writes.count(command) == 1
+    finally:
+        connected.close()
+
+
 @pytest.mark.parametrize('mode', ['SWD', 'JTAG'])
 @pytest.mark.parametrize('hz', CONFIGURATION_CLOCKS)
 def test_disconnected_full_catalog_is_saved_without_claiming_hardware_support(api_clock, tmp_path, mode, hz):
@@ -166,6 +201,9 @@ def test_unknown_target_keeps_saved_clocks_without_writing(tmp_path):
          patch('mklink.device.initialize_target', return_value=0):
         dev._connect()
     bridge.send_command.assert_not_called()
-    assert dev.connected and dev.clock_warning
-    assert clock_snapshot(dev, load_config(str(tmp_path)))['active_interface'] == 'unknown'
+    assert dev.connected and dev.clock_warning is None
+    snapshot = clock_snapshot(dev, load_config(str(tmp_path)))
+    assert snapshot['active_interface'] == 'unknown'
+    assert snapshot['interfaces']['SWD']['requested_hz'] == 2000000
+    assert snapshot['interfaces']['JTAG']['requested_hz'] == 20000000
     dev.close()

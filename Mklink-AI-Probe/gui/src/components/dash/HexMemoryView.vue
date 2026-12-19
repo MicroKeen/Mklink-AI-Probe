@@ -28,7 +28,7 @@
       </select>
     </label>
   </div>
-  <div class="hex-view" :style="{ '--row-width': rowWidth }">
+  <div class="hex-view" role="region" tabindex="0" :aria-label="tr('内存数据', 'Memory data')" :style="{ '--row-width': rowWidth }">
     <div class="hex-header">
       <span class="hex-addr-hdr">{{ tr('地址', 'Address') }}</span>
       <span v-for="i in rowWidth" :key="i" class="hex-byte-hdr">{{ hexByte(i - 1) }}</span>
@@ -126,10 +126,17 @@ const rows = computed(() => {
 .display-options, .display-options label { display: flex; align-items: center; gap: 6px; }
 .display-options { flex-wrap: wrap; gap: 8px 16px; margin-bottom: 8px; font-size: 12px; }
 .display-options select { width: auto; }
-.hex-view { font: 11px/1.5 'Cascadia Code', 'Consolas', monospace; overflow-x: auto; }
+.hex-view {
+  /* All rows and the sticky header span the widest decoded value. */
+  display: grid;
+  grid-template-columns: minmax(max-content, 1fr);
+  overflow: auto;
+  max-height: clamp(108px, calc(var(--app-height, 100dvh) - 360px), 64dvh);
+  font: 11px/1.5 'Cascadia Code', 'Consolas', monospace;
+}
 .hex-header, .hex-row { display: grid; grid-template-columns: 80px repeat(var(--row-width), 22px) max-content; white-space: nowrap; }
-.hex-header { color: var(--muted); border-bottom: 1px solid var(--border); padding-bottom: 2px; margin-bottom: 2px; }
-.hex-addr, .hex-addr-hdr { color: var(--info); }
+.hex-header { position: sticky; top: 0; z-index: 1; background: var(--surface); color: var(--muted); border-bottom: 1px solid var(--border); padding-bottom: 2px; margin-bottom: 2px; }
+.hex-addr, .hex-addr-hdr { position: sticky; left: 0; background: var(--surface); color: var(--info); }
 .hex-byte, .hex-byte-hdr { text-align: center; }
 .hex-byte.zero { color: var(--dim); }
 .decoded { grid-column: -2; margin-left: 8px; display: flex; gap: 2ch; white-space: pre; color: var(--muted); }

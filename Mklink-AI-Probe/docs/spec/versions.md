@@ -16,6 +16,7 @@
 | 0.5.4 候选 | `0990da77`、`354b04f6`、`3f524f99`、`c155c5bb`、`008418cf` | 依次为早期计数语义、Windows 和 Skill 候选、Linux 测试包、开始前重检、重复点击测试。远端无 v0.5.4 正式标签。其他私发包需原摘要，不能只按版本合并。 |
 | 0.5.5 正式 | `63c373cc` 准备，`51ec0b1d`、`3324c0ab`、`88629462` 等合入 `6541a90b` | [正式说明](../../references/release-notes-v0.5.5.md)，重点复核 P08、P16–23、A103、A110–112。`formal/channel-receipt.json` 记录双源校验。 |
 | 0.5.6 正式 | 开发实测 `4c028041`，覆盖安装及制包修复 `10ab1be4`，正式 `b11178e2` | [功能和实板验证](../verification/v056-overwrite-flm.md)、[正式包与双源验收](../verification/v056-release-handoff.md)。同版本开发包需比对摘要。 |
+| 0.5.7 开发 | 本机早期构建 `0feaf60c`，源码版本与更新记录 `8d805c72` | [简要更新说明](../../references/release-notes-v0.5.7.md) · [验证范围和待办](../verification/v057-version.md)。两版都显示 0.5.7，早期构建不含这次更新记录。 |
 
 ## 配套固件与已证明范围
 

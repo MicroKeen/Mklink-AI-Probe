@@ -176,12 +176,12 @@
           <span class="sv-section-subtitle">{{ tr(`最近 ${eventRows.length} 条`, `Latest ${eventRows.length}`) }}</span>
           <span class="sv-section-actions">
             <button v-if="eventList.length > 0" class="btn-clear" @click="clearAll">{{ tr('清除', 'Clear') }}</button>
-            <button class="btn-clear" @click="showEventStream = !showEventStream">
+            <button class="btn-clear" :aria-expanded="showEventStream" @click="showEventStream = !showEventStream">
               {{ showEventStream ? tr('折叠', 'Collapse') : tr('展开', 'Expand') }}
             </button>
           </span>
         </div>
-        <div v-if="showEventStream" class="sv-table-wrap sv-events-table-wrap">
+        <div v-if="showEventStream" class="sv-table-wrap sv-events-table-wrap" role="region" tabindex="0" :aria-label="tr('事件列表', 'Events List')">
           <table class="sv-table sv-events-table">
             <thead>
               <tr>
@@ -232,7 +232,7 @@
             <span>Runtime</span>
             <span class="sv-section-subtitle">{{ tr('单次运行片段分布', 'Single-run segment distribution') }}</span>
           </div>
-          <div class="sv-table-wrap">
+          <div class="sv-table-wrap" role="region" tabindex="0" :aria-label="tr('运行时间', 'Runtime')">
             <table class="sv-table sv-runtime-table">
               <thead>
                 <tr>
@@ -273,7 +273,7 @@
             <span>Context</span>
             <span class="sv-section-subtitle">{{ tr('任务活动概览', 'Task activity overview') }}</span>
           </div>
-          <div class="sv-table-wrap">
+          <div class="sv-table-wrap" role="region" tabindex="0" :aria-label="tr('上下文统计', 'Context statistics')">
             <table class="sv-table sv-context-table">
               <thead>
                 <tr>
@@ -1685,7 +1685,7 @@ defineExpose({
 </script>
 
 <style scoped>
-.sv-tab { display: flex; flex-direction: column; height: 100%; gap: 8px; }
+.sv-tab { container: trace / inline-size; min-width: 0; display: flex; flex-direction: column; height: 100%; gap: 8px; }
 .sv-health-card.sv-waiting { grid-column: 1 / -1; }
 .sv-health-card.sv-waiting b { white-space: normal; overflow: visible; }
 .alert-warn { color: var(--warn); padding: 8px; border: 1px solid var(--warn); border-radius: 4px; }
@@ -1706,7 +1706,7 @@ defineExpose({
 .sv-window { font-size: 12px; color: var(--muted); margin-left: auto; display: flex; align-items: center; gap: 4px; }
 .sv-window select { background: var(--input-bg); color: var(--fg); border: 1px solid var(--border); border-radius: 4px; padding: 2px 4px; }
 .sv-section { border: 1px solid var(--border); border-radius: var(--radius); padding: 8px; }
-.sv-section-title { font-size: 12px; color: var(--muted); margin-bottom: 6px; display: flex; align-items: center; gap: 8px; }
+.sv-section-title { flex-wrap: wrap; font-size: 12px; color: var(--muted); margin-bottom: 6px; display: flex; align-items: center; gap: 8px; }
 .sv-section-title > span:first-child { color: var(--fg); font-weight: 650; }
 .sv-section-subtitle { color: var(--dim); font-size: 11px; font-weight: 400; }
 .btn-clear { margin-left: auto; background: none; border: 1px solid var(--border); border-radius: 4px; color: var(--muted); font-size: 11px; padding: 1px 8px; cursor: pointer; }
@@ -1723,7 +1723,7 @@ defineExpose({
 .sv-replay-bar progress { flex: 1; min-width: 100px; height: 7px; accent-color: #2878c8; }
 .sv-replay-progress { width: 46px; color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; text-align: right; }
 .sv-replay-status { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: 11px; }
-.sv-section-actions { margin-left: auto; display: inline-flex; align-items: center; gap: 6px; }
+.sv-section-actions { flex-wrap: wrap; margin-left: auto; display: inline-flex; align-items: center; gap: 6px; }
 .sv-section-actions .btn-clear { margin-left: 0; }
 .sv-empty { color: var(--dim); font-size: 12px; padding: 12px; text-align: center; }
 
@@ -1783,10 +1783,31 @@ defineExpose({
 .c-stop { color: #ff7675; }
 .c-isr { color: #f5a623; }
 .c-idle { color: var(--dim); }
-@media (max-width: 1100px) {
+@container trace (max-width: 1050px) {
   .sv-health-grid { grid-template-columns: repeat(3, minmax(118px, 1fr)); }
-  .sv-bottom-grid { grid-template-columns: 1fr; }
+  .sv-bottom-grid { grid-template-columns: minmax(0, 1fr); }
   .sv-replay-bar { flex-wrap: wrap; }
   .sv-replay-bar progress { flex-basis: 160px; }
 }
+
+.sv-log-location[open] { flex: 1 1 100%; min-width: 0; }
+.sv-log-location summary { cursor: pointer; }
+.sv-log-location label { display: flex; align-items: center; gap: 6px; margin: 4px 0; }
+.sv-log-location input { flex: 1; min-width: 0; height: 30px; padding: 0 8px; background: var(--surface); color: inherit; border: 1px solid var(--border); border-radius: 4px; }
+.sv-log-location small { color: var(--muted); }
+.sv-events-table { min-width: 680px; }
+.sv-runtime-table { min-width: 560px; }
+.sv-runtime-table th:last-child, .sv-context-table th:last-child { width: 112px; }
+.sv-context-table th:nth-child(2) { width: 52px; }
+.sv-context-table th:nth-child(3) { width: 40px; }
+.sv-context-table { min-width: 448px; }
+.sv-events-table td.sv-empty-cell { text-align: center; }
+@container trace (max-width: 720px) {
+  .sv-address-row, .sv-toolbar { gap: 6px; padding: 0; }
+  .sv-toolbar .btn-clear, .sv-section-actions .btn-clear { min-height: 26px; }
+  .sv-health-grid { grid-template-columns: repeat(auto-fit, minmax(min(106px, 50% - 4px), 1fr)); }
+  .sv-health-card { padding: 5px 6px; }
+  .sv-health-card b { font-size: 13px; }
+}
+
 </style>

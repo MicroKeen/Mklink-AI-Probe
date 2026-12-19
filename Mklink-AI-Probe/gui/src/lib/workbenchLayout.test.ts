@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { addPanel, migrateLegacyWorkbench, placePanel, validateLayout, upgradeLayout, dockPanel, undockPanel, removePanel, moveWindow, splitPanels, windowPanel, type WorkbenchLayout } from './workbenchLayout'
+import { arrangeWaveforms, addPanel, migrateLegacyWorkbench, placePanel, validateLayout, upgradeLayout, dockPanel, undockPanel, removePanel, moveWindow, splitPanels, windowPanel, type WorkbenchLayout } from './workbenchLayout'
 
 describe('composable layouts', () => {
   it('upgrades old overlapping windows without overwriting the original configuration', () => {
@@ -103,4 +103,72 @@ it('pairs separated windows, snaps a shared divider and preserves dock members a
   expect(() => splitPanels(layout, left.id, right.id, 9)).toThrow()
   expect(() => splitPanels(layout, rtt.id, right.id)).toThrow()
   expect(JSON.stringify(validateLayout(layout))).toBe(before)
+})
+
+describe('waveform arrangements', () => {
+  it('keeps identities, sources, dock groups and the input layout across all four presets', () => {
+    let layout = upgradeLayout({ version: 1, revision: 7, panels: [] })
+    const a = addPanel(layout, { type: 'watch', title: 'A', signals: ['rpm'] })
+    a.view = { paused: true, legend: true }
+    const b = addPanel(layout, { type: 'variables', title: 'B' })
+    const c = addPanel(layout, { type: 'log', title: 'C' })
+    dockPanel(layout, b.id, c.id)
+    const original = JSON.stringify(layout)
+    let next = arrangeWaveforms(layout, 'grid', ['rpm', 'temperature', 'volts', 'amps'])
+    expect(JSON.stringify(layout)).toBe(original)
+    expect(next.panels.filter(p => p.type === 'watch').map(p => [p.x,p.y,p.w,p.h])).toEqual([
+      [0,0,6,4],[6,0,6,4],[0,4,6,4],[6,4,6,4],
+    ])
+    expect(next.panels.at(-1)?.source.signals).toEqual(['amps'])
+    for (const preset of ['rows','columns','single','grid'] as const) {
+      layout = arrangeWaveforms(next, preset)
+      expect(layout.panels).toHaveLength(6)
+      expect(layout.panels[0]).toMatchObject({ id:a.id, source:a.source, view:a.view })
+      expect(layout.docks).toEqual(next.docks)
+      expect(layout.revision).toBe(7)
+      expect(arrangeWaveforms(layout, preset)).toEqual(layout)
+      next = layout
+    }
+  })
+  it('reuses typed sources in a mixed layout without changing the original or opening duplicate panels', () => {
+    const layout = upgradeLayout({ version: 1, revision: 8, panels: [] })
+    const log = addPanel(layout, { type: 'rtt', title: 'Trace', channel: 7 })
+    const wave = addPanel(layout, { type: 'watch', title: 'Engine', signals: ['rpm'] })
+    const before = JSON.stringify(layout)
+    const mixed = arrangeWaveforms(layout, 'mixed', ['amps'])
+    expect(JSON.stringify(layout)).toBe(before)
+    expect(mixed.panels).toHaveLength(3)
+    expect(mixed.panels).toMatchObject([
+      { id: log.id, source: { channel: 7 }, x: 4, y: 4, w: 8, h: 4 },
+      { id: wave.id, source: { signals: ['rpm'] }, x: 4, y: 0, w: 8, h: 4 },
+      { type: 'variables', source: { signals: [] }, x: 0, y: 0, w: 4, h: 8 },
+    ])
+    expect(arrangeWaveforms(mixed, 'mixed')).toEqual(mixed)
+    const blank = arrangeWaveforms(upgradeLayout({ version: 1, revision: 0, panels: [] }), 'mixed')
+    expect(blank.panels.find(p => p.type === 'rtt')?.source).toEqual({ channel: 0 })
+  })
+  it('keeps the leading plot, docked tabs and extra panels through all new templates', () => {
+    let layout = upgradeLayout({ version: 1, revision: 1, panels: [] })
+    const a = addPanel(layout, { type: 'variables', title: 'A' })
+    const b = addPanel(layout, { type: 'rtt', title: 'B' })
+    dockPanel(layout, a.id, b.id)
+    const dock = layout.docks
+    for (const preset of ['triple', 'large', 'six', 'mixed', 'six'] as const) {
+      layout = arrangeWaveforms(layout, preset, ['rpm','speed','amps','volts'])
+      expect(arrangeWaveforms(layout, preset)).toEqual(layout)
+      expect(layout.docks).toEqual(dock)
+      const plots = layout.panels.filter(p => p.type === 'watch' && p.y < 8)
+      expect(plots).toHaveLength(preset === 'mixed' ? 1 : preset === 'six' ? 6 : 3)
+      expect(plots[0]?.source.signals).toEqual(['rpm'])
+      if (preset === 'six') expect(plots.at(-1)?.title).toContain('All signals')
+      if (preset === 'large') expect(plots.map(p => [p.x,p.y,p.w,p.h])).toEqual([[0,0,8,8],[8,0,4,4],[8,4,4,4]])
+    }
+  })
+  it('leaves a full workspace alone when a preset needs more slots', () => {
+    const layout = upgradeLayout({ version: 1, revision: 1, panels: [] })
+    for(let i=0;i<32;i++) addPanel(layout, {type:'variables', title:String(i)})
+    const copy = JSON.stringify(layout)
+    expect(() => arrangeWaveforms(layout, 'grid')).toThrow(/32/)
+    expect(JSON.stringify(layout)).toBe(copy)
+  })
 })

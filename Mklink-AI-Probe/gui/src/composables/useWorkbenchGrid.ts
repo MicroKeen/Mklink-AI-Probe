@@ -9,7 +9,7 @@ export const gridRowHeight = 88;
 export const geometryKeys = ['x', 'y', 'w', 'h'] as const;
 export const geometryLabels = computed(() => ({ x: tr('列位置', 'Column'), y: tr('行位置', 'Row'), w: tr('宽度（列）', 'Width (columns)'), h: tr('高度（行）', 'Height (rows)') }));
 
-export function useWorkbenchGrid(element: Ref<HTMLElement | null>, items: () => GridStackWidget[], editing: Ref<boolean>, commit: (items: GridGeometry[]) => void, fail: (error: unknown) => void, resizeWhileViewing = false) {
+export function useWorkbenchGrid(element: Ref<HTMLElement | null>, items: () => GridStackWidget[], editing: Ref<boolean>, commit: (items: GridGeometry[]) => void, fail: (error: unknown) => void, resizeWhileViewing = false, rowHeight?: Ref<number>) {
   let grid: GridStack | undefined;
   let events: HTMLElement | undefined;
   let narrow: MediaQueryList | undefined;
@@ -62,7 +62,7 @@ export function useWorkbenchGrid(element: Ref<HTMLElement | null>, items: () => 
     if (!element.value) return;
     narrow = window.matchMedia('(max-width: 700px)');
     narrow.addEventListener('change', sync);
-    grid = GridStack.init({ auto: false, column: 12, cellHeight: gridRowHeight, margin: 4, float: true, animate: true,
+    grid = GridStack.init({ auto: false, column: 12, cellHeight: rowHeight?.value ?? gridRowHeight, margin: 4, float: true, animate: true,
       handle: '.grid-drag-handle', draggable: { cancel: 'button, input, textarea, select, a', scroll: true },
       resizable: { handles: 'e, se, s, sw, w' }, alwaysShowResizeHandle: true, disableDrag: !editing.value, disableResize: !resizeWhileViewing && !editing.value,
     }, element.value);
@@ -72,6 +72,12 @@ export function useWorkbenchGrid(element: Ref<HTMLElement | null>, items: () => 
     events.addEventListener('change', changed, true);
     sync();
   });
+  // The physical row height is presentation only. Never feed a resize back into saved geometry.
+  if (rowHeight) watch(rowHeight, value => {
+    if (!grid) return;
+    syncing = true;
+    try { grid.cellHeight(value); } finally { syncing = false; }
+  }, { flush: 'post' });
   watch(items, sync, { deep: true, flush: 'post' });
   watch(editing, sync, { flush: 'post' });
   onBeforeUnmount(() => { narrow?.removeEventListener('change', sync); events?.removeEventListener('change', changed, true); grid?.destroy(false); grid = undefined; });

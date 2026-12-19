@@ -21,6 +21,7 @@ var I18N = {
     x_axis_live_tip: '运行中可缩放和移动；视口保持与最新数据的时间差并继续前移；双击回到最新窗口',
     y_axis_tip: '纵轴：滚轮缩放；按住鼠标左键拖动；双击恢复自动范围',
     // Control toolbar
+    pause_display: '暂停显示', resume_display: '继续显示',
     start: '开始', pause: '暂停', resume: '恢复', stop: '停止',
     running: '运行中', buffer: '缓冲区', interval: '间隔', apply: '应用',
     target_read_interrupted: '目标读取中断，等待恢复',
@@ -153,6 +154,7 @@ var I18N = {
     x_axis_tip: 'X axis: scroll to zoom; hold the left mouse button and drag; double-click to reset',
     x_axis_live_tip: 'Zoom and pan while running; the view keeps a fixed lag from the latest data and moves forward; double-click to return live',
     y_axis_tip: 'Y axis: scroll to zoom; hold the left mouse button and drag; double-click for auto range',
+    pause_display: 'Pause plots', resume_display: 'Resume plots',
     start: 'Start', pause: 'Pause', resume: 'Resume', stop: 'Stop',
     running: 'Running', buffer: 'Buffer', interval: 'Interval', apply: 'Apply',
     target_read_interrupted: 'Target read interrupted, waiting for data',

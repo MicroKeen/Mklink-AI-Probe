@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { ref } from 'vue'
+import { display } from '../../composables/useDisplayLayout'
 import { gridRowHeight } from '../../composables/useWorkbenchGrid'
 import { tr } from '../../composables/useLanguage'
 import { geometrySchema } from '../../lib/workbenchLayout'
@@ -21,7 +22,7 @@ function start(event: PointerEvent) {
 }
 function move(event: PointerEvent) {
   if (!drag || drag.pointer !== event.pointerId) return
-  const pixels = Math.min(maximum * gridRowHeight, Math.max(props.minimum * gridRowHeight, drag.startHeight * gridRowHeight + event.clientY - drag.startY))
+  const pixels = Math.min(maximum * gridRowHeight, Math.max(props.minimum * gridRowHeight, drag.startHeight * gridRowHeight + (event.clientY - drag.startY) * 100 / display.scale))
   drag.card.style.setProperty('--drag-height', pixels + 'px')
   preview.value = Math.round(pixels / gridRowHeight)
 }
@@ -46,9 +47,7 @@ function finish(event: PointerEvent, apply: boolean) {
 
 <style scoped>
 .narrow-panel-resize { display:none; }
-@media (max-width:700px) {
-  .narrow-panel-resize { display:grid; place-items:center; flex:0 0 24px; cursor:ns-resize; touch-action:none; user-select:none; }
-  .narrow-panel-resize::after { content:''; width:32px; height:3px; background:var(--muted); border-radius:2px; }
-  .narrow-panel-resize:focus-visible { outline:2px solid var(--accent); outline-offset:-2px; }
-}
+:global(.workbench.single-column .narrow-panel-resize) { display:grid; place-items:center; flex:0 0 24px; cursor:ns-resize; touch-action:none; user-select:none; }
+.narrow-panel-resize::after { content:''; width:32px; height:3px; background:var(--muted); border-radius:2px; }
+.narrow-panel-resize:focus-visible { outline:2px solid var(--accent); outline-offset:-2px; }
 </style>

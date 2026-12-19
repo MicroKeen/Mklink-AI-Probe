@@ -1,0 +1,66 @@
+/* Layout preferences affect presentation only. Keep native canvas and DOM in the same zoom context. */
+html {
+  zoom: var(--ui-scale, 1);
+  --app-height: calc(100dvh / var(--ui-scale, 1));
+  --page-space: 20px;
+  --card-space: 16px;
+  --section-gap: 12px;
+  --control-height: 32px;
+}
+html[data-density='compact'] {
+  --page-space: 6px;
+  --card-space: 8px;
+  --section-gap: 6px;
+  --control-height: 28px;
+}
+html .app-root .app-main { padding:var(--page-space); }
+html .app-root .app-header { height:auto; min-height:56px; }
+html .app-header .header-right { flex-wrap:wrap; justify-content:flex-end; padding-block:4px; max-width:calc(100% - 235px); }
+html .app-header .status-bar { max-width:100%; flex-wrap:wrap; row-gap:3px; }
+html .app-header .theme-setting { display:inline-flex; align-items:center; }
+html .app-root :is(button,summary,select,input,a,[tabindex]):focus-visible { outline:2px solid var(--accent); outline-offset:-2px; }
+html[data-density='compact'] .app-root :is(.card,.panel,.workspace-zone,.workbench,.site-agent-page) { padding:var(--card-space); }
+html[data-density='compact'] .app-root :is(.btn,.form-input,.form-select) { min-height:var(--control-height); height:auto; padding:4px 9px; }
+html[data-density='compact'] .app-root :is(.form-row,.grid-2,.settings-layout,.overview-grid,.workbench,.workbench-toolbar,.workbench-actions,.online-flash-grid,.form-grid) { gap:var(--section-gap); }
+html[data-density='compact'] .app-root :is(.form-row,.tabs-bar,.dashboard-nav-row,.card-title) { margin-bottom:var(--section-gap); }
+html[data-density='compact'] .app-root :is(.nav-tab,.tab-btn,.external-link) { padding:5px 10px; height:32px; }
+html[data-density='compact'] .app-root .app-header { min-height:38px; padding-inline:10px; gap:8px; }
+html[data-density='compact'] .app-root .app-footer { padding-block:3px; }
+html[data-density='compact'] .app-root .dashboard-nav-row .tabs-bar { margin-bottom:0; }
+@media (max-height:700px), (max-width:950px) {
+  html .app-root .app-header { min-height:38px; padding-inline:8px; gap:8px; }
+  html .app-root .app-main { padding:6px; }
+  html .app-root .dash-root > .card { padding:6px; }
+  html .app-root .dashboard-nav-row { margin-bottom:6px; }
+  html .app-root .header-right { gap:5px; }
+  html .app-root .theme-setting > span { display:none; }
+  html .app-root .workbench { padding:4px; gap:4px; }
+}
+@media (max-width:610px) {
+  html .app-root .app-header { flex-wrap:wrap; gap:2px; }
+  html .app-header .header-right { max-width:100%; justify-content:flex-start; }
+}
+@media (prefers-reduced-motion:reduce) {
+  .app-root :is(.nav-tab,.tab-btn,.grid-stack-item,.panel-btn,.btn) { transition:none!important; }
+}
+
+/* Plot hit testing and canvas backing sizes use viewport pixels. Keep a 1:1
+   coordinate space inside the graph when the surrounding chrome is zoomed. */
+html .waveform-viewer #debug-main { zoom:calc(1 / var(--ui-scale, 1)); }
+html .waveform-viewer.superwatch-desktop #chart-wrap { min-height:0; }
+html[data-density='compact'] .waveform-viewer.superwatch-desktop :is(#chart-wrap,#minimap-wrap) { margin-inline:8px; }
+html[data-density='compact'] .app-root .workbench-card-header { min-height:34px; padding:3px 8px; }
+html[data-density='compact'] .app-root .workbench-header-actions button { min-height:24px; }
+
+html .waveform-viewer.superwatch-desktop :is(#chart-legend-toggle,#chart-legend) { left:auto; right:20px; }
+html .waveform-viewer.superwatch-desktop #chart-legend { max-height:calc(100% - 74px); }
+html .app-root .dashboard-nav-row { flex:none; }
+html .app-header .store-menu-panel { max-height:calc(var(--app-height) - 60px); overflow:auto; }
+@media (max-height:700px), (max-width:950px) {
+  html .app-root .workbench-toolbar { gap:4px; }
+  html .app-root .workbench-actions { gap:4px; }
+  html .app-root .workbench-locator { gap:5px; }
+  html .app-root .workbench :is(.btn,.workbench-locator select,.workbench-actions select) {
+    padding:4px 7px; min-height:28px; height:auto; font-size:12px;
+  }
+}

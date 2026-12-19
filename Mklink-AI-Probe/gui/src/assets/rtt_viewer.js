@@ -3,7 +3,16 @@
 function createWaveformViewer(CONFIG, root) {
 var nativeDocument = window.document;
 var document = root ? new Proxy(nativeDocument, { get: function(target, key) {
-  if (key === 'getElementById') return function(id) { return root.querySelector('[id="' + id + '"]'); };
+  // Workbench capture controls can be docked above the grid or parked during
+  // another panel's live session. Never resolve another viewer's duplicate IDs.
+  var controls = CONFIG.captureControls;
+  if (key === 'getElementById') return function(id) {
+    var selector = '[id="' + id + '"]';
+    return root.querySelector(selector) || controls?.querySelector(selector) || null;
+  };
+  if (key === 'querySelectorAll' && controls && !root.contains(controls)) return function(selector) {
+    return Array.from(root.querySelectorAll(selector)).concat(Array.from(controls.querySelectorAll(selector)));
+  };
   if (key === 'querySelector' || key === 'querySelectorAll') return root[key].bind(root);
   var value = Reflect.get(target, key, target);
   return typeof value === 'function' ? value.bind(target) : value;
@@ -18,6 +27,9 @@ var panelFrameIds = new Set();
 var requestAnimationFrame = function(callback) {
   var id = window.requestAnimationFrame(function(time) { panelFrameIds.delete(id); callback(time); });
   panelFrameIds.add(id); return id;
+};
+var cancelAnimationFrame = function(id) {
+  if (panelFrameIds.delete(id)) window.cancelAnimationFrame(id);
 };
 // ============================================================
 // RingBuffer: Float64Array-based circular buffer (Task 7I)
@@ -887,19 +899,29 @@ if (chartLegendToggle) {
   }, { signal: viewerAbortController.signal });
 }
 
-function resize() {
-  var r = wrap.getBoundingClientRect();
-  var w = r.width || wrap.clientWidth;
-  var h = r.height || wrap.clientHeight;
+// Assigning canvas.width or height also clears the backing store when the
+// value is unchanged. Reuse both plot surfaces across incoming frames.
+function fitCanvas(surface, context, container) {
+  var r = container.getBoundingClientRect();
+  var w = r.width || container.clientWidth;
+  var h = r.height || container.clientHeight;
   if (!Number.isFinite(w) || !Number.isFinite(h) || w <= 0 || h <= 0) return false;
   var dpr = window.devicePixelRatio || 1;
-  canvas.width = Math.max(1, Math.round(w * dpr));
-  canvas.height = Math.max(1, Math.round(h * dpr));
-  canvas.style.width = w + 'px';
-  canvas.style.height = h + 'px';
-  ctx.setTransform(1,0,0,1,0,0);
-  ctx.scale(dpr, dpr);
+  var width = Math.max(1, Math.round(w * dpr));
+  var height = Math.max(1, Math.round(h * dpr));
+  if (surface.width !== width) surface.width = width;
+  if (surface.height !== height) surface.height = height;
+  // CSSOM can round fractional px values. Cache the measured size, not its serialization.
+  var last = canvasSizes.get(surface);
+  if (!last || last.w !== w) surface.style.width = w + 'px';
+  if (!last || last.h !== h) surface.style.height = h + 'px';
+  if (!last || last.w !== w || last.h !== h) canvasSizes.set(surface, { w: w, h: h });
+  context.setTransform(dpr, 0, 0, dpr, 0, 0);
   return true;
+}
+var canvasSizes = new WeakMap();
+function resize() {
+  return fitCanvas(canvas, ctx, wrap);
 }
 addViewerGlobalListener(window, 'resize', function() { resize(); drawChart(); });
 resize();
@@ -909,18 +931,7 @@ var minimapCanvas = document.getElementById('minimap-canvas');
 var minimapCtx = minimapCanvas.getContext('2d');
 
 function resizeMinimap() {
-  var mmWrap = document.getElementById('minimap-wrap');
-  var r = mmWrap.getBoundingClientRect();
-  var w = r.width || mmWrap.clientWidth;
-  var h = r.height || mmWrap.clientHeight;
-  if (!Number.isFinite(w) || !Number.isFinite(h) || w <= 0 || h <= 0) return;
-  var dpr = window.devicePixelRatio || 1;
-  minimapCanvas.width = Math.max(1, Math.round(w * dpr));
-  minimapCanvas.height = Math.max(1, Math.round(h * dpr));
-  minimapCanvas.style.width = w + 'px';
-  minimapCanvas.style.height = h + 'px';
-  minimapCtx.setTransform(1,0,0,1,0,0);
-  minimapCtx.scale(dpr, dpr);
+  return fitCanvas(minimapCanvas, minimapCtx, document.getElementById('minimap-wrap'));
 }
 
 // Auto-resize when panel toggles
@@ -1024,13 +1035,17 @@ function syncIntervalFromServer(value) {
   if (!Number.isFinite(normalized) || normalized <= 0 || normalized > 60) return;
   currentInterval = normalized;
   updateSampleTimingStatus();
-  if (!intervalDirty && !intervalUpdatePending) {
+  if (CONFIG.workbenchCapture && !intervalUpdatePending) {
+    var value = CONFIG.workbenchCapture.intervalDraft ?? String(normalized);
+    if (value !== intervalInput.value) intervalInput.value = value;
+  } else if (!intervalDirty && !intervalUpdatePending) {
     intervalInput.value = String(normalized);
   }
 }
 
 intervalInput.addEventListener('input', function() {
   intervalDirty = true;
+  if (CONFIG.workbenchCapture) CONFIG.workbenchCapture.intervalDraft = intervalInput.value;
   var value = intervalInput.valueAsNumber;
   if (Number.isFinite(value) && value >= (IS_SUPERWATCH_MODE ? SUPERWATCH_MIN_INTERVAL : 0) && value <= 60) setIntervalError(false);
 });
@@ -1177,7 +1192,12 @@ function syncDashboardStatus(d) {
     intervalDirty = false;
   }
   // A shared stop ends this display pause too; the next shared start must be visible.
-  if (nextState === 'stopped') renderPaused = false;
+  if (nextState === 'stopped') {
+    renderPaused = false;
+    if (CONFIG.workbenchCapture) CONFIG.workbenchCapture.stopped(viewerKey);
+  } else if (nextState === 'running' && CONFIG.workbenchCapture?.paused()) {
+    renderPaused = true;
+  }
   if (IS_BINARY_WAVEFORM_MODE && renderPaused && nextState === 'running') {
     nextState = 'paused';
   }
@@ -1211,9 +1231,15 @@ function updateCollectionUI(state) {
 
   btnStart.classList.toggle('active', state === 'running');
   btnPause.classList.toggle('active', state === 'paused');
-  btnPause.textContent = (state === 'paused') ? t('resume') : t('pause');
+  var pauseLabel = state === 'paused' ? 'resume' : 'pause';
+  if (CONFIG.workbenchCapture) pauseLabel += '_display';
+  btnPause.setAttribute('data-i18n', pauseLabel);
+  btnPause.textContent = t(pauseLabel);
 
-  btnStart.disabled = (state === 'running') || (typeof CONFIG !== 'undefined' && CONFIG.deviceConnected === false);
+  btnStart.disabled = (state === 'running') || (state === 'paused' && !!CONFIG.workbenchCapture) || (typeof CONFIG !== 'undefined' && CONFIG.deviceConnected === false);
+  if (CONFIG.workbenchCapture) btnPause.title = CONFIG.lang === 'en'
+    ? 'Pause or resume all live plots. Sampling continues.'
+    : '暂停或继续全部实时波形显示，采样不中断。';
   btnPause.disabled = (state === 'stopped');
   btnStop.disabled = (state === 'stopped');
 
@@ -1338,6 +1364,7 @@ document.getElementById('btn-start').addEventListener('click', function() { star
 document.getElementById('btn-pause').addEventListener('click', function() {
   if (replaySession) { replaySession.control('toggle'); return; }
   if (collectionState === 'stopped') return;
+  if (CONFIG.workbenchCapture) return CONFIG.workbenchCapture.pause(collectionState !== 'paused');
   renderPaused = collectionState !== 'paused';
   updateCollectionUI(renderPaused ? 'paused' : 'running');
 });
@@ -1365,6 +1392,7 @@ async function stopCollection(context, manual) {
     if (!reply.response.ok) throw new Error(apiErrorMessage(reply.result, reply.response.status));
     renderPaused = false;
     acquisitionState = 'stopped';
+    if (CONFIG.workbenchCapture) CONFIG.workbenchCapture.stopped(viewerKey);
     updateCollectionUI('stopped');
     notifyVofaStreamState('stopped');
     return reply.result;
@@ -1405,6 +1433,7 @@ function applyCollectionInterval(val, context) {
   setIntervalError(false);
   intervalDirty = false;
   intervalUpdatePending = true;
+  if (CONFIG.workbenchCapture) CONFIG.workbenchCapture.intervalDraft = null;
   return (context && context.fetch || fetch)(API_CTRL + 'interval', {
     method: 'POST',
     headers: {'Content-Type': 'application/json'},
@@ -1439,8 +1468,8 @@ document.getElementById('btn-apply-interval').addEventListener('click', function
   applyCollectionInterval(parseFloat(intervalInput.value)).catch(function() {});
 });
 
-// Sync initial state from server
-fetch(API_CTRL + 'status')
+// Workbench plots receive their initial state from the same poll as their siblings.
+if (!CONFIG.workbenchCapture) fetch(API_CTRL + 'status')
   .then(function(r){return r.json()})
   .then(function(d){
     syncDashboardStatus(d);
@@ -1926,6 +1955,7 @@ function stopWatchColumnResize() {
     );
     if (th) th.classList.remove('resizing');
   }
+  if (watchColumnResize && watchColumnResizeRafId) _applyColumnWidthLive(watchColumnResize.key);
   watchColumnResize = null;
   if (watchColumnResizeRafId) {
     cancelAnimationFrame(watchColumnResizeRafId);
@@ -1984,6 +2014,7 @@ function bindWatchColumnResizers() {
 var _watchStructGen = 0;  // bumped on structural changes (add/remove channel)
 var _watchWrittenValues = {};  // name -> {displayText, time} for write highlight
 var _watchLastRenderGen = -1;
+var _watchNarrow = window.innerWidth <= 640;
 
 // Look up a specific tree node by dotted path (e.g. "heaterState.fanConfig")
 function _findTreeNode(path) {
@@ -2170,6 +2201,7 @@ function _rebuildWatchTable() {
   var tbody = document.getElementById('watch-tbody');
   // Skip rebuild if any row is being edited (dblclick editing in progress)
   if (tbody.querySelector('tr.watch-editing')) return;
+  renderWatchHeader();
   var names = sortedFieldNames();
   var html = '';
   for (var i = 0; i < names.length; i++) {
@@ -2346,16 +2378,17 @@ function _bindWatchDelegates(tbody) {
 
 function updateWatchTable() {
   var tbody = document.getElementById('watch-tbody');
-  var names = sortedFieldNames();
-  document.getElementById('watch-count').textContent = names.length + ' ch';
-  renderWatchHeader();
-
-  // Full rebuild only when structure changed (add/remove channel)
+  // A value update must not replace the header, its listeners or an active drag.
+  var narrow = window.innerWidth <= 640;
+  if (_watchNarrow !== narrow) {
+    _watchNarrow = narrow;
+    _watchStructGen++;
+  }
   if (_watchStructGen !== _watchLastRenderGen) {
+    document.getElementById('watch-count').textContent = sortedFieldNames().length + ' ch';
     _rebuildWatchTable();
     return;
   }
-  renderWatchColumnsMenu();
 
   // Lightweight: only update value cells and classification
   var rows = tbody.querySelectorAll('tr[data-channel]');
@@ -3415,7 +3448,6 @@ function configureBinaryChannels(channels, continuing) {
   if (!IS_BINARY_WAVEFORM_MODE || !Array.isArray(channels)) return;
   if (replaySession) { replayLiveChannels = channels; return; }
   replayLiveChannels = channels;
-  if (binaryChannelNames.length) saveViewerPreferences();
   var metadata = {};
   var nextNames = [];
   var signatureRows = [];
@@ -3436,6 +3468,8 @@ function configureBinaryChannels(channels, continuing) {
   }
   var nextSignature = JSON.stringify(signatureRows);
   if (nextSignature === binaryChannelSignature) return;
+  // Summaries carry the same metadata on each frame. Save only before replacing channels.
+  if (binaryChannelNames.length) saveViewerPreferences();
 
   if (continuing && IS_SUPERWATCH_MODE) {
     nextNames.forEach(function(name) { delete _removedChannels[name]; });
@@ -3944,6 +3978,8 @@ function updateReplayControls() {
   var playing = replaySession.playing;
   document.getElementById('btn-start').disabled = playing;
   document.getElementById('btn-pause').disabled = false;
+  document.getElementById('btn-pause').setAttribute('data-i18n', playing ? 'pause' : 'resume');
+  document.getElementById('btn-pause').removeAttribute('title');
   document.getElementById('btn-pause').textContent = playing ? t('pause') : t('resume');
   document.getElementById('btn-stop').disabled = false;
   document.getElementById('btn-start').classList.toggle('active', playing);
@@ -4102,6 +4138,9 @@ function disposeViewer() {
   stopWatchColumnResize();
   viewerResizeObserver.disconnect();
   viewerAbortController.abort();
+  // Edge can retain the last populated select. Detach it from the toolbar so
+  // its siblings and their event handlers can be collected with the panel.
+  root?.querySelector('#trigger-source')?.remove();
   if (es) es.close();
 }
 
@@ -4472,6 +4511,31 @@ function clampAxisOffset(value) {
   return Math.max(0, Math.min(1, value));
 }
 
+// Live viewers may join at different times. Link span and lag from the
+// newest sample, never their local epochs, buffers, replay or acquisition.
+function linkedWorkbench() {
+  if (!IS_SUPERWATCH_MODE || replaySession || renderPaused || collectionState !== 'running') return null;
+  return root && root.closest && root.closest('.workbench[data-link-time="true"]');
+}
+function publishLiveViewport() {
+  var group = linkedWorkbench();
+  if (!group) return;
+  window.dispatchEvent(new CustomEvent('mklink:live-viewport', {detail: {
+    group: group, from: root, span: superwatchTimelineSpan, lag: superwatchTimelineLag
+  }}));
+}
+addViewerGlobalListener(window, 'mklink:live-viewport', function(event) {
+  var group = linkedWorkbench(), value = event.detail;
+  if (!group || !value || value.group !== group || value.from === root) return;
+  if (!(value.span === null || value.span === Infinity || (Number.isFinite(value.span) && value.span > 0))
+      || !Number.isFinite(value.lag) || value.lag < 0) return;
+  superwatchTimelineSpan = value.span;
+  superwatchTimelineLag = value.lag;
+  superwatchTimelineUserAdjusted = true;
+  drawChart();
+  drawMinimap();
+});
+
 function captureSuperwatchTimelineLag() {
   if (!IS_SUPERWATCH_MODE || collectionState !== 'running') return;
   var full = getFullTimeRange();
@@ -4482,6 +4546,7 @@ function captureSuperwatchTimelineLag() {
     : fullRange / timelineView.zoom;
   var available = Math.max(0, fullRange - visibleRange);
   superwatchTimelineLag = (1 - clampAxisOffset(timelineView.offset)) * available;
+  publishLiveViewport();
 }
 
 function zoomTimelineAt(clientX, deltaY) {
@@ -4650,6 +4715,7 @@ if (xAxisHit && yAxisHit) {
 
   xAxisHit.addEventListener('dblclick', function() {
     resetTimelineView();
+    publishLiveViewport();
     drawChart();
     drawMinimap();
     requestBinaryVisibleRangeAfterTimelineChange();
@@ -4726,7 +4792,8 @@ function drawChart() {
   var activePanes=activeWorkspacePanes();
   var workspaceWrap=document.getElementById('chart-wrap');
   if (activePanes && workspaceWrap) {
-    var desiredHeight=Math.max(240,activePanes.length*130)+'px';
+    // A single live plot must fit a compact grid cell, including the time axis.
+    var desiredHeight = Math.max(142, activePanes.length * 130) + 'px';
     if (workspaceWrap.style.minHeight!==desiredHeight) workspaceWrap.style.minHeight=desiredHeight;
   }
   if (!resize()) return;
@@ -4863,6 +4930,8 @@ function drawChart() {
   // Grid — horizontal lines and Y labels are independent per SuperWatch panel.
   ctx.strokeStyle = GRID_COLOR;
   ctx.lineWidth = 0.5;
+  var bodyStyle = getComputedStyle(document.body);
+  var monoFont = bodyStyle.getPropertyValue('--font-mono');
   function drawPanelGrid(panelTop, panelHeight, panelRange) {
     for (var panelTick = 0; panelTick <= 5; panelTick++) {
       var panelY = Math.round(panelTop + panelHeight * panelTick / 5) + 0.5;
@@ -4872,7 +4941,7 @@ function drawChart() {
       if (IS_SUPERWATCH_MODE && panelRange) {
         var panelValue = panelRange.yMax - (panelRange.yMax - panelRange.yMin) * panelTick / 5;
         ctx.fillStyle = TEXT_DIM;
-        ctx.font = '11px ' + getComputedStyle(document.body).getPropertyValue('--font-mono');
+        ctx.font = '11px ' + monoFont;
         ctx.textAlign = 'right';
         ctx.fillText(formatYAxisValue(panelValue, panelRange.yMax - panelRange.yMin), ml - 8, panelY + 4);
       }
@@ -4881,6 +4950,7 @@ function drawChart() {
   if (workspacePanels) workspacePanels.forEach(function(panel) {
     drawPanelGrid(panel.top,panel.height,panel.range);
     ctx.fillStyle=TEXT_DIM; ctx.textAlign='left';ctx.font='bold 11px sans-serif';
+    if (CONFIG.workbenchCapture && workspacePanels.length === 1 && panel.id === 'main' && panel.name === '默认分组') return;
     ctx.fillText(panel.name,ml+8,panel.top+12);
   });
   else drawPanelGrid(mainTop, mainHeight, IS_SUPERWATCH_MODE ? mainYRange : { yMin: yMin, yMax: yMax });
@@ -4904,14 +4974,14 @@ function drawChart() {
     ctx.globalAlpha = 1;
     if (!tick.major) continue;
     ctx.fillStyle = TEXT_DIM;
-    ctx.font = '11px ' + getComputedStyle(document.body).getPropertyValue('--font-mono');
+    ctx.font = '11px ' + monoFont;
     ctx.textAlign = xp < ml+35 ? 'left' : xp > ml+pw-35 ? 'right' : 'center';
     ctx.fillText(arrayOnly
       ? String(arrayOnly.arrayStartIndex + Math.round((arrayOnly.arrayValues.length-1)*tick.index/5))
       : timingGrid ? timingGrid.label(xv)+' '+timingGrid.unit : formatTimeAxisValue(xv),xp,mt+ph+16);
   }
   ctx.fillStyle = TEXT_DIM;
-  ctx.font = '11px ' + getComputedStyle(document.body).getPropertyValue('--font-body');
+  ctx.font = '11px ' + bodyStyle.getPropertyValue('--font-body');
   ctx.textAlign = 'center';
   ctx.fillText(arrayOnly ? 'index' : timingGrid ? 'time ('+timingGrid.unit+') · '+timingGrid.division : 'time ('+timeUnit+')',ml+pw/2,H-4);
 
@@ -5045,7 +5115,7 @@ function drawChart() {
     var rng = chRange.yMax - chRange.yMin;
     var dec = (rng < 10) ? 2 : (rng < 1000 ? 1 : 0);
     ctx.fillStyle = chMeta.color;
-    ctx.font = 'bold 10px ' + getComputedStyle(document.body).getPropertyValue('--font-mono');
+    ctx.font = 'bold 10px ' + monoFont;
     ctx.textAlign = 'right';
     var lx = ml + pw - 4;
     // Max label at top area
@@ -5091,7 +5161,7 @@ function drawChart() {
       ctx.setLineDash([]);
 
       ctx.fillStyle = '#b53333';
-      ctx.font = 'bold 10px ' + getComputedStyle(document.body).getPropertyValue('--font-mono');
+      ctx.font = 'bold 10px ' + monoFont;
       ctx.textAlign = 'right';
       ctx.fillText('T: ' + triggerSettings.level.toFixed(2), W - mr - 4, trigY - 4);
 
@@ -5169,7 +5239,7 @@ function drawChart() {
       ctx.stroke();
       ctx.setLineDash([]);
       ctx.fillStyle = '#3898ec';
-      ctx.font = 'bold 9px ' + getComputedStyle(document.body).getPropertyValue('--font-mono');
+      ctx.font = 'bold 9px ' + monoFont;
       ctx.textAlign = 'center';
       ctx.fillText('A', cax, mt - 2);
       ctx.restore();
@@ -5188,7 +5258,7 @@ function drawChart() {
       ctx.stroke();
       ctx.setLineDash([]);
       ctx.fillStyle = '#c96442';
-      ctx.font = 'bold 9px ' + getComputedStyle(document.body).getPropertyValue('--font-mono');
+      ctx.font = 'bold 9px ' + monoFont;
       ctx.textAlign = 'center';
       ctx.fillText('B', cbx, mt - 2);
       ctx.restore();
@@ -6385,7 +6455,7 @@ function appendTriggerPoint(point) {
     }
   });
 
-  document.getElementById('trigger-source').addEventListener('change', function() {
+  addViewerGlobalListener(document.getElementById('trigger-source'), 'change', function() {
     triggerSettings.source = this.value;
     if (triggerSettings.enabled) {
       resetTrigger();
@@ -6460,6 +6530,7 @@ addViewerGlobalListener(document, 'keydown', function(e) {
   if (helpOpen || isEditableKeyboardTarget(e.target)) return;
   if (e.key === 'p' || e.key === 'P') {
     if (replaySession) { replaySession.control('toggle'); return; }
+    if (CONFIG.workbenchCapture && collectionState !== 'stopped') return CONFIG.workbenchCapture.pause(collectionState !== 'paused');
     if (collectionState === 'running') {
       renderPaused = true;
       updateCollectionUI('paused');
@@ -6646,7 +6717,7 @@ if (IS_SUPERWATCH_MODE) {
         return ch && typeof ch.name === 'string';
       }).slice(0, 256);
       viewerPreferences = savedPreferences;
-      if (Number(savedPreferences.interval) >= SUPERWATCH_MIN_INTERVAL && Number(savedPreferences.interval) <= 60) {
+      if (!CONFIG.workbenchCapture && Number(savedPreferences.interval) >= SUPERWATCH_MIN_INTERVAL && Number(savedPreferences.interval) <= 60) {
         restoredInterval = Number(savedPreferences.interval);
         intervalInput.value = String(restoredInterval);
         intervalDirty = true;
@@ -6830,12 +6901,12 @@ function restorePanelView(state) {
     if (Number.isFinite(state.timeline.lag)) superwatchTimelineLag = Math.max(0, state.timeline.lag);
   }
   if (typeof state.legend === 'boolean') setChartLegendVisible(state.legend);
-  if (Number.isFinite(state.intervalInput) && state.intervalInput >= SUPERWATCH_MIN_INTERVAL && state.intervalInput <= 60) {
+  if (!CONFIG.workbenchCapture && Number.isFinite(state.intervalInput) && state.intervalInput >= SUPERWATCH_MIN_INTERVAL && state.intervalInput <= 60) {
     intervalInput.value = String(state.intervalInput);
     intervalDirty = true;
   }
   if (state.cursor) applyCursorSettings(state.cursor);
-  if (typeof state.paused === 'boolean') {
+  if (!CONFIG.workbenchCapture && typeof state.paused === 'boolean') {
     // A saved layout contains no retained samples to freeze after an offline
     // reload. Report the effective state immediately instead of a transient pause.
     renderPaused = state.paused && (acquisitionState === 'running' || !!replaySession);
@@ -6900,6 +6971,7 @@ async function executeSemanticAction(action, args, context) {
     if (args.offset !== undefined) timelineView.offset = args.offset;
     var full = getFullTimeRange(), span = superwatchTimelineSpan || (full.tMax - full.tMin) / timelineView.zoom;
     superwatchTimelineLag = Math.max(0, (full.tMax - full.tMin - span) * (1 - timelineView.offset));
+    publishLiveViewport();
     requestBinaryVisibleRangeAfterTimelineChange();
   } else if (action === 'waveform.y') {
     var y = args.name ? ensureChannelYState(args.name) : globalYView;
@@ -6970,6 +7042,9 @@ if (root) {
 return binaryViewer;
 }
 window.__mklinkCreateWaveformViewer = createWaveformViewer;
-var viewerContext = document.currentScript && document.currentScript.__mklinkContext;
-if (viewerContext) { if (!viewerContext.cancelled) createWaveformViewer(viewerContext.config, viewerContext.root); }
-else if (typeof CONFIG !== 'undefined') createWaveformViewer(CONFIG, null);
+// A classic script runs once per panel. Keep the host and its controls local.
+{
+  const viewerContext = document.currentScript?.__mklinkContext;
+  if (viewerContext) { if (!viewerContext.cancelled) createWaveformViewer(viewerContext.config, viewerContext.root); }
+  else if (typeof CONFIG !== 'undefined') createWaveformViewer(CONFIG, null);
+}

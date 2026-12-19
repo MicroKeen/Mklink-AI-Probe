@@ -1,9 +1,9 @@
 <template>
-  <div class="serial-assistant">
+  <div class="serial-assistant" role="region" tabindex="0" :aria-label="tr('串口助手', 'Serial Assistant')">
     <div class="serial-config-row">
       <label>
         <span>{{ tr('端口', 'Port') }}</span>
-        <select v-model="portName" :disabled="starting || stopping || ymodemStarting || readingBaudrates">
+        <select v-model="portName" :title="portName" :disabled="starting || stopping || ymodemStarting || readingBaudrates">
           <option v-for="port in selectablePorts" :key="port.device" :value="port.device">
             {{ uartPortLabel(port) }}
           </option>
@@ -29,7 +29,7 @@
         </select>
       </label>
       <button v-if="canReadBaudrates"
-        type="button" class="btn" data-testid="serial-read-baudrates"
+        type="button" class="btn baud-read" data-testid="serial-read-baudrates"
         :disabled="running || starting || stopping || readingBaudrates || refreshingPorts || ymodemActive || ymodemStarting"
         @click="readBaudrates"
       >{{ readingBaudrates ? tr('读取中', 'Reading') : tr('读取下载器档位', 'Read Probe Baud Rates') }}</button>
@@ -141,33 +141,35 @@
             'This view has data gaps. Check the recording or sender sequence numbers. The counters show missing batches, not byte loss on the serial line.') }}
     </div>
 
-    <div class="ymodem-bar" data-testid="serial-ymodem">
-      <strong>YMODEM</strong>
-      <label class="ymodem-file-button" :class="{ disabled: ymodemActive || ymodemStarting }">
-        {{ tr('选择文件', 'Choose file') }}
-        <input
-          data-testid="serial-ymodem-file" type="file"
-          :disabled="ymodemActive || ymodemStarting" @change="chooseYmodemFile"
-        >
-      </label>
-      <button
-        v-if="!ymodemActive" data-testid="serial-ymodem-start" type="button" class="btn btn-primary ymodem-start-button"
-        :disabled="ymodemStarting || !ymodemFile || !transmitEnabled" @click="startYmodem"
-      >{{ ymodemStarting ? tr('准备中…', 'Preparing…') : tr('发送文件', 'Send file') }}</button>
-      <button
-        v-else data-testid="serial-ymodem-cancel" type="button" class="btn btn-danger"
-        :disabled="ymodemCancelling" @click="cancelYmodem"
-      >{{ ymodemCancelling ? tr('取消中…', 'Cancelling…') : tr('取消', 'Cancel') }}</button>
-      <span class="ymodem-file-name" :title="ymodemFile?.name || ''">
-        {{ ymodemFile ? `${ymodemFile.name} · ${ymodemFile.size} B` : tr('未选择文件', 'No file selected') }}
-      </span>
-      <progress v-if="ymodemStatus.transfer_id" :value="ymodemStatus.percent" max="100" />
-      <span v-if="ymodemStatus.transfer_id" class="ymodem-progress">
-        {{ ymodemStatus.percent }}% · {{ ymodemStatus.sent_bytes }}/{{ ymodemStatus.total_bytes }} B
-      </span>
-    </div>
+    <div class="serial-file-tools">
+      <div class="ymodem-bar" data-testid="serial-ymodem">
+        <strong>YMODEM</strong>
+        <label class="ymodem-file-button" :class="{ disabled: ymodemActive || ymodemStarting }">
+          {{ tr('选择文件', 'Choose file') }}
+          <input
+            data-testid="serial-ymodem-file" type="file"
+            :disabled="ymodemActive || ymodemStarting" @change="chooseYmodemFile"
+          >
+        </label>
+        <button
+          v-if="!ymodemActive" data-testid="serial-ymodem-start" type="button" class="btn btn-primary ymodem-start-button"
+          :disabled="ymodemStarting || !ymodemFile || !transmitEnabled" @click="startYmodem"
+        >{{ ymodemStarting ? tr('准备中…', 'Preparing…') : tr('发送文件', 'Send file') }}</button>
+        <button
+          v-else data-testid="serial-ymodem-cancel" type="button" class="btn btn-danger"
+          :disabled="ymodemCancelling" @click="cancelYmodem"
+        >{{ ymodemCancelling ? tr('取消中…', 'Cancelling…') : tr('取消', 'Cancel') }}</button>
+        <span class="ymodem-file-name" :title="ymodemFile?.name || ''">
+          {{ ymodemFile ? `${ymodemFile.name} · ${ymodemFile.size} B` : tr('未选择文件', 'No file selected') }}
+        </span>
+        <progress v-if="ymodemStatus.transfer_id" :value="ymodemStatus.percent" max="100" />
+        <span v-if="ymodemStatus.transfer_id" class="ymodem-progress">
+          {{ ymodemStatus.percent }}% · {{ ymodemStatus.sent_bytes }}/{{ ymodemStatus.total_bytes }} B
+        </span>
+      </div>
 
-    <TrafficLogControls ref="trafficControls" kind="serial" @state="setReplay" @reset="resetReplay" @batch="appendReplay" />
+      <TrafficLogControls ref="trafficControls" kind="serial" @state="setReplay" @reset="resetReplay" @batch="appendReplay" />
+    </div>
     <VirtualLogPanel
       v-if="viewMode === 'log'" ref="logPanel" class="serial-log"
       :display-mode="logDisplayMode" :show-timestamp="showLogTimestamp"
@@ -949,7 +951,7 @@ defineExpose({
 </script>
 
 <style scoped>
-.serial-assistant { display: flex; flex: 1 1 auto; min-width: 0; min-height: 0; flex-direction: column; overflow-y: auto; }
+.serial-assistant { container: serial / inline-size; display: flex; flex: 1 1 auto; min-width: 0; min-height: 0; flex-direction: column; overflow-y: auto; }
 .serial-config-row { display: flex; flex-wrap: wrap; align-items: end; gap: 7px; }
 .serial-config-row label { display: grid; gap: 3px; color: var(--muted); font-size: 11px; }
 .serial-config-row select, .serial-config-row input { height: 30px; min-width: 64px; max-width: 220px; box-sizing: border-box; border: 1px solid var(--border); border-radius: 4px; background: var(--surface); color: inherit; }
@@ -961,6 +963,7 @@ defineExpose({
 .extensions-status { color: var(--accent); }
 .serial-extensions { flex: 0 0 auto; margin-top: 8px; }
 .serial-toolbar { display: flex; min-width: 0; align-items: center; gap: 10px; margin-top: 8px; }
+.serial-file-tools { display: contents; }
 .ymodem-bar { display: grid; grid-template-columns:auto auto auto minmax(120px,1fr) auto auto; align-items:center; gap:7px; margin-top:8px; padding:7px 8px; border:1px solid var(--border); border-radius:var(--radius); background:var(--surface); font-size:11px; }
 .ymodem-bar strong { color:var(--accent); letter-spacing:.04em; }
 .ymodem-file-button { position:relative; overflow:hidden; padding:5px 8px; border:1px solid var(--border); border-radius:4px; cursor:pointer; white-space:nowrap; }
@@ -973,7 +976,7 @@ defineExpose({
 .view-mode-switch button { display: inline-flex; height: 26px; align-items: center; gap: 5px; padding: 0 8px; border: 0; background: var(--surface); color: var(--muted); cursor: pointer; }
 .view-mode-switch button + button { border-left: 1px solid var(--border); }
 .view-mode-switch button.active { background: var(--accent); color: #fff; }
-.serial-metrics { display: flex; min-width: 0; flex: 1 1 auto; flex-wrap: wrap; gap: 0; color: var(--muted); font-family: var(--font-mono); font-size: 11px; }
+.serial-metrics { overflow-wrap: anywhere; display: flex; min-width: 0; flex: 1 1 auto; flex-wrap: wrap; gap: 0; color: var(--muted); font-family: var(--font-mono); font-size: 11px; }
 .serial-metrics span + span::before { margin: 0 6px; color: var(--dim); content: '\00b7'; }
 .runtime-error, .status-error { color: var(--danger); }
 .runtime-error { margin-top: 6px; font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; user-select: text; }
@@ -981,17 +984,50 @@ defineExpose({
 .clear-action { width: 26px; height: 26px; margin-left: auto; }
 .icon-action:hover { border-color: var(--accent); color: var(--accent); }
 .spinning { animation: spin 0.8s linear infinite; }
-.serial-log { flex: 1 1 auto; min-height: 260px; margin-top: 8px; border: 1px solid var(--border); border-radius: var(--radius); }
-.serial-terminal-shell { display: flex; flex: 1 1 auto; min-height: 260px; overflow: hidden; }
-.serial-terminal-shell :deep(.rtt-terminal-panel) { width: 100%; }
+.serial-log { margin-top: 8px; border: 1px solid var(--border); border-radius: var(--radius); }
+.serial-terminal-shell { display: flex; overflow: hidden; }
+.serial-log, .serial-terminal-shell {
+  flex: 1 1 0;
+  min-height: clamp(80px, calc(var(--app-height, 100dvh) - 485px), 260px);
+}
+.serial-terminal-shell :deep(.rtt-terminal-panel) { width: 100%; min-height: 0; }
+.ymodem-file-button:focus-within { outline: 2px solid var(--accent); outline-offset: -2px; }
 .serial-assistant :deep(.rtt-transmit-wrapper) { margin-top: 8px; }
 @keyframes spin { to { transform: rotate(360deg); } }
-@media (max-width: 768px) {
-  .serial-config-row label:first-child { flex: 1 1 180px; }
+@container serial (max-width: 800px) {
+  .serial-terminal-shell :deep(.rtt-terminal-panel) { margin-top: 4px; }
+  .serial-config-row :is(.btn, .serial-extensions-toggle), .ymodem-bar .btn { padding: 4px 8px; min-height: 30px; }
+  .serial-config-row { gap: 4px 6px; }
+  .serial-config-row label:first-child { min-width: 0; }
+  .serial-config-row:has(.baud-read) label:first-child { flex: 1 1 max(148px, 100% - 280px); }
   .serial-config-row label:first-child select { width: 100%; max-width: none; }
-  .serial-toolbar { align-items: flex-start; flex-wrap: wrap; }
-  .serial-metrics { order: 3; flex-basis: 100%; }
-  .ymodem-bar { grid-template-columns:auto auto minmax(80px,1fr) auto; }
-  .ymodem-bar progress,.ymodem-progress { grid-column:span 2; }
+  .serial-toolbar { gap: 6px; margin-top: 4px; flex-wrap: wrap; }
+  .serial-metrics { flex-basis: 220px; line-height: 1.3; }
+  .serial-file-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+  .serial-file-tools :deep(.traffic-log-controls:has(.replay-controls)) { flex-basis: 100%; }
+  .ymodem-bar { flex: 1 1 300px; display: flex; flex-wrap: wrap; padding: 3px 6px; margin-top: 4px; }
+  .ymodem-file-name { flex: 1 1 94px; }
+  .ymodem-progress { white-space: normal; overflow-wrap: anywhere; }
+  .serial-assistant :deep(.traffic-log-controls) { margin: 0; }
+  .serial-assistant :deep(.rtt-transmit-wrapper) { margin-top: 4px; }
 }
+@container serial (max-width: 525px) {
+  .serial-config-row label:first-child { flex: 1 1 180px; }
+  .serial-toolbar { align-items: flex-start; }
+  .serial-file-tools :deep(.traffic-log-controls) { margin-left: auto; }
+  .serial-metrics { order: 3; flex-basis: 100%; }
+  .serial-assistant :deep(.rtt-transmit-bar) { grid-template-columns: 42px 20px minmax(70px, 1fr) 32px 32px 58px 34px; }
+  .serial-assistant :deep(.send-button span) { display: none; }
+  .serial-assistant :deep(.send-button) { width: 34px; padding: 0; }
+}
+
+@container serial (max-width: 360px) {
+  .serial-assistant :deep(.rtt-transmit-bar) {
+    grid-template-columns: 42px minmax(0, 1fr) 32px 32px 58px 34px;
+    padding-inline: 4px;
+  }
+  .serial-assistant :deep(.direction-icon) { display: none; }
+  .serial-assistant :deep(.history-menu) { max-width: calc(100cqw - 120px); }
+}
+
 </style>
