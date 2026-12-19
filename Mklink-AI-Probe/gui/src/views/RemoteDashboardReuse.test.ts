@@ -7,7 +7,7 @@ afterEach(() => vi.unstubAllGlobals())
 it('reuses existing memory and RTT panels while blocking host-only controls', async () => {
   const fetch = vi.fn(async () => ({ ok: true, json: async () => ({}) }))
   vi.stubGlobal('fetch', fetch)
-  const wrapper = shallowMount(DashboardView)
+  const wrapper = shallowMount(DashboardView, { global: { stubs: { ResponsiveStrip: false } } })
   expect(wrapper.findComponent({ name: 'RttViewTab' }).exists()).toBe(true)
   expect(wrapper.findComponent({ name: 'SerialMonitorTab' }).exists()).toBe(false)
   for (const label of ['串口助手', 'Modbus']) {

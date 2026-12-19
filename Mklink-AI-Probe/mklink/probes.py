@@ -104,7 +104,7 @@ def select_probe(selector=None, *, allow_lobby=False) -> dict:
         return probes[0]
     if allow_lobby:
         return {"probe_id": "lobby", "port": None, "identity_stable": False, "alias": ""}
-    _selection_error('probe_selection_required' if probes else 'probe_missing',
+    _selection_error('probe_selection_required' if probes else 'probe_not_found',
                      "Multiple probes attached; specify --probe ID/alias or --device-port COM port" if probes
                      else "No supported probe found; connect a probe and refresh the device list", probes, len(probes))
 

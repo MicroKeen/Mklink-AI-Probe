@@ -39,8 +39,8 @@
       <div class="mem-write" v-if="active">
         <h4>{{ tr('写入内存', 'Write Memory') }}</h4>
         <div class="mem-controls">
-          <input class="form-input addr-input" v-model="active.writeAddr" :placeholder="tr('地址', 'Address')" />
-          <input class="form-input" v-model="active.writeHex" :placeholder="tr('十六进制数据 (如: 0102A0FF)', 'Hex data (e.g. 0102A0FF)')" />
+          <input class="form-input addr-input" v-model="active.writeAddr" :aria-label="writeAddressLabel" :placeholder="writeAddressLabel" />
+          <input class="form-input" v-model="active.writeHex" :aria-label="writeDataLabel" :placeholder="writeDataLabel" />
           <button class="btn" @click="doWrite" :disabled="busy || !active.writeAddr.trim() || !active.writeHex.trim()">{{ tr('写入', 'Write') }}</button>
         </div>
       </div>
@@ -62,6 +62,9 @@ import { tr } from '../../composables/useLanguage'
 
 const props = withDefaults(defineProps<{ deviceConnected: boolean; visible?: boolean }>(), { visible: true })
 
+// Keep the same field names for keyboard users and existing panel automation.
+const writeAddressLabel = computed(() => tr('地址', 'Address'))
+const writeDataLabel = computed(() => tr('十六进制数据 (如: 0102A0FF)', 'Hex data (e.g. 0102A0FF)'))
 const device = useDeviceApi()
 const toast = useToast()
 const { connecting, quickConnect } = useDashboardSetup()
@@ -195,7 +198,7 @@ async function doWrite() {
 </script>
 
 <style scoped>
-.memory-tab { display: flex; flex-direction: column; gap: 12px; }
+.memory-tab { container: memory / inline-size; min-width: 0; display: flex; flex-direction: column; gap: var(--section-gap, 12px); }
 .mem-controls, .address-list { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .refresh-control { display: inline-flex; align-items: center; gap: 5px; }
 .interval-error { color: var(--danger); }
@@ -213,4 +216,21 @@ async function doWrite() {
 .mem-write { margin-top: 12px; border-top: 1px solid var(--border); padding-top: 12px; }
 .mem-write h4 { margin: 0 0 8px; font-size: 13px; }
 .alert-warn { color: var(--warn); padding: 8px; border: 1px solid var(--warn); border-radius: 4px; }
+
+.address-list { max-height: 7rem; overflow-y: auto; }
+.mem-controls { min-width: 0; }
+.mem-write input { min-width: 0; }
+@media (max-height: 700px) {
+  .memory-tab { gap: 5px; }
+}
+@container memory (max-width: 720px) {
+  .last-read { margin-bottom: 2px; }
+  .mem-write h4 { margin-bottom: 4px; }
+  .mem-write { margin-top: 0; padding-top: 6px; }
+  .mem-write .addr-input { flex: 0 1 140px; }
+  .mem-write .form-input:not(.addr-input) { flex: 1 1 150px; }
+  .address-list { max-height: 4rem; }
+  .mem-result { margin-top: 0; }
+}
+
 </style>

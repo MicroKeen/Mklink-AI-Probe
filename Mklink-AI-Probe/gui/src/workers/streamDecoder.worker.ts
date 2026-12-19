@@ -706,8 +706,9 @@ export class StreamDecoder {
       // CONTROL sequence numbers do not identify missing sample records.
       if (this.nextSampleOrdinal !== null && firstOrdinal! > this.nextSampleOrdinal) boundaries![0] |= 1
     }
-    const valueBuffer = (timestamped || hasLatest) ? decoded.payload.slice(prefixBytes + timeBytes, prefixBytes + dataBytes) : decoded.payload
-    const values = new Float32Array(valueBuffer)
+    // Live plots consume these views synchronously. Full batch subscribers
+    // need separate, tightly packed buffers for the two transferable arrays.
+    const values = new Float32Array(decoded.payload, prefixBytes + timeBytes, decoded.itemCount * ring.channelCount)
     for (let index = 0; index < values.length; index++) {
       if (!Number.isFinite(values[index])) throw new RangeError('SuperWatch samples must be finite')
     }
@@ -715,7 +716,7 @@ export class StreamDecoder {
     if (!Number.isFinite(timestampMs)) throw new RangeError('SuperWatch timestamp is outside numeric range')
     let timing: { times: Float64Array; lastTimestamp: number | null; spacing: number | null }
     if (timestamped) {
-      const times = new Float64Array(decoded.payload.slice(prefixBytes, prefixBytes + timeBytes))
+      const times = new Float64Array(decoded.payload, prefixBytes, decoded.itemCount)
       let previous = this.lastNumericTimestampMs ?? -Infinity
       for (const time of times) {
         if (!Number.isFinite(time) || time < 0 || time <= previous) {
@@ -751,7 +752,8 @@ export class StreamDecoder {
       channelCount: ring.channelCount, layout: 'sample-major-float32',
       bufferStartMs: ring.length ? ring.timeAt(0) : null,
       bufferEndMs: ring.length ? ring.timeAt(ring.length - 1) : null,
-      values: valueBuffer, times: timing.times.buffer as ArrayBuffer,
+      values: values.byteLength === decoded.payload.byteLength ? decoded.payload : values.slice().buffer,
+      times: timestamped ? timing.times.slice().buffer : timing.times.buffer as ArrayBuffer,
     }
     this.post(output, [output.values, output.times])
   }
@@ -1423,12 +1425,48 @@ export class StreamDecoder {
   }
 }
 
+export type DecoderPortCommand =
+  | { type: 'open-decoder'; id: number; port: MessagePort }
+  | { type: 'close-decoder'; id: number }
+
+// Only the workbench shares threads. Private ports keep request IDs, frozen
+// snapshots, channel metadata and transferable buffers scoped to one plot.
+export function createDecoderRouter(post: PostOutput) {
+  const ports = new Map<number, MessagePort>()
+  let standalone: StreamDecoder | undefined
+  return (message: WorkerInput | DecoderPortCommand) => {
+    if (message.type === 'open-decoder') {
+      const { port, id } = message
+      const decoder = new StreamDecoder((output, transfer = []) => port.postMessage(output, transfer))
+      port.onmessage = (event: MessageEvent<WorkerInput>) => {
+        try {
+          decoder.handle(event.data)
+        } catch (error) {
+          // A failed snapshot or allocation must not terminate sibling plots.
+          port.onmessage = null
+          port.postMessage({ type: 'decoder-failed', message: String(error) })
+        }
+      }
+      ports.set(id, port)
+    } else if (message.type === 'close-decoder') {
+      const port = ports.get(message.id)
+      if (!port) return
+      port.onmessage = null
+      port.close()
+      ports.delete(message.id)
+    } else {
+      standalone ??= new StreamDecoder(post)
+      standalone.handle(message)
+    }
+  }
+}
+
 const scope = globalThis as typeof globalThis & {
   postMessage?: (message: WorkerOutput, transfer?: Transferable[]) => void
-  onmessage?: ((event: MessageEvent<WorkerInput>) => void) | null
+  onmessage?: ((event: MessageEvent<WorkerInput | DecoderPortCommand>) => void) | null
 }
 
 if (typeof document === 'undefined' && typeof scope.postMessage === 'function') {
-  const decoder = new StreamDecoder((message, transfer = []) => scope.postMessage?.(message, transfer))
-  scope.onmessage = event => decoder.handle(event.data)
+  const route = createDecoderRouter((message, transfer = []) => scope.postMessage?.(message, transfer))
+  scope.onmessage = event => route(event.data)
 }

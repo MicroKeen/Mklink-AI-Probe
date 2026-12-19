@@ -12,17 +12,12 @@
       }"
     >
       <div class="dashboard-nav-row">
-        <div ref="tabsBar" class="tabs-bar">
-          <button :class="['tab-btn', { active: tab === 'rtt' }]" @click="tab = 'rtt'">RTT View</button>
-          <button :class="['tab-btn', { active: tab === 'superwatch' }]" @click="tab = 'superwatch'">SuperWatch</button>
-          <button :class="['tab-btn', { active: tab === 'hardfault' }]" @click="tab = 'hardfault'">HardFault</button>
-          <button :class="['tab-btn', { active: tab === 'memory' }]" @click="tab = 'memory'">Memory</button>
-          <button :disabled="IS_REMOTE" :class="['tab-btn', { active: tab === 'serial' }]" @click="tab = 'serial'">{{ tr('串口助手', 'Serial Assistant') }}</button>
-          <button :disabled="IS_REMOTE" :class="['tab-btn', { active: tab === 'modbus' }]" @click="tab = 'modbus'">Modbus</button>
-          <button :class="['tab-btn', { active: tab === 'systemview' }]" @click="tab = 'systemview'">RTOS Trace</button>
-          <button :class="['tab-btn', { active: tab === 'symbols' }]" @click="tab = 'symbols'">{{ tr('符号表', 'Symbols') }}</button>
-          <button :class="['tab-btn', { active: tab === 'workbench' }]" @click="tab = 'workbench'">{{ tr('灵活面板', 'Flexible Panels') }}</button>
-        </div>
+        <ResponsiveStrip region="dashboard" :title="pages.find(page => page.key === tab)?.title || 'Dashboard'">
+          <div class="tabs-bar">
+            <button v-for="page in pages" :key="page.key" :disabled="page.disabled"
+              :class="['tab-btn', { active: tab === page.key }]" @click="tab = page.key">{{ page.title }}</button>
+          </div>
+        </ResponsiveStrip>
         <div class="title-right">
           <span v-if="bridgeOwner" class="resource-status-inline">
             <span class="status-dot" :class="bridgeOwner.startsWith('ai:') ? 'dot-ai' : 'dot-user'"></span>
@@ -89,7 +84,7 @@
 
       <HardFaultTab :key="'HardFaultTab-' + (deviceStatus.device_generation || 0)" v-if="tab === 'hardfault'" :device-connected="deviceStatus.connected" :symbol-loaded="deviceStatus.axf?.loaded === true" />
       <MemoryTab v-show="tab === 'memory'" :visible="active && tab === 'memory'" :device-connected="deviceStatus.connected" />
-      <SuperWatchTab ref="superwatchSurface" :key="'SuperWatchTab-' + (deviceStatus.device_generation || 0)" v-show="tab === 'superwatch'" :active="active && tab === 'superwatch'" :device-connected="deviceStatus.connected" :symbol-loaded="deviceStatus.axf?.loaded === true" :symbol-error="symbolError" />
+      <SuperWatchTab @arrange="tab = 'workbench'" ref="superwatchSurface" :key="'SuperWatchTab-' + (deviceStatus.device_generation || 0)" v-show="tab === 'superwatch'" :active="active && tab === 'superwatch'" :device-connected="deviceStatus.connected" :symbol-loaded="deviceStatus.axf?.loaded === true" :symbol-error="symbolError" />
       <WorkbenchTab v-if="workbenchOpened" v-show="tab === 'workbench'" ref="workbenchSurface" :agent-feedback="frontend.feedback.value" :key="'workbench-' + frontend.sessionEpoch.value" :active="active && tab === 'workbench'" :device-connected="deviceStatus.connected" :symbol-loaded="deviceStatus.axf?.loaded === true" :symbol-error="symbolError" @intent="askAgent">
         <template #agent-action>
           <button type="button" class="device-quick-action" aria-haspopup="dialog" :title="frontend.error.value || tr('打开 Agent 协作请求', 'Open Agent request')" @click="askAgent('workbench')"><span class="status-dot" :class="frontend.connected.value ? 'dot-user' : ''"></span>Agent</button>
@@ -105,9 +100,11 @@
 </template>
 
 <script setup lang="ts">
+import ResponsiveStrip from '../components/ResponsiveStrip.vue'
 import CopyErrorButton from '../components/CopyErrorButton.vue'
 import { displayError } from '../lib/requestError'
-import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
+import { ref, computed, onUnmounted, provide, watch } from 'vue'
+import { createRecordingStatus, superWatchRecordingKey } from '../lib/recordingStatus'
 import { LoaderCircle, RefreshCw, RotateCcw, Unplug, Usb, X } from '@lucide/vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useMklinkApi } from '../composables/useMklinkApi'
@@ -122,7 +119,7 @@ import SuperWatchTab from '../components/dash/SuperWatchTab.vue'
 import SerialMonitorTab from '../components/dash/SerialMonitorTab.vue'
 import ModbusTab from '../components/dash/ModbusTab.vue'
 import SystemViewTab from '../components/dash/SystemViewTab.vue'
-import { language, tr } from '../composables/useLanguage'
+import { tr } from '../composables/useLanguage'
 import { IS_REMOTE } from '../lib/runtimeEndpoint'
 import WorkbenchTab from '../components/dash/WorkbenchTab.vue'
 import FrontendIntent from '../components/dash/FrontendIntent.vue'
@@ -144,32 +141,25 @@ const {
   clearConnectionError,
 } = useDashboardSetup()
 const { refresh: refreshResource, getBridgeOwner } = useResourceStatus()
-const dashboardTabs = new Set(['workbench', 'rtt', 'superwatch', 'memory', 'symbols', 'hardfault', 'serial', 'modbus', 'systemview'])
+const pages = computed(() => [
+  { key: 'rtt', title: 'RTT View' }, { key: 'superwatch', title: 'SuperWatch' },
+  { key: 'hardfault', title: 'HardFault' }, { key: 'memory', title: 'Memory' },
+  { key: 'serial', title: tr('串口助手', 'Serial Assistant'), disabled: IS_REMOTE },
+  { key: 'modbus', title: 'Modbus', disabled: IS_REMOTE }, { key: 'systemview', title: 'RTOS Trace' },
+  { key: 'symbols', title: tr('符号表', 'Symbols') },
+  { key: 'workbench', title: tr('灵活面板', 'Flexible Panels') },
+])
+const dashboardTabs = new Set(pages.value.map(page => page.key))
 const routeTab = Array.isArray(route.query.tab) ? route.query.tab[0] : route.query.tab
 const tab = ref(typeof routeTab === 'string' && dashboardTabs.has(routeTab) && (!IS_REMOTE || !['serial', 'modbus'].includes(routeTab)) ? routeTab : 'rtt')
 const workbenchOpened = ref(tab.value === 'workbench')
-const tabsBar = ref<HTMLElement | null>(null)
-let tabResize: ResizeObserver | undefined
-function revealActiveTab() {
-  const bar = tabsBar.value
-  const active = bar?.querySelector<HTMLElement>('.tab-btn.active')
-  if (!bar || !active || bar.scrollWidth <= bar.clientWidth) return
-  const bounds = bar.getBoundingClientRect()
-  const button = active.getBoundingClientRect()
-  if (button.left < bounds.left) bar.scrollLeft += button.left - bounds.left
-  else if (button.right > bounds.right) bar.scrollLeft += button.right - bounds.right
-}
-onMounted(() => {
-  revealActiveTab()
-  tabResize = new ResizeObserver(revealActiveTab)
-  tabResize.observe(tabsBar.value!)
-})
-onUnmounted(() => tabResize?.disconnect())
-watch([tab, language], revealActiveTab, { flush: 'post' })
 watch(tab, value => { if (value === 'workbench') workbenchOpened.value = true })
 const superwatchSurface = ref<SemanticSurface | null>(null)
 const workbenchSurface = ref<InstanceType<typeof WorkbenchTab> | null>(null)
 const frontend = useFrontendWorkbench(tab, superwatchSurface, workbenchSurface)
+const recording = createRecordingStatus()
+provide(superWatchRecordingKey, recording)
+watch([() => deviceStatus.value.probe_id, () => deviceStatus.value.device_generation, frontend.sessionEpoch], recording.reset)
 const intentOpen = ref(false), intentObject = ref('workbench'), intentTitle = ref('')
 function askAgent(id: string) {
   intentObject.value = id
@@ -310,7 +300,7 @@ async function quickRebootProbe() {
   overflow-x: auto;
   flex-wrap: nowrap;
   flex: 1 1 0;
-  width: 0;
+  width: max-content;
   min-width: 0;
   margin-bottom: 0;
   border-bottom: 0;
@@ -374,12 +364,12 @@ async function quickRebootProbe() {
 .dot-user { background: var(--success); }
 .dot-ai { background: var(--warn); }
 .alert-warn { color: var(--warn); padding: 8px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--warn-bg); }
-@media (max-width: 900px) {
+@media (max-width: 600px) {
   .dashboard-nav-row { flex-wrap: wrap; }
-  .dashboard-nav-row .tabs-bar { flex-basis: 100%; }
+  .dashboard-nav-row .responsive-strip { flex-basis: 100%; }
   .title-right { width: 100%; box-sizing: border-box; flex-wrap: wrap; justify-content: flex-end; padding: 6px 4px; border-top: 1px solid var(--border-subtle); }
 }
 @media (max-width: 520px) {
-  .resource-status-inline { display: none; }
+  .title-right { gap:4px; justify-content:flex-start; }
 }
 </style>

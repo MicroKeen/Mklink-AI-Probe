@@ -27,9 +27,11 @@
 
 <script setup lang="ts">
 import type { SemanticExecutionContext } from '../../lib/frontendControl'
-import { mountDetailsMenu } from '../../lib/detailsMenu'
+import { display } from '../../composables/useDisplayLayout'
+import { mountAnchoredPopover, mountDetailsMenu } from '../../lib/detailsMenu'
 
-import { ref, nextTick, onMounted, onUnmounted, watch } from 'vue'
+import { inject, ref, nextTick, onMounted, onUnmounted, watch } from 'vue'
+import { createStatusPoller, workbenchCaptureKey } from '../../lib/workbenchCapture'
 import { useBinaryStream } from '../../composables/useBinaryStream'
 import { RenderScheduler } from '../../lib/stream/renderScheduler'
 import type { WorkerOutput } from '../../workers/streamDecoder.worker'
@@ -70,10 +72,14 @@ const emit = defineEmits<{
 }>()
 
 const viewerKey = props.panelId || props.mode
+const capture = props.mode === 'SuperWatch' && props.panelId ? inject(workbenchCaptureKey, null) : null
+const replaying = ref(false)
+let captureControls: HTMLElement | undefined
 const getViewer = () => (window as any).__waveformViewers?.[viewerKey]
 const recordingControl = ref<any>()
 const viewError = ref('')
 const container = ref<HTMLDivElement>()
+let disposeToolbar: (() => void) | undefined
 let disposeLogMenu: (() => void) | undefined
 let mountedContainer: HTMLDivElement | undefined
 const recordHost = ref<HTMLElement>()
@@ -99,7 +105,7 @@ function updateRecordingLabel(state: string) {
 }
 const binary = useBinaryStream(
   props.mode === 'VOFA' ? 'vofa' : 'superwatch',
-  { capacity: props.mode === 'VOFA' ? 10000 : 50000, channelCount: 1 },
+  { capacity: props.mode === 'VOFA' ? 10000 : 50000, channelCount: 1, createWorker: capture?.openDecoder },
 )
 const numericSamples = createNumericSamples()
 function readValues() {
@@ -141,8 +147,9 @@ async function openCacheMenu(event: MouseEvent) {
   await nextTick()
   const menu = cacheMenu.value
   if (!menu) return
-  menuAt.value = { left: Math.max(0, Math.min(event.clientX, window.innerWidth - menu.offsetWidth)) + 'px',
-    top: Math.max(0, Math.min(event.clientY, window.innerHeight - menu.offsetHeight)) + 'px' }
+  const zoom = display.scale / 100
+  menuAt.value = { left: Math.max(0, Math.min(event.clientX / zoom, window.innerWidth / zoom - menu.offsetWidth)) + 'px',
+    top: Math.max(0, Math.min(event.clientY / zoom, window.innerHeight / zoom - menu.offsetHeight)) + 'px' }
   menu.querySelector('button')?.focus()
 }
 function closeCacheMenu() { menuAt.value = undefined }
@@ -207,8 +214,10 @@ let visibleRangePending = false
 let visibleRangePendingInteractive = false
 const interactiveVisibleRequests = new Set<number>()
 let previousTransportPhase = 'stopped'
-let statusPollTimer: ReturnType<typeof setTimeout> | null = null
-let statusPollGeneration = 0
+const subscribeStatus = capture?.subscribeStatus ?? createStatusPoller(
+  `${API_BASE}/api/dash/${props.mode === 'VOFA' ? 'vofa' : 'superwatch'}/status`,
+)
+let unsubscribeStatus: (() => void) | undefined
 let latestVofaStatus: Record<string, unknown> | null = null
 let arraySnapshotTimer: ReturnType<typeof setTimeout> | null = null
 let arraySnapshotGeneration = 0
@@ -319,6 +328,7 @@ function onVisibility(event: Event) {
 function onReplay(event: Event) {
   numericSamples.reset()
   const detail = (event as CustomEvent).detail
+  replaying.value = detail.channels !== null
   emit('replay-channels', detail.channels)
   emit('latest-values', detail.values)
 }
@@ -382,40 +392,27 @@ function resetVofaSession(): void {
 }
 
 function stopVofaStatusPolling(): void {
-  statusPollGeneration++
-  if (statusPollTimer !== null) {
-    clearTimeout(statusPollTimer)
-    statusPollTimer = null
-  }
-}
-
-async function pollVofaStatus(generation: number, startTransport: boolean): Promise<void> {
-  let status: Record<string, unknown> | null = null
-  try {
-    const response = await fetch(`${API_BASE}/api/dash/${props.mode === 'VOFA' ? 'vofa' : 'superwatch'}/status`)
-    status = response.ok ? await response.json() : null
-  } catch { /* retry on the bounded cadence below */ }
-  if (disposed || generation !== statusPollGeneration) return
-  if (status) {
-    latestVofaStatus = status
-    if (startTransport) {
-      const channels = props.mode === 'VOFA' ? status.channels : status.items
-      applyVofaChannels(Array.isArray(channels) ? channels : [])
-    }
-    ;getViewer()?.updateAcquisitionStatus?.(status)
-  }
-  if (startTransport) binary.start()
-  statusPollTimer = setTimeout(() => {
-    statusPollTimer = null
-    void pollVofaStatus(generation, false)
-  }, 1_000)
+  unsubscribeStatus?.()
+  unsubscribeStatus = undefined
 }
 
 function startVofaStatusPolling(startTransport: boolean): void {
   if (disposed) return
   stopVofaStatusPolling()
-  const generation = statusPollGeneration
-  void pollVofaStatus(generation, startTransport)
+  unsubscribeStatus = subscribeStatus(status => {
+    if (status) {
+      latestVofaStatus = status
+      if (startTransport) {
+        const channels = props.mode === 'VOFA' ? status.channels : status.items
+        applyVofaChannels(Array.isArray(channels) ? channels : [])
+      }
+      getViewer()?.updateAcquisitionStatus?.(status)
+    }
+    if (startTransport) {
+      startTransport = false
+      binary.start()
+    }
+  })
 }
 
 function onVofaStreamState(event: Event): void {
@@ -484,19 +481,20 @@ watch(() => binary.waveformSummary?.value, summary => {
     if (summary.collectedItemCount > 0) numericSamples.accept(summary.sequence, latest)
     emit('latest-values', latest)
   }
-  ;getViewer()?.acceptBinarySummary?.(summary, vofaChannels)
+  // applyVofaChannels and loadViewerScript already install the current channel metadata.
+  getViewer()?.acceptBinarySummary?.(summary)
   vofaScheduler?.recordCollection(summary.collectedItemCount)
   vofaScheduler?.invalidate('data')
 }, { flush: 'sync' })
 
 watch(() => binary.historySnapshot?.value, snapshot => {
   if (!snapshot || props.mode !== 'SuperWatch') return
-  if (waitingCache?.id === snapshot.requestId) {
-    waitingCache.resolve(snapshot)
+  try {
+    if (waitingCache?.id === snapshot.requestId) waitingCache.resolve(snapshot)
+    else getViewer()?.exportBinaryHistorySnapshot?.(snapshot)
+  } finally {
     binary.releaseHistorySnapshot?.(snapshot.requestId)
-    return
   }
-  ;getViewer()?.exportBinaryHistorySnapshot?.(snapshot)
 })
 
 watch(() => binary.envelope.value, envelope => {
@@ -608,6 +606,7 @@ onUnmounted(() => {
   el?.removeEventListener('mklink:replay-panes', onReplayPanes)
   el?.removeEventListener('mklink:visibility', onVisibility)
   disposeReplay?.()
+  disposeToolbar?.()
   disposeLogMenu?.()
   disposed = true
   document.removeEventListener('pointerdown', dismissOutside, true)
@@ -669,6 +668,91 @@ function compactSuperwatchControls(el: HTMLElement): void {
   extra.className = 'watch-extra-actions'
   actions.prepend(extra)
   actionsHost.value = extra
+  const more = document.createElement('button')
+  more.type = 'button'
+  more.className = 'panel-btn watch-more'
+  more.textContent = '•••'
+  const secondary = actions as HTMLElement
+  const buffer = control.querySelector('#buffer-input')!
+  const bufferGroup = document.createElement('span')
+  bufferGroup.className = 'watch-buffer-settings'
+  const bufferLabel = control.querySelector('label')!
+  buffer.before(bufferGroup)
+  bufferGroup.append(bufferLabel, buffer, control.querySelector('.buffer-unit')!,
+    control.querySelector('#buffer-memory-estimate')!, control.querySelector('#btn-apply-buffer')!)
+  row.append(more)
+  const setTitle = () => {
+    more.title = tr('更多波形工具', 'More waveform tools')
+    more.setAttribute('aria-label', more.title)
+  }
+  setTitle()
+  const stopLabel = watch(language, setTitle)
+  let unregister: (() => void) | undefined
+  if (capture) {
+    row.classList.add('shared-watch')
+    captureControls = document.createElement('div')
+    captureControls.className = 'watch-capture-controls'
+    captureControls.append(control, el.querySelector('#interval-error')!)
+    unregister = capture.register({
+      id: viewerKey, active: () => props.active, replay: () => replaying.value,
+      controls: captureControls, row, more,
+      setPaused(paused) {
+        const viewer = getViewer()
+        const state = viewer?.getDisplayState?.()
+        if (state && !state.replay && state.state !== 'stopped' && state.paused !== paused) viewer.setDisplayPaused(paused)
+      },
+    })
+  }
+  let compact = false
+  let popup: ReturnType<typeof mountAnchoredPopover> | undefined
+  function hide() { more.setAttribute('aria-expanded', 'false') }
+  hide()
+  more.onclick = () => {
+    if (more.getAttribute('aria-expanded') === 'true') { popup?.close(); return }
+    popup?.show()
+    more.setAttribute('aria-expanded', 'true')
+    secondary.querySelector<HTMLElement>('input, button:not(:disabled)')?.focus()
+  }
+  function fit() {
+    if ((!capture && (!el.clientWidth || !el.clientHeight)) || secondary.contains(document.activeElement) || more === document.activeElement
+        || bufferGroup.contains(document.activeElement) || logs.open || dialog.open
+        || more.getAttribute('aria-expanded') === 'true') return
+    const next = !!capture || el.clientWidth < (compact ? 1390 : 1350) || el.clientHeight < (compact ? 465 : 435)
+    if (compact === next) return
+    compact = next
+    row.classList.toggle('condensed', compact)
+    if (compact) {
+      secondary.prepend(bufferGroup)
+      popup = mountAnchoredPopover(more, secondary, hide)
+    } else {
+      popup?.dispose()
+      popup = undefined
+      secondary.removeAttribute('popover')
+      secondary.removeAttribute('style')
+      control.querySelector('#interval-group')!.before(bufferGroup)
+    }
+  }
+  const observer = new ResizeObserver(fit)
+  observer.observe(el)
+  const refit = () => void nextTick(fit)
+  function finishAction(event: MouseEvent) {
+    const target = (event.target as HTMLElement).closest('button')
+    if (!target || logs.contains(target) || target.id === 'btn-cursor-toggle' || bufferGroup.contains(target)) return
+    popup?.close()
+  }
+  secondary.addEventListener('click', finishAction)
+  row.addEventListener('focusout', refit)
+  dialog.addEventListener('close', refit)
+  fit()
+  disposeToolbar = () => {
+    unregister?.()
+    popup?.dispose()
+    observer.disconnect()
+    secondary.removeEventListener('click', finishAction)
+    row.removeEventListener('focusout', refit)
+    dialog.removeEventListener('close', refit)
+    stopLabel()
+  }
 }
 
 function buildTemplate(mode: string): string {
@@ -901,6 +985,7 @@ function injectScripts(el: HTMLDivElement, mode: string) {
   ;(window as any).__mklinkCompileSignalFormula = compileSignalFormula
   const config = {
     formatWatchValue, superwatchOperatorHeaders, confirmSharedStop, displayError, requestError,
+    captureControls, workbenchCapture: capture,
     minPoints: mode === 'SuperWatch' ? 50000 : 2,
     maxPoints: mode === 'SuperWatch' ? 50000 : 10000,
     title: `MKLink ${mode}`, mode, panelId: viewerKey,

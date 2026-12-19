@@ -4,7 +4,6 @@ import { DESKTOP_SETTINGS_STORAGE_KEY } from '../lib/desktopSettings'
 type Section = 'signals' | 'all'
 type ResizableSection = 'signals'
 export type SectionFolds = Record<Section, boolean>
-const defaults = { signals: 180 }
 const minimum = { signals: 80, all: 180 }
 const keys: Section[] = ['signals', 'all']
 const storageKey = DESKTOP_SETTINGS_STORAGE_KEY + '.superwatch-section-sizes'
@@ -26,6 +25,8 @@ export function fitWatchSections(height: number, folded: SectionFolds, preferred
 
 export function useWatchSectionSizes(region: Ref<HTMLElement | null>, folded: SectionFolds, panelId = '', scrollable = false) {
   const instanceStorageKey = storageKey + (panelId ? '.' + panelId : '')
+  // A separate variable card has room for the group controls and four signal rows.
+  const defaults = { signals: scrollable ? 292 : 180 }
   const preferred = reactive({ ...defaults })
   const height = ref(600)
   try {

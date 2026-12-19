@@ -4,7 +4,7 @@
   <button v-if="name !== 'Serial' && status.path" class="panel-btn" data-testid="record-convert" :disabled="busy || status.active || status.export_state === 'generating' || status.export_state === 'completed'" @click="convert">{{ status.export_state === 'failed' ? tr('重新转换', 'Retry export') : name === 'SuperWatch' ? tr('转换为 Excel', 'Convert to Excel') : tr('转换为 TXT', 'Convert to TXT') }}</button>
   <span v-if="status.export_state && status.export_state !== 'pending'" class="record-result" data-testid="record-export-status" :title="status.export_path">{{ status.export_state === 'completed' ? tr('转换完成', 'Export ready') : status.export_state === 'failed' ? tr('转换失败', 'Export failed') : tr('转换中', 'Converting') }}{{ status.export_parts ? ` · ${status.export_parts} ${tr('段', 'parts')}` : '' }}</span>
   <span v-if="status.export_error" role="alert" class="record-error">{{ status.export_error }}</span>
-  <span v-if="error || status.error" role="alert" class="record-error">{{ displayError(error || status.error) }}</span>
+  <span v-if="error || pollingError || status.error" role="alert" class="record-error">{{ displayError(error || pollingError || status.error) }}</span>
   <Teleport :to="guiScope?.ownerDocument?.().body || 'body'">
     <dialog ref="dialog" class="record-dialog" :data-gui-panel-owner="guiScope?.id" @keydown.stop>
       <form @submit.prevent="start">
@@ -28,10 +28,10 @@ import { frontendFetch as fetch } from '../../lib/frontendControl'
 
 import type { SemanticExecutionContext } from '../../lib/frontendControl'
 
-import { inject } from 'vue'
+import { computed, inject, onMounted, onUnmounted, ref, watch } from 'vue'
+import { createRecordingStatus, superWatchRecordingEndpoint, superWatchRecordingKey } from '../../lib/recordingStatus'
 import { guiPanelScopeKey } from '../../lib/guiAutomation'
 const guiScope = inject(guiPanelScopeKey, null)
-import { ref, onMounted, onUnmounted } from 'vue'
 import { isTauri } from '@tauri-apps/api/core'
 import { API_BASE, IS_REMOTE } from '../../lib/runtimeEndpoint'
 import { pickDirectory } from '../../lib/filePicker'
@@ -39,20 +39,24 @@ import { takeGuiDirectory } from '../../lib/guiFileSelection'
 import { language } from '../../composables/useLanguage'
 import { domainAction, requireDomain, type DomainArgs } from '../../lib/domainActions'
 const props = withDefaults(defineProps<{ endpoint?: string; name?: string; channel?: number; disabled?: boolean; getWorkspace?: () => Record<string, unknown> | undefined }>(), {
-  endpoint: '/api/dash/superwatch/recording', name: 'SuperWatch', channel: 0, disabled: false,
+  endpoint: superWatchRecordingEndpoint, name: 'SuperWatch', channel: 0, disabled: false,
 })
 const storageKey = `mklink.${props.name.toLowerCase()}.recordDirectory`
 const route = (action: string) => `${props.endpoint}/${action}${props.name === 'SuperWatch' ? '' : '?channel=' + props.channel}`
 const emit = defineEmits<{ state: [state: string] }>()
 const tr = (zh: string, en: string) => language.value === 'en' ? en : zh
-type Recording = { active: boolean; state: string; samples?: number; path?: string; error?: string; export_state?: string; export_path?: string; export_error?: string; export_parts?: number }
-const status = ref<Recording>({ active: false, state: 'idle' })
+const shared = inject(superWatchRecordingKey, null)
+const feed = props.name === 'SuperWatch' && props.endpoint === superWatchRecordingEndpoint && shared
+  ? shared : createRecordingStatus()
+const { status, pollingError } = feed
+const picking = ref(false)
+const busy = computed(() => picking.value || feed.busy.value)
 const directory = ref('')
 let projectStorageKey = storageKey
 const dialog = ref<HTMLDialogElement>()
 const dirs = ref<Array<{ name: string; path: string }>>([]), drives = ref<string[]>([]), parent = ref('')
-const busy = ref(false), error = ref('')
-let timer: ReturnType<typeof setTimeout> | undefined, disposed = false, browseGeneration = 0, statusGeneration = 0
+const error = ref('')
+let unsubscribe: (() => void) | undefined, disposed = false, browseGeneration = 0
 async function request(path: string, body?: unknown, context?: SemanticExecutionContext) {
   const response = await (context?.fetch || fetch)(`${API_BASE}${path}`, body === undefined ? undefined : {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
@@ -64,18 +68,6 @@ async function request(path: string, body?: unknown, context?: SemanticExecution
     throw new Error(requestError(detail ?? message, response.status, props.name))
   }
   return data
-}
-function update(data: Recording) { if (!disposed) { status.value = data; emit('state', data.state) } }
-async function poll() {
-  const generation = statusGeneration
-  try {
-    if (!busy.value) {
-      const data = await request(route('status'))
-      if (generation === statusGeneration) update(data)
-    }
-  }
-  catch (caught) { if (!disposed && generation === statusGeneration) error.value = String(caught) }
-  finally { if (!disposed) timer = setTimeout(poll, 1000) }
 }
 async function browse(path: string, initial = false) {
   const generation = ++browseGeneration
@@ -97,6 +89,14 @@ function canPickLocalDirectory() {
 }
 
 let pickerRequest: AbortController | undefined
+watch(feed.session, () => {
+  browseGeneration++
+  pickerRequest?.abort()
+  dialog.value?.close()
+  directory.value = ''
+  projectStorageKey = storageKey
+  error.value = ''
+}, { flush: 'sync' })
 async function chooseInLocalBrowser(): Promise<string | null> {
   pickerRequest = new AbortController()
   const response = await fetch(`${API_BASE}/api/recording/choose-directory`, {
@@ -125,45 +125,46 @@ async function showPicker() {
   }
   // A semantic GUI action supplies its path only during this click.
   const supplied = takeGuiDirectory()
-  busy.value = true
+  const session = feed.session.value
+  picking.value = true
   try {
     await browse('', true)
-    if (disposed) return
+    if (disposed || session !== feed.session.value) return
     const selected = supplied || (isTauri()
       ? await pickDirectory(tr('选择日志保存文件夹', 'Choose a log folder'), directory.value)
       : await chooseInLocalBrowser())
-    if (!selected || disposed) return
+    if (!selected || disposed || session !== feed.session.value) return
     directory.value = selected
     await start()
-  } catch (caught) { if (!disposed) error.value = String(caught) }
-  finally { busy.value = false; pickerRequest = undefined }
+  } catch (caught) { if (!disposed && session === feed.session.value) error.value = String(caught) }
+  finally { picking.value = false; pickerRequest = undefined }
 }
-async function start(strict: unknown = false, context?: SemanticExecutionContext) {
-  statusGeneration++
-  busy.value = true; error.value = ''
+async function start(strict: unknown = false, context?: SemanticExecutionContext, requested = directory.value) {
+  error.value = ''
   try {
-    update(await request(route('start'), { directory: directory.value, ...(props.name === 'SuperWatch' ? { workspace: props.getWorkspace?.() } : { channel: props.channel }) }, context))
+    requireDomain(!props.disabled, 'Recording is unavailable while replaying')
+    requireDomain(!status.value.active, 'Recording is already active')
+    directory.value = requested
+    await feed.perform(() => request(route('start'), { directory: directory.value, ...(props.name === 'SuperWatch' ? { workspace: props.getWorkspace?.() } : { channel: props.channel }) }, context))
     localStorage.setItem(projectStorageKey, directory.value)
     dialog.value?.close()
   } catch (caught) { error.value = String(caught); if (strict === true) throw caught }
-  finally { busy.value = false }
 }
 async function stop(strict: unknown = false, context?: SemanticExecutionContext) {
-  statusGeneration++
-  busy.value = true; error.value = ''
-  try { update(await request(route('stop'), {}, context)) }
+  error.value = ''
+  try { await feed.perform(() => request(route('stop'), {}, context)) }
   catch (caught) { error.value = String(caught); if (strict === true) throw caught }
-  finally { busy.value = false }
 }
 async function convert() {
-  statusGeneration++
-  busy.value = true; error.value = ''
-  try { update(await request(route('export'), { path: status.value.path, ...(props.name === 'SuperWatch' ? { workspace: props.getWorkspace?.() } : { channel: props.channel }) })) }
+  error.value = ''
+  try { await feed.perform(() => request(route('export'), { path: status.value.path, ...(props.name === 'SuperWatch' ? { workspace: props.getWorkspace?.() } : { channel: props.channel }) })) }
   catch (caught) { error.value = String(caught) }
-  finally { busy.value = false }
 }
-onMounted(poll)
-onUnmounted(() => { disposed = true; pickerRequest?.abort(); clearTimeout(timer) })
+onMounted(() => {
+  unsubscribe = feed.subscribe(() => request(route('status')))
+  watch(status, value => emit('state', value.state), { immediate: true, flush: 'sync' })
+})
+onUnmounted(() => { disposed = true; pickerRequest?.abort(); unsubscribe?.() })
 function catalog() {
   return [
     domainAction('recording.refresh', 'Read backend recording progress'),
@@ -171,15 +172,16 @@ function catalog() {
     domainAction('recording.stop', 'Stop and finalize the current recording', {}, [], 'file'),
   ]
 }
-function read() { return { active: status.value.active, state: status.value.state, path: status.value.path, busy: busy.value, error: error.value || status.value.error, directory: directory.value } }
+function read() { return { active: status.value.active, state: status.value.state, path: status.value.path, busy: busy.value, error: error.value || pollingError.value || status.value.error, directory: directory.value } }
 async function execute(action: string, args: DomainArgs = {}, context?: SemanticExecutionContext) {
   requireDomain(!disposed && !busy.value, 'Recording controls are unavailable or busy')
-  if (action === 'recording.refresh') { update(await request(route('status'))); return { ...read(), progress: { ...status.value } } }
-  else if (action === 'recording.start') {
+  if (action === 'recording.refresh') {
+    await feed.perform(() => request(route('status'), undefined, context))
+    return { ...read(), progress: { ...status.value } }
+  }
+  if (action === 'recording.start') {
     requireDomain(typeof args.directory === 'string' && args.directory.trim(), 'Recording directory cannot be empty')
-    requireDomain(!props.disabled, 'Recording is unavailable while replaying')
-    requireDomain(!status.value.active, 'Recording is already active')
-    directory.value = args.directory; await start(true, context)
+    await start(true, context, args.directory)
   } else if (action === 'recording.stop') await stop(true, context)
   else throw new Error(`Unknown recording action: ${action}`)
   return read()

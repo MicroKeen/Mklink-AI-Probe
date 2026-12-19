@@ -1,8 +1,32 @@
 import { mount } from '@vue/test-utils'
 import { describe, expect, it, vi } from 'vitest'
+import { nextTick } from 'vue'
+import { setLanguage } from '../composables/useLanguage'
 import VersionHistoryPopover from './VersionHistoryPopover.vue'
 
 describe('VersionHistoryPopover', () => {
+  it('lists the build version first with matching Chinese and English entries', async () => {
+    const wrapper = mount(VersionHistoryPopover, { props: { version: __APP_VERSION__ } })
+    try {
+      await wrapper.trigger('mouseenter')
+      const current = wrapper.get('.release-entry.current')
+      expect(wrapper.findAll('.release-entry.current')).toHaveLength(1)
+      expect(wrapper.get('.release-entry').element).toBe(current.element)
+      expect(current.get('strong').text()).toBe(`v${__APP_VERSION__}`)
+      const changes = current.findAll('li').map(item => item.text())
+      expect(changes.length).toBeGreaterThan(0)
+      setLanguage('en')
+      await nextTick()
+      expect(current.get('.current-badge').text()).toBe('Current')
+      const english = current.findAll('li').map(item => item.text())
+      expect(english).toHaveLength(changes.length)
+      expect(english.every((line, index) => line && line !== changes[index])).toBe(true)
+    } finally {
+      setLanguage('zh')
+      wrapper.unmount()
+    }
+  })
+
   it('shows the current release notes and stable release history', async () => {
     const wrapper = mount(VersionHistoryPopover, {
       props: { version: '0.2.0' },

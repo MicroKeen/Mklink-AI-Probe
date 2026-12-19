@@ -800,6 +800,7 @@ def _target_flash_configuration(
         chosen = _selected_flash_algorithms(services, part_number, algorithm_ids)
         regions, fingerprints, paths = [], [], []
         for item in chosen:
+            pack_flm = None
             if item.source_kind == "pyocd-builtin":
                 fingerprints.append(repr(_algorithm_plan_identity(item)))
             else:
@@ -808,9 +809,10 @@ def _target_flash_configuration(
                 fingerprints.append(digest)
                 if item.pack_path and not item.sector_sizes:
                     from mklink.cmsis_dap.custom_flm import _parse_flm, CustomFlmCatalog
-                    _, _, page_size, sectors = CustomFlmCatalog._metadata(_parse_flm(Path(path)))
+                    pack_flm = Path(path)
+                    _, _, page_size, sectors = CustomFlmCatalog._metadata(_parse_flm(pack_flm))
                     item = replace(item, page_size=page_size, sector_sizes=sectors)
-            regions.extend(algorithm_regions(item, item.file_name))
+            regions.extend(algorithm_regions(item, item.file_name, pack_flm=pack_flm))
         return tuple(regions), tuple(fingerprints), tuple(paths)
     base_regions = tuple(services.target_memory_provider(part_number))
     selected_range = None

@@ -9,6 +9,14 @@ export interface StreamClientState {
   readonly fatal?: boolean
 }
 
+// Dedicated workers and a private channel inside a workbench expose the same endpoints.
+export interface StreamWorker {
+  onmessage: ((event: MessageEvent<WorkerOutput>) => void) | null
+  onerror: ((event: ErrorEvent) => void) | null
+  postMessage(message: WorkerInput, transfer?: Transferable[]): void
+  terminate(): void
+}
+
 export interface StreamClientOptions {
   readonly url: string
   readonly token?: string
@@ -22,7 +30,7 @@ export interface StreamClientOptions {
   readonly reconnectMaxMs?: number
   readonly createWebSocket?: (url: string) => WebSocket
   readonly worker?: Worker
-  readonly createWorker?: () => Worker
+  readonly createWorker?: () => StreamWorker
   readonly onState?: (state: StreamClientState) => void
   readonly onWorkerMessage?: (message: WorkerOutput) => void
 }
@@ -51,7 +59,7 @@ function validateOptions(options: StreamClientOptions): void {
 
 export class StreamClient {
   private readonly options: StreamClientOptions
-  private readonly worker: Worker
+  private readonly worker: StreamWorker
   private readonly createWebSocket: (url: string) => WebSocket
   private readonly reconnectBaseMs: number
   private readonly reconnectMaxMs: number

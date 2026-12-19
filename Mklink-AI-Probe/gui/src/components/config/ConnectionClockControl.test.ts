@@ -1,5 +1,6 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { setLanguage } from '../../composables/useLanguage'
 import ConnectionClockControl from './ConnectionClockControl.vue'
 
 const clocks = [1000, 5000, 10000, 20000, 50000, 100000, 200000, 500000,
@@ -39,11 +40,69 @@ beforeEach(() => {
 })
 afterEach(() => {
   wrappers.splice(0).forEach(w => w.unmount())
+  setLanguage('zh')
   vi.useRealTimers()
   vi.unstubAllGlobals()
 })
 
 describe('shared connection clock', () => {
+  it('saves the clock without attempting a write when the probe port is disabled', async () => {
+    Object.assign(data, { clock_deferred: true, active_interface: 'unknown', custom_range_hz: [1, 10_000_000],
+      configured_hz: null, applied_hz: null, apply_state: 'unknown' })
+    requests.mockImplementation(async (_url: string, init?: RequestInit) => {
+      if (init?.method === 'PUT') {
+        data.requested_hz = 1234567
+        return response({ clock_interface: 'SWD', swd_clock: '1234567' })
+      }
+      return response(structuredClone(data))
+    })
+    const wrapper = await setup()
+    expect(wrapper.get('[data-testid="connection-clock-state"]').text()).toBe('配置：10 MHz')
+    expect(wrapper.text()).not.toMatch(/未确认|已应用/)
+    expect(wrapper.get('[data-testid="target-board-missing"]').text()).toBe('下载器已连接，未检测到目标板。请检查目标板供电和接线后重新连接。')
+    await wrapper.get('input[data-testid="swd-clock"]').setValue('1234567')
+    const button = wrapper.get('[data-testid="apply-connection-clock"]')
+    expect(button.text()).toBe('保存')
+    await button.trigger('click')
+    await flushPromises()
+    const writes = requests.mock.calls.filter(([, init]) => init?.method && init.method !== 'GET')
+    expect(writes).toHaveLength(1)
+    expect(writes[0][0]).toMatch(/[/]api[/]config$/)
+    expect(writes[0][1].method).toBe('PUT')
+    expect(JSON.parse(writes[0][1].body)).toEqual({ clock_interface: 'SWD', clock_hz: 1234567 })
+    expect(wrapper.get('[data-testid="connection-clock-state"]').text()).toBe('配置：1.234567 MHz')
+    expect(wrapper.get('[role="status"]').text()).toContain('未检测到目标板')
+    expect(wrapper.text()).not.toMatch(/未确认|已应用/)
+  })
+
+  it('only shows the missing board hint while the connected probe reports a disabled port', async () => {
+    setLanguage('en')
+    Object.assign(data, { clock_deferred: true, connected: false, configured_hz: null, applied_hz: null, apply_state: 'unknown' })
+    const wrapper = await setup()
+    const hint = () => wrapper.find('[data-testid="target-board-missing"]')
+    expect(hint().exists()).toBe(false)
+    data.connected = true
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(hint().text()).toContain('No target board detected')
+    await wrapper.setProps({ deviceConnected: false })
+    await flushPromises()
+    expect(hint().exists()).toBe(false)
+    data = { ...initial(), device_generation: 8 }
+    await wrapper.setProps({ deviceConnected: true, deviceGeneration: 8 })
+    await flushPromises()
+    expect(hint().exists()).toBe(false)
+    expect(wrapper.text()).toContain('Applied: 10 MHz')
+  })
+
+  it('preserves a genuine clock error on an active debug port', async () => {
+    Object.assign(data, { clock_deferred: false, configured_hz: null, applied_hz: null, apply_state: 'unknown',
+      warning: 'Probe did not acknowledge a unique clock setting' })
+    const wrapper = await setup()
+    expect(wrapper.find('[data-testid="target-board-missing"]').exists()).toBe(false)
+    expect(wrapper.get('[role="status"]').text()).toContain('Probe did not acknowledge')
+    expect(wrapper.get('[data-testid="connection-clock-state"]').text()).toContain('未确认')
+  })
+
   it('accepts a custom native SWD rate only on explicit submission', async () => {
     Object.assign(data, { custom_range_hz: [1, 10_000_000] })
     const wrapper = await setup()

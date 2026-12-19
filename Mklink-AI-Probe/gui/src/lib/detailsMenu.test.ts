@@ -30,6 +30,8 @@ it('keeps inside clicks and menu scrolling, dismisses outside, and releases list
   const { details, menu, open, dispose } = fixture(); open()
   menu.querySelector('button')!.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }))
   menu.dispatchEvent(new Event('scroll'))
+  const sibling = document.body.appendChild(document.createElement('div'))
+  sibling.dispatchEvent(new Event('scroll'))
   expect(details.open).toBe(true)
   document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }))
   expect(details.open).toBe(false)

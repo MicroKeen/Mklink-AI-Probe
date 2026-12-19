@@ -1,6 +1,15 @@
 import { tr } from '../composables/useLanguage'
 
-export function probeSelectionError(error: { detail?: { reason?: string }; message?: string }): string {
+export function probeSelectionError(
+  error: { detail?: { reason?: string; available_count?: number }; message?: string },
+  automatic = false,
+): string {
+  // Older backends also use probe_missing for an empty Auto Search.
+  if (error.detail?.reason === 'probe_not_found' ||
+      (automatic && error.detail?.reason === 'probe_missing' && error.detail.available_count === 0)) {
+    return tr('未发现 MKLink 命令端口。请检查下载器的 USB 连接后刷新串口列表。',
+      'No MKLink command port found. Check the probe’s USB connection and refresh the port list.')
+  }
   switch (error.detail?.reason) {
     case 'probe_missing':
     case 'missing':

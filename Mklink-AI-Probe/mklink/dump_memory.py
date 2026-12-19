@@ -799,7 +799,7 @@ def check_capture_cancelled(cancelled):
 
 
 def capture_dump_stream(device, regions, *, period=0.0, frames=1, duration=2.0, speed_profile=None,
-                        fastest=False, protocol='mux', cancelled=None):
+                        fastest=False, protocol='mux', cancelled=None, exact_width=False):
     """Collect complete samples using the existing session and shared assembler.
 
     First sample has a 2s startup allowance; duration starts at that sample.
@@ -808,6 +808,7 @@ def capture_dump_stream(device, regions, *, period=0.0, frames=1, duration=2.0, 
     Explicit fastest=True requires period=0 and negotiated timing-v2 firmware.
     Without the flag, period=0 retains its single-sample meaning. Returned timing
     is the accepted START configuration, not a measured sampling-rate guarantee.
+    Use exact_width=True to preserve every requested region on the wire.
     """
     import json
     from mklink.mux_watch import PackedWatchSample
@@ -816,6 +817,9 @@ def capture_dump_stream(device, regions, *, period=0.0, frames=1, duration=2.0, 
     if speed_profile is not None:
         device.set_debug_speed(speed_profile)
     session = DumpMemoryStreamSession(device._bridge, pairs, period, fastest=fastest, protocol=protocol)
+    if protocol == 'mux' and (period > 0 or fastest) and exact_width is False:
+        from mklink.watch_layout import sampling_word_ranges
+        session.word_read_ranges = sampling_word_ranges(device, pairs)
     session.packed_frames = True
     assembler = DumpSampleAssembler([size for _, size in pairs], ordered=True)
     region_metadata = [{'address': f'0x{address:08X}', 'size': size} for address, size in pairs]
@@ -860,7 +864,7 @@ def capture_dump_stream(device, regions, *, period=0.0, frames=1, duration=2.0, 
             if stopped_by == 'frames':
                 break
             if not batch:
-                time.sleep(.001)
+                time.sleep(.0005 if protocol == 'mux' else .001)
     finally:
         session.stop()
     if not samples:
@@ -911,6 +915,7 @@ class DumpMemoryStreamSession:
         self.write_ranges = tuple(write_ranges)
         self._wait_after_sample = wait_after_sample
         self.register_regions = ()
+        self.word_read_ranges = ()
         self.fastest = fastest
         validate_sampling_protocol(protocol)
         self.protocol = protocol
@@ -946,13 +951,15 @@ class DumpMemoryStreamSession:
         watch.transport = self.bridge.enable_multiplex()
         if watch.transport is None:
             raise DumpMemoryUnsupported('SuperWatch requires MUX sampling firmware')
+        from mklink.mux_watch import MuxWatchSession
         if self.register_regions:
             from mklink.capture_clock import active_clock_interface
-            from mklink.mux_watch import MuxWatchSession
             if not isinstance(watch, MuxWatchSession):
                 raise ValueError("Peripheral sampling supports at most 15 MUX regions")
             watch.register_regions = self.register_regions
             watch.swd = active_clock_interface(self.bridge) == 'SWD'
+        elif self.word_read_ranges and isinstance(watch, MuxWatchSession):
+            watch.word_read_ranges = self.word_read_ranges
         self._mux_watch = watch
         self._mux_drop_key = 'bulk_dropped_bytes' if getattr(watch, 'EVENT', None) == 0x42 else 'watch_dropped_bytes'
         self._mux_dropped_bytes_start = watch.transport.stats()[self._mux_drop_key]

@@ -474,11 +474,43 @@ def resolve_firmware_algorithms(
     ]
 
 
-def algorithm_regions(algorithm: object, name: str) -> list[MemoryRegion]:
+def _verified_sector_prefix(algorithm, sectors, pack_flm):
+    """Accept a smaller same-base device only against the original FlashDevice."""
+    from mklink.flm_compiler import flash_device_geometry
+
+    try:
+        if pack_flm is not None:
+            payload = pack_flm.read_bytes()
+            if hashlib.sha256(payload).hexdigest() != algorithm.payload_sha256:
+                return ()
+        elif getattr(algorithm, "builtin_blob_path", None):
+            from .builtin_flm_bundle import extract_builtin_flm
+            payload = extract_builtin_flm(algorithm)
+        else:
+            return ()
+        # This checks the whole table, including ordering, alignment and the
+        # terminator. A bad entry beyond the selected device is not a size variant.
+        base, capacity, page, _, physical = flash_device_geometry(payload)
+    except (OSError, ValueError):
+        return ()
+    size = algorithm.flash_size
+    if (base != algorithm.flash_start or not 0 < size < capacity or physical != sectors
+            or page <= 0 or size % page):
+        return ()
+    prefix = tuple((offset, width) for offset, width in physical if offset < size)
+    offset, width = prefix[-1]
+    return prefix if (size - offset) % width == 0 else ()
+
+
+def algorithm_regions(
+    algorithm: object, name: str, *, pack_flm: Optional[Path] = None,
+) -> list[MemoryRegion]:
     """Use only complete, aligned FLM sector ranges; never invent a last sector."""
     start = int(algorithm.flash_start)
     size = int(algorithm.flash_size)
     sectors = tuple(algorithm.sector_sizes)
+    if sectors and sectors[0][0] == 0 and sectors[-1][0] >= size > 0:
+        sectors = _verified_sector_prefix(algorithm, sectors, pack_flm)
     if size <= 0 or not sectors or sectors[0][0] != 0:
         return [MemoryRegion(name, start, size, True, True, None)]
     regions = []

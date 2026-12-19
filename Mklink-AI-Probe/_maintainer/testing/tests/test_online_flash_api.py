@@ -2355,6 +2355,132 @@ def test_builtin_flm_does_not_claim_a_truncated_tail_as_a_sector():
     ]
 
 
+@pytest.mark.parametrize("capacity, expected", [
+    (0x10000, [(0, 0x10000, 0x4000)]),
+    (0x20000, [(0, 0x10000, 0x4000), (0x10000, 0x10000, 0x10000)]),
+    (0x40000, [(0, 0x10000, 0x4000), (0x10000, 0x10000, 0x10000),
+               (0x20000, 0x20000, 0x20000)]),
+])
+def test_shared_flm_uses_only_complete_sectors_of_exact_device(tmp_path, capacity, expected):
+    from dataclasses import replace
+    from test_flm_compiler import flm_fixture
+
+    base = 0x08000000
+    table = ((0, 0x4000), (0x10000, 0x10000), (0x20000, 0x20000), (0x80000, 0x10000))
+    data = flm_fixture(size=0x100000, geometry=table)
+    item = _algorithm(tmp_path, "shared.flm", base, capacity)
+    Path(item.builtin_blob_path).write_bytes(data)
+    item = replace(item, builtin_blob_sha256=hashlib.sha256(data).hexdigest(), sector_sizes=table)
+    regions = algorithm_regions(item, "flash")
+    assert [(r.start - base, r.length, r.sector_size) for r in regions] == expected
+    assert regions[-1].end == base + capacity
+    assert item.sector_sizes == table
+
+
+@pytest.mark.parametrize("failure", [
+    "changed-blob", "missing-blob", "wrong-table", "wrong-base", "partial-sector",
+    "partial-page", "bad-tail", "no-terminator", "no-source", "absolute-offset",
+])
+def test_shared_flm_never_hides_invalid_geometry(tmp_path, failure):
+    from dataclasses import replace
+    from test_flm_compiler import flm_fixture
+
+    table = ((0, 512), (2048, 1024))
+    if failure == "bad-tail":
+        table += ((4096, 1024),)
+    data = flm_fixture(geometry=table, terminator=failure != "no-terminator",
+                       page=768 if failure == "partial-page" else 128)
+    item = _algorithm(tmp_path, "shared.flm", 0x08000000, 2048)
+    path = Path(item.builtin_blob_path)
+    path.write_bytes(data)
+    item = replace(item, builtin_blob_sha256=hashlib.sha256(data).hexdigest(), sector_sizes=table)
+    if failure == "missing-blob":
+        path.unlink()
+    elif failure == "changed-blob":
+        path.write_bytes(data + b"changed")
+    elif failure == "wrong-table":
+        item = replace(item, sector_sizes=((0, 256), (2048, 1024)))
+    elif failure == "wrong-base":
+        item = replace(item, flash_start=0x08000200)
+    elif failure == "partial-sector":
+        item = replace(item, flash_size=1920)
+    elif failure == "no-source":
+        item = replace(item, builtin_blob_path=None)
+    elif failure == "absolute-offset":
+        item = replace(item, sector_sizes=((0x08000000, 512),))
+    assert algorithm_regions(item, "flash") == [
+        MemoryRegion("flash", item.flash_start, item.flash_size, True, True, None),
+    ]
+
+
+@pytest.mark.parametrize("selection", ["auto", "algorithm_id", "algorithm_ids"])
+def test_smaller_device_shared_flm_inspect_and_job(app, services, tmp_path, monkeypatch, selection):
+    from dataclasses import replace
+    from test_flm_compiler import flm_fixture
+
+    data = flm_fixture(size=0x100000, page=2048, geometry=((0, 2048), (0x80000, 4096)))
+    base = 0x08000000
+    item = _algorithm(tmp_path, "shared.flm", base, 0x80000, default=True)
+    Path(item.builtin_blob_path).write_bytes(data)
+    item = replace(item, builtin_blob_sha256=hashlib.sha256(data).hexdigest(),
+                   sector_sizes=((0, 2048), (0x80000, 4096)))
+    _use_daplink_target(services, [item], monkeypatch)
+    monkeypatch.setattr("mklink.cmsis_dap.builtin_flm_bundle.discover_builtin_flm_algorithms",
+                        lambda _part: [item])
+    services.target_memory_provider = default_target_memory_provider
+    services.image_inspector = ImageInspector(snapshot_root=tmp_path / "images")
+    chosen = {} if selection == "auto" else {
+        selection: item.algorithm_id if selection == "algorithm_id" else [item.algorithm_id],
+    }
+    def inspect(address):
+        response = request(app, "POST", "/api/online-flash/images/inspect",
+                           data={"part_number": "DEVICE_A", "base_address": hex(address), **chosen},
+                           files={"file": ("end.bin", b"test")})
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    outside = inspect(base + 0x80000)
+    assert outside["preview_only"] and not outside["sector_operations_available"]
+    checked = inspect(base + 0x80000 - 4)
+    assert checked["sector_operations_available"] and not checked["validation_message"]
+    assert checked["sectors"] == [{"address": base + 0x7f800, "size": 2048}]
+    job = {"actions": ["connect", "erase", "program", "verify", "disconnect"],
+           "image_id": checked["image_id"], "probe_id": "mk", "target_part": "DEVICE_A", **chosen}
+    for sectors in ([], [base + 0x7f800, base + 0x80000]):
+        assert request(app, "POST", "/api/online-flash/jobs",
+                       json={**job, "sector_addresses": sectors}).status_code == 422
+    response = request(app, "POST", "/api/online-flash/jobs",
+                       json={**job, "sector_addresses": [base + 0x7f800]})
+    assert response.status_code == 200, response.text
+    assert len(services.job_manager.started) == 1
+    assert services.job_manager.started[0].custom_flm_regions == ((base, 0x80000),)
+
+
+@pytest.mark.parametrize("changed", [False, True])
+def test_selected_pack_shared_flm_validates_extracted_bytes(
+    services, explicit_algorithms, monkeypatch, tmp_path, changed,
+):
+    from dataclasses import replace
+    from test_flm_compiler import flm_fixture
+
+    path = tmp_path / "shared.flm"
+    data = flm_fixture(flash=0x1000, size=0x2000, geometry=((0, 512), (0x1000, 1024)))
+    path.write_bytes(data + b"changed" if changed else data)
+    explicit_algorithms[0] = replace(explicit_algorithms[0], source_kind="installed-pack",
+        custom_path=None, custom_sha256=None, pack_path="selected.pack", sector_sizes=(),
+        payload_sha256=hashlib.sha256(data).hexdigest())
+    monkeypatch.setattr("mklink.cmsis_dap.algorithm_catalog.extract_algorithm", lambda *_: path)
+    # The minimal ELF fixture has no program headers for pyOCD's loader.
+    # Keep the descriptor and digest checks against the actual fixture bytes.
+    from types import SimpleNamespace
+    monkeypatch.setattr("mklink.cmsis_dap.custom_flm._parse_flm", lambda _: SimpleNamespace(
+        flash_start=0x1000, flash_size=0x2000, page_size=128, sector_sizes=((0, 512), (0x1000, 1024))))
+    regions, _, _ = _target_flash_configuration(services, "DEVICE_A", algorithm_ids=["internal"])
+    assert [(r.start, r.length, r.sector_size) for r in regions] == [
+        (0x1000, 0x1000, None if changed else 512),
+    ]
+
+
 def test_overlapping_builtin_flms_require_one_matching_geometry_and_job_selection(
     app, services, tmp_path, monkeypatch,
 ):

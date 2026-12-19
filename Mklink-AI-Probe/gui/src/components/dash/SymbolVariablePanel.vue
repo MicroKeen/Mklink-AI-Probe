@@ -331,7 +331,7 @@ import { frontendFetch as fetch } from '../../lib/frontendControl'
 
 import type { SemanticExecutionContext } from '../../lib/frontendControl'
 
-import { computed, nextTick, onMounted, onUnmounted, reactive, ref, shallowRef, watch } from 'vue'
+import { computed, inject, nextTick, onMounted, onUnmounted, reactive, ref, shallowRef, watch } from 'vue'
 import { trackedSymbolPending, reloadTrackedSymbolSource } from '../../lib/trackedSymbolSource'
 import { flushWatchProfile, useWatchProfile } from '../../composables/useWatchProfile'
 import { Activity, ChevronDown, ChevronRight, Code2, Eye, EyeOff, LoaderCircle, RefreshCw, X } from '@lucide/vue'
@@ -355,6 +355,7 @@ import { API_BASE } from '../../lib/runtimeEndpoint'
 import { DESKTOP_SETTINGS_STORAGE_KEY, isSymbolFilePath, isSameFileSourcePath, loadDesktopSettings, saveDesktopSettings } from '../../lib/desktopSettings'
 import { useWatchSectionSizes } from '../../composables/useWatchSectionSizes'
 import { domainAction, pathArg, pathsArg, boolArg, requireDomain, type DomainArgs } from '../../lib/domainActions'
+import { workbenchCaptureKey } from '../../lib/workbenchCapture'
 import { useBinaryStream } from '../../composables/useBinaryStream'
 
 const props = withDefaults(defineProps<{
@@ -386,7 +387,9 @@ const emit = defineEmits<{
 const catalog = useSymbolCatalog()
 // A variables-only card subscribes to the same backend acquisition stream.
 // It owns a small display buffer and never starts or stops the producer.
-const valueStream = props.subscribeValues ? useBinaryStream('superwatch', { capacity: 128, channelCount: 1 }) : null
+const valueStream = props.subscribeValues ? useBinaryStream('superwatch', {
+  capacity: 128, channelCount: 1, createWorker: inject(workbenchCaptureKey, null)?.openDecoder,
+}) : null
 const sampledValues = shallowRef<Record<string, number | boolean>>({})
 const latestValues = computed(() => props.subscribeValues ? sampledValues.value : props.latestValues)
 if (valueStream) {

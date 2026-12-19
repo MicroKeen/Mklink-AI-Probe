@@ -1,8 +1,10 @@
 import fs from 'node:fs'
 import path from 'node:path'
+import { runInNewContext } from 'node:vm'
 import { flushPromises, mount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { nextTick, shallowRef } from 'vue'
+import { nextTick, ref, shallowRef } from 'vue'
+import { provideWorkbenchCapture } from '../../lib/workbenchCapture'
 import WaveformViewer from './WaveformViewer.vue'
 import { formatWatchValue } from '../../lib/formatWatchValue'
 import { displayError, requestError } from '../../lib/requestError'
@@ -242,6 +244,9 @@ window.__rttTestProbe = {
   visibleTimeRange: function() { return getVisibleTimeRange(); },
   binaryEnvelope: function() { return binaryEnvelope; },
   drawChart: drawChart,
+  drawMinimap: drawMinimap,
+  updateWatchTable: updateWatchTable,
+  frameCount: function() { return panelFrameIds.size; },
   addSuperwatchName: superwatchAddName
 };`)
   if (panelId) {
@@ -446,6 +451,20 @@ describe('WaveformViewer VOFA binary transport', () => {
     expect(mocks.schedulerInstances[0].start).toHaveBeenCalledOnce()
     wrapper.unmount()
     expect(mocks.binary.stop).toHaveBeenCalledOnce()
+  })
+
+  it('releases the last binary snapshot after CSV export', async () => {
+    const historySnapshot = shallowRef<{ requestId: number } | null>(null)
+    const releaseHistorySnapshot = vi.fn(() => { historySnapshot.value = null })
+    mocks.useBinaryStream.mockReturnValue({ ...mocks.binary, historySnapshot, releaseHistorySnapshot })
+    const wrapper = mount(WaveformViewer, { props: { mode: 'SuperWatch', deviceConnected: true } })
+    try {
+      await flushPromises()
+      historySnapshot.value = { requestId: 42 }
+      await nextTick()
+      expect(releaseHistorySnapshot).toHaveBeenCalledWith(42)
+      expect(historySnapshot.value).toBeNull()
+    } finally { wrapper.unmount() }
   })
 
   it('exposes timestamped numeric signals from the existing stream without changing config or adding acquisition', async () => {
@@ -1281,6 +1300,27 @@ describe('WaveformViewer VOFA binary transport', () => {
     } finally { runtime.cleanup() }
   })
 
+  it('does not rewrite display preferences for every incoming SuperWatch summary', async () => {
+    const setItem = vi.fn()
+    vi.stubGlobal('localStorage', { getItem: () => null, setItem })
+    const runtime = await loadRttViewerRuntime('SuperWatch', 50000)
+    try {
+      runtime.viewer.configureBinaryChannels([{ name: 'speed' }])
+      setItem.mockClear()
+      for (let i = 1; i <= 50; i++) {
+        runtime.viewer.acceptBinarySummary({
+          sequence: BigInt(i), timestampNs: BigInt(i * 1000000),
+          collectedItemCount: 1, bufferedItemCount: i, channelCount: 1,
+          latestTimeMs: i, bufferStartMs: 0, bufferEndMs: i, latestValues: Float32Array.of(i).buffer,
+        }, [{ name: 'speed' }])
+      }
+      expect(setItem).not.toHaveBeenCalled()
+      runtime.viewer.configureBinaryChannels([{ name: 'torque' }])
+      expect(setItem).toHaveBeenCalledTimes(1)
+      expect(JSON.parse(setItem.mock.calls[0]![1]).channels[0].name).toBe('speed')
+    } finally { runtime.cleanup() }
+  })
+
   it('keeps a paused zoom span after a fresh acquisition grows beyond that span', async () => {
     const runtime = await loadRttViewerRuntime('SuperWatch', 50000)
     try {
@@ -1764,7 +1804,8 @@ describe('VOFA viewer hot path source guard', () => {
 
   it('routes waveform API calls through the runtime-selected backend origin', () => {
     expect(componentSource).toContain("import { API_BASE } from '../../lib/runtimeEndpoint'")
-    expect(componentSource).toContain('fetch(`${API_BASE}/api/dash/${')
+    expect(componentSource).toContain('createStatusPoller(')
+    expect(componentSource).toContain('`${API_BASE}/api/dash/${')
     expect(componentSource).toContain('apiBase: API_BASE')
     expect(source).toContain("var API_BASE = CONFIG.apiBase || '';")
     expect(source).toContain("var API_CTRL = API_BASE + '/api/dash/'")
@@ -2843,6 +2884,75 @@ describe('VOFA viewer hot path source guard', () => {
     expect(source).toContain('viewerResizeObserver.disconnect();')
     expect(source).toContain('viewerAbortController.abort();')
     expect(source).toContain('binaryViewer.dispose = disposeViewer;')
+  })
+
+  it('detaches the populated trigger selector and its listener when a panel closes', async () => {
+    const runtime = await loadRttViewerRuntime('SuperWatch', 100, undefined, 'trigger-release')
+    try {
+      runtime.viewer.configureBinaryChannels([{ name: 'A' }, { name: 'B' }])
+      const source = runtime.wrapper.get('#trigger-source').element as HTMLSelectElement
+      source.value = 'A'
+      source.dispatchEvent(new Event('change'))
+      expect(runtime.probe.trigger.source).toBe('A')
+      runtime.viewer.dispose()
+      expect(source.parentNode).toBeNull()
+      source.value = 'B'
+      source.dispatchEvent(new Event('change'))
+      expect(runtime.probe.trigger.source).toBe('A')
+    } finally { runtime.cleanup() }
+  })
+
+  it('reuses both canvases between frames and resizes them when pixel density changes', async () => {
+    vi.stubGlobal('devicePixelRatio', 1)
+    const runtime = await loadRttViewerRuntime('SuperWatch')
+    const plot = document.getElementById('chart') as HTMLCanvasElement
+    const overview = document.getElementById('minimap-canvas') as HTMLCanvasElement
+    const observer = new MutationObserver(() => {})
+    function draw() {
+      runtime.probe.drawChart()
+      runtime.probe.drawMinimap()
+    }
+    try {
+      draw()
+      for (const surface of [plot, overview]) {
+        observer.observe(surface, { attributes: true, attributeFilter: ['width', 'height', 'style'] })
+      }
+      for (let i = 0; i < 20; i++) draw()
+      expect(observer.takeRecords()).toHaveLength(0)
+      vi.stubGlobal('devicePixelRatio', 1.5)
+      draw()
+      for (const surface of [plot, overview]) {
+        expect([surface.width, surface.height]).toEqual([1200, 600])
+      }
+      expect(observer.takeRecords()).toHaveLength(4)
+      draw()
+      expect(observer.takeRecords()).toHaveLength(0)
+    } finally { observer.disconnect(); runtime.cleanup() }
+  })
+
+  it('keeps watch controls and the current drag across samples without retaining canceled frames', async () => {
+    const runtime = await loadRttViewerRuntime()
+    try {
+      runtime.viewer.configureBinaryChannels([{ name: 'A' }])
+      const header = document.querySelector<HTMLElement>('#watch-table th[data-col="name"]')!
+      const toggle = document.querySelector('#watch-columns-menu input')
+      const initial = runtime.probe.frameCount()
+      header.querySelector('.watch-col-resizer')!.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, clientX: 100 }))
+      for (let i = 1; i <= 50; i++) {
+        document.dispatchEvent(new MouseEvent('mousemove', { clientX: 100 + i }))
+        runtime.probe.updateWatchTable()
+      }
+      expect(header.classList.contains('resizing')).toBe(true)
+      expect(runtime.probe.frameCount()).toBe(initial + 1)
+      document.dispatchEvent(new MouseEvent('mouseup'))
+      expect(runtime.probe.frameCount()).toBe(initial)
+      expect(header.isConnected).toBe(true)
+      expect(document.querySelector('#watch-columns-menu input')).toBe(toggle)
+      expect(header.style.width).toBe(runtime.probe.serializeState().watchColumns.name.width + 'px')
+      vi.stubGlobal('innerWidth', 560)
+      runtime.probe.updateWatchTable()
+      expect(document.querySelector('#watch-table th[data-col="type"]')?.classList.contains('watch-col-hidden')).toBe(true)
+    } finally { runtime.cleanup() }
   })
 
   it('stops an active watch-column resize when the viewer is disposed', async () => {
@@ -4385,6 +4495,81 @@ describe('VOFA viewer typed-ring runtime', () => {
 
 
 describe('independent semantic waveform panels', () => {
+  it('routes one live toolbar across focus, pause, replay and closing the first plot', async () => {
+    const posts: string[] = []
+    let state = 'running'
+    const request = vi.fn(async (url, opts) => {
+      if (opts?.method === 'POST') {
+        const action = String(url).split('/').pop()!
+        posts.push(action)
+        if (action === 'stop') state = 'stopped'
+        if (action === 'start') state = 'running'
+      }
+      return new Response(JSON.stringify({ state, interval: 0.001, items: [] }))
+    })
+    const main = await loadRttViewerRuntime('SuperWatch', 100, request, 'main')
+    const ids = ref(['a', 'b']), reading = ref('')
+    const app = mount({
+      components: { WaveformViewer },
+      setup() {
+        const host = ref<HTMLElement | null>(null)
+        const tools = provideWorkbenchCapture(host, reading)
+        return { host, ids, tools }
+      },
+      template: '<main><div class="bar" ref="host"></div><article v-for="id in ids" :key="id"><span class="tools" :ref="el => tools(id, el)"></span><WaveformViewer :panel-id="id" mode="SuperWatch" :device-connected="true"/></article></main>',
+    })
+    try {
+      const viewers = (window as any).__waveformViewers
+      for (const root of app.findAll('.waveform-viewer')) {
+        root.get('script').element.dispatchEvent(new Event('load'))
+        const script = root.findAll('script').at(-1)!.element as any
+        ;(window as any).__mklinkCreateWaveformViewer(script.__mklinkContext.config, root.element)
+      }
+      await flushPromises()
+      expect(app.findAll('#control-toolbar')).toHaveLength(1)
+      expect(app.findAll('.tools .watch-more')).toHaveLength(2)
+      expect(app.find('article #btn-start').exists()).toBe(false)
+      await app.get('.bar #btn-pause').trigger('click')
+      expect([viewers.a, viewers.b, main.viewer].map(v => v.getDisplayState().paused)).toEqual([true, true, false])
+      expect(posts).toEqual([])
+      await app.get('.bar #interval-input').setValue('0.003')
+      reading.value = 'b'
+      await nextTick()
+      viewers.b.updateAcquisitionStatus({state: 'running', interval: 0.001})
+      expect((app.get('.bar #interval-input').element as HTMLInputElement).value).toBe('0.003')
+      await app.get('.bar #btn-pause').trigger('click')
+      expect(viewers.a.getDisplayState().paused || viewers.b.getDisplayState().paused).toBe(false)
+      await app.get('.bar #btn-apply-interval').trigger('click')
+      await flushPromises()
+      expect(posts).toEqual(['interval'])
+      reading.value = ''
+      const a = app.get('article .waveform-viewer').element
+      const control = vi.fn()
+      viewers.a.beginReplay({ duration: 1, rows: 2, channels: [{ name: 'offline' }] }, control)
+      a.dispatchEvent(new CustomEvent('mklink:replay', {detail: {channels:['offline']}}))
+      await nextTick()
+      await app.get('article #btn-stop').trigger('click')
+      expect(control).toHaveBeenCalledWith('stop')
+      await app.get('.bar #btn-pause').trigger('click')
+      expect(viewers.b.getDisplayState().paused).toBe(true)
+      expect(control).not.toHaveBeenCalledWith('toggle')
+      viewers.a.endReplay()
+      a.dispatchEvent(new CustomEvent('mklink:replay', {detail: {channels:null}}))
+      await nextTick()
+      expect(viewers.a.getDisplayState().paused).toBe(true)
+      ids.value = ['b']
+      await nextTick()
+      await app.get('.bar #btn-stop').trigger('click')
+      await flushPromises()
+      await app.get('.bar #btn-start').trigger('click')
+      await flushPromises()
+      expect(posts).toEqual(['interval', 'stop', 'start'])
+      ids.value = []
+      await nextTick()
+      expect(app.find('#control-toolbar').exists()).toBe(false)
+    } finally { app.unmount(); main.cleanup() }
+  })
+
   it('follows shared group moves while retaining unrelated local splits across restore', async () => {
     const { viewer, cleanup } = await loadRttViewerRuntime('SuperWatch', 100, undefined, 'flex-watch')
     try {
@@ -4599,11 +4784,14 @@ it('cancels a deferred viewer script after unmount instead of registering a deta
   wrapper.unmount()
   expect((script as any).__mklinkContext.cancelled).toBe(true)
   expect(host.childElementCount).toBe(0)
-  const current = vi.spyOn(document, 'currentScript', 'get').mockReturnValue(script)
-  try {
-    expect(() => new Function(viewerSource).call(window)).not.toThrow()
-    expect((window as any).__waveformViewers['pending-panel']).toBeUndefined()
-  } finally { current.mockRestore() }
+  // Run as a classic script. Wrapping the source in a function hides global var leaks.
+  const globals = { document: { currentScript: script }, __waveformViewers: {} }
+  const page = Object.assign(globals, { window: globals })
+  runInNewContext(viewerSource, page)
+  runInNewContext(viewerSource, page)
+  expect(page).not.toHaveProperty('viewerContext')
+  expect(page.__waveformViewers).not.toHaveProperty('pending-panel')
+  expect(page).toHaveProperty('__mklinkCreateWaveformViewer', expect.any(Function))
 })
 
 

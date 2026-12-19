@@ -52,16 +52,19 @@ class MuxWatchSession:
     NARROW_BATCH_CAPABILITY = 1 << 10
     NARROW_BATCH_START = 0x33
 
-    def __init__(self, transport, regions, period, *, fastest=False, wait_after_sample=False):
+    def __init__(self, transport, regions, period, *, fastest=False, wait_after_sample=False,
+                 word_read_ranges=()):
         from mklink.dump_memory import validate_dump_regions
         validate_dump_regions(regions)
         self.transport = transport
-        self.regions = regions
+        self.regions = tuple((address, size) for address, size in regions)
+        self.word_read_ranges = tuple(word_read_ranges)
         self.parts = [(index, address+offset, min(128, size-offset))
                       for index, (address, size) in enumerate(regions)
                       for offset in range(0, size, 128)]
         if not self.parts or len(self.parts) > 15:
             raise MuxWatchCapacityError('Multiplex watch allows 15 regions of at most 128 bytes; select fewer/smaller variables')
+        self._original_parts = self.parts
         self._batch_size = sum(n for _, _, n in self.parts)
         self._word_batch = 4 <= self._batch_size <= 64 and self._batch_size % 4 == 0
         if not math.isfinite(period) or period < 0:
@@ -108,6 +111,11 @@ class MuxWatchSession:
             raise RuntimeError('SuperWatch requires MUX sampling capabilities 0x618')
         self.timing = None
         self._narrow_batch = False
+        self.parts = self._original_parts
+        if (self.word_read_ranges and not self.register_regions
+                and len(self.parts) == len(self.regions)):
+            from mklink.watch_layout import word_parts
+            self.parts = word_parts(self.parts, self.word_read_ranges)
         # Select before any target command. HELLO support alone must never
         # enable new event widths for an old/ordinary START subscription.
         narrow = bool(self.transport.capabilities & self.NARROW_BATCH_CAPABILITY
@@ -217,12 +225,7 @@ class MuxWatchSession:
                     if packed:
                         result.append(PackedWatchSample(self._timestamp(timestamp), event, offset+4, self._take_break()))
                         continue
-                    cursor = offset+4
-                    regions = []
-                    for index, (_, length) in enumerate(self.regions):
-                        regions.append((index, event[cursor:cursor+length]))
-                        cursor += length
-                    result.append(self._frame(timestamp, regions))
+                    result.append(self._frame(timestamp, self._split_regions(event, offset + 4)))
                 continue
             timestamp = struct.unpack_from('<I', event, 2)[0]
             if index == 0:
@@ -238,12 +241,12 @@ class MuxWatchSession:
             self._pending.append(event[6:])
             if len(self._pending) != len(self.parts):
                 continue
-            regions = [bytearray() for _ in self.regions]
-            for (logical, _, _), data in zip(self.parts, self._pending):
-                regions[logical].extend(data)
+            # Parts are always in logical byte order. A physical read may
+            # span several logical regions or a long region may span parts.
+            payload = b''.join(self._pending)
             self._pending = []
             self._read_failure_since = None
-            result.append(self._frame(timestamp, [(i, bytes(data)) for i, data in enumerate(regions)]))
+            result.append(self._frame(timestamp, self._split_regions(payload, 0)))
         # A live dashboard that already sampled this layout keeps its subscription
         # across temporary target access failures. Reset generations qualify anew.
         if (self._read_failure_since is not None
@@ -257,6 +260,13 @@ class MuxWatchSession:
                 f'SuperWatch target read failed continuously (status 5); no valid sample for {seconds}s.'
             )
         return result
+
+    def _split_regions(self, payload, cursor):
+        regions = []
+        for index, (_, size) in enumerate(self.regions):
+            regions.append((index, payload[cursor:cursor + size]))
+            cursor += size
+        return regions
 
     def _frame(self, timestamp, regions):
         return {'format': 'mux', 'timestamp_us': self._timestamp(timestamp),
