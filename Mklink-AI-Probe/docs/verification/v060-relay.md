@@ -6,6 +6,8 @@
 
 ## 验证结果
 
+首次 PR 检查发现 Skill 入口超出 4,500 字符预算，且公共 README 引用了用户安装包不含的服务端文档。将中继路由移到按需加载的触发词文档，公共 README 只保留用户说明。反馈队列、Skill 包边界与远程文档合计 107 项复测通过，其中 10 项远程文档已计入下表。
+
 | 项目 | 方法与结果 |
 | --- | --- |
 | Python | Windows Python 3.14.5，最终 214 项通过。覆盖 4 个 relay 测试文件、runtime proxy/MCP、remote MCP/GUI sessions/service/direct only/docs/GUI bridge/STCP/protocol、desktop runtime。另有 3 项依赖隔离测试通过，验证普通 remote 与 MCP 独立安装。首次并行回归遇到尚未写入的用户文档链接，补齐后复测通过。 |

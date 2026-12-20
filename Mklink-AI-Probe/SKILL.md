@@ -86,7 +86,6 @@ description: 使用 MKLink/MicroLink 调试目标 MCU，通过实板信号和事
 | Modbus、RS485、点表 | [Modbus](references/commands-modbus.md) |
 | UART、串口 profile | [串口](references/commands-serial.md) |
 | VPN/局域网 Site Agent | [直连远程](references/commands-remote.md) |
-| 公网协助、个人用量、AI 读取已授权预览 | [中继只读预览](references/relay.md) |
 | Web/桌面应用 | [本地 Web GUI/API](references/commands-remote-gui.md) |
 | U 盘/桌面 HTML 快速入口 | [Web 入口](references/web-entry.md) |
 | Windows USB 端口名称 | [端口命名](references/windows-port-names.md) |
