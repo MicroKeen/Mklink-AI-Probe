@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any, Mapping, TypedDict
 from urllib.parse import urlsplit
 
+from mklink.remote.capabilities import canonical_operation
 from mklink.remote.protocol import (
     Capability,
     Handshake,
@@ -60,7 +61,11 @@ def _open_socket(url, timeout):
         raise
 
 
-class FlashResult(TypedDict):
+class _JobReceipt(TypedDict, total=False):
+    request_id: str
+
+
+class FlashResult(_JobReceipt):
     state: str
     result: Mapping[str, Any] | None
 
@@ -165,7 +170,7 @@ def _handshake_from_mapping(value: Any) -> Handshake:
     try:
         capabilities = {
             str(name): Capability(
-                available=bool(item["available"]),
+                available=item["available"] is True,
                 version=str(item.get("version", "1")),
                 detail=str(item["detail"]) if item.get("detail") is not None else None,
             )
@@ -191,6 +196,8 @@ def _handshake_from_mapping(value: Any) -> Handshake:
 
 class RemoteClient:
     """Thread-safe public RPC client with mandatory version negotiation."""
+
+    _upload_chunk_cap: int | None = None
 
     def __init__(
         self,
@@ -302,21 +309,44 @@ class RemoteClient:
         with self._lock:
             if self._negotiated is None or self._websocket is None:
                 raise RemoteConnectionError("Remote client isn't connected")
+            if method in ("breakpoint.list", "memory.regions"):
+                descriptor = self._negotiated.capabilities.get("target.inspect")
+                if descriptor is None or not descriptor.available or descriptor.version != "1":
+                    raise RemoteConnectionError("Site does not support target.inspect v1")
             if method == 'offline.deploy':
                 descriptor = self._negotiated.capabilities.get('flash.offline')
                 if descriptor is not None and str(descriptor.version) != '2':
                     raise RemoteConnectionError('Remote service does not support journaled deployment; update it before deploying')
-                params = dict(params)
-                params.setdefault('request_id', uuid.uuid4().hex)
+            # RPC sequence numbers belong to one socket. Request IDs must survive a
+            # lost reply and a new, explicitly approved session on the same probe.
+            jobs = self._negotiated.capabilities.get("runtime.jobs")
+            online = canonical_operation(method) in {
+                "flash.program", "flash.erase_chip", "flash.erase_sector", "target.reset",
+            }
+            request_id = None
+            if method == "offline.deploy" or (online and jobs is not None and jobs.available):
+                if "request_id" not in params:
+                    params["request_id"] = uuid.uuid4().hex
+                request_id = params["request_id"]
+                if not isinstance(request_id, str) or not 1 <= len(request_id) <= 128 or not request_id.isprintable():
+                    raise ValueError("Supply a stable request_id of 1 to 128 printable characters")
             try:
-                return self._exchange_locked(method, params)
+                result = self._exchange_locked(method, params)
             except RemoteClientError as error:
-                if method == 'offline.deploy':
-                    error.request_id = params['request_id']
+                if isinstance(error, RemoteConnectionError):
+                    self._close_locked()
+                if request_id:
+                    error.request_id = request_id
                     if isinstance(error, RemoteProtocolError):
-                        error.data.setdefault('request_id', params['request_id'])
-                    error.args = (str(error) + '; query request_id=' + str(params['request_id']) + '; do not replay',)
-                raise
+                        error.data["request_id"] = request_id
+                    error.args = (f"{error}. Query jobs.status with request_id={request_id}. Do not replay.",)
+                if method != "flash.program" or not isinstance(error, RemoteConnectionError):
+                    raise
+                # Even send() may fail after bytes reached the peer.
+                result = FlashResult(state="completion-unknown", result=None)
+            if request_id and method == "flash.program" and result["state"] == "completion-unknown":
+                result["request_id"] = request_id
+            return result
 
     def job_status(self, *, job_id=None, request_id=None):
         """Read a retained task without submitting or replaying target work."""
@@ -347,47 +377,48 @@ class RemoteClient:
         )
         try:
             websocket.send(payload)
-        except Exception as exc:
-            self._close_locked()
-            if method == "flash.program":
-                return FlashResult(state="cancelled-before-start", result=None)
-            raise RemoteConnectionError("Remote connection closed during RPC") from exc
-        try:
             raw = websocket.recv(
-                timeout=self._flash_timeout if method == "flash.program" else self._timeout
+                timeout=self._flash_timeout if canonical_operation(method) == "flash.program" else self._timeout
             )
         except Exception as exc:
-            self._close_locked()
-            if method == "flash.program":
-                return FlashResult(state="completion-unknown", result=None)
             raise RemoteConnectionError("Remote connection closed during RPC") from exc
         if not isinstance(raw, str):
             raise RemoteConnectionError("Remote agent returned a non-text RPC response")
         try:
             response = json.loads(raw)
-        except json.JSONDecodeError as exc:
+        except (ValueError, RecursionError) as exc:
             raise RemoteConnectionError("Remote agent returned invalid JSON") from exc
-        if not isinstance(response, Mapping) or response.get("id") != request_id:
+        if (not isinstance(response, Mapping) or response.get("jsonrpc") != JSONRPC_VERSION
+                or type(response.get("id")) is not int or response["id"] != request_id):
             raise RemoteConnectionError("Remote agent returned a mismatched response")
-        error = response.get("error")
-        if isinstance(error, Mapping):
+        if "error" in response:
+            error = response["error"]
+            if ("result" in response or not isinstance(error, Mapping)
+                    or type(error.get("code")) is not int or not isinstance(error.get("message"), str)):
+                raise RemoteConnectionError("Remote agent returned an invalid error response")
             if method == "flash.program":
+                data = error.get("data")
+                if isinstance(data, Mapping) and data.get("state") == "unknown":
+                    return FlashResult(state="completion-unknown", result=dict(error))
                 return FlashResult(state="failed", result=dict(error))
             raise RemoteProtocolError(
-                int(error.get("code", -32000)),
-                str(error.get("message", "Remote operation failed")),
+                error["code"], error["message"],
                 data=error.get("data") if isinstance(error.get("data"), Mapping) else None,
             )
         if "result" not in response:
             raise RemoteConnectionError("Remote agent returned an incomplete response")
         if method == "flash.program":
             result = response["result"]
-            if result is not None and not isinstance(result, Mapping):
+            if (not isinstance(result, Mapping) or not result
+                    or any(type(result[key]) is not bool for key in ("success", "verified")
+                           if key in result and result[key] is not None)):
                 raise RemoteConnectionError("Remote agent returned an invalid flash result")
-            return FlashResult(
-                state="succeeded",
-                result=dict(result) if isinstance(result, Mapping) else None,
-            )
+            if result.get("success") is False or (
+                    params.get("verify", True) and result.get("verified") is False):
+                return FlashResult(state="failed", result=dict(result))
+            if not any(value is not None for value in result.values()):
+                raise RemoteConnectionError("Remote agent returned an empty flash receipt")
+            return FlashResult(state="succeeded", result=dict(result))
         return response["result"]
 
     def upload(self, path: Path, *, chunk_size: int | None = None) -> RemoteFile:
@@ -411,14 +442,16 @@ class RemoteClient:
         if not isinstance(opened, Mapping) or not isinstance(opened.get("session_id"), str):
             raise RemoteConnectionError("Remote agent returned an invalid upload session")
         session_id = opened["session_id"]
-        server_limit = int(opened.get("chunk_limit", 64 * 1024))
-        selected_chunk = server_limit if chunk_size is None else int(chunk_size)
-        if selected_chunk <= 0 or selected_chunk > server_limit:
-            raise ValueError("chunk_size must be positive and within the server limit")
-
         offset = 0
         sequence = 0
         try:
+            server_limit = int(opened.get("chunk_limit", 64 * 1024))
+            selected_chunk = server_limit if chunk_size is None else int(chunk_size)
+            cap = getattr(self, "_upload_chunk_cap", None)
+            if cap is not None:
+                selected_chunk = min(selected_chunk, cap)
+            if selected_chunk <= 0 or selected_chunk > server_limit:
+                raise ValueError("chunk_size must be positive and within the server limit")
             with local_path.open("rb") as source:
                 while True:
                     chunk = source.read(selected_chunk)
@@ -459,11 +492,17 @@ class RemoteClient:
     def flash(self, firmware: str, **params: Any) -> FlashResult:
         return self.call("flash.program", firmware=firmware, **params)
 
-    def erase_chip(self) -> bool:
-        return bool(self.call("erase_chip"))
+    def _confirmed_call(self, operation: str, *, confirm: bool, **params: Any) -> Any:
+        """Require a new, explicit confirmation before each modifying helper."""
+        if confirm is not True:
+            raise ValueError("explicit confirmation is required")
+        return self.call(operation, confirm=True, **params)
 
-    def reset(self) -> None:
-        self.call("reset")
+    def erase_chip(self, *, confirm: bool = False) -> bool:
+        return self._confirmed_call("flash.erase_chip", confirm=confirm)
+
+    def reset(self, *, confirm: bool = False) -> None:
+        self._confirmed_call("target.reset", confirm=confirm)
 
     def rtt_start(self, addr: str | None = None, **params: Any) -> dict[str, Any]:
         return self.call("rtt_start", addr=addr, **params)
@@ -507,9 +546,28 @@ class RemoteClient:
             return base64.b64decode(result["__bytes__"], validate=True)
         raise RemoteConnectionError("Remote memory response isn't binary data")
 
-    def write_memory(self, address: int, data: bytes) -> None:
-        self.call(
-            "write_memory",
+    def read_memory_regions(self, regions: list[tuple[int, int]]) -> list[bytes]:
+        """Read up to 16 ordered regions (4096 bytes total) in a single RPC."""
+        from mklink.memory_access import decode_memory_regions, prepare_memory_regions
+        request, pairs = prepare_memory_regions(regions)
+        result = self.call("memory.regions", regions=request)
+        try:
+            return decode_memory_regions(result, pairs)
+        except (KeyError, ValueError, TypeError) as exc:
+            raise RemoteConnectionError("Invalid remote batch response. Command was not retried.") from exc
+
+    def watch_local_symbols(self, axf: str | Path, names: list[str]) -> list[dict]:
+        """Decode a one-shot remote RAM snapshot using matching engineer-side DWARF."""
+        from mklink.remote.local_watch import watch_local_symbols
+
+        # Keep the negotiated session pinned across all reads on older sites.
+        with self._lock:
+            return watch_local_symbols(self, axf, names)
+
+    def write_memory(self, address: int, data: bytes, *, confirm: bool = False) -> None:
+        self._confirmed_call(
+            "memory.write",
+            confirm=confirm,
             address=address,
             data_b64=base64.b64encode(data).decode("ascii"),
         )
@@ -517,8 +575,8 @@ class RemoteClient:
     def read_variable(self, name: str) -> Any:
         return self.call("read_variable", name=name)
 
-    def write_variable(self, name: str, value: int) -> None:
-        self.call("write_variable", name=name, value=value)
+    def write_variable(self, name: str, value: int, *, confirm: bool = False) -> None:
+        self._confirmed_call("variable.write", name=name, value=value, confirm=confirm)
 
     def read_register(self, name: str) -> int:
         return int(self.call("read_register", name=name))
@@ -532,11 +590,26 @@ class RemoteClient:
     def step(self) -> dict[str, Any]:
         return self.call("step")
 
-    def set_breakpoint(self, address: int, slot: int | None = None) -> int:
-        return int(self.call("set_breakpoint", address=address, slot=slot))
+    def list_breakpoints(self) -> dict[str, Any]:
+        """Read the current Cortex-M FPB slots and run state without halting."""
+        return self.call("breakpoint.list")
 
-    def clear_breakpoint(self, slot: int) -> None:
-        self.call("clear_breakpoint", slot=slot)
+    def set_breakpoint(self, address: int, slot: int | None = None, *, confirm: bool = False) -> int:
+        result = self._confirmed_call("breakpoint.set", address=address, slot=slot, confirm=confirm)
+        assigned = result.get("slot") if isinstance(result, Mapping) else None
+        if type(assigned) is not int or assigned < 0 or (slot is not None and assigned != slot):
+            raise RemoteConnectionError("Invalid breakpoint slot response. Check target state before continuing.")
+        return assigned
+
+    def clear_breakpoint(self, slot: int, *, confirm: bool = False) -> None:
+        self._confirmed_call("breakpoint.clear", slot=slot, confirm=confirm)
+
+    def clear_all_breakpoints(self, *, confirm: bool = False) -> int:
+        result = self._confirmed_call("breakpoint.clear_all", confirm=confirm)
+        count = result.get("cleared") if isinstance(result, Mapping) else None
+        if type(count) is not int or count < 0:
+            raise RemoteConnectionError("Invalid breakpoint count response. Check target state before continuing.")
+        return count
 
     def read_core_registers(self) -> dict[str, Any]:
         return self.call("read_core_registers")

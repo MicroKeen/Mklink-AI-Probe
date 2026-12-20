@@ -59,3 +59,87 @@ def test_live_window_close_releases_only_its_remote_client(api):
     assert Client.instances[0].closed
     assert not Client.instances[1].closed
     assert api.get(a).status_code==404
+
+
+@pytest.mark.parametrize("transport", ["lan", "relay"])
+@pytest.mark.parametrize("change", ["session", "token", "revoke", "role", "route"])
+def test_dashboard_identity_and_route_are_bound_to_the_original_live_grant(transport, change):
+    from mklink.remote.relay_api import RelayController
+
+    app = FastAPI()
+    controller = RelayController({}, {})
+    target = {"url": "ws://127.0.0.1:4321", "token": "secret"}
+    control = SimpleNamespace(ready=True, transport=transport, agent=SimpleNamespace(endpoint=lambda: target))
+    link = controller.link = SimpleNamespace(
+        sid="a" * 32, peer="fixture@example.org", site=False, phase="active",
+        check=lambda: None, control=control)
+    install_remote_windows(app, app, client_factory=Client, relay_route=controller.dashboard_route)
+    with TestClient(app) as api:
+        direct = connect(api)
+        assert "peer" not in api.get(direct).json()
+        assert controller.dashboard_route(target["url"], "wrong") is None
+        name = connect(api, target["url"])
+        status = api.get(name).json()
+        assert status["peer"] == link.peer and status["transport"] == transport and status["connected"]
+        assert status["endpoint"] == "" and link.sid not in str(status) and "secret" not in str(status)
+        if change == "session":
+            link.sid = "b" * 32
+        elif change == "token":
+            target["token"] = "replacement"
+        elif change == "revoke":
+            control.ready = False
+        elif change == "role":
+            link.site = True
+        else:
+            control.transport = "relay" if transport == "lan" else "lan"
+        ended = api.get(name).json()
+        assert not ended["connected"] and "peer" not in ended and "transport" not in ended
+        assert "ended" not in ended
+        assert api.get(name + "/api/health").status_code == 410
+        assert api.get(direct).json()["connected"]
+
+
+@pytest.mark.parametrize("reason, normal", [
+    ("local", True), ("stopped", True), ("ended", True),
+    ("disconnected", False), ("expired", False), ("invalid_token", False),
+])
+def test_dashboard_termination_belongs_only_to_its_session(monkeypatch, reason, normal):
+    import asyncio
+    from unittest.mock import AsyncMock
+    from mklink.remote import relay_api
+
+    app = FastAPI()
+    controller = relay_api.RelayController({}, {})
+    target = {"url": "ws://127.0.0.1:4321", "token": "secret"}
+    control = SimpleNamespace(ready=True, transport="relay", agent=SimpleNamespace(endpoint=lambda: target),
+                              request_stop=lambda: None)
+    link = controller.link = SimpleNamespace(
+        sid="a" * 32, peer="fixture@example.org", site=False, phase="active",
+        check=lambda: None, control=control, close=AsyncMock(), keys=None,
+        run=AsyncMock(side_effect=relay_api.RelayError(reason)))
+    install_remote_windows(app, app, client_factory=Client, relay_route=controller.dashboard_route)
+    with TestClient(app) as api:
+        old = connect(api, target["url"])
+        if reason == "local":
+            api.portal.call(controller.stop, "stopped")
+        else:
+            api.portal.call(controller._run, link)
+        # Simulate a fresh grant arriving before the old window's next poll.
+        link.sid = "b" * 32
+        link.connect = AsyncMock()
+        link.run = asyncio.Event().wait
+        monkeypatch.setattr(relay_api, "RelayLink", lambda *a, **kw: link)
+        controller._token = "fixture"
+        api.portal.call(controller.action, "join", {"code": "12345678"})
+        try:
+            fresh = connect(api, target["url"])
+            status = api.get(old).json()
+            assert not status["connected"] and bool(status.get("ended")) == normal
+            assert "peer" not in status and "transport" not in status
+            assert api.get(old + "/api/health").status_code == 410
+            current = api.get(fresh).json()
+            assert current["connected"] and "ended" not in current
+        finally:
+            api.portal.call(controller.stop, "stopped")
+        assert api.get(fresh).json()["ended"]
+        assert bool(api.get(old).json().get("ended")) == normal

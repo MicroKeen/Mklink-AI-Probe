@@ -28,7 +28,7 @@ from .gui_bridge import GuiBridge
 from .protocol import AuthenticationError, ProtocolLimits, RequestEnvelope, error_envelope
 from .relay_protocol import RelayError, require
 from .relay_source import RelaySource
-from .transfer import UploadManager
+from .transfer import RELAY_UPLOAD_CHUNK_BYTES, TransferLimits, UploadManager
 
 # Operation, channel number, strictly increasing message number per direction.
 _HEADER = struct.Struct("!BIQ")
@@ -172,16 +172,17 @@ class RelayAgent:
             return {"url": f"ws://127.0.0.1:{self._port}", "token": self._secret}
         return None
 
-    def _create_dispatcher(self):
+    def _create_dispatcher(self, metered):
         # Each invitation has its own opaque references and upload quota.
         self._uploads = tempfile.TemporaryDirectory(prefix="mklink-relay-")
-        manager = UploadManager(Path(self._uploads.name) / "uploads")
+        limits = TransferLimits(max_chunk_bytes=RELAY_UPLOAD_CHUNK_BYTES) if metered else None
+        manager = UploadManager(Path(self._uploads.name) / "uploads", limits=limits)
         self._dispatcher = OperationDispatcher(
             self._state["project_root"], runtime_probe=self._info["probe_id"],
             runtime_info=self._runtime, upload_manager=manager,
         )
 
-    async def start(self):
+    async def start(self, *, metered=False):
         require(not self._started and not self._closing)
         self._started = True
         try:
@@ -190,7 +191,7 @@ class RelayAgent:
                 await self._source.open(["status"])
                 self._binding = self._identity()
                 self._runtime = dict(self._info, device_generation=self._state.get("device_generation", 0))
-                await SiteAgent._wait_for_lower_level(asyncio.to_thread(self._create_dispatcher))
+                await SiteAgent._wait_for_lower_level(asyncio.to_thread(self._create_dispatcher, metered))
                 self._gui = GuiBridge(self._runtime)
                 self._agent = _Agent(
                     AgentConfig(port=0, token=self._secret, project_root=self._state["project_root"]),

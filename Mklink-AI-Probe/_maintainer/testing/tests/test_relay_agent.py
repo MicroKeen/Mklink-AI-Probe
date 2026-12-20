@@ -96,6 +96,38 @@ def pair(runtime, monkeypatch):
     return running
 
 
+@pytest.mark.parametrize("route, chunks", [("relay", 5), ("lan", 1), (None, 1)])
+def test_engineer_upload_to_old_field_agent_uses_confirmed_route(pair, route, chunks, monkeypatch, tmp_path):
+    from mklink.remote.relay_client import connect_relay
+
+    async def scenario():
+        # The standalone agent in this fixture still offers full 256 KiB chunks.
+        async with pair() as p:
+            sid = "a" * 32
+            window = {"token": "local-test-window"}
+            target = {**p.endpoint, "session_id": sid}
+            if route:
+                target["transport"] = route
+            monkeypatch.setattr(sdk, "running_runtimes", lambda: [window])
+
+            def request(info, method, path, **kwargs):
+                assert info == window and method == "GET"
+                assert path == f"/_runtime/relay/endpoint/{sid}?transport=true"
+                return target
+
+            monkeypatch.setattr(sdk, "request", request)
+            blob = tmp_path / "upload.bin"
+            blob.write_bytes(b"x" * (64 * 1024 + 1))
+            def upload():
+                with connect_relay(sid) as client:
+                    assert client.upload(blob).size == blob.stat().st_size
+                    target["transport"] = "lan" if route == "relay" else "relay"
+                    assert not client.connected
+            await asyncio.to_thread(upload)
+            assert sum(b'"method":"transfer.chunk"' in frame for frame in p.sent) == chunks
+    asyncio.run(scenario())
+
+
 def test_real_sdk_shares_probe_and_preserves_confirmations(pair):
     async def scenario():
         async with pair() as p:

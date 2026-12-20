@@ -251,8 +251,9 @@ def test_relay_requires_exact_approved_loopback_endpoint(monkeypatch, url):
 
 
 @pytest.mark.parametrize("shared", [True, False])
+@pytest.mark.parametrize("lose_reply", [False, True])
 def test_approved_relay_sdk_and_mcp_use_agent_without_hardware_or_fallback(
-        shared, monkeypatch, tmp_path, caplog):
+        shared, lose_reply, monkeypatch, tmp_path, caplog):
     """Real loopback WebSocket and SiteAgent. Only the desktop grant and physical target are simulated."""
     from fastapi import APIRouter, FastAPI, Request
     from fastmcp import Client
@@ -279,7 +280,7 @@ def test_approved_relay_sdk_and_mcp_use_agent_without_hardware_or_fallback(
     app, api = FastAPI(), APIRouter(prefix="/_runtime")
     controller = install_relay(app, api, {}, {})
     app.include_router(api)
-    access = SimpleNamespace(ready=True, agent=None)
+    access = SimpleNamespace(ready=True, agent=None, transport="relay")
     link = SimpleNamespace(site=False, phase="active", sid=sid, control=access, check=lambda: None)
 
     @app.middleware("http")
@@ -326,8 +327,16 @@ def test_approved_relay_sdk_and_mcp_use_agent_without_hardware_or_fallback(
                 client.call("probe.info")
 
     async def exercise():
+        async def deliver(payload):
+            # Close the real engineer socket after the fixture has processed
+            # the job, but before the client gets the successful response.
+            if lose_reply and b'"programmed":false' in payload:
+                await engineer.close()
+                return
+            await engineer.receive(payload)
+
         engineer = RelayAgent(False, {}, {}, lambda payload: field.receive(payload))
-        field = RelayAgent(True, info, state, engineer.receive)
+        field = RelayAgent(True, info, state, deliver)
         await field.start()
         try:
             await engineer.start()
@@ -360,7 +369,12 @@ def test_approved_relay_sdk_and_mcp_use_agent_without_hardware_or_fallback(
                     firmware=str(firmware), site=site), raise_on_error=False)).is_error
                 flashed = await mcp.call_tool("remote_flash", dict(
                     firmware=str(firmware), site=site, confirm=True))
-                assert flashed.data == {"state": "succeeded", "result": {"programmed": False, "fixture": True}}
+                request_id = calls[-1][1]["request_id"]
+                assert len(request_id) == 32
+                if lose_reply:
+                    assert flashed.data == {"state": "completion-unknown", "result": None, "request_id": request_id}
+                else:
+                    assert flashed.data == {"state": "succeeded", "result": {"programmed": False, "fixture": True}}
                 assert [c[0] for c in calls] == ["probe.info", "probe.info", "flash.program"]
                 assert calls[-1][1]["confirm"] is True and calls[-1][2] == calls[-2][2]
                 access.ready = False

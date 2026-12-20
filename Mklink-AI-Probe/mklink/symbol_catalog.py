@@ -836,9 +836,10 @@ class SymbolCatalog:
         ram_ranges: Iterable[tuple[int, int]] = ((0x20000000, 0x40000000),),
         max_leaves_per_root: int = 256,
         project_root: str | None = None,
+        include_map_sources: bool = True,
     ) -> "SymbolCatalog":
         from mklink.watch import MapSourceSnapshot
-        map_source = MapSourceSnapshot.load(axf_path, project_root)
+        map_source = MapSourceSnapshot.load(axf_path, project_root) if include_map_sources else None
         ranges = tuple((int(start), int(end)) for start, end in ram_ranges)
         descriptors: list[SymbolDescriptor] = []
         containers: list[SymbolContainerDescriptor] = []

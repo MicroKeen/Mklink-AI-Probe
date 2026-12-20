@@ -1,6 +1,6 @@
 <template>
   <div class="app-root">
-    <RemoteSessionBar v-if="IS_REMOTE" />
+    <RemoteSessionBar v-if="IS_REMOTE" :backend-unavailable="backendState === 'dead'" @ended="endRemoteSession" />
     <header class="app-header">
       <h1 class="app-title">{{ probeBrand }}</h1>
       <ResponsiveStrip region="navigation" :title="tabs.find(item => item.key === currentTab)?.label || probeBrand">
@@ -60,7 +60,7 @@
           <Languages :size="15" aria-hidden="true" />
           <span>{{ language === 'zh' ? 'EN' : '中文' }}</span>
         </button>
-        <StatusBar />
+        <StatusBar v-if="!IS_REMOTE || (!remoteEnded && backendState === 'alive')" />
       </div>
     </header>
     <AppUpdateBanner
@@ -77,7 +77,9 @@
       @retry="retryUpdate"
       @dismiss="updateDismissed = true"
     />
-    <div v-if="initialBackendReady && backendState === 'dead'" class="backend-interrupted alert-error" data-testid="backend-interrupted" role="alert">
+    <!-- A remote health request may return 410 before the normal stop notice
+         reaches the dashboard. Its session bar owns connection feedback. -->
+    <div v-if="!IS_REMOTE && initialBackendReady && backendState === 'dead'" class="backend-interrupted alert-error" data-testid="backend-interrupted" role="alert">
       <div>
         <strong>{{ recoveryTitle }}</strong>
         <p>{{ tr('页面保留的是此前的数据，当前未确认实时状态。', 'The page retains previous data; live status is currently unconfirmed.') }}</p>
@@ -92,7 +94,7 @@
       :notice="backendState === 'alive' && deviceStatus.connected ? deviceStatus.firmware_update : null"
       :on-firmware-page="currentTab === 'config' && route.query?.section === 'firmware'"
       @open-firmware="router.push({ name: 'config', query: { section: 'firmware' } })" />
-    <div class="app-main" :inert="IS_REMOTE && backendState !== 'alive'">
+    <div class="app-main" :inert="IS_REMOTE && (remoteEnded || backendState !== 'alive')">
       <DashboardView v-if="initialBackendReady && dashboardVisited" v-show="currentTab === 'dashboard'" :active="currentTab === 'dashboard'" />
       <router-view v-if="initialBackendReady" v-slot="{ Component, route: viewRoute }">
         <!-- Firmware selection keeps its pending result visible while a probe
@@ -103,6 +105,8 @@
           <component :is="Component" v-if="viewRoute.name !== 'dashboard' && viewRoute.name !== 'config'" :key="viewRoute.path" />
         </KeepAlive>
       </router-view>
+      <div v-else-if="remoteEnded" class="backend-starting">{{ tr('本次协助已结束。', 'This session has ended.') }}</div>
+      <div v-else-if="IS_REMOTE" class="backend-starting" role="status">{{ tr('正在等待远程仪表盘数据…', 'Waiting for remote dashboard data…') }}</div>
       <div v-else-if="backendState === 'starting'" class="backend-starting" data-testid="backend-starting" role="status">
         {{ tr('正在启动本地服务…', 'Starting local service…') }}
       </div>
@@ -184,6 +188,7 @@ const {
   retry: retryUpdate,
 } = useAppUpdater(() => !firmwareBusy.value)
 const initialBackendReady = ref(false)
+const remoteEnded = ref(false)
 const updateDismissed = ref(false)
 const clientInstalling = computed(() => ['waiting', 'installing', 'restart-required'].includes(updateState.value))
 const clientPending = computed(() => !updateDismissed.value && ['checking', 'available', 'downloading', 'ready'].includes(updateState.value))
@@ -191,6 +196,13 @@ provide(updateCoordinationKey, { clientPending, clientInstalling, firmwareBusy }
 let statusPollingStarted = false
 let stopWindowLease: () => void = () => undefined
 let windowLeaseMode: boolean | undefined
+function endRemoteSession() {
+  remoteEnded.value = true
+  if (statusPollingStarted) stopStatusPolling()
+  statusPollingStarted = false
+  stopHealthPolling()
+  stopWindowLease()
+}
 const guiAutomation = createGuiAutomation(router, () => ({
   backend: backendState.value, connected: deviceStatus.value.connected,
   probe_id: deviceStatus.value.probe_id, device_generation: deviceStatus.value.device_generation,

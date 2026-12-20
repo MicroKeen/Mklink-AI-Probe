@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hmac
 import json
 import re
 import time
@@ -78,6 +79,7 @@ class RelayController:
         self.state = state
         self.server = self.email = self._token = self.error = ""
         self.link = self.task = None
+        self._dashboard_ended = asyncio.Event()
         self.lock = asyncio.Lock()
 
     def view(self):
@@ -93,14 +95,37 @@ class RelayController:
         if code == "invalid_token":
             self._token = self.email = ""
 
+    def engineer_endpoint(self, session_id):
+        link = self.link
+        if (link and not link.site and link.phase == "active" and link.sid == session_id
+                and link.control and link.control.ready):
+            try:
+                link.check()
+                return link.control.agent.endpoint()
+            except RelayError:
+                pass
+        return None
+
+    def dashboard_route(self, url, token):
+        """Bind a window only to the exact, live, local engineer endpoint."""
+        link = self.link
+        target = self.engineer_endpoint(link.sid) if link else None
+        if (target and target["url"] == url and token.isascii()
+                and hmac.compare_digest(target["token"], token)):
+            return link.sid, link.peer, link.control.transport, self._dashboard_ended
+        return None
+
     async def _run(self, link):
-        reason = "ended"
+        reason = "disconnected"
         try:
             await link.run()
+            reason = "ended"
         except Exception as exc:
             reason = error_code(exc)
         finally:
             if self.link is link:
+                if reason in ("stopped", "ended"):
+                    self._dashboard_ended.set()
                 self.link = None
                 self._expire(reason)
             await link.close()
@@ -109,8 +134,12 @@ class RelayController:
         link, task = self.link, self.task
         self.link = self.task = None
         self.error = reason
+        if link and reason in ("stopped", "ended"):
+            self._dashboard_ended.set()
         if task:
             if link:
+                if reason == "stopped" and link.control:
+                    link.control.request_stop()
                 task.cancel()
             await asyncio.gather(task, return_exceptions=True)
             if link and link.keys is not None:  # cancellation before the first scheduler turn
@@ -161,7 +190,7 @@ class RelayController:
             self.email, self._token = result["email"], result["token"]
             return
         if op == "logout":
-            await self.stop()
+            await self.stop("stopped" if self.link else "")
             try:
                 if self._token:
                     await self._call("logout", {})
@@ -183,6 +212,9 @@ class RelayController:
                 self._expire(error_code(exc))
                 await link.close()
                 raise
+            # Already-open windows keep their session's terminal status even
+            # when a later invitation is approved before the next UI poll.
+            self._dashboard_ended = asyncio.Event()
             self.link = link
             self.task = asyncio.create_task(self._run(link))
             return
@@ -229,22 +261,16 @@ def install_relay(app, api, info, state):
                 pass
         raise HTTPException(404, "invalid_state")
 
-    def endpoint(session_id):
-        link = controller.link
-        if (link and not link.site and link.phase == "active" and link.sid == session_id
-                and link.control and link.control.ready):
-            try:
-                link.check()
-                target = link.control.agent.endpoint()
-                if target:
-                    return response(dict(session_id=link.sid, **target))
-            except RelayError:
-                pass
-        raise HTTPException(404, "invalid_state")
+    def endpoint(session_id, transport=False):
+        target = controller.engineer_endpoint(session_id)
+        if not target:
+            raise HTTPException(404, "invalid_state")
+        extra = {"transport": controller.link.control.transport} if transport else {}
+        return response(dict(session_id=session_id, **target, **extra))
 
     @router.get("/endpoint/{session_id}")
-    async def mcp_endpoint(session_id: str):
-        return endpoint(session_id)
+    async def mcp_endpoint(session_id: str, transport: bool = False):
+        return endpoint(session_id, transport)
 
     @router.get("/usage")
     async def usage():

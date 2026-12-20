@@ -53,8 +53,12 @@ def test_control_session_is_not_preview_and_is_bound_to_direction_and_transport(
         b.read(frame)
 
 
-@pytest.mark.parametrize("mode", ["lan", "relay", "lan_only", "isolated", "lost"])
-def test_v2_approved_only_lan_or_metered_relay(tmp_path, monkeypatch, mode):
+@pytest.mark.parametrize("mode,ending", [
+    ("lan", "site"), ("relay", "site"), ("lan_only", "site"), ("isolated", "site"),
+    ("lan", "engineer"), ("relay", "engineer"), ("lan", "logout"),
+    ("lan", "lost"), ("relay", "lost"), ("lan", "signal_lost"),
+])
+def test_v2_approved_only_lan_or_metered_relay(tmp_path, monkeypatch, mode, ending):
     async def scenario():
         hub = create_app(tmp_path / "test.db")
         store = hub.state.store
@@ -105,14 +109,18 @@ def test_v2_approved_only_lan_or_metered_relay(tmp_path, monkeypatch, mode):
             assert (await engineer.get("endpoint/" + "e" * 32)).status_code == 404
             target = (await engineer.post("endpoint", json={"session_id": sid})).json()
             assert target == (await engineer.get(endpoint)).json()
+            assert (await engineer.get(endpoint + "?transport=true")).json() == {**target, "transport": route}
             assert target.pop("session_id") == sid
 
             def verify():
                 with RemoteClient(**target, timeout=5) as client:
                     assert client.supports("target.memory") and client.supports("gui.bridge")
                     assert client.call("agent.status")["ready"]
-                    if mode in ("lan", "relay"):
-                        # Larger than a single encrypted frame and an upload chunk.
+                    if mode in ("lan", "relay") and ending == "site":
+                        limits = client.call("transfer.open", filename="limits.bin", size=1)
+                        assert limits["chunk_limit"] == (16 if route == "relay" else 256) * 1024
+                        assert client.call("transfer.abort", session_id=limits["session_id"])["aborted"]
+                        # Larger than a single encrypted frame and a metered upload chunk.
                         blob = tmp_path / "fixture.bin"
                         contents = bytes(range(256)) * 384
                         blob.write_bytes(contents)
@@ -121,13 +129,23 @@ def test_v2_approved_only_lan_or_metered_relay(tmp_path, monkeypatch, mode):
                         assert uploaded.sha256 == hashlib.sha256(contents).hexdigest()
 
             await asyncio.to_thread(verify)
-            if mode == "lost":
-                s.controller.link.control.socket[1].close()
+            if ending in ("lost", "signal_lost"):
+                if ending == "lost" and route == "lan":
+                    s.controller.link.control.socket[1].close()
+                else:
+                    s.controller.link.ws.transport.abort()
+            elif ending == "logout":
+                assert (await site.post("logout", json={})).json()["phase"] == "signed_out"
             else:
-                await site.post("stop", json={})
-            await wait(engineer, "idle")
-            await wait(site, "idle")
+                closer = site if ending == "site" else engineer
+                assert (await closer.post("stop", json={})).json()["error"] == "stopped"
+            expected = "disconnected" if ending in ("lost", "signal_lost") else "stopped"
+            assert (await wait(engineer, "idle"))["error"] == expected
+            if ending != "logout":
+                assert (await wait(site, "idle"))["error"] == expected
             assert (await engineer.get(endpoint)).status_code == 404
+            if ending == "logout":
+                assert (await site.post("login", json=s.login)).is_success
             for _ in range(70):
                 a, b = [(await panel.get("usage")).json() for panel in (site, engineer)]
                 if b["sessions"][0]["ended_at"]:

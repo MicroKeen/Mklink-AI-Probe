@@ -190,8 +190,11 @@ async def _link(ws, hub):
         reason = str(exc)
     except asyncio.TimeoutError:
         reason = "expired"
-    except (WebSocketDisconnect, OSError):
-        pass
+    except WebSocketDisconnect as exc:
+        if exc.code != 1000:
+            reason = "disconnected"
+    except OSError:
+        reason = "disconnected"
     except Exception:
         # Do not forward internal exception text or peer-supplied data.
         reason = "unavailable"

@@ -47,7 +47,7 @@ def allowed(path, method, *, socket=False):
         return method == 'GET' and route in {f'/ws/streams/{name}' for name in STREAMS} and not parsed.query
     if method == 'GET' and route in READ_PATHS:
         return True
-    if route == '/api/rtt-find':
+    if route in {'/api/rtt-find', '/api/device/rtt-control-block'}:
         return method == 'POST'
     if route == '/api/runtime/control/view':
         return method == 'POST'

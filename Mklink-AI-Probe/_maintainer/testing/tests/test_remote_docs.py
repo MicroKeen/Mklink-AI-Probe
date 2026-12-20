@@ -240,7 +240,7 @@ def test_every_documented_engineer_and_field_command_matches_real_parsers():
 
     engineer_commands = _documented_commands("python -m mklink remote")
     field_commands = _documented_commands(r".\mklink-remote-agent.exe")
-    assert len(engineer_commands) == 19
+    assert len(engineer_commands) == 21
     assert len(field_commands) == 9
 
     remote_parser = build_remote_parser()
@@ -392,6 +392,7 @@ def test_named_sites_project_pointer_sdk_and_reconnect_documentation_match(tmp_p
         "ports",
         "agent.reconnect",
         "RemoteClient.reconnect()",
+        "client.watch_local_symbols(",
         "flash_timeout=300.0",
         "completion-unknown",
     ):
@@ -437,6 +438,7 @@ def test_named_sites_project_pointer_sdk_and_reconnect_documentation_match(tmp_p
         RemoteClient.reconnect: ("self",),
         RemoteClient.handshake: ("self",),
         RemoteClient.supports: ("self", "capability"),
+        RemoteClient.watch_local_symbols: ("self", "axf", "names"),
     }
     for function, expected in expected_signatures.items():
         assert tuple(inspect.signature(function).parameters) == expected

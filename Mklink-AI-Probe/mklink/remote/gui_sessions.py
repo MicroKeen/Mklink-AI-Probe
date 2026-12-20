@@ -1,4 +1,6 @@
 """Authenticated GUI sessions over the existing negotiated remote client."""
+from __future__ import annotations
+
 import asyncio
 import base64
 import json
@@ -25,18 +27,32 @@ class Window:
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     failed: bool = False
     presence: int = 0
+    relay: tuple[str, str, str, asyncio.Event] | None = field(default=None, repr=False)
 
     def snapshot(self):
-        return {'endpoint': self.client.url, 'identity': self.identity,
+        info = {}
+        if self.relay:
+            _, peer, transport, ended = self.relay
+            if ended.is_set():
+                info = {'ended': True}
+            elif not self.failed:
+                info = {'peer': peer, 'transport': transport}
+        return {**info, 'endpoint': '' if self.relay else self.client.url, 'identity': self.identity,
                 'capabilities': self.capabilities, 'connected': not self.failed}
 
 
-def install_remote_windows(app, api, *, client_factory=RemoteClient):
+def install_remote_windows(app, api, *, client_factory=RemoteClient, relay_route=None):
     router = APIRouter(prefix='/remote-windows')
     windows = {}
     creating = 0
     reaper = None
     app.state.remote_window_activity = lambda: bool(windows or creating)
+
+    def check_route(window):
+        if window.relay and not window.failed:
+            if relay_route(window.client.url, window.token) != window.relay:
+                window.failed = True
+        return not window.failed
 
     async def blocking(fn):
         return await settle(asyncio.create_task(asyncio.to_thread(fn)))
@@ -77,6 +93,7 @@ def install_remote_windows(app, api, *, client_factory=RemoteClient):
             raise HTTPException(422, 'Supply a remote URL and access token')
         if len(windows) + creating >= 8:
             raise HTTPException(429, 'Close an existing remote window first')
+        route = relay_route(body['url'], body['token']) if relay_route else None
         creating += 1
         holder = []
         def create():
@@ -92,9 +109,11 @@ def install_remote_windows(app, api, *, client_factory=RemoteClient):
                             if capability.available and (name != 'stream.rtt' or str(capability.version) == '2')]
             if 'gui.bridge' not in capabilities or not identity.get('runtime_instance_id'):
                 raise ValueError('Update the remote service to support the unified GUI')
-            return Window(client, identity, capabilities, body['token'])
+            return Window(client, identity, capabilities, body['token'], relay=route)
         try:
             window = await blocking(create)
+            if not check_route(window):
+                raise ValueError('Remote session ended during connection')
             key = secrets.token_urlsafe(24)
             windows[key] = window
             return {'id': key, **window.snapshot()}
@@ -108,13 +127,14 @@ def install_remote_windows(app, api, *, client_factory=RemoteClient):
     def get(key):
         window = windows.get(key)
         if window is None: raise HTTPException(404, 'Remote window expired; reconnect explicitly')
+        check_route(window)
         window.touched = time.monotonic()
         return window
 
     @router.websocket('/{key}/presence')
     async def live_window(socket: WebSocket, key: str):
         window = windows.get(key)
-        if window is None or window.failed:
+        if window is None or not check_route(window):
             await socket.close(code=1008)
             return
         window.presence += 1
@@ -135,7 +155,8 @@ def install_remote_windows(app, api, *, client_factory=RemoteClient):
 
     @router.post('/{key}/open')
     async def open_window(key: str):
-        get(key)
+        if get(key).failed:
+            raise HTTPException(410, 'Remote session disconnected; reconnect explicitly')
         import webbrowser
         info = app.state.shared_runtime.info
         url = f"http://127.0.0.1:{info['port']}/_runtime/open?page=remote/{key}#{info['token']}"
@@ -157,11 +178,12 @@ def install_remote_windows(app, api, *, client_factory=RemoteClient):
             socket = await gui_connect(window.client.url, max_size=4*1024*1024, max_queue=4,
                                       open_timeout=8, close_timeout=2, compression=None)
             window.sockets.add(socket)
-            if window.failed: raise HTTPException(410, 'Remote session closed')
+            if not check_route(window): raise HTTPException(410, 'Remote session closed')
             await socket.send(json.dumps({'jsonrpc':'2.0','id':1,'method':'system.handshake',
                 'params':{'protocol_version':PROTOCOL_VERSION,'token':window.token}}))
             hello = json.loads(await asyncio.wait_for(socket.recv(), 8))
             if 'error' in hello: raise ValueError('Remote authentication failed')
+            if not check_route(window): raise HTTPException(410, 'Remote session closed')
             await socket.send(json.dumps({'jsonrpc':'2.0','id':2,'method':'gui.tunnel',
                 'params':{'mode':mode,'path':path,'method':method,
                           **({'latest64': True} if latest64 else {}),

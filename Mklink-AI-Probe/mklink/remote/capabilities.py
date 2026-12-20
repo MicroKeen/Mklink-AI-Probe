@@ -73,6 +73,11 @@ _CAPABILITIES = {
             "registers.core",
         ),
     ),
+    "target.inspect": Capability(
+        "target.inspect",
+        1,
+        ("breakpoint.list", "memory.regions"),
+    ),
     "target.memory": Capability(
         "target.memory",
         1,
@@ -181,6 +186,8 @@ _SCHEMAS = {
         high_risk=True,
     ),
     "registers.core": OperationSchema("target.debug"),
+    "breakpoint.list": OperationSchema("target.inspect"),
+    "memory.regions": OperationSchema("target.inspect", ("regions",)),
     "memory.read": OperationSchema("target.memory", ("address", "size")),
     "memory.write": OperationSchema(
         "target.memory",

@@ -202,8 +202,9 @@ def _register(mcp, registry):
     ) -> dict[str, Any]:
         """HIGH RISK. Upload and program firmware only with explicit confirm=True.
 
-        For a relay pass the site returned by remote_relay_connect. A lost reply
-        can mean completion is unknown. Never retry automatically.
+        For a relay pass the site returned by remote_relay_connect. On
+        completion-unknown, use remote_call with jobs.status and the returned
+        request_id on the same probe when available. Never replay automatically.
         """
 
         if confirm is not True:

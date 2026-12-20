@@ -1,4 +1,4 @@
-"""Engineer CLI and standalone field-agent entry points for direct sites."""
+"""Engineer CLI for direct sites and approved relays, plus the standalone field agent."""
 
 from __future__ import annotations
 
@@ -6,6 +6,7 @@ import argparse
 import json
 import math
 import os
+import re
 import sys
 import time
 from pathlib import Path
@@ -15,6 +16,14 @@ from typing import Any, Mapping, Sequence
 _DEFAULT_TOKEN_ENV = "MKLINK_REMOTE_TOKEN"
 _DEFAULT_STCP_AUTH_ENV = "MKLINK_STCP_AUTH_TOKEN"
 _DEFAULT_STCP_SECRET_ENV = "MKLINK_STCP_SECRET"
+
+
+class _SiteArgument(argparse.Action):
+    def __call__(self, parser, namespace, values, option_string=None):
+        previous = getattr(namespace, self.dest, None)
+        if previous is not None and (previous.startswith("relay:") or values.startswith("relay:")):
+            parser.error("specify exactly one site for a relay command")
+        setattr(namespace, self.dest, values)
 
 
 class _SecretSafeArgumentParser(argparse.ArgumentParser):
@@ -138,11 +147,14 @@ def build_parser() -> argparse.ArgumentParser:
         prog="mklink-remote",
         description=(
             "Mklink site client for direct LAN/VPN or in-process LAN STCP "
-            "(no frpc executable)."
+            "(no frpc executable), or an approved desktop control session."
         ),
         allow_abbrev=False,
     )
-    parser.add_argument("--site", default=None, help="registered site name")
+    parser.add_argument(
+        "--site", default=None, action=_SiteArgument,
+        help="registered site name or relay:<32 lowercase hex session ID from the engineer window>",
+    )
     parser.add_argument(
         "--project-root",
         default=".",
@@ -299,24 +311,32 @@ def _require_support(client: Any, capability: str) -> None:
         raise RuntimeError(f"site does not advertise capability {capability!r}")
 
 
-def _invoke(args: argparse.Namespace, operation: str, params: Mapping[str, Any]) -> Any:
-    from mklink.remote.capabilities import operation_schema
-
-    client = _client(args)
-    schema = operation_schema(operation)
-    if schema is not None:
-        _require_support(client, schema.capability)
-    return client.call(operation, **dict(params))
-
-
 def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(list(argv) if argv is not None else None)
     if args.command == 'rtt' and args.addr and not args.start:
         parser.error('--addr requires --start')
+    relay = (args.site or "").startswith("relay:")
+    client = None
     try:
-        if args.command == 'rtt':
+        if relay and args.command in {"sites", "stcp", "reconnect", "stop-agent"}:
+            raise ValueError("operation unavailable for a desktop control session")
+        if args.command == "call":
+            from mklink.remote.capabilities import operation_schema
+
+            schema = operation_schema(args.operation)
+            if schema is None:
+                raise ValueError("operation is not declared")
+            if schema.high_risk and not args.yes:
+                raise ValueError("explicit confirmation is required")
+        if relay:
+            # Explicit session IDs never select or change a registered site.
+            from mklink.remote.relay_client import connect_relay
+
+            client = connect_relay(args.site[6:])
+        elif args.command not in {"sites", "stcp"}:
             client = _client(args)
+        if args.command == 'rtt':
             _require_support(client, 'stream.rtt')
             if not client.call('agent.connect').get('connected'):
                 raise RuntimeError('Remote target connection failed')
@@ -362,7 +382,6 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 0
 
         if args.command == "capabilities":
-            client = _client(args)
             _emit(
                 {
                     name: capability.as_dict()
@@ -371,36 +390,28 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
             return 0
         if args.command in {"status", "health", "ports"}:
-            result = _client(args).call(f"agent.{args.command}")
+            result = client.call(f"agent.{args.command}")
             _emit(result)
             return 0
         if args.command in {"connect", "reconnect"}:
-            _emit(_client(args).call("agent." + args.command))
+            _emit(client.call("agent." + args.command))
             return 0
         if args.command == "stop-agent":
-            _emit(_client(args).call("agent.stop"))
+            _emit(client.call("agent.stop"))
             return 0
         if args.command == "call":
-            from mklink.remote.capabilities import operation_schema
-
-            schema = operation_schema(args.operation)
-            if schema is None:
-                raise ValueError("operation is not declared")
-            if schema.high_risk and not args.yes:
-                raise ValueError("explicit confirmation is required")
+            _require_support(client, schema.capability)
             params = dict(args.params)
             if args.yes:
                 params["confirm"] = True
-            result = _invoke(args, args.operation, params)
+            result = client.call(args.operation, **params)
             _emit(result)
             return _flash_exit_code(result) if args.operation == "flash.program" else 0
         if args.command == "upload":
-            client = _client(args)
             _require_support(client, "transfer.upload")
             _emit(client.upload(args.path).as_dict())
             return 0
         if args.command == "flash":
-            client = _client(args)
             _require_support(client, "transfer.upload")
             _require_support(client, "flash.online")
             remote_file = client.upload(args.path)
@@ -422,16 +433,24 @@ def main(argv: Sequence[str] | None = None) -> int:
     except Exception as exc:
         # Structured protocol errors are already public and redacted by the
         # field agent.  Other exceptions may contain local paths or secrets.
-        from mklink.remote.client import RemoteProtocolError
+        from mklink.remote.client import RemoteConnectionError, RemoteProtocolError
 
         message = str(exc) if isinstance(exc, RemoteProtocolError) else "operation failed"
+        if isinstance(exc, RemoteConnectionError):
+            request_id = getattr(exc, "request_id", None)
+            if isinstance(request_id, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,128}", request_id):
+                message = f"Result unknown. Query jobs.status using request_id={request_id} and do not replay."
         print(f"mklink remote: {message}", file=sys.stderr)
         return 2
     finally:
         try:
-            from mklink.remote.sites import close_all
+            if relay:
+                if client is not None:
+                    client.close()
+            else:
+                from mklink.remote.sites import close_all
 
-            close_all()
+                close_all()
         except Exception:
             pass
     return 2

@@ -129,6 +129,9 @@ class OperationDispatcher:
             detail='Shared capture; v2 bounded cursor pages and cached task names; stop detaches borrowers')
         capabilities['target.memory'] = replace(capabilities['target.memory'],
             detail='Shared backend; memory transfers limited to 4096 bytes per request')
+        capabilities['target.inspect'] = replace(capabilities['target.inspect'],
+            available=self._target.supports_inspection,
+            detail='breakpoint.list, memory.regions (1 to 16 regions, 4096 bytes total)')
         return capabilities
 
     def connect_target(self, *, port=None, axf=None):
