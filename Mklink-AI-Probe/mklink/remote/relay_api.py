@@ -1,0 +1,250 @@
+"""Authenticated local UI surface. No server, account or connection by default."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import re
+import time
+from urllib.parse import urlsplit
+
+import httpx
+from fastapi import APIRouter, HTTPException, Request
+from fastapi.responses import JSONResponse
+
+from .relay_link import ERRORS, RelayLink, error_code, identity
+from .relay_protocol import RelayError, require
+from .relay_source import RelaySource
+
+_FIELDS = {
+    "code": {"server", "email"}, "register": {"server", "email", "password", "code"},
+    "login": {"server", "email", "password"}, "logout": set(), "share": {"streams"},
+    "join": {"code"}, "approve": {"verification"}, "reject": set(), "stop": set(),
+}
+
+
+def server_url(value):
+    require(isinstance(value, str) and len(value) <= 300 and re.fullmatch(
+        r"(?:https://[a-zA-Z0-9.-]+(?::[0-9]+)?|http://127\.0\.0\.1:[0-9]+)/?", value,
+        flags=re.IGNORECASE | re.ASCII), "invalid_server")
+    try:
+        parts = urlsplit(value)
+        require(parts.port != 0 and all(re.fullmatch(
+            r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?", label)
+            for label in parts.hostname.split(".")), "invalid_server")
+    except ValueError:
+        raise RelayError("invalid_server") from None
+    return value.rstrip("/").lower()
+
+
+async def _request(server, operation, body=None, token=""):
+    headers = {"Accept-Encoding": "identity"}
+    if token:
+        headers["Authorization"] = "Bearer " + token
+    async with httpx.AsyncClient(trust_env=False, follow_redirects=False, timeout=8) as client:
+        async with client.stream("GET" if body is None else "POST", server + "/v1/" + operation,
+                                 json=body, headers=headers) as response:
+            raw = bytearray()
+            async for chunk in response.aiter_raw():
+                require(len(raw) + len(chunk) <= 32768, "unavailable")
+                raw.extend(chunk)
+            result = json.loads(raw)
+            require(isinstance(result, dict), "unavailable")
+            if response.status_code != 200:
+                detail = result.get("detail")
+                raise RelayError(detail if detail in ERRORS else "unavailable")
+            return result
+
+
+def _usage(value):
+    def counts(row):
+        fields = ("sent", "received", "attributed")
+        require(all(type(row[k]) is int and row[k] >= 0 for k in fields))
+        return {k: row[k] for k in fields}
+
+    sessions = []
+    require(isinstance(value["sessions"], list) and len(value["sessions"]) <= 20)
+    for row in value["sessions"]:
+        require(re.fullmatch("[a-f0-9]{32}", row["id"]) and row["role"] in ("site", "engineer")
+                and type(row["started_at"]) is int
+                and (row["ended_at"] is None or type(row["ended_at"]) is int))
+        sessions.append(dict(counts(row), **{k: row[k] for k in ("id", "role", "started_at", "ended_at")}))
+    return dict(today=counts(value["today"]), month=counts(value["month"]), sessions=sessions)
+
+
+class RelayController:
+    def __init__(self, info, state):
+        self.info = info
+        self.state = state
+        self.server = self.email = self._token = self.error = ""
+        self.link = self.task = None
+        self.lock = asyncio.Lock()
+
+    def view(self):
+        result = dict(server=self.server, email=self.email, error=self.error, session_id="",
+                      phase="idle" if self._token else "signed_out", role="", code="", peer="",
+                      verification="", expires_at=0, streams=[], sample=None)
+        if self.link:
+            result.update(self.link.view())
+        return result
+
+    def _expire(self, code):
+        self.error = code
+        if code == "invalid_token":
+            self._token = self.email = ""
+
+    async def _run(self, link):
+        reason = "ended"
+        try:
+            await link.run()
+        except Exception as exc:
+            reason = error_code(exc)
+        finally:
+            if self.link is link:
+                self.link = None
+                self._expire(reason)
+            await link.close()
+
+    async def stop(self, reason=""):
+        link, task = self.link, self.task
+        self.link = self.task = None
+        self.error = reason
+        if task:
+            if link:
+                task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+            if link and link.keys is not None:  # cancellation before the first scheduler turn
+                await link.close()
+
+    async def shutdown(self):
+        self._token = self.email = ""
+        await self.stop()
+
+    async def _call(self, operation, body=None):
+        token = self._token
+        try:
+            result = await asyncio.wait_for(_request(self.server, operation, body, token), 10)
+            require(token == self._token)
+            return result
+        except RelayError as exc:
+            if str(exc) == "invalid_token" and token == self._token:
+                await self.shutdown()
+                self._expire("invalid_token")
+            raise
+
+    async def usage(self):
+        require(self._token, "invalid_token")
+        return _usage(await self._call("usage"))
+
+    async def action(self, op, body):
+        require(op in _FIELDS and isinstance(body, dict) and body.keys() == _FIELDS[op])
+        require(all(isinstance(v, str) and len(v) <= 512 for k, v in body.items() if k != "streams"))
+        if op in ("register", "code", "login"):
+            require(not self._token)
+            self.server = server_url(body.pop("server"))
+            self.error = ""
+            if op == "code":
+                await self._call("code", body)
+                return
+            if op == "register":
+                await self._call("register", body)
+                body.pop("code")
+            result = await self._call("login", body)
+            require(re.fullmatch("[A-Za-z0-9_-]{43}", result["token"]))
+            require(identity(result["email"]) == body["email"].strip().lower(), "invalid_email")
+            self.email, self._token = result["email"], result["token"]
+            return
+        if op == "logout":
+            await self.stop()
+            try:
+                if self._token:
+                    await self._call("logout", {})
+            finally:
+                self._token = self.email = ""
+            return
+        require(self._token, "invalid_token")
+        if op == "stop":
+            await self.stop("stopped")
+            return
+        if op in ("share", "join"):
+            require(self.link is None, "busy")
+            await self.stop()
+            source = RelaySource(self.info, self.state) if op == "share" else None
+            link = RelayLink(self.email, source)
+            try:
+                await asyncio.wait_for(link.connect(self.server, self._token, body), 10)
+            except (Exception, asyncio.CancelledError) as exc:
+                self._expire(error_code(exc))
+                await link.close()
+                raise
+            self.link = link
+            self.task = asyncio.create_task(self._run(link))
+            return
+        link = self.link
+        require(link and link.site and link.phase == "pending")
+        try:
+            if op == "reject":
+                await link.send("reject")
+                await self.stop("rejected")
+            else:
+                await link.approve(body["verification"])
+        except (Exception, asyncio.CancelledError) as exc:
+            await self.stop(error_code(exc))
+            raise
+
+
+def install_relay(app, api, info, state):
+    controller = RelayController(info, state)
+    router = APIRouter(prefix="/relay")
+
+    def response(data):
+        return JSONResponse(data, headers={"Cache-Control": "no-store"})
+
+    @router.get("/state")
+    async def current():
+        link = controller.link
+        if link:
+            try:
+                link.check()
+                link.last_view = time.monotonic()
+            except RelayError as exc:
+                await controller.stop(error_code(exc))
+        return response(controller.view())
+
+    @router.get("/snapshot/{session_id}")
+    async def snapshot(session_id: str):
+        # Reading the preview must never extend the local user's consent.
+        link = controller.link
+        if link and not link.site and link.phase == "active" and link.sid == session_id and link.sample:
+            try:
+                link.check()
+                return response(dict(session_id=link.sid, streams=link.streams, sample=link.sample))
+            except RelayError:
+                pass
+        raise HTTPException(404, "invalid_state")
+
+    @router.get("/usage")
+    async def usage():
+        try:
+            return response(await controller.usage())
+        except Exception as exc:
+            raise HTTPException(400, error_code(exc)) from None
+
+    @router.post("/{operation}")
+    async def action(operation: str, request: Request):
+        try:
+            require(request.headers.get("content-type", "").split(";")[0] == "application/json")
+            raw = bytearray()
+            async for chunk in request.stream():
+                require(len(raw) + len(chunk) <= 4096)
+                raw.extend(chunk)
+            require(not controller.lock.locked(), "busy")
+            async with controller.lock:
+                await controller.action(operation, json.loads(raw))
+                return response(controller.view())
+        except Exception as exc:
+            raise HTTPException(400, error_code(exc)) from None
+
+    api.include_router(router)
+    app.add_event_handler("shutdown", controller.shutdown)
+    return controller

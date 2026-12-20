@@ -12,6 +12,36 @@ from test_shared_device import shared
 from test_shared_runtime import runtime
 
 
+def test_default_mcp_reads_approved_relay_without_starting_a_backend(monkeypatch):
+    from mklink import runtime as local
+
+    session = "cf" * 16
+    window = {"token": "private"}
+    sample = {"ts": 123, "status": {"connected": True, "model": "MKLink", "mcu": "HPM6E80"}}
+    reply = {"session_id": session, "streams": ["status"], "sample": sample}
+
+    def request(info, method, path, *, timeout):
+        assert info is window and method == "GET"
+        assert path == "/_runtime/relay/snapshot/" + session
+        return reply
+
+    monkeypatch.setattr(runtime_mcp, "RuntimeClient", lambda **kw: pytest.fail("unexpected attach"))
+    monkeypatch.setattr(local, "running_runtimes", lambda: [window])
+    monkeypatch.setattr(local, "request", request)
+
+    async def scenario():
+        async with Client(runtime_mcp.build_server()) as mcp:
+            tools = {tool.name: tool for tool in await mcp.list_tools()}
+            assert "remote_call" not in tools and "remote_flash" not in tools
+            tool = tools["remote_relay_snapshot"]
+            assert set(tool.inputSchema["properties"]) == {"session_id"}
+            assert "untrusted" in tool.description
+            result = await mcp.call_tool(tool.name, {"session_id": session})
+            assert result.data == dict(reply, untrusted_data=True)
+
+    asyncio.run(scenario())
+
+
 def test_runtime_recovery_does_not_require_or_create_attachment(runtime, monkeypatch):
     from mklink.runtime import RuntimeErrorResponse
     client, control, calls, managers, _ = runtime

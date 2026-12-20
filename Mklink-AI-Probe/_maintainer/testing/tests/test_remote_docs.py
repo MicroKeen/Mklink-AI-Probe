@@ -37,6 +37,7 @@ HIGH_RISK_OPERATIONS = {
     "modbus.write",
 }
 MCP_TOOLS = {
+    "remote_relay_snapshot",
     "remote_sites",
     "remote_status",
     "remote_connect",

@@ -9,6 +9,21 @@ export interface ReleaseHistoryEntry {
 
 export const releaseHistory: ReleaseHistoryEntry[] = [
   {
+    version: '0.6.0', date: '2026-12-20',
+    summary: '公网协助、账号注册和用量统计（开发版）',
+    summaryEn: 'Remote assistance, registration and usage reports (development)',
+    changes: [
+      '新增公网协助。双方注册登录后，现场生成一次性连接码，核对工程师的校验码再授权。',
+      '工程师可查看已授权的下载器状态、RTT 日志和 SuperWatch 预览，不能通过中继写入或烧录。',
+      '按账号查看今日、本月和最近会话的收发流量。用量归属工程师，试用期间不收费。',
+    ],
+    changesEn: [
+      'Remote assistance requires two registered accounts. The site issues a one-time invitation and verifies the engineer’s code before sharing.',
+      'View approved probe status, RTT logs and SuperWatch previews. The relay does not accept write or programming commands.',
+      'Review daily, monthly and recent session usage. Delivered bytes are attributed to the engineer. No fees are charged.',
+    ],
+  },
+  {
     version: '0.5.7', date: '2026-12-19',
     summary: '小窗与多图布局、采样优化、下载器连接和烧录修复',
     summaryEn: 'Adaptive layouts, multi-plot sampling, probe connections and programming fixes',

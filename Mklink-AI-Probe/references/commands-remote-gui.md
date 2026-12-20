@@ -65,7 +65,7 @@ CLI `python -m mklink runtime firmware check --probe <ID>` 和 MCP
 `probe_firmware(action="check", probe="<ID>")` 复用同一后台；升级需用户授权后改为
 `upgrade` 并传 `--confirm` / `confirm=true`。先停止采集并 detach AI 会话，
 不要为升级建立目标连接。升级期间保持 USB 连接。V2 使用独立固件索引，旧 UF2 索引不变。
-远程功能统一在顶部“远程服务”，包含本机提供服务和连接远端下载器。
+远程功能统一在顶部“远程服务”。双方通过注册账号共享只读预览时，请选择[公网协助](relay.md)。以下步骤适用于“直连与隧道”。
 
 1. 下载器所在电脑选择目标下载器，在“远程服务”启动局域网监听，取得服务地址和访问令牌。
 2. 操作电脑打开“远程服务 > 连接远端下载器”，输入地址和令牌，点击“连接并打开远程仪表盘”。两端均需支持本功能的新版服务。
@@ -92,7 +92,7 @@ python -m mklink gui --no-browser
 ```
 
 GUI 启动后在浏览器中提供以下主页面：
-- **远程服务页** (`/remote-service`) — LAN/VPN 监听、认证令牌、启动/停止及连接说明
+- **远程服务页** (`/remote-service`) — LAN/VPN 直连与隧道、公网协助和个人用量
 - **配置页** (`/config`) — COM 口选择、文件来源、固件升级与后台设置
 - **仪表盘页** (`/dashboard`) — RTT View、烧录、调试控制、串口、Modbus、SuperWatch
 - **在线烧录页** (`/online-flash`) — MKLink-only 探针、目标/Pack、HEX/BIN 检查与预览、烧录任务和 SSE 日志

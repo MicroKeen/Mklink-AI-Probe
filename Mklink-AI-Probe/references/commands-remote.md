@@ -1,5 +1,7 @@
 # VPN/局域网直连远程调试
 
+需要通过中继查看现场数据时，请使用桌面或 Web 的[公网协助](relay.md)。该功能独立于直连站点和下文的现场 Agent。
+
 ESP32-S3 无线工作台可注册同协议的本机站点，见 [S3 无线桥](s3-wireless.md)。
 
 远程 MCP 在查询或使用站点前刷新注册信息，新注册的普通 Site Agent 和无线站点
@@ -45,7 +47,7 @@ ESP32-S3 无线工作台可注册同协议的本机站点，见 [S3 无线桥](s
 Transport policy: direct LAN/VPN and the bundled in-process LAN STCP client are
 supported. The STCP path uses `mklink-stcp.dll` and an operator-managed,
 LAN-local `frps`; it never installs, extracts, renames, or launches `frpc.exe`.
-NAT traversal, public relay/public tunnelling, bundled `frps`, and SiteTunnel deployment remain unsupported.
+NAT traversal, public relay/public tunnelling, bundled `frps`, and SiteTunnel deployment remain unsupported for direct Site Agent operations.
 
 ## 现场机：独立 Site Agent
 
@@ -305,6 +307,7 @@ mklink-remote-mcp
 - `remote_upload`
 - `remote_flash`
 - `remote_write_memory`
+- `remote_relay_snapshot` 只按工程师界面显示的会话 ID 读取已授权的[公网协助预览](relay.md)，不调用直连站点。
 
 `remote_call` 会检查 operation schema 和能力。`remote_flash`、
 `remote_write_memory` 以及 `remote_call` 的所有高风险 operation 都要求

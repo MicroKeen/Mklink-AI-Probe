@@ -1,0 +1,131 @@
+<script setup lang="ts">
+import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { tr } from '../../composables/useLanguage'
+import { relayError, relayRequest, type Usage } from './relay'
+
+const props = defineProps<{ active: boolean }>()
+const usage = ref<Usage>()
+const loading = ref(false)
+const error = ref('')
+const counters = ['sent', 'received', 'attributed'] as const
+const periods = ['today', 'month'] as const
+const beijing = new Intl.DateTimeFormat('sv-SE', {
+  timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit',
+  hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
+})
+let request: AbortController | undefined
+let timer: number | undefined
+
+function bytes(count: number): string {
+  if (count < 1024) return count + ' B'
+  const unit = Math.min(4, Math.floor(Math.log2(count) / 10))
+  return (count / 1024 ** unit).toFixed(2) + ' ' + ['B', 'KiB', 'MiB', 'GiB', 'TiB'][unit]
+}
+
+function date(seconds: number): string {
+  const time = new Date(seconds * 1000)
+  return Number.isFinite(time.getTime()) ? beijing.format(time) : '—'
+}
+
+async function refresh() {
+  window.clearTimeout(timer)
+  request?.abort()
+  const current = new AbortController()
+  request = current
+  const timeout = window.setTimeout(() => current.abort(), 15000)
+  loading.value = true
+  error.value = ''
+  try {
+    const next = await relayRequest<Usage>('usage', current.signal)
+    if (request === current) usage.value = next
+  } catch (cause) {
+    if (request === current) error.value = cause instanceof Error ? cause.message : 'unavailable'
+  } finally {
+    window.clearTimeout(timeout)
+    if (request === current) {
+      request = undefined
+      loading.value = false
+      if (props.active) timer = window.setTimeout(refresh, 30000)
+    }
+  }
+}
+
+onMounted(refresh)
+watch(() => props.active, refresh)
+onBeforeUnmount(() => {
+  window.clearTimeout(timer)
+  request?.abort()
+  request = undefined
+})
+</script>
+
+<template>
+  <section class="usage" data-testid="relay-usage">
+    <header>
+      <h3>{{ tr('我的中继流量', 'My relay usage') }}</h3>
+      <span>{{ tr('当前免费', 'Free of charge') }}</span>
+      <button class="btn" data-testid="relay-refresh" :disabled="loading" @click="refresh">{{ loading ? tr('读取中…', 'Loading…') : tr('刷新', 'Refresh') }}</button>
+    </header>
+    <p>{{ tr('按北京时间统计本账号收发的数据。双向流量只归属工程师账号，现场端不重复计算。', 'Totals use Beijing time. Both directions count toward the engineer’s account only. Site traffic is shown for reference.') }}</p>
+    <p v-if="active">{{ tr('协助期间每 30 秒自动刷新。', 'Usage refreshes every 30 seconds during a session.') }}</p>
+    <p v-if="error" role="alert">{{ relayError(error) }}</p>
+    <template v-else-if="usage">
+      <div class="scroll">
+        <table>
+          <thead><tr>
+            <th>{{ tr('周期', 'Period') }}</th>
+            <th>{{ tr('发送', 'Sent') }}</th>
+            <th>{{ tr('接收', 'Received') }}</th>
+            <th>{{ tr('归属本账号', 'Attributed to me') }}</th>
+          </tr></thead>
+          <tbody>
+            <tr v-for="period in periods" :key="period" :data-testid="'relay-' + period">
+              <th scope="row">{{ period === 'today' ? tr('今日', 'Today') : tr('本月', 'This month') }}</th>
+              <td v-for="key in counters" :key="key" :title="usage[period][key] + ' B'">{{ bytes(usage[period][key]) }}</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <details v-if="usage.sessions.length">
+        <summary>{{ tr('最近会话', 'Recent sessions') }} ({{ usage.sessions.length }})</summary>
+        <div class="scroll">
+          <table>
+            <thead><tr>
+              <th>{{ tr('开始 / 结束', 'Start / end') }}</th>
+              <th>{{ tr('角色', 'Role') }}</th>
+              <th>{{ tr('发送', 'Sent') }}</th>
+              <th>{{ tr('接收', 'Received') }}</th>
+              <th>{{ tr('归属本账号', 'Attributed to me') }}</th>
+            </tr></thead>
+            <tbody>
+              <tr v-for="session in usage.sessions" :key="session.id" :title="session.id">
+                <td>{{ date(session.started_at) }}<br />{{ session.ended_at === null ? tr('进行中', 'Ongoing') : date(session.ended_at) }}</td>
+                <td>{{ session.role === 'engineer' ? tr('工程师', 'Engineer') : tr('现场', 'Site') }}<br /><code>{{ session.id.slice(0, 8) }}</code></td>
+                <td v-for="key in counters" :key="key" :title="session[key] + ' B'">{{ bytes(session[key]) }}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </details>
+      <p v-else>{{ tr('暂无会话记录。', 'No sessions yet.') }}</p>
+    </template>
+  </section>
+</template>
+
+<style scoped>
+.usage { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; padding: 18px; border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--surface); font-size: 13px; }
+header { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+h3 { margin: 0; font-size: 15px; }
+header span { color: var(--success); }
+header button { margin-left: auto; }
+p { margin: 0; color: var(--muted); }
+[role=alert] { color: var(--danger); }
+summary { color: var(--accent); cursor: pointer; }
+code { color: var(--muted); font-size: 11px; }
+.scroll { overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; white-space: nowrap; text-align: right; font-variant-numeric: tabular-nums; }
+th, td { padding: 8px; border-bottom: 1px solid var(--border-subtle, var(--border)); }
+th:first-child, td:first-child { text-align: left; }
+thead { color: var(--muted); }
+tbody td:last-child { font-weight: 600; }
+</style>

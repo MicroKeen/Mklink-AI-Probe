@@ -49,6 +49,8 @@ def build_server():
     register_configuration_offline_tools(server)
     from mklink.mcp_peripheral import register_peripheral_offline_tools
     register_peripheral_offline_tools(server)
+    from mklink.remote.mcp import register_relay_tool
+    register_relay_tool(server)
 
     def client():
         with lock:

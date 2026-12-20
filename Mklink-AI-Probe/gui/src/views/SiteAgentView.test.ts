@@ -57,6 +57,22 @@ describe('Remote service', () => {
     wrapper.unmount()
   })
 
+  it('keeps relay access opt-in and preserves direct connection settings when switching modes', async () => {
+    const wrapper = mount(SiteAgentView, { attachTo: document.body }); await flushPromises()
+    expect(mocks.fetch.mock.calls.some(([url]) => url.includes('/relay/'))).toBe(false)
+    await wrapper.get('[data-testid="site-agent-port"]').setValue(8877)
+    mocks.fetch.mockResolvedValueOnce({ ok: true, json: async () => ({ phase: 'signed_out', server: '', email: '' }) })
+    await wrapper.get('[data-testid="remote-relay-tab"]').trigger('click'); await flushPromises()
+    expect(mocks.fetch.mock.calls.at(-1)?.[0]).toBe('http://127.0.0.1:8765/_runtime/relay/state')
+    expect(wrapper.get('[data-testid="relay-server"]').isVisible()).toBe(true)
+    expect(wrapper.get('[data-testid="site-agent-port"]').isVisible()).toBe(false)
+    await wrapper.get('[data-testid="remote-direct-tab"]').trigger('click')
+    expect(wrapper.find('[data-testid="relay-panel"]').exists()).toBe(false)
+    expect((wrapper.get('[data-testid="site-agent-port"]').element as HTMLInputElement).value).toBe('8877')
+    expect(mocks.fetch.mock.calls.some(([, options]) => options?.method === 'POST')).toBe(false)
+    wrapper.unmount()
+  })
+
   it('shows a browser token only after explicit generation', async () => {
     const wrapper = mount(SiteAgentView); await flushPromises()
     expect(wrapper.find('[data-testid="generated-token"]').exists()).toBe(false)

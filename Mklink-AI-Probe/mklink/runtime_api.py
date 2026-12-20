@@ -923,6 +923,8 @@ def install_runtime(app, info):
 
     from mklink.remote.gui_sessions import install_remote_windows
     install_remote_windows(app, api)
+    from mklink.remote.relay_api import install_relay
+    install_relay(app, api, info, state)
     from mklink.runtime_memory import install_memory_channel
     install_memory_channel(api, control)
 

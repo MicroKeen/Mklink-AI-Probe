@@ -162,6 +162,42 @@ def test_remote_service_proxy_allowlist_preserves_internal_runtime_boundary():
         assert client.post('/_runtime/remote-service',json={},headers={'Origin':'https://untrusted.invalid'}).status_code==403
 
 
+def test_lobby_desktop_forwards_only_relay_panel_requests():
+    seen = []
+
+    def handle(request):
+        if request.url.path != '/api/runtime/control/view':
+            seen.append((request.method, request.url.path, request.headers['x-auth-token']))
+            assert 'origin' not in request.headers
+        return httpx.Response(200, stream=httpx.ByteStream(b'{"ok":true}'))
+
+    info = {'port': 8765, 'token': 'backend-secret', 'probe_id': 'lobby'}
+    app = create_proxy(info, port=8766, instance_id='desktop', transport=httpx.MockTransport(handle))
+    origin = 'http://tauri.localhost'
+    headers = {'Origin': origin}
+    with TestClient(app, base_url='http://127.0.0.1:8766') as client:
+        for operation in ('state', 'usage', 'code', 'register', 'login', 'logout',
+                          'share', 'join', 'approve', 'reject', 'stop'):
+            path = '/_runtime/relay/' + operation
+            method = 'GET' if operation in ('state', 'usage') else 'POST'
+            options = {**headers, 'Access-Control-Request-Method': method}
+            assert client.options(path, headers=options).status_code == 200
+            response = client.request(method, path, headers=headers, json={} if method == 'POST' else None)
+            assert response.status_code == 200
+            assert response.headers['access-control-allow-origin'] == origin
+            assert seen[-1] == (method, path, 'backend-secret')
+            wrong_method = 'POST' if method == 'GET' else 'GET'
+            assert client.request(wrong_method, path, headers=headers).status_code == 403
+
+        for operation in ('snapshot/' + 'a' * 32, 'call', 'join/extra', 'token'):
+            path = '/_runtime/relay/' + operation
+            assert client.get(path, headers=headers).status_code == 403
+            assert client.post(path, headers=headers).status_code == 403
+            assert client.options(path, headers={**headers, 'Access-Control-Request-Method': 'GET'}).status_code == 403
+        assert client.post('/_runtime/relay/join', headers={'Origin': 'https://untrusted.invalid'}).status_code == 403
+        assert len(seen) == 11
+
+
 def test_idle_desktop_follows_live_owner_without_a_second_connect(monkeypatch):
     from mklink import runtime
     owner = dict(port=9112, token='owner-token', instance_id='owner', probe_id='usb-b')

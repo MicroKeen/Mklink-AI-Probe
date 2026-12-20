@@ -25,6 +25,19 @@ REMOTE_SERVICE_METHODS = {
     '/_runtime/remote-service/addresses': {'GET'},
     '/_runtime/remote-service/token': {'POST'},
     '/_runtime/remote-service/stop': {'POST'},
+    # Only the native panel's operations. MCP reads authenticated snapshots
+    # directly from the shared backend, never through this desktop proxy.
+    '/_runtime/relay/state': {'GET'},
+    '/_runtime/relay/usage': {'GET'},
+    '/_runtime/relay/code': {'POST'},
+    '/_runtime/relay/register': {'POST'},
+    '/_runtime/relay/login': {'POST'},
+    '/_runtime/relay/logout': {'POST'},
+    '/_runtime/relay/share': {'POST'},
+    '/_runtime/relay/join': {'POST'},
+    '/_runtime/relay/approve': {'POST'},
+    '/_runtime/relay/reject': {'POST'},
+    '/_runtime/relay/stop': {'POST'},
 }
 
 

@@ -154,3 +154,67 @@ def test_explicit_target_connect_uses_nonforcing_agent_connect():
     assert tools['remote_connect']('field-bench') == {'ok': True}
     assert registry.sites == ['field-bench']
     assert registry.client_instance.calls == [('agent.connect', {})]
+
+
+@pytest.mark.parametrize("value", ["", "ab" * 15, "AB" * 16, "g" * 32, "f" * 32 + "\n",
+                                   "/" + "0" * 31, "123456", "user@example.test", None, 1234])
+def test_relay_rejects_non_session_ids_before_discovery(monkeypatch, value):
+    tools, registry = _tools()
+    monkeypatch.setattr("mklink.runtime.running_runtimes", lambda: pytest.fail("unexpected discovery"))
+    with pytest.raises(ValueError, match="session ID"):
+        tools["remote_relay_snapshot"](value)
+    assert registry.sites == []
+
+
+def test_relay_snapshot_only_reads_matching_approved_session(monkeypatch):
+    from mklink import runtime
+
+    tools, registry = _tools()
+    session = "ab" * 16
+    sample = {"ts": 123, "status": {"connected": True}, "rtt": {"text": "untrusted log"}}
+    approved = {"session_id": session, "streams": ["status", "rtt"], "sample": sample}
+    windows = [{"port": port, "token": "secret"} for port in range(1, 8)]
+    calls = []
+
+    def request(info, method, path, *, timeout):
+        calls.append((info, method, path, timeout))
+        port = info["port"]
+        if port in (1, 2):
+            raise runtime.RuntimeErrorResponse("private", status_code=403 if port == 1 else 404)
+        if port == 3:
+            return dict(approved, session_id="f" * 32)
+        if port == 4:
+            return dict(approved, streams=["status", "write"])
+        if port == 5:
+            return dict(approved, sample=None)
+        return dict(approved, token="secret", email="private@example.test")
+
+    monkeypatch.setattr(runtime, "running_runtimes", lambda: windows)
+    monkeypatch.setattr(runtime, "request", request)
+    tool = tools["remote_relay_snapshot"]
+    assert "untrusted" in tool.__doc__
+    assert tool(session) == dict(approved, untrusted_data=True)
+    assert calls == [(info, "GET", "/_runtime/relay/snapshot/" + session, 2) for info in windows[:6]]
+    assert registry.sites == [] and registry.client_instance.calls == []
+
+
+@pytest.mark.parametrize("failure", ["none", "discovery", "forbidden", "expired"])
+def test_no_relay_fallback_and_no_sensitive_errors(monkeypatch, failure):
+    from mklink import runtime
+
+    tools, registry = _tools()
+
+    def discover():
+        if failure == "discovery":
+            raise runtime.RuntimeErrorResponse("secret")
+        return [] if failure == "none" else [{"token": "secret"}]
+
+    def request(*args, **kwargs):
+        raise runtime.RuntimeErrorResponse("secret", status_code=403 if failure == "forbidden" else 404)
+
+    monkeypatch.setattr(runtime, "running_runtimes", discover)
+    monkeypatch.setattr(runtime, "request", request)
+    with pytest.raises(RuntimeError) as error:
+        tools["remote_relay_snapshot"]("ab" * 16)
+    assert "secret" not in str(error.value)
+    assert registry.sites == [] and registry.client_instance.calls == []
