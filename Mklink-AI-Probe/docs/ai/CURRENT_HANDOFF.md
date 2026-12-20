@@ -9,7 +9,7 @@
 - HEAD：`0.6.0 公网协助开发分支。176f6af0 独立中继与账号账本，a2b9351a 客户端和只读 MCP 预览。`
 - 远端 HEAD：`基于 microkeen/main 的 7f502ad9 开发。仅提交开发分支与草稿 PR。`
 - 工作树：独立工作树，保留原有源码、资源及 stash。正式分发文件和跟踪的 gui/dist 保持不变。
-- 当前任务：[草稿 PR #115](https://github.com/MicroKeen/Mklink-AI-Probe/pull/115) 完成[公网协助首版](../verification/v060-relay.md)，覆盖双方注册、单次配对、现场授权、个人用量和本机 AI 读取。修正公共 Skill 的引用边界，使用方式见[用户说明](../../references/relay.md)。
+- 当前任务：[草稿 PR #115](https://github.com/MicroKeen/Mklink-AI-Probe/pull/115) 完成[公网协助首版](../verification/v060-relay.md)，覆盖双方注册、单次配对、现场授权、个人用量和本机 AI 读取。公共 Skill 引用与工作台 MCP 路由清单已校验，使用方式见[用户说明](../../references/relay.md)。
 - 状态：`Windows 回环已验证 HTTP、HTTPS、WS、WSS、两个真实浏览器会话、MCP 读取与撤权。214 项 Python 回归、另 3 项依赖隔离、1,696 项前端测试及生产构建通过。10 场并发两次各 30 秒通过。未部署、未收费，未在实板或生产机验证。没有修改正式分发包。`
 
 ## 里程碑

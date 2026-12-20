@@ -30,11 +30,12 @@ MCP_ALIASES = {
     'superwatch': ' '.join('superwatch_' + action for action in ('status items values snapshot snapshot_select snapshot_clear add remove sampling start stop pause resume interval write recording_start recording_stop recording_status recording_export profile profile_save workspace workspace_save pins pins_save').split()),
     'systemview': ' '.join('systemview_' + action for action in 'status history start stop pause resume'.split()),
 }
-# These wrappers use the authenticated settings API directly. A custom panel
+# These wrappers use authenticated runtime APIs directly. A custom panel
 # can only call its own registry, so report the actual route for each wrapper.
 MCP_HTTP_ROUTES = {
     'probe_led_brightness': 'POST /api/runtime/control/led-brightness/{action}',
     'probe_startup_config': 'POST /api/runtime/control/startup-config/{action}',
+    'remote_relay_snapshot': 'GET /_runtime/relay/snapshot/{session_id}',
 }
 CLI_ALIASES = {
     'target-profiles': 'target_profile_catalog',
@@ -150,7 +151,7 @@ def markdown(data):
              '生成的 `inventory.json` 同时保留 MCP 参数 schema 和 CLI 参数/choices，便于检查同一命令下的动作分支。命名布局的 HTTP 存储端点归为 protocol，对应的页面操作为 layout.save、layout.search、layout.load。映射列是业务能力对应关系，包装工具的参数必须按原入口转换，不能原样互换。', '',
              f"共享调用 {data['shared_count']}；灵活面板直接操作 {len(data['catalog'])}；MCP 工具 {len(data['mcp'])}；CLI 命令节点（含分组、别名及 remote 子命令）{len(data['cli'])}；HTTP 操作 {len(data['http'])}。", '',
              '`panel`：能力面板选择后执行，原校验/确认/任务边界不变。`agent-cli`：灵活面板 Agent 请求交给当前会话，使用原 CLI 并回复结果，尚不是可绑定的直接按钮。',
-             '`runtime-http` 表示 MCP 通过共享后台设置接口执行，具体动作及参数见对应的 MCP schema。',
+             '`runtime-http` 表示 MCP 直接调用共享后台的认证接口。公网协助仅允许读取工程师本机已授权的快照。',
              '`original-ui`：文件上传、下载、流及兼容业务入口仍在原页面，通过 gui_control 导航/原控件使用；未宣称均已成为独立子面板。`protocol`：认证、会话、代理、静态资源和控制协议，不作为任意 URL 代理开放。', '',
              '## 灵活面板直接操作', '', '| 名称 | 方法与原入口 | 验证层级 |', '| --- | --- | --- |']
     for item in sorted(data['catalog'], key=lambda item: item['name']):
