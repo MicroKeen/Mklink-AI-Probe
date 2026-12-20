@@ -4,16 +4,17 @@
 
 ## 当前断点
 
-- 更新时间：`2026-12-19`
-- 分支：`codex/v0.5.7-development`
-- HEAD：`0.5.7 发布候选。317d045a 按片内 RAM 属性合并采样，双语更新说明按功能描述。7b59f1c1 修复数据订阅就绪期间丢失首帧及取消后未清理订阅的问题。`
-- 远端 HEAD：`基于 microkeen/main 的 6bafdc2b 开发，PR #114 草稿待评审。`
+- 更新时间：`2026-12-20`
+- 分支：`codex/v0.6.0-development`
+- HEAD：`0.6.0 公网协助开发分支。176f6af0 独立中继与账号账本，a2b9351a 客户端和只读 MCP 预览。`
+- 远端 HEAD：`基于 microkeen/main 的 7f502ad9 开发。仅提交开发分支与草稿 PR。`
 - 工作树：独立工作树，保留原有源码、资源及 stash。正式分发文件和跟踪的 gui/dist 保持不变。
-- 当前任务：已完成[0.5.7 版本和更新记录](../verification/v057-version.md)、[共用 FLM 扇区修复和跨系列验证](../verification/v057-shared-flm.md)、[相邻小变量采样优化和真机对照](../verification/v057-adjacent-ram.md)、[旧下载器连接、目标板提示和本地安装](../verification/v057-probe-connection.md)、[布局和六图内存优化](../verification/v057-responsive-layout.md)，见[草稿 PR #114](https://github.com/MicroKeen/Mklink-AI-Probe/pull/114)。
-- 状态：`共用烧录算法时按目标容量校验完整扇区，用户 HEX 的三种选择方式均识别 63 个扇区，未实烧。相邻采样与对齐 121 项通过。两份原实测 AXF 的读取计划复核一致。换板后使用最终 V3.8.4 只读核对 8019161 组，范围见采样报告。首帧、取消及串口并发复现和测试条件见布局报告。相关用例 292 项通过，1 项依赖可选组件跳过。心跳计时前回收前序用例对象，保留 1.5 秒门限。Windows Python 3.12 的流测试避免低于计时分辨率，双订阅复测 1500 轮通过，生产心跳未改。本机已安装 8d805c72 开发包和对应完整 Skill，正式分发前需核对最终构建、签名、软件和固件清单。保留通宵稳定性、PY32、N32 和快速重复搜索待复核项。`
+- 当前任务：完成[公网协助首版](../verification/v060-relay.md)，覆盖双方注册、单次配对、现场授权、个人用量和本机 AI 读取。使用方式见[用户说明](../../references/relay.md)。
+- 状态：`Windows 回环已验证 HTTP、HTTPS、WS、WSS、两个真实浏览器会话、MCP 读取与撤权。214 项 Python 回归、另 3 项依赖隔离、1,696 项前端测试及生产构建通过。10 场并发两次各 30 秒通过。未部署、未收费，未在实板或生产机验证。没有修改正式分发包。`
 
 ## 里程碑
 
+- **0.5.7 主线基线** — `已合入`。[PR #114](https://github.com/MicroKeen/Mklink-AI-Probe/pull/114) 已合入 7f502ad9。保留[版本](../verification/v057-version.md)、[共用 FLM](../verification/v057-shared-flm.md)、[相邻采样](../verification/v057-adjacent-ram.md)、[旧下载器连接](../verification/v057-probe-connection.md)和[布局、首帧与订阅](../verification/v057-responsive-layout.md)验证边界。
 - **0.5.6 与 V3.8.3、V4.8.3** — `已发布`。[正式版](https://github.com/MicroKeen/Mklink-AI-Probe/releases/tag/v0.5.6)覆盖 Windows x64、Linux x64、macOS Intel 和 Apple Silicon。8 个包均核对 SVD、HPM 寄存器描述及 FLM。固件选择见[版本与产品](../spec/versions.md)。
 - **上位机与完整 Skill 0.5.5** — `已发布`。[PR #107](https://github.com/MicroKeen/Mklink-AI-Probe/pull/107) 已合入。历史版本的正式固件及兼容范围见[0.5.5 规格快照](https://github.com/MicroKeen/Mklink-AI-Probe/blob/74b16e9a/Mklink-AI-Probe/docs/spec/versions.md)。
 - **上位机与完整 Skill 0.5.3** — `已发布`。[PR #105](https://github.com/MicroKeen/Mklink-AI-Probe/pull/105) 已合入。Windows x64、Linux x64、macOS Intel / Apple Silicon 与完整 Skill 已同步到[腾讯云](https://download.microkeenai.com/)和 [GitHub](https://github.com/MicroKeen/Mklink-AI-Probe/releases/tag/v0.5.3)。功能变化见[更新日志](../releases/v0.5.3.md)。 双源完整下载校验通过。Windows 已在本机覆盖安装并从原快捷方式启动，0.5.2 桌面能收到升级提示。完整 Skill 经主源及备用源升级，保留用户文件，MCP 验证通过。[跨平台构建](https://github.com/MicroKeen/Mklink-AI-Probe/actions/runs/47673023777) · [签名更新验收](https://github.com/MicroKeen/Mklink-AI-Probe/actions/runs/47676261239)。
@@ -43,10 +44,11 @@
 
 ## 下一动作
 
-1. 有现场复现或发布验收需要时，先核对台架使用权和镜像，再测重载后首组有效值、串口助手与 RTT 并发。按[原工况](../spec/performance.md)复测整窗选点、实际绘图、长录和资源峰值。
-2. 用候选 V3 固件及含 XMC4800 制包修复的上位机，复测 XMC4800-E196x2048 的首次擦除、实际写入、回读与完成复位。联调用 MKP 为合成测试数据，仅用于模型。
-3. 待用户用原始 HEX 和相同 FLM 在 V4 上复测部署到 U 盘、脱机烧录及校验。
-4. 下一版本的签名与发布需要单独授权。MCXA154 的复位反馈由下载器固件另行跟踪。
+1. 公网协助上线前在独立环境复核真实邮件、跨网 TLS、实板断线、5/10 场各一小时和业务隔离。见[试点范围](../verification/v060-relay.md)。未获授权不得部署到现有主机。
+2. 有现场复现或发布验收需要时，先核对台架使用权和镜像，再测重载后首组有效值、串口助手与 RTT 并发。按[原工况](../spec/performance.md)复测整窗选点、实际绘图、长录和资源峰值。
+3. 用候选 V3 固件及含 XMC4800 制包修复的上位机，复测 XMC4800-E196x2048 的首次擦除、实际写入、回读与完成复位。联调用 MKP 为合成测试数据，仅用于模型。
+4. 待用户用原始 HEX 和相同 FLM 在 V4 上复测部署到 U 盘、脱机烧录及校验。
+5. 下一版本的签名与发布需要单独授权。MCXA154 的复位反馈由下载器固件另行跟踪。
 
 ## 已知限制
 
