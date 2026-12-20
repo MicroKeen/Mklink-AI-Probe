@@ -1,0 +1,4 @@
+# Standalone server only. No MKLink hardware drivers or desktop dependencies.
+fastapi>=0.115,<1
+uvicorn>=0.35,<1
+websockets>=11,<17
