@@ -32,7 +32,11 @@ def test_default_mcp_reads_approved_relay_without_starting_a_backend(monkeypatch
     async def scenario():
         async with Client(runtime_mcp.build_server()) as mcp:
             tools = {tool.name: tool for tool in await mcp.list_tools()}
-            assert "remote_call" not in tools and "remote_flash" not in tools
+            assert {"remote_relay_connect", "remote_call", "remote_flash"} <= tools.keys()
+            assert "remote_sites" not in tools
+            for site in ("", "default", "relay:" + session):
+                blocked = await mcp.call_tool("remote_status", {"site": site}, raise_on_error=False)
+                assert blocked.is_error
             tool = tools["remote_relay_snapshot"]
             assert set(tool.inputSchema["properties"]) == {"session_id"}
             assert "untrusted" in tool.description

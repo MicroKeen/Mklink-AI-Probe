@@ -38,6 +38,7 @@ REMOTE_SERVICE_METHODS = {
     '/_runtime/relay/approve': {'POST'},
     '/_runtime/relay/reject': {'POST'},
     '/_runtime/relay/stop': {'POST'},
+    '/_runtime/relay/endpoint': {'POST'},
 }
 
 

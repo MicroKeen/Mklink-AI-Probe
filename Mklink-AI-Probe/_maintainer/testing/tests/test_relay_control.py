@@ -1,0 +1,169 @@
+"""Two local desktop APIs, real WS gateway, encrypted TCP and SDK on a simulated probe."""
+import asyncio
+import hashlib
+import ipaddress
+from types import SimpleNamespace
+
+import pytest
+from cryptography.exceptions import InvalidTag
+
+from mklink.remote import relay_lan, relay_link
+from mklink.remote.client import RemoteClient
+from mklink.remote.relay_protocol import PreviewKeys, RelayError
+from services.relay.app import create_app
+from test_relay_desktop import participant, serve, wait
+
+
+def test_monotonic_deadline_independent_of_offsets(monkeypatch):
+    clock = SimpleNamespace(time=lambda: 960, monotonic=lambda: 5)
+    monkeypatch.setattr(relay_link, "time", clock)
+    link = relay_link.RelayLink("user@example.org")
+    link._deadline(1300, 300, 300)
+    assert link.view()["remaining_seconds"] == 300
+    clock.time = lambda: 99999
+    clock.monotonic = lambda: 45
+    link.check()
+    assert link.view()["remaining_seconds"] == 260
+    link._deadline(1300, 300, 299, shorten=True)
+    assert link.view()["remaining_seconds"] == 260
+    clock.monotonic = lambda: 305
+    with pytest.raises(RelayError, match="expired"):
+        link.check()
+    clock.monotonic = lambda: 5
+    link._server_epoch = 995
+    link._deadline(1300, 300)
+    assert link.view()["remaining_seconds"] == 300
+    with pytest.raises(RelayError, match="expired"):
+        link._deadline(1300, 300, 301)
+
+
+def test_control_session_is_not_preview_and_is_bound_to_direction_and_transport():
+    a, b = PreviewKeys(True), PreviewKeys(False)
+    args = ("d" * 32, "a@site.org", "b@lab.org", ["control"])
+    assert a.pair(*args, b.public.hex()) == b.pair(*args, a.public.hex(), a.commitment)
+    frame = a.channel.pack("relay", b"test")
+    with pytest.raises(InvalidTag):
+        a.channel.unpack("relay", frame)
+    with pytest.raises(InvalidTag):
+        b.channel.unpack("lan", frame)
+    assert b.channel.unpack("relay", frame) == (1, b"test")
+    with pytest.raises(RelayError):
+        b.channel.unpack("relay", frame)
+    with pytest.raises(RelayError):
+        b.read(frame)
+
+
+@pytest.mark.parametrize("mode", ["lan", "relay", "lan_only", "isolated", "lost"])
+def test_v2_approved_only_lan_or_metered_relay(tmp_path, monkeypatch, mode):
+    async def scenario():
+        hub = create_app(tmp_path / "test.db")
+        store = hub.state.store
+        async with serve(hub) as server, participant(server, store, "site") as s, \
+                participant(server, store, "engineer") as e:
+            site, engineer = s.client, e.client
+            s.controller.info.update(port=8765, token="site-test-token-which-must-not-be-forwarded")
+            s.controller.state["project_root"] = str(tmp_path)
+            local = ipaddress.IPv4Interface("127.0.0.1/8")
+            other = ipaddress.IPv4Interface("127.0.0.2/8")
+            # Only inject addresses; the actual TCP listener, authenticated
+            # rendezvous, encrypted bidirectional frames and agent are real.
+            monkeypatch.setattr(relay_lan, "interfaces", lambda: [local] if mode != "relay" else [])
+            choose = relay_lan.Rendezvous.choose
+
+            async def select(self, offer, addresses):
+                if mode == "isolated":
+                    return ""
+                return await choose(self, offer, [other] if addresses else [])
+
+            monkeypatch.setattr(relay_lan.Rendezvous, "choose", select)
+            only = mode in ("lan_only", "isolated")
+            assert (await site.post("share", json={"streams": ["status"], "lan_only": True})).status_code == 400
+            assert (await site.post("share", json={"streams": ["status", "control"]})).status_code == 400
+            shared = (await site.post("share", json={"streams": ["control"], "lan_only": only})).json()
+            assert shared["phase"] == "sharing" and 290 <= shared["remaining_seconds"] <= 300
+            pending = (await engineer.post("join", json={"code": shared["code"]})).json()
+            assert pending["phase"] == "waiting" and pending["lan_only"] is only
+            sid = shared["session_id"]
+            assert pending["session_id"] == sid and pending["streams"] == ["control"]
+            endpoint = "endpoint/" + sid
+            assert (await engineer.get(endpoint)).status_code == 404
+            assert (await engineer.post("endpoint", json={"session_id": sid})).status_code == 404
+            await wait(site, "pending")
+            await site.post("approve", json={"verification": pending["verification"]})
+            if mode == "isolated":
+                results = await asyncio.gather(wait(site, "idle"), wait(engineer, "idle"))
+                assert any(ret["error"] == "lan_unavailable" for ret in results)
+                assert (await engineer.get(endpoint)).status_code == 404
+                assert (await engineer.get("usage")).json()["today"]["attributed"] == 0
+                return
+            route = "relay" if mode == "relay" else "lan"
+            for panel in (engineer, site):
+                active = await wait(panel, "active", lambda row: row["transport"] == route)
+                assert not active["sample"] and "token" not in active
+                assert (await panel.get("snapshot/" + sid)).status_code == 404
+            assert (await site.get(endpoint)).status_code == 404
+            assert (await engineer.get("endpoint/" + "e" * 32)).status_code == 404
+            target = (await engineer.post("endpoint", json={"session_id": sid})).json()
+            assert target == (await engineer.get(endpoint)).json()
+            assert target.pop("session_id") == sid
+
+            def verify():
+                with RemoteClient(**target, timeout=5) as client:
+                    assert client.supports("target.memory") and client.supports("gui.bridge")
+                    assert client.call("agent.status")["ready"]
+                    if mode in ("lan", "relay"):
+                        # Larger than a single encrypted frame and an upload chunk.
+                        blob = tmp_path / "fixture.bin"
+                        contents = bytes(range(256)) * 384
+                        blob.write_bytes(contents)
+                        uploaded = client.upload(blob)
+                        assert uploaded.size == len(contents)
+                        assert uploaded.sha256 == hashlib.sha256(contents).hexdigest()
+
+            await asyncio.to_thread(verify)
+            if mode == "lost":
+                s.controller.link.control.socket[1].close()
+            else:
+                await site.post("stop", json={})
+            await wait(engineer, "idle")
+            await wait(site, "idle")
+            assert (await engineer.get(endpoint)).status_code == 404
+            for _ in range(70):
+                a, b = [(await panel.get("usage")).json() for panel in (site, engineer)]
+                if b["sessions"][0]["ended_at"]:
+                    break
+                await asyncio.sleep(.03)
+            assert b["sessions"][0]["ended_at"]
+            assert a["today"]["attributed"] == 0
+            assert a["today"]["received"] == b["today"]["sent"]
+            assert a["today"]["sent"] == b["today"]["received"]
+            assert b["today"]["attributed"] == b["today"]["sent"] + b["today"]["received"]
+            if route == "relay":
+                assert min(b["today"].values()) > 0
+            else:
+                assert b["today"]["attributed"] == 0
+    asyncio.run(scenario())
+
+
+def test_never_use_external_destination_or_user_supplied_port():
+    local = ipaddress.IPv4Interface("192.168.4.5/24")
+    for address in ("192.168.4.5", "192.168.4.255", "192.168.4.0", "1.1.1.1", "127.0.0.1"):
+        assert not relay_lan.on_link(ipaddress.IPv4Address(address), local)
+    with pytest.raises(RelayError):
+        asyncio.run(relay_lan.Rendezvous(None).choose([["192.168.4.8", 22]], [local]))
+
+
+def test_v1_gateway_never_receives_a_control_request():
+    from unittest.mock import AsyncMock
+
+    async def scenario():
+        socket = SimpleNamespace(response_headers={}, send=AsyncMock(), close=AsyncMock())
+        source = SimpleNamespace(open=AsyncMock(), close=AsyncMock())
+        link = relay_link.RelayLink("site@example.org", source)
+        from unittest.mock import patch
+        with patch.object(relay_link, "_DirectConnect", AsyncMock(return_value=socket)):
+            with pytest.raises(RelayError, match="unsupported_control"):
+                await link.connect("https://server.example.org", "token", {"streams": ["control"]})
+            socket.send.assert_not_called()
+            await link.close()
+    asyncio.run(scenario())

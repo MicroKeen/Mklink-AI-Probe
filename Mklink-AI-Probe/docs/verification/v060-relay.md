@@ -1,4 +1,6 @@
-# 0.6.0 公网协助开发验证
+# 0.6.0 公网协助首版开发验证
+
+本文保留只读首版完成时的记录。后续试点和新增调试功能的验证范围见[统一远程协助](v060-control.md)。
 
 2026-12-20，基线 `microkeen/main` 的 `7f502ad9`。中继实现 `176f6af0`，客户端和 AI 入口 `a2b9351a`。见[用户说明](../../references/relay.md)、[独立服务说明](../../services/relay/README.md)和[版本说明](../../references/release-notes-v0.6.0.md)。
 

@@ -21,6 +21,7 @@ DOCUMENTS = (
     ROOT / "references" / "workflows.md",
     REMOTE_DOC,
     ROOT / "references" / "commands-remote-gui.md",
+    ROOT / "references" / "relay.md",
 )
 HIGH_RISK_OPERATIONS = {
     "flash.program",
@@ -38,6 +39,7 @@ HIGH_RISK_OPERATIONS = {
 }
 MCP_TOOLS = {
     "remote_relay_snapshot",
+    "remote_relay_connect",
     "remote_sites",
     "remote_status",
     "remote_connect",
@@ -305,6 +307,19 @@ def test_mcp_documentation_matches_the_no_flag_stdio_entry_and_exact_tools(monke
     mcp = FakeMcp()
     remote_mcp.register_tools(mcp, FakeRegistry())
     assert set(mcp.tools) == MCP_TOOLS
+    shared = FakeMcp()
+    remote_mcp.register_relay_tool(shared)
+    assert set(shared.tools) == MCP_TOOLS - {"remote_sites"}
+    relay_doc = _read(ROOT / "references" / "relay.md")
+    assert "from mklink.remote.relay_client import connect_relay" in relay_doc
+    assert "relay:<会话 ID>" in relay_doc and "completion-unknown" in relay_doc
+    for name, tool in shared.tools.items():
+        assert name in relay_doc
+        params = inspect.signature(tool).parameters
+        if name.startswith("remote_relay_"):
+            assert set(params) == {"session_id"}
+        else:
+            assert "site" in params
     for name in ("remote_call", "remote_flash", "remote_write_memory"):
         signature = inspect.signature(mcp.tools[name])
         assert signature.parameters["confirm"].default is False

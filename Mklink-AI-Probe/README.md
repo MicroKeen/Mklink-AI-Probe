@@ -20,7 +20,7 @@ AI 助手需要本地文件和程序执行能力。普通网页聊天需连接�
 
 ## 下载与安装
 
-0.6.0 开发分支的[公网协助](references/relay.md)需要管理员单独提供中继服务。双方注册后可分享只读预览并查看个人流量，当前免费。
+0.6.0 开发分支的[远程协助](references/relay.md)支持注册、现场授权和个人流量统计。默认只读。双方和服务端均支持新版协议时，现场可授权调试与烧录，优先局域网直连，必要时使用中继。试用期间免费。
 
 [0.6.0 开发版更新说明](references/release-notes-v0.6.0.md) · [0.5.7 正式版更新说明](references/release-notes-v0.5.7.md) · [0.5.6 正式版更新说明](references/release-notes-v0.5.6.md) · [0.5.5 正式版更新说明](references/release-notes-v0.5.5.md)
 

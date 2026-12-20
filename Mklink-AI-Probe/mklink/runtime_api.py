@@ -984,7 +984,14 @@ fetch('/_runtime/login', {method:'POST', headers:{'Content-Type':'application/js
                 "probe_id": info.get("probe_id"), "clients": len(control.sessions), "busy": control.operation_lock.locked(),
                 "capabilities": sorted(CAPABILITIES)}
 
+    def require_live_attachment(body):
+        if 'require_generation' in body and (
+                body['require_generation'] != state.get('device_generation', 0)
+                or control._connection_identity_key() is None):
+            raise HTTPException(409, 'Shared connection changed; request a new session')
+
     def attached(body, scope, device_status):
+        require_live_attachment(body)
         if body.get('probe_id') is not None and body['probe_id'] != info.get('probe_id'):
             raise HTTPException(409, 'Backend probe changed; rediscover the requested probe before attaching')
         session_id = body.get('session_id')
@@ -1018,6 +1025,7 @@ fetch('/_runtime/login', {method:'POST', headers:{'Content-Type':'application/js
 
     @api.post("/attach")
     async def attach(body: dict):
+        require_live_attachment(body)
         if body.get('probe_id') is not None and body['probe_id'] != info.get('probe_id'):
             raise HTTPException(409, 'Backend probe changed; rediscover the requested probe before attaching')
         scope = body.get('scope', 'target')
@@ -1049,12 +1057,13 @@ fetch('/_runtime/login', {method:'POST', headers:{'Content-Type':'application/js
                 await control.wait_for_shared_slot()
             if control.stopping or control.lifecycle_pending or control.operation_lock.locked() or control.job_busy():
                 raise HTTPException(409, 'Wait for the active operation before attaching a client')
-            presence = await control.require_identity_async(reconnect=True)
+            presence = await control.require_identity_async(reconnect='require_generation' not in body)
             if getattr(state.get("device"), "connected", False):
                 await control.wait_for_shared_slot()
             if control.stopping or control.lifecycle_pending or control.operation_lock.locked() or control.job_busy():
                 raise HTTPException(409, 'Wait for the active operation before attaching a client')
             dev = state.get("device")
+            require_live_attachment(body)
             port_changed = presence and presence['status'] == 'port_changed'
             if dev and dev.connected and not port_changed:
                 if body.get("port") and body["port"].casefold() != dev.port.casefold():

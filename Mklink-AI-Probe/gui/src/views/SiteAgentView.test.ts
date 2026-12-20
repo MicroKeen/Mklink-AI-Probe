@@ -22,7 +22,8 @@ describe('Remote service', () => {
     })
     mocks.fetch.mockImplementation(async (url: string, options?: RequestInit) => {
       let result: unknown
-      if (url.endsWith('/addresses')) result = ['127.0.0.1', '192.168.1.20']
+      if (url.endsWith('/relay/state')) result = { phase: 'signed_out', server: '', email: '', streams: [] }
+      else if (url.endsWith('/addresses')) result = ['127.0.0.1', '192.168.1.20']
       else if (url.endsWith('/token')) result = { token: 'one-time-token', fingerprint: 'abcd' }
       else {
         if (options?.method === 'POST') running = !url.endsWith('/stop')
@@ -35,7 +36,8 @@ describe('Remote service', () => {
 
   it('explains local and LAN operation without claiming a browser endpoint', async () => {
     const wrapper = mount(SiteAgentView); await flushPromises()
-    expect(wrapper.text()).toContain('Remote Service')
+    expect(wrapper.text()).toContain('Remote Assistance')
+    await wrapper.get('[data-testid="remote-direct-tab"]').trigger('click')
     expect(wrapper.text()).toContain('WebSocket address is not a browser page')
     expect(wrapper.text()).toContain('Windows Firewall')
     expect(wrapper.text()).toContain('not stored in the browser')
@@ -45,6 +47,7 @@ describe('Remote service', () => {
 
   it('starts and stops only the remote listener', async () => {
     const wrapper = mount(SiteAgentView); await flushPromises()
+    await wrapper.get('[data-testid="remote-direct-tab"]').trigger('click')
     await wrapper.get('[data-testid="site-agent-bind"]').setValue('192.168.1.20')
     await wrapper.get('[data-testid="site-agent-port"]').setValue(8877)
     await wrapper.get('[data-testid="site-agent-save"]').trigger('click'); await flushPromises()
@@ -57,17 +60,20 @@ describe('Remote service', () => {
     wrapper.unmount()
   })
 
-  it('keeps relay access opt-in and preserves direct connection settings when switching modes', async () => {
+  it('defaults to automatic pairing, contacts only the local runtime, and retains advanced settings', async () => {
     const wrapper = mount(SiteAgentView, { attachTo: document.body }); await flushPromises()
-    expect(mocks.fetch.mock.calls.some(([url]) => url.includes('/relay/'))).toBe(false)
-    await wrapper.get('[data-testid="site-agent-port"]').setValue(8877)
-    mocks.fetch.mockResolvedValueOnce({ ok: true, json: async () => ({ phase: 'signed_out', server: '', email: '' }) })
-    await wrapper.get('[data-testid="remote-relay-tab"]').trigger('click'); await flushPromises()
-    expect(mocks.fetch.mock.calls.at(-1)?.[0]).toBe('http://127.0.0.1:8765/_runtime/relay/state')
-    expect(wrapper.get('[data-testid="relay-server"]').isVisible()).toBe(true)
+    expect(wrapper.get('[data-testid="remote-relay-tab"]').attributes('aria-pressed')).toBe('true')
+    expect(wrapper.get('[data-testid="relay-email"]').isVisible()).toBe(true)
+    expect(wrapper.find('[data-testid="relay-server"]').exists()).toBe(false)
+    expect(mocks.fetch.mock.calls.every(([url]) => url.startsWith('http://127.0.0.1:8765/_runtime/'))).toBe(true)
     expect(wrapper.get('[data-testid="site-agent-port"]').isVisible()).toBe(false)
     await wrapper.get('[data-testid="remote-direct-tab"]').trigger('click')
-    expect(wrapper.find('[data-testid="relay-panel"]').exists()).toBe(false)
+    await wrapper.get('[data-testid="site-agent-port"]').setValue(8877)
+    await wrapper.get('[data-testid="remote-relay-tab"]').trigger('click'); await flushPromises()
+    expect(mocks.fetch.mock.calls.filter(([url]) => url.endsWith('/relay/state'))).toHaveLength(1)
+    expect(wrapper.get('[data-testid="site-agent-port"]').isVisible()).toBe(false)
+    await wrapper.get('[data-testid="remote-direct-tab"]').trigger('click')
+    expect(wrapper.get('[data-testid="relay-panel"]').isVisible()).toBe(false)
     expect((wrapper.get('[data-testid="site-agent-port"]').element as HTMLInputElement).value).toBe('8877')
     expect(mocks.fetch.mock.calls.some(([, options]) => options?.method === 'POST')).toBe(false)
     wrapper.unmount()
@@ -75,6 +81,7 @@ describe('Remote service', () => {
 
   it('shows a browser token only after explicit generation', async () => {
     const wrapper = mount(SiteAgentView); await flushPromises()
+    await wrapper.get('[data-testid="remote-direct-tab"]').trigger('click')
     expect(wrapper.find('[data-testid="generated-token"]').exists()).toBe(false)
     await wrapper.get('[data-testid="site-agent-token"]').trigger('click'); await flushPromises()
     expect((wrapper.get('[data-testid="generated-token"]').element as HTMLInputElement).value).toBe('one-time-token')
@@ -84,6 +91,7 @@ describe('Remote service', () => {
   it('scopes desktop credentials to the probe and applies without restarting the backend', async () => {
     mocks.native = true
     const wrapper = mount(SiteAgentView); await flushPromises()
+    await wrapper.get('[data-testid="remote-direct-tab"]').trigger('click')
     expect(mocks.invoke).toHaveBeenCalledWith('site_agent_config_get', { probeId })
     await wrapper.get('[data-testid="site-agent-save"]').trigger('click'); await flushPromises()
     expect(mocks.invoke).toHaveBeenCalledWith('site_agent_config_save', { probeId, config: expect.objectContaining({ enabled: true }) })

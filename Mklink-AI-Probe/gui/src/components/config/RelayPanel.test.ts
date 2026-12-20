@@ -81,13 +81,179 @@ it('accepts a relay origin or a local test server only', () => {
   }
 })
 
+it('uses the official origin by default and clears credentials before changing servers', async () => {
+  await open(signedOut)
+  await field('email').setValue(identity.email)
+  await field('password').setValue(password)
+  await click('custom-server')
+  expect(input('password')).toBe('')
+  await field('server').setValue(identity.server)
+  await field('password').setValue(password)
+  await click('custom-server')
+  expect(input('password')).toBe('')
+  await field('password').setValue(password)
+  await submit()
+  expect(posted('login')).toEqual({ email: identity.email, server: 'https://download.microkeenai.com', password })
+})
+
+it('requests control only after an explicit choice and makes approval a separate site action', async () => {
+  await open(idle)
+  expect((field('readonly').element as HTMLInputElement).checked).toBe(true)
+  await field('rtt').setValue(true)
+  await field('control').setValue(true)
+  expect(wrapper.find('[data-testid="relay-rtt"]').exists()).toBe(false)
+  expect(wrapper.text()).toContain('erase and flash')
+  current = { ...active, role: 'site', phase: 'sharing', code: '01234567', remaining_seconds: 280, streams: ['control'] }
+  await click('share')
+  expect(posted('share')).toEqual({ streams: ['control'] })
+  current = { ...current, phase: 'pending', remaining_seconds: 242 }
+  await tick()
+  expect(field('risk').text()).toContain('erase and flash')
+  expect(field('approve').text()).toContain('debugging and flashing')
+  expect(field('remaining').text()).toContain('242 s')
+  await field('verification').setValue('012345')
+  expect(fetch.mock.calls.some(([url]) => url.endsWith('/approve'))).toBe(false)
+  current = { ...current, phase: 'active', transport: 'lan', remaining_seconds: 3599 }
+  await submit()
+  expect(posted('approve')).toEqual({ verification: '012345' })
+  expect(field('transport').text()).toBe('Direct LAN')
+  expect(field('remaining').text()).toContain('3599 s')
+  expect(wrapper.find('[data-testid="relay-dashboard"]').exists()).toBe(false)
+  current = idle
+  await click('stop')
+  expect((field('readonly').element as HTMLInputElement).checked).toBe(true)
+})
+
+it('never authorizes mixed scopes or carries a verification code across a scope change', async () => {
+  await open({ ...active, role: 'site', phase: 'pending', remaining_seconds: 120 })
+  await field('verification').setValue('012345')
+  current = { ...current, streams: ['status', 'control'] }
+  await tick()
+  expect(input('verification')).toBe('')
+  await field('verification').setValue('012345')
+  await submit()
+  expect(field('approve').attributes('disabled')).toBeDefined()
+  expect(fetch.mock.calls.some(([url]) => url.endsWith('/approve'))).toBe(false)
+})
+
+it('allows LAN only for explicit control invitations and reports failure on both ends', async () => {
+  await open(idle)
+  expect(wrapper.find('[data-testid="relay-lan-only"]').exists()).toBe(false)
+  await field('control').setValue(true)
+  expect((field('lan-only').element as HTMLInputElement).checked).toBe(false)
+  await field('lan-only').setValue(true)
+  expect(wrapper.text()).toContain('internet access')
+  current = { ...active, role: 'site', phase: 'sharing', code: '00001234', streams: ['control'], lan_only: true }
+  await click('share')
+  expect(posted('share')).toEqual({ streams: ['control'], lan_only: true })
+  expect(field('lan-policy').text()).toContain('No relay')
+  current = { ...idle, error: 'lan_unavailable' }
+  await tick()
+  expect(wrapper.text()).toContain('Direct LAN connection failed')
+  expect(wrapper.find('[data-testid="relay-lan-only"]').exists()).toBe(false)
+  await field('join-code').setValue('00012345')
+  current = { ...active, phase: 'waiting', streams: ['control'], lan_only: true }
+  await submit()
+  expect(posted('join')).toEqual({ code: '00012345' })
+  expect(field('lan-policy').text()).toContain('No relay')
+  current = { ...idle, error: 'lan_unavailable' }
+  setLanguage('zh')
+  await tick()
+  expect(wrapper.text()).toContain('局域网无法直连')
+})
+
+it('uses server countdown despite clock skew and bounds the legacy fallback without extending it on polls', async () => {
+  await open({ ...active, phase: 'pending', role: 'site', expires_at: Date.now() / 1000 + 86400 })
+  expect(field('remaining').text()).toContain('300 s')
+  await tick(2000)
+  expect(field('remaining').text()).toContain('298 s')
+  current = { ...current, phase: 'active' }
+  await tick()
+  expect(field('remaining').text()).toContain('3600 s')
+  current = { ...current, phase: 'pending', expires_at: 10, remaining_seconds: 77 }
+  await tick()
+  expect(field('remaining').text()).toContain('77 s')
+  current = { ...current, remaining_seconds: 0, expires_at: Date.now() / 1000 + 5000 }
+  await tick()
+  await field('verification').setValue('123456')
+  expect(field('approve').attributes('disabled')).toBeDefined()
+})
+
+it('offers a new read-only invitation on unsupported control without silently resubmitting', async () => {
+  await open(idle)
+  await field('control').setValue(true)
+  fetch.mockResolvedValueOnce(response({ detail: 'unsupported_control' }, false))
+  await click('share')
+  await tick()
+  expect(wrapper.text()).toContain('new read-only session')
+  expect(fetch.mock.calls.filter(([url]) => url.endsWith('/share'))).toHaveLength(1)
+})
+
+const controlSession: RelayState = {
+  ...active, streams: ['control'], transport: 'relay', remaining_seconds: 3590, session_id: 'a',
+}
+const endpoint = { url: 'ws://127.0.0.1:39876', token: 'temporary-secret' }
+const boundEndpoint = { ...endpoint, session_id: controlSession.session_id }
+const remoteBase = 'http://127.0.0.1:8765/_runtime/remote-windows'
+
+it('waits for a confirmed path and opens an independent control window without displaying credentials', async () => {
+  await open({ ...controlSession, transport: 'negotiating' })
+  expect(wrapper.find('[data-testid="relay-dashboard"]').exists()).toBe(false)
+  current = controlSession
+  await tick()
+  expect(field('transport').text()).toBe('Cloud relay')
+  expect(field('current-usage').text()).toContain('1.01 KiB')
+  expect(wrapper.text()).toContain('remote_relay_connect')
+  expect(wrapper.find('[data-testid="relay-preview"]').exists()).toBe(false)
+  fetch.mockResolvedValueOnce(response(boundEndpoint)).mockResolvedValueOnce(response({ id: 'win' })).mockResolvedValueOnce(response({}))
+  await click('dashboard')
+  expect(posted('endpoint')).toEqual({ session_id: controlSession.session_id })
+  const call = fetch.mock.calls.find(([url]) => url === remoteBase)!
+  expect(JSON.parse(call[1].body)).toEqual(endpoint)
+  expect(fetch.mock.calls.at(-1)?.[0]).toBe(remoteBase + '/win/open')
+  expect(wrapper.html()).not.toContain(endpoint.token)
+  expect(wrapper.html()).not.toContain(endpoint.url)
+  expect(field('stop').exists()).toBe(true)
+  await tick()
+  expect(fetch.mock.calls.at(-1)?.[0]).toBe(base + 'state')
+})
+
+it('rejects a non-local temporary endpoint and hides untrusted connection errors', async () => {
+  await open(controlSession)
+  fetch.mockResolvedValueOnce(response({ ...boundEndpoint, session_id: 'other' }))
+  await click('dashboard')
+  expect(fetch.mock.calls.some(([url]) => url === remoteBase)).toBe(false)
+  fetch.mockResolvedValueOnce(response({ ...boundEndpoint, url: 'ws://127.0.0.1:9000@another.example.com' }))
+  await click('dashboard')
+  expect(fetch.mock.calls.some(([url]) => url === remoteBase)).toBe(false)
+  fetch.mockResolvedValueOnce(response(boundEndpoint)).mockResolvedValueOnce(response({ detail: endpoint.token }, false))
+  await click('dashboard')
+  expect(wrapper.text()).toContain('Could not open')
+  expect(wrapper.html()).not.toContain(endpoint.token)
+  expect(field('stop').exists()).toBe(true)
+})
+
+it('discards a late dashboard credential if the site stops sharing', async () => {
+  await open(controlSession)
+  let finish!: () => void
+  fetch.mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve(response(boundEndpoint)) }))
+  await click('dashboard')
+  current = idle
+  await tick()
+  finish()
+  await flushPromises()
+  expect(fetch.mock.calls.some(([url]) => url === remoteBase)).toBe(false)
+  expect(wrapper.html()).not.toContain(endpoint.token)
+})
+
 it('activates an account through the local runtime, then clears credentials and usage on logout', async () => {
   const store = vi.fn()
   vi.stubGlobal('localStorage', { setItem: store })
   vi.stubGlobal('sessionStorage', { setItem: store })
   await open(signedOut)
-  expect(input('server')).toBe('')
+  expect(wrapper.find('[data-testid="relay-server"]').exists()).toBe(false)
   await click('register')
+  await click('custom-server')
   await field('server').setValue(identity.server + '/')
   await field('email').setValue(identity.email)
   await click('code')
@@ -112,6 +278,7 @@ it('activates an account through the local runtime, then clears credentials and 
 
 it('validates sign-in, translates errors and never reflects raw endpoint details', async () => {
   await open(signedOut)
+  await click('custom-server')
   await field('server').setValue('http://other.example.org')
   await field('email').setValue(identity.email)
   await submit()

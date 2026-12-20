@@ -1,8 +1,9 @@
-"""Authenticated, single-direction preview frames for one short-lived invitation."""
+"""Separate preview and bidirectional operation sessions. No shared traffic keys."""
 
 from __future__ import annotations
 
 import hashlib
+import hmac
 import json
 import math
 import re
@@ -78,23 +79,27 @@ class PreviewKeys:
         self._seq = 0
         self._cipher = None
 
-    def pair(self, sid, site, engineer, streams, other, commitment=None):
+    def pair(self, sid, site, engineer, streams, other, commitment=None, *, lan_only=False):
         require(self._cipher is None)
         remote = public_key(other)
         if not self.site:
             require(hashlib.sha256(remote).hexdigest() == commitment, "invalid_verification")
         ordered = (self.public, remote) if self.site else (remote, self.public)
-        self._context = _json(["mklink-relay/v1", sid, site, engineer, streams]) + b"".join(ordered)
+        control = streams == ["control"]
+        version = ["mklink-relay/control/v2", lan_only] if control else ["mklink-relay/v1"]
+        self._context = _json([*version, sid, site, engineer, streams]) + b"".join(ordered)
         secret = self._private.exchange(X25519PublicKey.from_public_bytes(remote))
         self._private = None
         material = HKDF(algorithm=hashes.SHA256(), length=40, salt=None,
                         info=self._context).derive(secret)
         self._cipher = AESGCM(material[:32])
         self._streams = tuple(streams)
+        if control:
+            self.channel = ControlKeys(secret, self._context, self.site)
         return f"{int.from_bytes(material[32:], 'big') % 1_000_000:06d}"
 
     def seal(self, data):
-        require(self.site and self._cipher is not None)
+        require(self.site and self._cipher is not None and "status" in self._streams)
         raw = _json(validate_sample(data, self._streams))
         require(0 < len(raw) <= 16384)
         self._seq += 1
@@ -102,10 +107,43 @@ class PreviewKeys:
         return self._seq.to_bytes(8, "big") + encrypted
 
     def read(self, frame):
-        require(not self.site and self._cipher is not None and 24 < len(frame) <= 16384 + 24)
+        require(not self.site and self._cipher is not None and "status" in self._streams
+                and 24 < len(frame) <= 16384 + 24)
         seq = int.from_bytes(frame[:8], "big")
         require(seq == self._seq + 1)
         raw = self._cipher.decrypt(seq.to_bytes(12, "big"), frame[8:], self._context)
         data = validate_sample(json.loads(raw.decode()), self._streams)
         self._seq = seq
         return seq, data
+
+
+class ControlKeys:
+    """One traffic key per sender and purpose. Counters are checked in order."""
+
+    def __init__(self, shared, context, site):
+        self._keys = {}
+        self._seqs = {}
+        self._site = site
+        for purpose in ("signal", "lan", "relay", "proof"):
+            for sender in (True, False):
+                info = context + _json([purpose, sender])
+                key = HKDF(algorithm=hashes.SHA256(), length=32, salt=None, info=info).derive(shared)
+                self._keys[purpose, sender] = key if purpose == "proof" else AESGCM(key)
+                self._seqs[purpose, sender] = 0
+
+    def proof(self, nonce, sender):
+        return hmac.digest(self._keys["proof", sender], nonce, "sha256")
+
+    def pack(self, kind, payload):
+        slot = kind, self._site
+        self._seqs[slot] += 1
+        seq = self._seqs[slot].to_bytes(8, "big")
+        return seq + self._keys[slot].encrypt(bytes(4) + seq, payload, None)
+
+    def unpack(self, kind, packet):
+        slot = kind, not self._site
+        seq = int.from_bytes(packet[:8], "big")
+        require(len(packet) > 24 and seq == self._seqs[slot] + 1)
+        raw = self._keys[slot].decrypt(bytes(4) + packet[:8], packet[8:], None)
+        self._seqs[slot] = seq
+        return seq, raw

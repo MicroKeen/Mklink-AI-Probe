@@ -5,7 +5,7 @@
     "url": "https://github.com/MicroKeen/Mklink-AI-Probe",
     "project_root": "Mklink-AI-Probe",
     "branch": "codex/v0.6.0-development",
-    "head": "0.6.0 公网协助开发分支。176f6af0 独立中继与账号账本，a2b9351a 客户端和只读 MCP 预览。",
+    "head": "0.6.0 统一远程协助开发分支。在 3f7a2e29 只读试点上增加独立授权的 V2 控制会话、局域网优先和双向中继。",
     "remote_head": "基于 microkeen/main 的 7f502ad9 开发。仅提交开发分支与草稿 PR。",
     "working_tree": "独立工作树，保留原有源码、资源及 stash。正式分发文件和跟踪的 gui/dist 保持不变。"
   },
@@ -13,8 +13,8 @@
     "product": "维护 MKLink 烧录、调试、桌面/Web、Skill/CLI/MCP。"
   },
   "current_session": {
-    "current_task": "[草稿 PR #115](https://github.com/MicroKeen/Mklink-AI-Probe/pull/115) 完成[公网协助首版](../verification/v060-relay.md)，覆盖双方注册、单次配对、现场授权、个人用量和本机 AI 读取。公共 Skill 引用与工作台 MCP 路由清单已校验，使用方式见[用户说明](../../references/relay.md)。",
-    "status": "Windows 回环已验证 HTTP、HTTPS、WS、WSS、两个真实浏览器会话、MCP 读取与撤权。214 项 Python 回归、另 3 项依赖隔离、1,696 项前端测试及生产构建通过。10 场并发两次各 30 秒通过。未部署、未收费，未在实板或生产机验证。没有修改正式分发包。"
+    "current_task": "[草稿 PR #115](https://github.com/MicroKeen/Mklink-AI-Probe/pull/115) 推进[统一远程协助](../verification/v060-control.md)。保留原有直连和只读试点，V2 使用独立现场授权，复用直连能力、仪表盘、MCP 和 SDK。见[用户说明](../../references/relay.md)。",
+    "status": "V1 已通过公网两电脑只读实测。V2 已在隔离本机用模拟探针验证直连、中继、仅局域网、双向计量、文件传输、撤权和时钟偏差。线上仍为 V1，未实物写入或烧录，未收费，未发布。"
   },
   "milestones": [
     {
@@ -87,7 +87,7 @@
     "HPM6E80": "OTP Word 72 的既有永久写入授权已使用，永久写入继续暂停。"
   },
   "next_actions": [
-    "公网协助上线前在独立环境复核真实邮件、跨网 TLS、实板断线、5/10 场各一小时和业务隔离。见[试点范围](../verification/v060-relay.md)。未获授权不得部署到现有主机。",
+    "V2 扩展试点前核验反向代理协议头、真实两机直连和中继、实板断线、长时负载和业务隔离。见[验证范围](../verification/v060-control.md)。保留只读试点及授权边界。",
     "有现场复现或发布验收需要时，先核对台架使用权和镜像，再测重载后首组有效值、串口助手与 RTT 并发。按[原工况](../spec/performance.md)复测整窗选点、实际绘图、长录和资源峰值。",
     "用候选 V3 固件及含 XMC4800 制包修复的上位机，复测 XMC4800-E196x2048 的首次擦除、实际写入、回读与完成复位。联调用 MKP 为合成测试数据，仅用于模型。",
     "待用户用原始 HEX 和相同 FLM 在 V4 上复测部署到 U 盘、脱机烧录及校验。",

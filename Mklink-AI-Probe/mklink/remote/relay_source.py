@@ -79,10 +79,13 @@ class RelaySource:
             raise RelaySourceError("Connect the local probe before sharing") from None
         self._streams = frozenset(streams)
 
+    def check_binding(self):
+        if self._binding is None or self._identity() != self._binding:
+            raise RelaySourceError("Local probe changed")
+
     async def sample(self) -> dict:
         try:
-            if self._binding is None or self._identity() != self._binding:
-                raise RelaySourceError("Local probe changed")
+            self.check_binding()
             device = self._state["device"]
             mcu = getattr(device, "mcu_name", "")
             result = {

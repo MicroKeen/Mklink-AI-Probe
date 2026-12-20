@@ -217,7 +217,7 @@ const tabs = computed(() => (IS_REMOTE ? [{ key: 'dashboard', label: tr('仪表�
   { key: 'dashboard', label: tr('仪表盘', 'Dashboard') },
   { key: 'online-flash', label: tr('在线烧录', 'Online Flash') },
   { key: 'offline-flash', label: tr('脱机烧录', 'Offline Flash') },
-  { key: 'remote-service', label: tr('远程服务', 'Remote Service') },
+  { key: 'remote-service', label: tr('远程协助', 'Remote Assistance') },
 ]))
 
 function navigate(key: string) {

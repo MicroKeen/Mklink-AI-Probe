@@ -14,7 +14,7 @@ from fastapi.responses import JSONResponse
 
 from .relay_link import ERRORS, RelayLink, error_code, identity
 from .relay_protocol import RelayError, require
-from .relay_source import RelaySource
+from .relay_source import RelaySource, RelaySourceError
 
 _FIELDS = {
     "code": {"server", "email"}, "register": {"server", "email", "password", "code"},
@@ -137,8 +137,14 @@ class RelayController:
         return _usage(await self._call("usage"))
 
     async def action(self, op, body):
-        require(op in _FIELDS and isinstance(body, dict) and body.keys() == _FIELDS[op])
-        require(all(isinstance(v, str) and len(v) <= 512 for k, v in body.items() if k != "streams"))
+        require(op in _FIELDS and isinstance(body, dict))
+        fields = _FIELDS[op]
+        if op == "share" and "lan_only" in body:
+            require(type(body["lan_only"]) is bool and body.get("streams") == ["control"])
+            fields = fields | {"lan_only"}
+        require(body.keys() == fields)
+        require(all(isinstance(v, str) and len(v) <= 512 for k, v in body.items()
+                    if k not in ("streams", "lan_only")))
         if op in ("register", "code", "login"):
             require(not self._token)
             self.server = server_url(body.pop("server"))
@@ -170,7 +176,7 @@ class RelayController:
             require(self.link is None, "busy")
             await self.stop()
             source = RelaySource(self.info, self.state) if op == "share" else None
-            link = RelayLink(self.email, source)
+            link = RelayLink(self.email, source, info=self.info, state=self.state)
             try:
                 await asyncio.wait_for(link.connect(self.server, self._token, body), 10)
             except (Exception, asyncio.CancelledError) as exc:
@@ -207,7 +213,7 @@ def install_relay(app, api, info, state):
             try:
                 link.check()
                 link.last_view = time.monotonic()
-            except RelayError as exc:
+            except (RelayError, RelaySourceError) as exc:
                 await controller.stop(error_code(exc))
         return response(controller.view())
 
@@ -222,6 +228,23 @@ def install_relay(app, api, info, state):
             except RelayError:
                 pass
         raise HTTPException(404, "invalid_state")
+
+    def endpoint(session_id):
+        link = controller.link
+        if (link and not link.site and link.phase == "active" and link.sid == session_id
+                and link.control and link.control.ready):
+            try:
+                link.check()
+                target = link.control.agent.endpoint()
+                if target:
+                    return response(dict(session_id=link.sid, **target))
+            except RelayError:
+                pass
+        raise HTTPException(404, "invalid_state")
+
+    @router.get("/endpoint/{session_id}")
+    async def mcp_endpoint(session_id: str):
+        return endpoint(session_id)
 
     @router.get("/usage")
     async def usage():
@@ -240,8 +263,14 @@ def install_relay(app, api, info, state):
                 raw.extend(chunk)
             require(not controller.lock.locked(), "busy")
             async with controller.lock:
-                await controller.action(operation, json.loads(raw))
+                body = json.loads(raw)
+                if operation == "endpoint":
+                    require(type(body) is dict and body.keys() == {"session_id"})
+                    return endpoint(body["session_id"])
+                await controller.action(operation, body)
                 return response(controller.view())
+        except HTTPException:
+            raise
         except Exception as exc:
             raise HTTPException(400, error_code(exc)) from None
 

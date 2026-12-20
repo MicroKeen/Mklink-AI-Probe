@@ -18,6 +18,7 @@ it('reuses existing memory and RTT panels while blocking host-only controls', as
   expect(wrapper.findComponent({ name: 'MemoryTab' }).exists()).toBe(true)
   expect(wrapper.find('[data-testid="vofa-page"]').exists()).toBe(false)
   expect(fetch.mock.calls.every(([url]) => String(url).startsWith('/_runtime/remote-windows/fixed/'))).toBe(true)
+  expect(fetch.mock.calls.some(([url]) => String(url).includes('/runtime/frontend/pages'))).toBe(false)
   wrapper.unmount()
 })
 it('retains the last remote snapshot on transport loss instead of clearing displayed data', async () => {

@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 
 from fastapi import APIRouter, HTTPException, Request, WebSocket
 from fastapi.responses import StreamingResponse
-from mklink.remote.gui_bridge import allowed
+from mklink.remote.gui_bridge import allowed, gui_connect
 from mklink.remote.protocol import PROTOCOL_VERSION
 from mklink.remote.client import RemoteClient
 from mklink.runtime_api import settle
@@ -149,13 +149,12 @@ def install_remote_windows(app, api, *, client_factory=RemoteClient):
         return {'closed': True}
 
     async def tunnel(window, mode, path, method='GET', body=b'', *, latest64=False):
-        from websockets.legacy.client import connect as ws_connect
         if window.failed: raise HTTPException(410, 'Remote session disconnected; reconnect explicitly')
         if len(window.sockets) + window.opening >= 32: raise HTTPException(429, 'Too many remote GUI streams')
         socket = None
         window.opening += 1
         try:
-            socket = await ws_connect(window.client.url, max_size=4*1024*1024, max_queue=4,
+            socket = await gui_connect(window.client.url, max_size=4*1024*1024, max_queue=4,
                                       open_timeout=8, close_timeout=2, compression=None)
             window.sockets.add(socket)
             if window.failed: raise HTTPException(410, 'Remote session closed')

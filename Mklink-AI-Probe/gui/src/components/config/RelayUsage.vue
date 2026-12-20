@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { tr } from '../../composables/useLanguage'
-import { relayError, relayRequest, type Usage } from './relay'
+import { relayError, relayRequest, type RelayState, type Usage } from './relay'
 
-const props = defineProps<{ active: boolean }>()
+const props = defineProps<{ active: boolean; sessionId?: string; transport?: RelayState['transport'] }>()
 const usage = ref<Usage>()
+const current = computed(() => usage.value?.sessions.find(item => item.id === props.sessionId))
 const loading = ref(false)
 const error = ref('')
 const counters = ['sent', 'received', 'attributed'] as const
@@ -51,7 +52,7 @@ async function refresh() {
 }
 
 onMounted(refresh)
-watch(() => props.active, refresh)
+watch(() => [props.active, props.active ? props.sessionId : ''] as const, refresh)
 onBeforeUnmount(() => {
   window.clearTimeout(timer)
   request?.abort()
@@ -66,8 +67,12 @@ onBeforeUnmount(() => {
       <span>{{ tr('当前免费', 'Free of charge') }}</span>
       <button class="btn" data-testid="relay-refresh" :disabled="loading" @click="refresh">{{ loading ? tr('读取中…', 'Loading…') : tr('刷新', 'Refresh') }}</button>
     </header>
-    <p>{{ tr('按北京时间统计本账号收发的数据。双向流量只归属工程师账号，现场端不重复计算。', 'Totals use Beijing time. Both directions count toward the engineer’s account only. Site traffic is shown for reference.') }}</p>
-    <p v-if="active">{{ tr('协助期间每 30 秒自动刷新。', 'Usage refreshes every 30 seconds during a session.') }}</p>
+    <p>{{ tr('按北京时间统计。局域网直连不计入中继流量，双向中继用量只归属工程师账号。', 'Totals use Beijing time. Direct LAN traffic is excluded. Relay traffic in both directions counts toward the engineer’s account only.') }}</p>
+    <p v-if="active">
+      <strong v-if="current && !error" data-testid="relay-current-usage">{{ tr('本场中继用量', 'Relay usage this session') }} {{ bytes(current.sent + current.received) }} · </strong>
+      <strong v-else-if="transport === 'lan'">{{ tr('本场局域网直连', 'Direct LAN session') }} · </strong>
+      {{ tr('协助期间每 30 秒自动刷新。', 'Usage refreshes every 30 seconds during a session.') }}
+    </p>
     <p v-if="error" role="alert">{{ relayError(error) }}</p>
     <template v-else-if="usage">
       <div class="scroll">

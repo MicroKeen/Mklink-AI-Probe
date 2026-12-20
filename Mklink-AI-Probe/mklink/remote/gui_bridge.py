@@ -20,6 +20,22 @@ DEVICE_PATHS = {
 STREAMS = {'rtt', 'rtt-terminal', 'superwatch', 'systemview'} | {f'{prefix}-{ch}' for prefix in ('rtt', 'rtt-terminal') for ch in range(8)}
 
 
+def gui_connect(url, **options):
+    from websockets.legacy.client import Connect
+    from mklink.remote.client import _LOCAL_LOG
+
+    if urlsplit(url).hostname != "127.0.0.1":
+        return Connect(url, **options)
+
+    # The legacy API always connects directly. Also pin the destination
+    # across redirects and keep frame logs out of process-wide logging.
+    class LoopbackConnect(Connect):
+        def handle_redirect(self, uri):
+            raise OSError("Unexpected loopback redirect")
+
+    return LoopbackConnect(url, logger=_LOCAL_LOG, **options)
+
+
 def allowed(path, method, *, socket=False):
     if not isinstance(path, str) or len(path) > 4096:
         return False
@@ -102,8 +118,7 @@ class GuiBridge:
             if mode == 'ws':
                 if path == '/ws/streams/superwatch' and p.get('latest64') is True:
                     path += '?continuity=1&latest64=1'
-                from websockets.legacy.client import connect
-                async with connect(f"ws://127.0.0.1:{self.info['port']}{path}", extra_headers=headers,
+                async with gui_connect(f"ws://127.0.0.1:{self.info['port']}{path}", extra_headers=headers,
                                    max_size=4*1024*1024, max_queue=4, compression=None) as upstream:
                     await socket.send(json.dumps(result_envelope({'status': 101}, request.request_id)))
                     await relay(socket, upstream)

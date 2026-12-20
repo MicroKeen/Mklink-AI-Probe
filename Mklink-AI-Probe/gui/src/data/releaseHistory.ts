@@ -10,17 +10,19 @@ export interface ReleaseHistoryEntry {
 export const releaseHistory: ReleaseHistoryEntry[] = [
   {
     version: '0.6.0', date: '2026-12-20',
-    summary: '公网协助、账号注册和用量统计（开发版）',
-    summaryEn: 'Remote assistance, registration and usage reports (development)',
+    summary: '远程协助、自动直连和账号流量统计（开发版）',
+    summaryEn: 'Remote assistance, automatic LAN connections and account usage (development)',
     changes: [
-      '新增公网协助。双方注册登录后，现场生成一次性连接码，核对工程师的校验码再授权。',
-      '工程师可查看已授权的下载器状态、RTT 日志和 SuperWatch 预览，不能通过中继写入或烧录。',
-      '按账号查看今日、本月和最近会话的收发流量。用量归属工程师，试用期间不收费。',
+      '统一远程协助入口。双方注册登录后用一次性连接码配对，现场核对工程师身份和核对码后批准。手动直连与隧道移至高级连接。',
+      '默认只读查看探针状态，可选 RTT 日志和 SuperWatch 预览。现场另行授权调试与烧录后，工程师可打开仪表盘或用本机 AI 接入。',
+      '调试与烧录优先局域网直连，无法直连时自动中继，也可选仅局域网。只读查看走中继。',
+      '按账号查看今日、本月和最近会话的收发流量。直连不计入中继流量，双向中继用量归属工程师，试用免费。',
     ],
     changesEn: [
-      'Remote assistance requires two registered accounts. The site issues a one-time invitation and verifies the engineer’s code before sharing.',
-      'View approved probe status, RTT logs and SuperWatch previews. The relay does not accept write or programming commands.',
-      'Review daily, monthly and recent session usage. Delivered bytes are attributed to the engineer. No fees are charged.',
+      'Both users sign in to Remote Assistance and pair with a one-time code. The site verifies the engineer’s identity and code before approval. Manual connections and tunnels are under Advanced.',
+      'Read-only access defaults to probe status, with optional RTT logs and SuperWatch previews. If the site authorizes debugging and flashing, the engineer can open the dashboard or connect a local AI assistant.',
+      'Debugging and flashing try a direct LAN connection first and fall back to the relay unless LAN only is selected. Read-only sessions use the relay.',
+      'View daily, monthly and recent session usage. Only relay traffic counts, in both directions, toward the engineer’s account. The trial is free.',
     ],
   },
   {

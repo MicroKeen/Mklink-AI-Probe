@@ -128,7 +128,7 @@ describe('online flash navigation and workspace', () => {
 
     try {
       const labels = wrapper.findAll('.nav-tab').map(tab => tab.text())
-      expect(labels).toEqual(['配置', '仪表盘', '在线烧录', '脱机烧录', '远程服务'])
+      expect(labels).toEqual(['配置', '仪表盘', '在线烧录', '脱机烧录', '远程协助'])
 
       await wrapper.findAll('.nav-tab')[3].trigger('click')
       await vi.dynamicImportSettled()

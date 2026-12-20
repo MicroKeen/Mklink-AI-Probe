@@ -3,9 +3,9 @@
     <section class="page-heading">
       <div>
         <p class="eyebrow">MKLINK.REMOTE</p>
-        <h2>{{ tr('远程服务', 'Remote Service') }}</h2>
-        <p v-if="relayOpen">{{ tr('两端登录同一个中继服务。经现场确认，工程师可只读查看已授权的探针数据。', 'Sign in to the same relay at both ends. Once the site approves, the engineer can view authorized probe data in read-only mode.') }}</p>
-        <p v-else>{{ tr('为当前下载器启动远程连接入口，与本地 GUI 和 AI 共用后台。每台下载器使用独立端口和访问令牌。', 'Start remote access for this probe while sharing its backend with the local GUI and AI. Use a separate port and token for each probe.') }}</p>
+        <h2>{{ tr('远程协助', 'Remote Assistance') }}</h2>
+        <p v-if="relayOpen">{{ tr('双方登录后用连接码配对，由现场批准。调试与烧录优先局域网直连，必要时自动中继。只读查看通过中继传输。', 'Pair with a code and get site approval. Debugging and flashing try direct LAN first and use the relay when needed. Read-only sessions use the relay.') }}</p>
+        <p v-else>{{ tr('手动配置局域网、VPN 直连或 STCP 私密隧道。可沿用已有的服务地址和令牌。', 'Configure a LAN or VPN connection or a private STCP tunnel using an existing address and token.') }}</p>
       </div>
       <div v-if="!relayOpen" :class="['runtime-badge', runtimeTone]" data-testid="site-agent-runtime">
         <span class="status-dot" />{{ runtimeLabel }}
@@ -13,10 +13,11 @@
     </section>
 
     <div class="remote-modes" role="group" :aria-label="tr('连接方式', 'Connection type')">
-      <button class="btn" :aria-pressed="!relayOpen" data-testid="remote-direct-tab" @click="relayOpen = false">{{ tr('直连与隧道', 'Direct & tunnel') }}</button>
-      <button class="btn" :aria-pressed="relayOpen" data-testid="remote-relay-tab" @click="relayOpen = true">{{ tr('公网协助', 'Internet relay') }}</button>
+      <button class="btn" :aria-pressed="relayOpen" data-testid="remote-relay-tab" @click="relayOpen = true">{{ tr('自动连接', 'Automatic') }}</button>
+      <button class="btn" :aria-pressed="!relayOpen" data-testid="remote-direct-tab" @click="relayOpen = false">{{ tr('高级连接', 'Advanced') }}</button>
     </div>
-    <RelayPanel v-if="relayOpen" :probe-label="status?.probe_alias || probeId" />
+    <!-- Session approval and stop must remain reachable while managing an existing listener. -->
+    <RelayPanel v-show="relayOpen || sessionInProgress" :probe-label="probeLabel" @session-change="sessionInProgress = $event" />
     <div v-show="!relayOpen" class="direct-service">
     <RemoteConnectPanel />
 
@@ -140,7 +141,8 @@ import RelayPanel from '../components/config/RelayPanel.vue'
 import { tr } from '../composables/useLanguage'
 import { useToast } from '../composables/useToast'
 
-const relayOpen = ref(false)
+const relayOpen = ref(true)
+const sessionInProgress = ref(false)
 
 interface SiteAgentConfig {
   schema: string
@@ -200,6 +202,7 @@ const config = reactive<SiteAgentConfig>({
 })
 const generatedToken = ref('')
 const probeId = ref('')
+const probeLabel = computed(() => status.value?.probe_alias || (probeId.value === 'lobby' ? '' : probeId.value))
 const stcpAuth = ref('')
 const stcpSecret = ref('')
 let timer: ReturnType<typeof setInterval> | null = null

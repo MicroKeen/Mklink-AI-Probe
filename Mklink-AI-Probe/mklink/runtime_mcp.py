@@ -38,7 +38,10 @@ def build_server():
             try:
                 # Transport cancellation must not interrupt detaching this session.
                 with anyio.CancelScope(shield=True):
-                    await asyncio.to_thread(close)
+                    try:
+                        await asyncio.to_thread(close_relays)
+                    finally:
+                        await asyncio.to_thread(close)
             except Exception:
                 logging.getLogger(__name__).warning('Shared MCP detach failed; session will expire', exc_info=True)
 
@@ -50,7 +53,7 @@ def build_server():
     from mklink.mcp_peripheral import register_peripheral_offline_tools
     register_peripheral_offline_tools(server)
     from mklink.remote.mcp import register_relay_tool
-    register_relay_tool(server)
+    close_relays = register_relay_tool(server)
 
     def client():
         with lock:

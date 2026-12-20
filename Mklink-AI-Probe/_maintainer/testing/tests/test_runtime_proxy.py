@@ -177,7 +177,7 @@ def test_lobby_desktop_forwards_only_relay_panel_requests():
     headers = {'Origin': origin}
     with TestClient(app, base_url='http://127.0.0.1:8766') as client:
         for operation in ('state', 'usage', 'code', 'register', 'login', 'logout',
-                          'share', 'join', 'approve', 'reject', 'stop'):
+                          'share', 'join', 'approve', 'reject', 'stop', 'endpoint'):
             path = '/_runtime/relay/' + operation
             method = 'GET' if operation in ('state', 'usage') else 'POST'
             options = {**headers, 'Access-Control-Request-Method': method}
@@ -189,13 +189,13 @@ def test_lobby_desktop_forwards_only_relay_panel_requests():
             wrong_method = 'POST' if method == 'GET' else 'GET'
             assert client.request(wrong_method, path, headers=headers).status_code == 403
 
-        for operation in ('snapshot/' + 'a' * 32, 'call', 'join/extra', 'token'):
+        for operation in ('snapshot/' + 'a' * 32, 'endpoint/' + 'a' * 32, 'call', 'join/extra', 'token'):
             path = '/_runtime/relay/' + operation
             assert client.get(path, headers=headers).status_code == 403
             assert client.post(path, headers=headers).status_code == 403
             assert client.options(path, headers={**headers, 'Access-Control-Request-Method': 'GET'}).status_code == 403
         assert client.post('/_runtime/relay/join', headers={'Origin': 'https://untrusted.invalid'}).status_code == 403
-        assert len(seen) == 11
+        assert len(seen) == 12
 
 
 def test_idle_desktop_follows_live_owner_without_a_second_connect(monkeypatch):

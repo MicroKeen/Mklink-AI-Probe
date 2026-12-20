@@ -5,9 +5,12 @@ from __future__ import annotations
 import base64
 import hashlib
 import ipaddress
+import inspect
 import json
+import logging
 import math
 import re
+import socket
 import threading
 import time
 import uuid
@@ -28,6 +31,33 @@ from mklink.remote.transfer import RemoteFile
 
 DEFAULT_FLASH_TIMEOUT_SECONDS = 300.0
 """Deadline for the complete remote program, verify, and reset operation."""
+
+# Authentication messages are never part of a global WebSocket frame trace.
+_LOCAL_LOG = logging.Logger("mklink.remote.loopback", logging.WARNING)
+_LOCAL_LOG.addHandler(logging.NullHandler())
+
+
+def _open_socket(url, timeout):
+    from websockets.sync.client import connect
+
+    options = dict(open_timeout=timeout, close_timeout=timeout,
+                   max_size=ProtocolLimits().max_message_bytes)
+    parsed = urlsplit(url)
+    if parsed.scheme != "ws" or parsed.hostname != "127.0.0.1":
+        return connect(url, **options)
+    params = inspect.signature(connect).parameters
+    # websockets >= 15 auto-detects proxies. Pin a loopback socket to
+    # prevent following a redirect before sending a session token.
+    if "proxy" in params:
+        options["proxy"] = None
+    if "sock" in params:
+        options["sock"] = socket.create_connection(("127.0.0.1", parsed.port or 80), timeout=timeout)
+    try:
+        return connect(url, logger=_LOCAL_LOG, **options)
+    except BaseException:
+        if "sock" in options:
+            options["sock"].close()
+        raise
 
 
 class FlashResult(TypedDict):
@@ -229,14 +259,7 @@ class RemoteClient:
         with self._lock:
             self._close_locked()
             try:
-                from websockets.sync.client import connect
-
-                websocket = connect(
-                    self._url,
-                    open_timeout=self._timeout,
-                    close_timeout=self._timeout,
-                    max_size=ProtocolLimits().max_message_bytes,
-                )
+                websocket = _open_socket(self._url, self._timeout)
                 self._websocket = websocket
                 self._request_id = 0
                 result = self._exchange_locked(

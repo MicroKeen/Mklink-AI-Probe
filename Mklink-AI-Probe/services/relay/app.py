@@ -16,6 +16,9 @@ from .gateway import Hub, Peer
 from .store import Store, StoreError, normalize_email
 
 MAX_JSON = 2048
+# Signal data may fill the usual JSON budget before quoting and envelope fields.
+# Keep the WebSocket transport ceiling; ordinary commands retain the original cap.
+MAX_SIGNAL_JSON = 20 * 1024
 HELLO_TIMEOUT = 5
 TOKEN_CHECK = 5
 DELIVERY_TIMEOUT = 12
@@ -36,6 +39,7 @@ _CONTROL_FIELDS = {
     "approve": {"op"},
     "reject": {"op"},
     "ack": {"op", "seq"},
+    "signal": {"op", "data"},
 }
 _STATUS = {
     "invalid_code": 400, "invalid_email": 400, "weak_password": 400,
@@ -53,13 +57,13 @@ def _unique_fields(pairs):
     return result
 
 
-def _parse_object(raw):
-    if not raw or len(raw) > MAX_JSON:
+def _parse_object(raw, limit=MAX_JSON):
+    if not raw or len(raw) > limit:
         raise StoreError("invalid_request")
     try:
         if isinstance(raw, bytes):
             raw = raw.decode("utf-8")
-        if len(raw.encode("utf-8")) > MAX_JSON:
+        if len(raw.encode("utf-8")) > limit:
             raise StoreError("invalid_request")
         obj = json.loads(raw, object_pairs_hook=_unique_fields)
     except (ValueError, RecursionError):
@@ -108,10 +112,24 @@ def _frame(message, hello=False):
         raise WebSocketDisconnect(message["code"])
     if not hello and message.get("bytes") is not None:
         return message["bytes"]
-    obj = _parse_object(message.get("text"))
+    text = message.get("text")
+    obj = _parse_object(text, MAX_JSON if hello else MAX_SIGNAL_JSON)
     fields = _HELLO_FIELDS if hello else _CONTROL_FIELDS
     op = obj.get("op")
-    if not isinstance(op, str) or fields.get(op) != obj.keys():
+    if not isinstance(op, str) or op not in fields:
+        raise StoreError("invalid_state")
+    expected = fields[op]
+    if hello and "version" in obj:
+        if type(obj["version"]) is not int or obj["version"] != 2:
+            raise StoreError("invalid_state")
+        expected = expected | {"version"}
+        if op == "share" and "lan_only" in obj:
+            if type(obj["lan_only"]) is not bool:
+                raise StoreError("invalid_request")
+            expected = expected | {"lan_only"}
+    if op != "signal" and len(text.encode("utf-8")) > MAX_JSON:
+        raise StoreError("invalid_request")
+    if expected != obj.keys():
         raise StoreError("invalid_state")
     return obj
 
@@ -123,8 +141,9 @@ async def _stream(hub, peer):
         remaining = room.deadline - time.time()
         if remaining <= 0:
             raise StoreError("expired")
-        if room.phase == "active":
-            delivery = room.last_ack + DELIVERY_TIMEOUT - time.monotonic()
+        since = room.delivery_since() if room.phase == "active" else None
+        if since is not None:
+            delivery = since + DELIVERY_TIMEOUT - time.monotonic()
             if delivery <= 0:
                 raise StoreError("disconnected")
             remaining = min(remaining, delivery)
@@ -139,7 +158,11 @@ async def _stream(hub, peer):
             continue
         frame = _frame(message)
         if isinstance(frame, dict):
-            hub.rates.check(("control", peer.user["id"]), 24, 1)
+            if room.control and frame["op"] == "ack":
+                # ACKs can arrive in a burst, independently of local commands.
+                hub.rates.check(("acks", peer.user["id"]), 96, 1)
+            else:
+                hub.rates.check(("control", peer.user["id"]), 24, 1)
         await hub.handle(peer, frame)
 
 
@@ -152,7 +175,9 @@ async def _link(ws, hub):
             raise StoreError("capacity")
         hub.handshakes += 1
         try:
-            await ws.accept()
+            # Announce support before join, so a new engineer can send the
+            # unchanged V1 join packet to older preview-only installations.
+            await ws.accept(headers=[(b"x-mklink-relay", b"2")])
             hello = _frame(await asyncio.wait_for(ws.receive(), timeout=HELLO_TIMEOUT), hello=True)
             token = hello.pop("token")
             user = await asyncio.to_thread(hub.store.user, token)
