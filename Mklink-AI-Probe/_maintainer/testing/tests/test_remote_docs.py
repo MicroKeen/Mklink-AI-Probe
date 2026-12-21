@@ -38,7 +38,6 @@ HIGH_RISK_OPERATIONS = {
     "modbus.write",
 }
 MCP_TOOLS = {
-    "remote_relay_snapshot",
     "remote_relay_connect",
     "remote_sites",
     "remote_status",
@@ -313,8 +312,8 @@ def test_mcp_documentation_matches_the_no_flag_stdio_entry_and_exact_tools(monke
     relay_doc = _read(ROOT / "references" / "relay.md")
     assert "from mklink.remote.relay_client import connect_relay" in relay_doc
     assert "relay:<会话 ID>" in relay_doc and "completion-unknown" in relay_doc
+    assert set(re.findall(r"\bremote_[a-z_]+\b", relay_doc)) == set(shared.tools)
     for name, tool in shared.tools.items():
-        assert name in relay_doc
         params = inspect.signature(tool).parameters
         if name.startswith("remote_relay_"):
             assert set(params) == {"session_id"}

@@ -30,8 +30,8 @@ _POST_FIELDS = {
     "logout": set(),
 }
 _HELLO_FIELDS = {
-    "share": {"op", "token", "streams", "commitment"},
-    "join": {"op", "token", "code"},
+    "share": {"op", "token", "version", "streams", "commitment"},
+    "join": {"op", "token", "version", "code"},
 }
 _CONTROL_FIELDS = {
     "key": {"op", "key"},
@@ -119,10 +119,9 @@ def _frame(message, hello=False):
     if not isinstance(op, str) or op not in fields:
         raise StoreError("invalid_state")
     expected = fields[op]
-    if hello and "version" in obj:
-        if type(obj["version"]) is not int or obj["version"] != 2:
+    if hello:
+        if type(obj.get("version")) is not int or obj["version"] != 2:
             raise StoreError("invalid_state")
-        expected = expected | {"version"}
         if op == "share" and "lan_only" in obj:
             if type(obj["lan_only"]) is not bool:
                 raise StoreError("invalid_request")
@@ -158,7 +157,7 @@ async def _stream(hub, peer):
             continue
         frame = _frame(message)
         if isinstance(frame, dict):
-            if room.control and frame["op"] == "ack":
+            if frame["op"] == "ack":
                 # ACKs can arrive in a burst, independently of local commands.
                 hub.rates.check(("acks", peer.user["id"]), 96, 1)
             else:
@@ -175,8 +174,6 @@ async def _link(ws, hub):
             raise StoreError("capacity")
         hub.handshakes += 1
         try:
-            # Announce support before join, so a new engineer can send the
-            # unchanged V1 join packet to older preview-only installations.
             await ws.accept(headers=[(b"x-mklink-relay", b"2")])
             hello = _frame(await asyncio.wait_for(ws.receive(), timeout=HELLO_TIMEOUT), hello=True)
             token = hello.pop("token")

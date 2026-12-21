@@ -9,19 +9,19 @@ export interface ReleaseHistoryEntry {
 
 export const releaseHistory: ReleaseHistoryEntry[] = [
   {
-    version: '0.6.0', date: '2026-12-20',
+    version: '0.6.0', date: '2026-12-21',
     summary: '远程协助、自动直连和账号流量统计（开发版）',
     summaryEn: 'Remote assistance, automatic LAN connections and account usage (development)',
     changes: [
       '统一远程协助入口。双方注册登录后用一次性连接码配对，现场核对工程师身份和核对码后批准。手动直连与隧道移至高级连接。',
-      '默认只读查看探针状态，可选 RTT 日志和 SuperWatch 预览。现场另行授权调试与烧录后，工程师可打开仪表盘或用本机 AI 接入。',
-      '调试与烧录优先局域网直连，无法直连时自动中继，也可选仅局域网。只读查看走中继。',
+      '开启「共享本机下载器」即可生成连接码。在「连接对方下载器」输入对方的连接码，现场确认后即可远程调试和烧录，也可用本机 AI 接入。',
+      '优先局域网直连，无法直连时自动中继，也可选仅局域网。',
       '按账号查看今日、本月和最近会话的收发流量。直连不计入中继流量，双向中继用量归属工程师，试用免费。',
     ],
     changesEn: [
       'Both users sign in to Remote Assistance and pair with a one-time code. The site verifies the engineer’s identity and code before approval. Manual connections and tunnels are under Advanced.',
-      'Read-only access defaults to probe status, with optional RTT logs and SuperWatch previews. If the site authorizes debugging and flashing, the engineer can open the dashboard or connect a local AI assistant.',
-      'Debugging and flashing try a direct LAN connection first and fall back to the relay unless LAN only is selected. Read-only sessions use the relay.',
+      'Turn on “Share this probe” to get a code. Enter it under “Connect to another probe”. Once the site confirms, you can debug and flash remotely or connect your local AI assistant.',
+      'Connections try the LAN first and fall back to the relay unless LAN only is selected.',
       'View daily, monthly and recent session usage. Only relay traffic counts, in both directions, toward the engineer’s account. The trial is free.',
     ],
   },

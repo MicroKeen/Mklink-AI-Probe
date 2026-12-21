@@ -4,13 +4,6 @@ import { API_BASE } from '../../lib/runtimeEndpoint'
 
 export const OFFICIAL_RELAY = 'https://download.microkeenai.com'
 
-export interface RelaySample {
-  ts: number
-  status: { connected: boolean; model: string; mcu: string }
-  rtt?: { running?: boolean; text: string; dropped: number }
-  superwatch?: { running?: boolean; values: (number | null)[]; dropped: number }
-}
-
 export interface RelayState {
   server: string
   email: string
@@ -25,7 +18,6 @@ export interface RelayState {
   lan_only?: boolean
   streams: string[]
   session_id: string
-  sample: RelaySample | null
   error: string
 }
 
@@ -73,25 +65,19 @@ export function relayError(code: string): string {
     case 'invalid_server': return tr('请输入中继服务的 HTTPS 地址，只需域名和可选端口。', 'Enter the relay HTTPS address with only a host and optional port.')
     case 'invalid_state': return tr('会话状态已改变，请检查后重试。', 'The session has changed. Check its status and try again.')
     case 'invalid_verification': return tr('核对码错误，本次配对终止。请重新发起。', 'Incorrect verification. Pairing ended. Start a new session.')
-    case 'source_unavailable': return tr('现场请先连接探针并开启仪表盘采集。', 'Connect the site probe and start dashboard capture first.')
+    case 'source_unavailable': return tr('请先在配置页连接本机下载器，再开启共享。', 'Connect a local probe in Config before sharing.')
     case 'disconnected': return tr('协助连接已断开。如有未完成的设备操作，请先核对结果，再重新连接。', 'Connection lost. Check the result of any pending device operation before reconnecting.')
     case 'expired': return tr('连接已过期，请重新发起。', 'Connection expired. Start a new session.')
     case 'rejected': return tr('现场已拒绝本次连接。', 'The site declined this connection.')
     case 'capacity': return tr('中继服务连接已满，请稍后重试。', 'The relay is at capacity. Try again later.')
     case 'busy': return tr('已有会话或操作进行中。', 'A session or operation is already in progress.')
-    case 'invalid_streams': return tr('所选数据源不可用，请重新选择。', 'One or more selected streams are unavailable.')
-    case 'unsupported_control': return tr('调试与烧录需要新版服务和两端新版客户端。当前可重新发起只读协助。', 'Debugging and flashing require an updated server and clients on both ends. You can start a new read-only session.')
+    case 'invalid_streams':
+    case 'unsupported_control': return tr('无法建立调试连接，请检查两端和中继服务后重新配对。', 'Unable to start debugging. Check both devices and the relay, then pair again.')
     case 'lan_unavailable': return tr('局域网无法直连，本次未使用中继。请检查两端网络和防火墙，或请现场取消“仅局域网”后重新配对。', 'Direct LAN connection failed. No relay was used. Check both networks and firewalls, or ask the site to turn off LAN only and pair again.')
     case 'stopped': return tr('协助已停止。', 'Session stopped.')
     case 'ended': return tr('协助已结束。', 'Session ended.')
     default: return tr('暂时无法访问中继服务，请检查地址和网络。', 'Relay unavailable. Check the address and connection.')
   }
-}
-
-export function accessMode(streams: string[]) {
-  if (streams.length === 1 && streams[0] === 'control') return 'control'
-  if (streams.includes('status') && streams.every(name => ['status', 'rtt', 'superwatch'].includes(name))) return 'preview'
-  return 'unknown'
 }
 
 export function transportLabel(transport: RelayState['transport']) {

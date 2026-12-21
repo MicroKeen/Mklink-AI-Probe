@@ -2,6 +2,7 @@
 import asyncio
 import hashlib
 import ipaddress
+import json
 from types import SimpleNamespace
 
 import pytest
@@ -9,7 +10,7 @@ from cryptography.exceptions import InvalidTag
 
 from mklink.remote import relay_lan, relay_link
 from mklink.remote.client import RemoteClient
-from mklink.remote.relay_protocol import PreviewKeys, RelayError
+from mklink.remote.relay_protocol import PairingKeys, RelayError
 from services.relay.app import create_app
 from test_relay_desktop import participant, serve, wait
 
@@ -30,15 +31,14 @@ def test_monotonic_deadline_independent_of_offsets(monkeypatch):
     with pytest.raises(RelayError, match="expired"):
         link.check()
     clock.monotonic = lambda: 5
-    link._server_epoch = 995
-    link._deadline(1300, 300)
-    assert link.view()["remaining_seconds"] == 300
+    with pytest.raises(RelayError, match="expired"):
+        link._deadline(1300, 300, None)
     with pytest.raises(RelayError, match="expired"):
         link._deadline(1300, 300, 301)
 
 
-def test_control_session_is_not_preview_and_is_bound_to_direction_and_transport():
-    a, b = PreviewKeys(True), PreviewKeys(False)
+def test_control_session_is_bound_to_direction_and_transport():
+    a, b = PairingKeys(True), PairingKeys(False)
     args = ("d" * 32, "a@site.org", "b@lab.org", ["control"])
     assert a.pair(*args, b.public.hex()) == b.pair(*args, a.public.hex(), a.commitment)
     frame = a.channel.pack("relay", b"test")
@@ -49,8 +49,6 @@ def test_control_session_is_not_preview_and_is_bound_to_direction_and_transport(
     assert b.channel.unpack("relay", frame) == (1, b"test")
     with pytest.raises(RelayError):
         b.channel.unpack("relay", frame)
-    with pytest.raises(RelayError):
-        b.read(frame)
 
 
 @pytest.mark.parametrize("mode,ending", [
@@ -103,7 +101,7 @@ def test_v2_approved_only_lan_or_metered_relay(tmp_path, monkeypatch, mode, endi
             route = "relay" if mode == "relay" else "lan"
             for panel in (engineer, site):
                 active = await wait(panel, "active", lambda row: row["transport"] == route)
-                assert not active["sample"] and "token" not in active
+                assert "sample" not in active and "token" not in active
                 assert (await panel.get("snapshot/" + sid)).status_code == 404
             assert (await site.get(endpoint)).status_code == 404
             assert (await engineer.get("endpoint/" + "e" * 32)).status_code == 404
@@ -171,17 +169,42 @@ def test_never_use_external_destination_or_user_supplied_port():
         asyncio.run(relay_lan.Rendezvous(None).choose([["192.168.4.8", 22]], [local]))
 
 
-def test_v1_gateway_never_receives_a_control_request():
-    from unittest.mock import AsyncMock
+@pytest.mark.parametrize("site", [True, False])
+def test_requires_control_gateway_before_sending_credentials(site):
+    from unittest.mock import AsyncMock, Mock, patch
 
     async def scenario():
         socket = SimpleNamespace(response_headers={}, send=AsyncMock(), close=AsyncMock())
-        source = SimpleNamespace(open=AsyncMock(), close=AsyncMock())
-        link = relay_link.RelayLink("site@example.org", source)
-        from unittest.mock import patch
+        source = Mock() if site else None
+        link = relay_link.RelayLink("test@example.org", source)
+        body = {"streams": ["control"]} if site else {"code": "12345678"}
         with patch.object(relay_link, "_DirectConnect", AsyncMock(return_value=socket)):
             with pytest.raises(RelayError, match="unsupported_control"):
-                await link.connect("https://server.example.org", "token", {"streams": ["control"]})
+                await link.connect("https://server.example.org", "token", body)
             socket.send.assert_not_called()
             await link.close()
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("change", [
+    {"version": 1}, {"version": 2.0}, {"version": None}, {"streams": ["status"]},
+    {"streams": ["control", "status"]}, {"streams": None}, {"lan_only": None},
+])
+def test_join_rejects_invalid_session_before_sending_key(change):
+    from unittest.mock import AsyncMock, patch
+
+    async def scenario():
+        paired = dict(op="paired", sid="a" * 32, streams=["control"], version=2, lan_only=False,
+                      ttl=60, expires=100, peer="site@example.org", commitment="f" * 64)
+        paired.update(change)
+        socket = SimpleNamespace(response_headers={"X-MKLink-Relay": "2"}, send=AsyncMock(), close=AsyncMock(),
+                                 recv=AsyncMock(return_value=json.dumps(paired)))
+        link = relay_link.RelayLink("engineer@example.org")
+        with patch.object(relay_link, "_DirectConnect", AsyncMock(return_value=socket)):
+            with pytest.raises(RelayError):
+                await link.connect("https://server.example.org", "token", {"code": "01234567"})
+        assert [json.loads(c.args[0]) for c in socket.send.await_args_list] == [
+            dict(op="join", code="01234567", token="token", version=2)]
+        assert not link.phase and not link.verification
+        await link.close()
     asyncio.run(scenario())

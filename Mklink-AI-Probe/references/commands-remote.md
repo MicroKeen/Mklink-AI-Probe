@@ -1,6 +1,6 @@
 # VPN/局域网直连远程调试
 
-免填地址请选择桌面或 Web 的[远程协助 → 自动连接](relay.md)。双方登录配对后由现场批准。默认只读查看走中继。另选“调试与烧录”可优先同网直连，失败时自动中继，也可限定仅局域网。以下介绍手动直连。
+免填地址可使用桌面或 Web 的[远程协助 → 自动连接](relay.md)。双方登录配对，现场核对身份并批准后即可调试与烧录。连接时优先尝试局域网直连，失败时自动使用云端中继。现场也可限定仅局域网。以下介绍手动直连。
 
 ESP32-S3 无线工作台可注册同协议的本机站点，见 [S3 无线桥](s3-wireless.md)。
 
@@ -153,11 +153,11 @@ python -m mklink remote sites switch field-a --connect
 解析站点的优先级是显式 `--site`、项目 active pointer、用户级 active site。
 工程师操作可始终带 `--site field-a`，避免在高风险任务中误选现场。
 
-在工程师电脑上使用已批准的[远程协助](relay.md)控制会话时，可将下文的
+在工程师电脑上使用现场已批准的[远程协助](relay.md)会话时，可将下文的
 `--site field-a` 换为 `--site relay:<会话ID>`，用工程师窗口显示的 32 位小写
 十六进制会话 ID 替换整个占位符。每次命令都要指定。该模式仅访问当前会话，
 不修改已注册站点。会话失效后需重新配对，不能执行 `reconnect`、`stop-agent`、
-`sites` 或 `stcp`。只读预览仍使用 `remote_relay_snapshot`。
+`sites` 或 `stcp`。
 
 ## 先诊断，再操作
 
@@ -242,7 +242,7 @@ SDK 的 `set_breakpoint`、`clear_breakpoint`、`clear_all_breakpoints`、
 
 ### 在工程师电脑上解析变量
 
-先确认本机 AXF/ELF 对应现场固件，并在已批准的控制会话中接入目标。SDK 无法自动核实两边的固件版本。
+先确认本机 AXF/ELF 对应现场固件，并在现场批准协助后接入目标。SDK 无法自动核实两边的固件版本。
 以下示例使用工程师窗口的会话 ID。已连接的直连客户端也可直接调用同一方法。
 
 ```python
@@ -254,7 +254,7 @@ with connect_relay(session_id) as client:
 
 每次读取 1 至 16 个不同的标量路径。SDK 在本机解析小端 DWARF，只选取完全落在镜像明确声明的可写片内 SRAM 范围中的值，不搜索 MAP 或源码。请求参数只有地址和长度，现场不会收到文件、路径、类型或变量名，也不会更换符号表。返回行包含名称、地址、类型、字节数和值，请将结果留在工程端。
 
-支持 `target.inspect` v1 时一次请求整组数据。旧端未声明该能力且支持 `target.memory` v1 时，读取前就选定逐项单读。禁用或版本不兼容时停止。各项不保证同一时刻，任一项失败或镜像变更都丢弃整组结果，不重发。此方法不为现场 RTT 或 SystemView 提供内存图。
+支持 `target.inspect` v1 时一次请求整组数据。各项不保证同一时刻，任一项失败或镜像变更都丢弃整组结果，不重发。此方法不为现场 RTT 或 SystemView 提供内存图。
 
 ## CLI 与能力 operation
 
@@ -277,7 +277,7 @@ python -m mklink remote --site field-a call memory.regions --params '{"regions":
 
 - `breakpoint.list` 不带参数，读取 Cortex-M 的运行状态及 FPB 槽位，不暂停内核。SDK 用 `client.list_breakpoints()` 获取同一结果。
 - `memory.regions` 接受 1 至 16 段，地址和长度均用整数，合计最多 4096 字节。响应按原顺序列出地址、长度和十六进制数据。相邻或重叠的区域可能合并读取，间隔不读，多次读取不保证同一时刻。SDK 用 `client.read_memory_regions([(0x20000000, 4), (0x20000010, 2)])` 得到按顺序排列的字节串列表。
-- 旧版现场端未声明此能力时，不分拆成多次单读，也不改用本机探针。
+- 现场端未声明此能力时，不分拆成多次单读，也不改用本机探针。
 
 ### 高风险操作
 
@@ -347,7 +347,6 @@ mklink-remote-mcp
 - `remote_upload`
 - `remote_flash`
 - `remote_write_memory`
-- `remote_relay_snapshot` 按工程师界面的会话 ID 读取已授权的[只读预览](relay.md)。
 - `remote_relay_connect` 按会话 ID 接入现场已批准的调试与烧录会话。后续调用显式传入返回的 `site`。写入或烧录中断且结果未知时，禁止自动重试。
 
 `remote_call` 会检查 operation schema 和能力。`remote_flash`、

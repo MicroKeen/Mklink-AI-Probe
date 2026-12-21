@@ -1,1 +1,1 @@
-"""Standalone, opt-in MKLink preview relay."""
+"""Standalone, opt-in MKLink remote assistance relay."""

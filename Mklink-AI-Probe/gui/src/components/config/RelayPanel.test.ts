@@ -2,10 +2,11 @@ import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { setLanguage } from '../../composables/useLanguage'
 import RelayPanel from './RelayPanel.vue'
-import RelayPreview from './RelayPreview.vue'
+import { writeClipboard } from '../../lib/writeClipboard'
 import RelayUsage from './RelayUsage.vue'
-import { validServer, type RelaySample, type RelayState, type Usage } from './relay'
+import { validServer, type RelayState, type Usage } from './relay'
 
+vi.mock('../../lib/writeClipboard', () => ({ writeClipboard: vi.fn() }))
 vi.mock('../../lib/runtimeEndpoint', () => ({ API_BASE: 'http://127.0.0.1:8765' }))
 
 const base = 'http://127.0.0.1:8765/_runtime/relay/'
@@ -13,16 +14,12 @@ const identity = { server: 'https://test.example.com', email: 'user@example.com'
 const password = 'local-test-only'
 const signedOut: RelayState = {
   server: '', email: '', role: '', phase: 'signed_out', code: '', peer: '', verification: '',
-  streams: [], expires_at: 0, session_id: '', sample: null, error: '',
+  streams: [], expires_at: 0, session_id: '', error: '',
 }
 const idle: RelayState = { ...signedOut, ...identity, phase: 'idle' }
 const active: RelayState = {
   ...idle, role: 'engineer', phase: 'active', peer: 'peer@example.com',
-  session_id: 'ab'.repeat(16), streams: ['status', 'rtt', 'superwatch'],
-}
-const preview: RelaySample = {
-  ts: 1700000000000, status: { connected: true, model: 'MKLink', mcu: 'STM32' },
-  rtt: { text: 'log <b>untrusted</b>', dropped: 128 }, superwatch: { values: [1, null], dropped: 0 },
+  session_id: 'ab'.repeat(16), streams: ['control'], remaining_seconds: 300,
 }
 const usage: Usage = {
   today: { sent: 7, received: 1024, attributed: 1031 },
@@ -38,9 +35,9 @@ let wrapper: VueWrapper
 let current: RelayState
 const field = (id: string) => wrapper.get('[data-testid="relay-' + id + '"]')
 const input = (id: string) => (field(id).element as HTMLInputElement).value
-async function open(state: RelayState) {
+async function open(state: RelayState, probeLabel = 'COM9') {
   current = state
-  wrapper = mount(RelayPanel)
+  wrapper = mount(RelayPanel, { props: { probeLabel } })
   await flushPromises()
 }
 async function click(id: string) {
@@ -64,6 +61,7 @@ function posted(path: string) {
 beforeEach(() => {
   setLanguage('en')
   vi.useFakeTimers()
+  vi.mocked(writeClipboard).mockReset()
   fetch.mockReset().mockImplementation(async (url: string) => response(url.endsWith('/usage') ? usage : current))
   vi.stubGlobal('fetch', fetch)
 })
@@ -96,20 +94,18 @@ it('uses the official origin by default and clears credentials before changing s
   expect(posted('login')).toEqual({ email: identity.email, server: 'https://download.microkeenai.com', password })
 })
 
-it('requests control only after an explicit choice and makes approval a separate site action', async () => {
+it('shares with a single switch and requires explicit site confirmation before control', async () => {
   await open(idle)
-  expect((field('readonly').element as HTMLInputElement).checked).toBe(true)
-  await field('rtt').setValue(true)
-  await field('control').setValue(true)
-  expect(wrapper.find('[data-testid="relay-rtt"]').exists()).toBe(false)
-  expect(wrapper.text()).toContain('erase and flash')
+  expect(field('share').attributes('aria-checked')).toBe('false')
+  expect(wrapper.find('input[type=radio], input[type=checkbox]').exists()).toBe(false)
+  expect(fetch.mock.calls.some(([, init]) => init.method === 'POST')).toBe(false)
   current = { ...active, role: 'site', phase: 'sharing', code: '01234567', remaining_seconds: 280, streams: ['control'] }
   await click('share')
   expect(posted('share')).toEqual({ streams: ['control'] })
   current = { ...current, phase: 'pending', remaining_seconds: 242 }
   await tick()
   expect(field('risk').text()).toContain('erase and flash')
-  expect(field('approve').text()).toContain('debugging and flashing')
+  expect(field('approve').text()).toBe('Allow connection')
   expect(field('remaining').text()).toContain('242 s')
   await field('verification').setValue('012345')
   expect(fetch.mock.calls.some(([url]) => url.endsWith('/approve'))).toBe(false)
@@ -121,7 +117,7 @@ it('requests control only after an explicit choice and makes approval a separate
   expect(wrapper.find('[data-testid="relay-dashboard"]').exists()).toBe(false)
   current = idle
   await click('stop')
-  expect((field('readonly').element as HTMLInputElement).checked).toBe(true)
+  expect(field('share').attributes('aria-checked')).toBe('false')
 })
 
 it('never authorizes mixed scopes or carries a verification code across a scope change', async () => {
@@ -136,10 +132,10 @@ it('never authorizes mixed scopes or carries a verification code across a scope 
   expect(fetch.mock.calls.some(([url]) => url.endsWith('/approve'))).toBe(false)
 })
 
-it('allows LAN only for explicit control invitations and reports failure on both ends', async () => {
+it('keeps LAN only under connection options and reports failure on both ends', async () => {
   await open(idle)
   expect(wrapper.find('[data-testid="relay-lan-only"]').exists()).toBe(false)
-  await field('control').setValue(true)
+  await click('options')
   expect((field('lan-only').element as HTMLInputElement).checked).toBe(false)
   await field('lan-only').setValue(true)
   expect(wrapper.text()).toContain('internet access')
@@ -162,8 +158,8 @@ it('allows LAN only for explicit control invitations and reports failure on both
   expect(wrapper.text()).toContain('局域网无法直连')
 })
 
-it('uses server countdown despite clock skew and bounds the legacy fallback without extending it on polls', async () => {
-  await open({ ...active, phase: 'pending', role: 'site', expires_at: Date.now() / 1000 + 86400 })
+it('bounds server countdown without extending it on polls', async () => {
+  await open({ ...active, phase: 'pending', role: 'site', remaining_seconds: 86400 })
   expect(field('remaining').text()).toContain('300 s')
   await tick(2000)
   expect(field('remaining').text()).toContain('298 s')
@@ -179,13 +175,12 @@ it('uses server countdown despite clock skew and bounds the legacy fallback with
   expect(field('approve').attributes('disabled')).toBeDefined()
 })
 
-it('offers a new read-only invitation on unsupported control without silently resubmitting', async () => {
+it('reports unavailable control without retrying or changing permissions', async () => {
   await open(idle)
-  await field('control').setValue(true)
   fetch.mockResolvedValueOnce(response({ detail: 'unsupported_control' }, false))
   await click('share')
   await tick()
-  expect(wrapper.text()).toContain('new read-only session')
+  expect(wrapper.text()).toContain('Unable to start debugging')
   expect(fetch.mock.calls.filter(([url]) => url.endsWith('/share'))).toHaveLength(1)
 })
 
@@ -204,7 +199,7 @@ it('waits for a confirmed path and opens an independent control window without d
   expect(field('transport').text()).toBe('Cloud relay')
   expect(field('current-usage').text()).toContain('1.01 KiB')
   expect(wrapper.text()).toContain('remote_relay_connect')
-  expect(wrapper.find('[data-testid="relay-preview"]').exists()).toBe(false)
+  expect(field('dashboard').isVisible()).toBe(true)
   fetch.mockResolvedValueOnce(response(boundEndpoint)).mockResolvedValueOnce(response({ id: 'win' })).mockResolvedValueOnce(response({}))
   await click('dashboard')
   expect(posted('endpoint')).toEqual({ session_id: controlSession.session_id })
@@ -307,11 +302,19 @@ it('validates sign-in, translates errors and never reflects raw endpoint details
   expect(wrapper.text()).not.toContain('private details')
 })
 
-it('shares only status by default, allows rejecting a peer and stops heartbeats when closed', async () => {
+it('copies the original code, hides it after pairing, allows rejection and stops heartbeats on close', async () => {
   await open(idle)
-  current = { ...active, role: 'site', phase: 'sharing', code: '00234567', expires_at: Date.now() / 1000 + 300, streams: ['status'] }
+  current = { ...active, role: 'site', phase: 'sharing', code: '00234567', remaining_seconds: 300 }
   await click('share')
-  expect(posted('share')).toEqual({ streams: ['status'] })
+  expect(posted('share')).toEqual({ streams: ['control'] })
+  expect(field('stop').attributes('aria-checked')).toBe('true')
+  expect(field('join-code').attributes('disabled')).toBeDefined()
+  await click('copy')
+  expect(writeClipboard).toHaveBeenCalledWith('00234567')
+  expect(wrapper.text()).toContain('Copied')
+  vi.mocked(writeClipboard).mockRejectedValueOnce(new Error('denied'))
+  await click('copy')
+  expect(wrapper.text()).toContain('Copy manually')
   expect(field('share-code').text()).toBe('00234567')
   current = { ...current, phase: 'pending', verification: '456789' }
   await tick()
@@ -328,14 +331,36 @@ it('shares only status by default, allows rejecting a peer and stops heartbeats 
   expect(fetch).toHaveBeenCalledTimes(count)
 })
 
-it('requires explicit stream selection and separate verification before site approval', async () => {
-  await open(idle)
-  await field('rtt').setValue(true)
-  await field('superwatch').setValue(true)
-  expect(wrapper.text()).toContain('sensitive information')
-  current = { ...active, role: 'site', phase: 'pending', expires_at: Date.now() / 1000 + 60 }
-  await click('share')
-  expect(posted('share')).toEqual({ streams: ['status', 'rtt', 'superwatch'] })
+it('never exposes expired or offline codes or joins while sharing', async () => {
+  await open({ ...active, phase: 'sharing', role: 'site', code: '00001234', remaining_seconds: 2 })
+  expect(field('share-code').text()).toBe('00001234')
+  await submit()
+  expect(fetch.mock.calls.some(([url]) => url.endsWith('/join'))).toBe(false)
+  fetch.mockRejectedValueOnce(new Error('offline'))
+  await tick()
+  expect(wrapper.find('[data-testid="relay-copy"]').exists()).toBe(false)
+  await tick(3000)
+  expect(wrapper.text()).not.toContain('00001234')
+  expect(field('stop').attributes('disabled')).toBeUndefined()
+})
+
+it('permits engineering without a local probe and rejects malformed codes without truncating them', async () => {
+  await open(idle, '')
+  expect(field('share').attributes('disabled')).toBeDefined()
+  expect(wrapper.get('a[href="#/config"]').exists()).toBe(true)
+  for (const value of ['123456789', 'abcd12345678', '12', '1234-5678']) {
+    await field('join-code').setValue(value)
+    await submit()
+    expect(field('join').attributes('disabled')).toBeDefined()
+  }
+  expect(fetch.mock.calls.some(([url]) => url.endsWith('/join'))).toBe(false)
+  await field('join-code').setValue(' 0012 3456 ')
+  await submit()
+  expect(posted('join')).toEqual({ code: '00123456' })
+})
+
+it('requires separate verification and allows stopping while approval is pending', async () => {
+  await open({ ...active, role: 'site', phase: 'pending', remaining_seconds: 60 })
   await field('verification').setValue('1')
   await submit()
   expect(fetch.mock.calls.some(([url]) => url.endsWith('/approve'))).toBe(false)
@@ -346,18 +371,17 @@ it('requires explicit stream selection and separate verification before site app
   expect(field('stop').exists()).toBe(true)
   await tick()
   expect(wrapper.text()).toContain('Approved')
-  current = { ...current, phase: 'active', sample: preview }
+  current = { ...current, phase: 'active', transport: 'lan' }
   await tick()
-  expect(wrapper.text()).toContain('Sharing read-only data')
-  expect(wrapper.text()).not.toContain('untrusted')
+  expect(wrapper.text()).toContain('Sharing this probe')
   current = idle
   await click('stop')
   expect(posted('stop')).toEqual({})
-  expect((field('rtt').element as HTMLInputElement).checked).toBe(false)
+  expect(field('share').attributes('aria-checked')).toBe('false')
 })
 
 it('prevents approval after the invitation expires', async () => {
-  await open({ ...active, role: 'site', phase: 'pending', expires_at: Date.now() / 1000 + 1 })
+  await open({ ...active, role: 'site', phase: 'pending', remaining_seconds: 1 })
   await field('verification').setValue('123456')
   await tick(1100)
   expect(field('approve').attributes('disabled')).toBeDefined()
@@ -372,13 +396,10 @@ it('joins with leading zeroes, shows the separate engineer code, and ignores sta
   await submit()
   expect(posted('join')).toEqual({ code: '00123456' })
   expect(field('pair-code').text()).toBe('000123')
-  current = { ...active, sample: preview }
+  current = { ...active, transport: 'relay' }
   await tick()
   expect(input('session-id')).toBe(active.session_id)
-  expect(field('preview').text()).toContain('STM32')
-  expect(field('rtt-tail').text()).toBe(preview.rtt!.text)
-  expect(field('rtt-tail').find('b').exists()).toBe(false)
-  expect(wrapper.text()).toContain('128 B')
+  expect(field('dashboard').exists()).toBe(true)
   let release!: () => void
   const previous = current
   fetch.mockImplementationOnce(() => new Promise(resolve => { release = () => resolve(response(previous)) }))
@@ -387,8 +408,8 @@ it('joins with leading zeroes, shows the separate engineer code, and ignores sta
   await click('stop')
   release()
   await flushPromises()
-  expect(wrapper.find('[data-testid="relay-preview"]').exists()).toBe(false)
-  expect(wrapper.text()).toContain('Request access')
+  expect(wrapper.find('[data-testid="relay-dashboard"]').exists()).toBe(false)
+  expect(field('join').text()).toBe('Connect')
 })
 
 it('shows Beijing dates and distinguishes sent, received and attributed bytes by day, month and role', async () => {
@@ -398,7 +419,8 @@ it('shows Beijing dates and distinguishes sent, received and attributed bytes by
   expect(field('today').findAll('td')[2]!.attributes('title')).toBe('1031 B')
   expect(wrapper.get('details').text()).toContain('2024-01-01 08:00:00')
   expect(wrapper.get('details').text()).toContain('Ongoing')
-  const site = wrapper.get('details').findAll('tbody tr')[1]!
+  expect(field('usage').attributes('open')).toBeUndefined()
+  const site = wrapper.get('details details').findAll('tbody tr')[1]!
   expect(site.text()).toContain('Site')
   expect(site.findAll('td').slice(2).map(item => item.text())).toEqual(['1.00 KiB', '0 B', '0 B'])
   await click('refresh')
@@ -423,55 +445,4 @@ it('refreshes usage serially only while active and discards stale results after 
   await tick(60000)
   expect(field('today').text()).toContain('99 B')
   expect(fetch).toHaveBeenCalledTimes(4)
-})
-
-it('labels the probe at the site separately from the local probe in both languages', async () => {
-  wrapper = mount(RelayPreview, { props: { streams: active.streams, sample: preview } })
-  expect(wrapper.text()).toContain('Site probe connected')
-  setLanguage('zh')
-  await flushPromises()
-  expect(wrapper.text()).toContain('现场探针已连接')
-  await wrapper.setProps({ sample: { ...preview, status: { ...preview.status, connected: false } } })
-  expect(wrapper.text()).toContain('现场探针已断开')
-  setLanguage('en')
-  await flushPromises()
-  expect(wrapper.text()).toContain('Site probe disconnected')
-})
-
-it('spreads isolated points over the chart without drawing lines across skipped samples or nulls', async () => {
-  const sample = (i: number, value: number | null, dropped = 100) => ({
-    ...preview, ts: preview.ts + i, superwatch: { values: [value], dropped },
-  })
-  wrapper = mount(RelayPreview, { props: { streams: active.streams, sample: sample(0, 1) } })
-  const dots = () => wrapper.findAll('circle').map(point => Number(point.attributes('cx')))
-  const path = () => wrapper.get('path').attributes('d')
-  expect(dots()).toEqual([110])
-  await wrapper.setProps({ sample: sample(1, 2) })
-  await wrapper.setProps({ sample: sample(2, 5) })
-  expect(dots()).toEqual([4, 110, 216])
-  expect(path()).not.toContain('L')
-  await wrapper.setProps({ sample: sample(3, null, 0) })
-  await wrapper.setProps({ sample: sample(4, 3, 0) })
-  expect(dots()).toHaveLength(4)
-  expect(path()).not.toContain('L')
-  await wrapper.setProps({ sample: sample(5, 4, 0) })
-  expect(dots()).toHaveLength(3)
-  expect(path().match(/L/g)).toHaveLength(1)
-})
-
-it('plots real distinct samples, breaks on missing data, and does not duplicate the RTT tail', async () => {
-  wrapper = mount(RelayPreview, { props: { streams: active.streams, sample: preview } })
-  const path = () => wrapper.get('path').attributes('d')
-  const initial = path()
-  expect(wrapper.findAll('[data-testid="relay-channel"]')[1]!.text()).toContain('—')
-  await wrapper.setProps({ sample: { ...preview } })
-  expect(path()).toBe(initial)
-  await wrapper.setProps({ sample: { ...preview, ts: preview.ts + 1, superwatch: { values: [3, 2], dropped: 0 } } })
-  expect(path()).toContain('L')
-  await wrapper.setProps({ sample: { ...preview, ts: preview.ts + 2, superwatch: { values: [null, 0], dropped: 1 } } })
-  expect(path()).not.toContain('NaN')
-  expect(field('rtt-tail').text()).toBe(preview.rtt!.text)
-  await wrapper.setProps({ streams: ['status'] })
-  expect(wrapper.find('pre').exists()).toBe(false)
-  expect(wrapper.find('svg').exists()).toBe(false)
 })

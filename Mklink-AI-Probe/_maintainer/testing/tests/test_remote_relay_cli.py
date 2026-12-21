@@ -71,7 +71,7 @@ def test_relay_cli_and_sdk_use_approved_agent_only(monkeypatch, tmp_path, capsys
 
     def endpoint(info, method, path, **kwargs):
         assert info == window and method == "GET" and path == f"/_runtime/relay/endpoint/{SID}?transport=true"
-        return {"session_id": SID, "url": f"ws://127.0.0.1:{agent.port}", "token": token}
+        return {"session_id": SID, "url": f"ws://127.0.0.1:{agent.port}", "token": token, "transport": "relay"}
 
     monkeypatch.setattr(runtime, "request", endpoint)
 

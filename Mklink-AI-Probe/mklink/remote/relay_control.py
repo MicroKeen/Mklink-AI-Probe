@@ -24,7 +24,6 @@ class ControlSession:
         self.socket = None
         self.transport = "negotiating"
         self.ready = False
-        self._stop_notices = False
         self._notify_stop = False
         self._next_send = 0
         self._incoming = bytearray()
@@ -52,7 +51,7 @@ class ControlSession:
             if self.link.site:
                 await self._tell(offer=await lan.offer(local), stop_notice=True)
                 answer = await self._hear()
-                self._stop_notices = answer.get("stop_notice") is True
+                require(answer.get("stop_notice") is True)
                 choice = answer["choice"]
                 require(isinstance(choice, str) and len(choice) in (0, 64))
                 if choice and choice not in lan.sockets:
@@ -60,7 +59,7 @@ class ControlSession:
                 await self._tell(selected=choice)
             else:
                 offer = await self._hear()
-                self._stop_notices = offer.get("stop_notice") is True
+                require(offer.get("stop_notice") is True)
                 key = await lan.choose(offer["offer"], local)
                 await self._tell(choice=key, stop_notice=True)
                 choice = (await self._hear())["selected"]
@@ -108,13 +107,13 @@ class ControlSession:
         try:
             packet = await self.link.ws.recv()
         except ConnectionClosed as exc:
-            # Older gateways label even a broken connection "stopped".
-            if self._stop_notices and exc.rcvd and exc.rcvd.reason == "stopped":
+            # Only an authenticated end signal proves a deliberate stop.
+            if exc.rcvd and exc.rcvd.reason == "stopped":
                 raise RelayError("disconnected") from None
             raise
         if isinstance(packet, str):
             self.link.check()
-            require(self._stop_notices and self._signal(json.loads(packet)) == {"end": "stopped"})
+            require(self._signal(json.loads(packet)) == {"end": "stopped"})
             raise RelayError("stopped")
         require(self.socket is None)
         return packet
@@ -164,7 +163,7 @@ class ControlSession:
             self.ready = False
 
     def request_stop(self):
-        self._notify_stop = self.ready and self._stop_notices
+        self._notify_stop = self.ready
         self.ready = False
 
     async def _finish_transport(self):

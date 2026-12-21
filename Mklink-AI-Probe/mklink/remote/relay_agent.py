@@ -188,7 +188,7 @@ class RelayAgent:
         try:
             if self._site:
                 self._source = RelaySource(self._info, self._state)
-                await self._source.open(["status"])
+                self._source.open()
                 self._binding = self._identity()
                 self._runtime = dict(self._info, device_generation=self._state.get("device_generation", 0))
                 await SiteAgent._wait_for_lower_level(asyncio.to_thread(self._create_dispatcher, metered))
@@ -399,7 +399,7 @@ class RelayAgent:
         self._secret = ""
         async with AsyncExitStack() as cleanup:
             if self._source:
-                cleanup.push_async_callback(self._source.close)
+                cleanup.callback(self._source.close)
             if self._uploads:
                 cleanup.push_async_callback(asyncio.to_thread, self._uploads.cleanup)
             if self._dispatcher:

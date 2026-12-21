@@ -1,11 +1,11 @@
 {
   "schema_version": 1,
-  "updated_at": "2026-12-20",
+  "updated_at": "2026-12-21",
   "repository": {
     "url": "https://github.com/MicroKeen/Mklink-AI-Probe",
     "project_root": "Mklink-AI-Probe",
     "branch": "codex/v0.6.0-development",
-    "head": "0.6.0 统一远程协助开发分支。基于 79ca1c6b 补齐正常结束识别、任务结果核对、分段读取和工程端本地符号解析。",
+    "head": "0.6.0 统一远程协助开发分支。共享开关和输码连接使用同一套完整调试会话，现场逐次确认。",
     "remote_head": "基于 microkeen/main 的 7f502ad9 开发。仅提交开发分支与草稿 PR。",
     "working_tree": "独立工作树，保留原有源码、资源及 stash。正式分发文件和跟踪的 gui/dist 保持不变。"
   },
@@ -13,8 +13,8 @@
     "product": "维护 MKLink 烧录、调试、桌面/Web、Skill/CLI/MCP。"
   },
   "current_session": {
-    "current_task": "[草稿 PR #115](https://github.com/MicroKeen/Mklink-AI-Probe/pull/115) 推进[统一远程协助](../verification/v060-control.md)。保留原有直连和只读试点，V2 使用独立现场授权，复用直连能力、仪表盘、MCP 和 SDK。见[用户说明](../../references/relay.md)。",
-    "status": "V2 试点已用双机、V3 与 H743 验证局域网自动直连及公网中继的读写、烧录、回读、调试和采集，最终运行项目原版。现场为 79ca1c6b。正常结束通知需两端更新，改动已在隔离环境验证。本轮未更新线上服务，未收费，未正式发布。"
+    "current_task": "[草稿 PR #115](https://github.com/MicroKeen/Mklink-AI-Probe/pull/115) 推进[统一远程协助](../verification/v060-control.md)。自动连接仅保留全功能协助，复用直连能力、仪表盘、MCP 和 SDK。手动直连与隧道在高级连接。见[用户说明](../../references/relay.md)。",
+    "status": "V2 试点已用双机、V3 与 H743 验证局域网自动直连及公网中继的读写、烧录、回读、调试和采集，最终运行项目原版。现场为 79ca1c6b。本次已移除只读预览分支和快照工具，控制会话要求双端支持正常结束通知。新界面和控制流程仅在隔离环境验证，两端需一同更新。本轮未更新线上服务，未收费，未正式发布。"
   },
   "milestones": [
     {
@@ -87,7 +87,7 @@
     "HPM6E80": "OTP Word 72 的既有永久写入授权已使用，永久写入继续暂停。"
   },
   "next_actions": [
-    "扩展试点前验证两端更新后的正常结束与异常断线、跨网与长时负载、流量预算及业务隔离。见[实板和模拟验证范围](../verification/v060-control.md)。保留只读试点及授权边界。结果未明时按请求编号核实，禁止自动重发写操作。",
+    "扩展试点前验证两端更新后的正常结束与异常断线、跨网与长时负载、流量预算及业务隔离。见[实板和模拟验证范围](../verification/v060-control.md)。保留现场核对和随时停止。结果未明时按请求编号核实，禁止自动重发写操作。",
     "有现场复现或发布验收需要时，先核对台架使用权和镜像，再测重载后首组有效值、串口助手与 RTT 并发。按[原工况](../spec/performance.md)复测整窗选点、实际绘图、长录和资源峰值。",
     "用候选 V3 固件及含 XMC4800 制包修复的上位机，复测 XMC4800-E196x2048 的首次擦除、实际写入、回读与完成复位。联调用 MKP 为合成测试数据，仅用于模型。",
     "待用户用原始 HEX 和相同 FLM 在 V4 上复测部署到 U 盘、脱机烧录及校验。",

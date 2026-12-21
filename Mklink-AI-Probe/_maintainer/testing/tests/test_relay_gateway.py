@@ -53,7 +53,11 @@ def _auth(client, email):
 
 
 def _share(token):
-    return {"op": "share", "token": token, "streams": ["status"], "commitment": COMMITMENT}
+    return {"op": "share", "token": token, "version": 2, "streams": ["control"], "commitment": COMMITMENT}
+
+
+def _join(token, code):
+    return {"op": "join", "token": token, "version": 2, "code": code}
 
 
 def _closed(ws, reason):
@@ -62,39 +66,33 @@ def _closed(ws, reason):
     assert (exc.value.code, exc.value.reason) == (4000, reason)
 
 
-def _sample(seq, payload=b"demo"):
+def _frame(seq, payload=b"demo"):
     return seq.to_bytes(8, "big") + payload + bytes(16)
 
 
-def _notice(ws, op, control):
+def _notice(ws, op, lan_only=False):
     message = ws.receive_json()
     assert message["op"] == op and type(message["expires"]) is int
     maximum = 3600 if op == "active" else 300
     assert type(message["ttl"]) is int and 0 < message["ttl"] <= maximum
-    assert message.get("version") == (2 if control else None)
+    assert message["version"] == 2 and message["lan_only"] is lan_only
     return message
 
 
 @contextmanager
-def _paired(client, approve=True, *, control=False, v2_join=False, lan_only=False):
+def _paired(client, approve=True, *, lan_only=False):
     with client.websocket_connect(LINK) as site, client.websocket_connect(LINK) as engineer:
         invitation = _share(client.tokens[SITE])
-        if control:
-            invitation.update(version=2, streams=["control"])
         if lan_only:
             invitation["lan_only"] = True
         site.send_json(invitation)
-        sharing = _notice(site, "sharing", control)
-        join = {"op": "join", "token": client.tokens[ENGINEER], "code": sharing["code"]}
-        if control or v2_join:
-            join["version"] = 2
-        engineer.send_json(join)
-        paired = _notice(engineer, "paired", control)
-        assert paired.get("lan_only", False) is lan_only
+        sharing = _notice(site, "sharing", lan_only)
+        engineer.send_json(_join(client.tokens[ENGINEER], sharing["code"]))
+        paired = _notice(engineer, "paired", lan_only)
         assert paired["peer"] == SITE and paired["streams"] == invitation["streams"]
         assert paired["commitment"] == COMMITMENT and paired["sid"] == sharing["sid"]
         engineer.send_json({"op": "key", "key": "e2" * 32})
-        request = _notice(site, "paired", control)
+        request = _notice(site, "paired", lan_only)
         assert request["peer"] == ENGINEER and request["key"] == "e2" * 32
         assert request["expires"] == paired["expires"] == sharing["expires"]
         assert request["ttl"] <= paired["ttl"] <= sharing["ttl"]
@@ -102,15 +100,15 @@ def _paired(client, approve=True, *, control=False, v2_join=False, lan_only=Fals
             site.send_json({"op": "reveal", "key": KEY})
             assert engineer.receive_json() == {"op": "reveal", "key": KEY}
             site.send_json({"op": "approve"})
-            active = _notice(site, "active", control)
-            assert active["ttl"] > 300 and active == _notice(engineer, "active", control)
+            active = _notice(site, "active", lan_only)
+            assert active["ttl"] > 300 and active == _notice(engineer, "active", lan_only)
         yield site, engineer
 
 
 @pytest.mark.parametrize("from_site", [True, False])
 def test_lan_only_control_denies_even_authenticated_relay_payloads(client, from_site):
-    with _paired(client, control=True, lan_only=True) as (site, engineer):
-        (site if from_site else engineer).send_bytes(_sample(1))
+    with _paired(client, lan_only=True) as (site, engineer):
+        (site if from_site else engineer).send_bytes(_frame(1))
         _closed(site, "invalid_state")
         _closed(engineer, "invalid_state")
     assert client.get("/v1/usage", headers=_auth(client, ENGINEER)).json()["today"]["attributed"] == 0
@@ -200,7 +198,7 @@ def test_malformed_hello_and_invalid_token(client):
     for frame, reason in (([], "invalid_request"), (_share("wrong"), "invalid_token"),
                           (dict(_share(client.tokens[SITE]), admin=True), "invalid_state"),
                           (dict(_share(client.tokens[SITE]), streams=["program"]), "invalid_streams"),
-                          ({"op": "join", "token": client.tokens[SITE], "code": "bogus"}, "invalid_code")):
+                          (_join(client.tokens[SITE], "bogus"), "invalid_code")):
         with client.websocket_connect(LINK) as ws:
             ws.send_json(frame)
             _closed(ws, reason)
@@ -216,13 +214,13 @@ def test_no_self_join_or_capacity_overflow(client):
         site.send_json(_share(client.tokens[SITE]))
         sharing = site.receive_json()
         with client.websocket_connect(LINK) as second:
-            second.send_json({"op": "join", "token": client.tokens[SITE], "code": sharing["code"]})
+            second.send_json(_join(client.tokens[SITE], sharing["code"]))
             _closed(second, "busy")
         with client.websocket_connect(LINK) as other:
             other.send_json(_share(client.tokens[ENGINEER]))
             _closed(other, "capacity")
         assert len(client.app.state.hub.invites) == 1
-        site.send_bytes(_sample(1))
+        site.send_bytes(_frame(1))
         _closed(site, "invalid_state")
     assert not client.app.state.hub.invites
 
@@ -242,8 +240,8 @@ def test_idle_connections_expire_before_and_after_hello(client, monkeypatch):
 def test_active_room_without_delivery_is_reclaimed(client, monkeypatch):
     monkeypatch.setattr(app, "DELIVERY_TIMEOUT", 0.1)
     with _paired(client) as (site, engineer):
-        site.send_bytes(_sample(1))
-        assert engineer.receive_bytes() == _sample(1)
+        site.send_bytes(_frame(1))
+        assert engineer.receive_bytes() == _frame(1)
         _closed(site, "disconnected")
         _closed(engineer, "disconnected")
     assert not client.app.state.hub.members
@@ -271,11 +269,7 @@ def test_site_reject_never_creates_metered_session(client):
     assert client.get("/v1/usage", headers=_auth(client, ENGINEER)).json()["sessions"] == []
 
 
-def test_no_reverse_channels_or_user_supplied_counter_values(client):
-    with _paired(client) as (site, engineer):
-        engineer.send_bytes(_sample(1))
-        _closed(engineer, "invalid_state")
-        _closed(site, "invalid_state")
+def test_no_user_supplied_counter_values(client):
     with _paired(client) as (site, engineer):
         engineer.send_json({"op": "ack", "seq": 1, "size": 123456})
         _closed(engineer, "invalid_state")
@@ -284,7 +278,7 @@ def test_no_reverse_channels_or_user_supplied_counter_values(client):
 
 
 def test_reject_gap_oversize_and_empty_records(client):
-    for frame in (_sample(2), _sample(1, bytes(gateway.MAX_SAMPLE + 1)), _sample(1, b""), b"x"):
+    for frame in (_frame(2), _frame(1, bytes(gateway.MAX_PAYLOAD + 1)), _frame(1, b""), b"x"):
         with _paired(client) as (site, engineer):
             site.send_bytes(frame)
             _closed(engineer, "invalid_record")
@@ -294,8 +288,8 @@ def test_reject_gap_oversize_and_empty_records(client):
 def test_receipts_are_contiguous_idempotent_and_owned_by_engineer(client):
     with _paired(client) as (site, engineer):
         for i in range(1, 4):
-            site.send_bytes(_sample(i))
-            assert engineer.receive_bytes() == _sample(i)
+            site.send_bytes(_frame(i))
+            assert engineer.receive_bytes() == _frame(i)
         for seq in (1, 1, 3):
             engineer.send_json({"op": "ack", "seq": seq})
         _closed(engineer, "sequence_gap")
@@ -325,81 +319,72 @@ def test_idle_socket_rechecks_token_with_no_client_heartbeat(client, monkeypatch
         _closed(site, "ended")
 
 
-def test_excess_duplicate_acknowledgements_are_throttled(client):
-    with _paired(client) as (site, engineer):
-        site.send_bytes(_sample(1))
-        assert engineer.receive_bytes() == _sample(1)
-        for _ in range(25):
-            engineer.send_json({"op": "ack", "seq": 1})
-        _closed(engineer, "rate_limited")
-        _closed(site, "rate_limited")
-    assert client.get("/v1/usage", headers=_auth(client, ENGINEER)).json()["today"]["attributed"] == 4
-
-
 def test_invitation_ttl_decreases_during_pairing(client, monkeypatch):
     now = int(time.time())
     clock = SimpleNamespace(time=lambda: now, monotonic=time.monotonic)
     monkeypatch.setattr(gateway, "time", clock)
     with client.websocket_connect(LINK) as site, client.websocket_connect(LINK) as engineer:
         site.send_json(_share(client.tokens[SITE]))
-        sharing = _notice(site, "sharing", False)
+        sharing = _notice(site, "sharing")
         assert sharing["ttl"] == 300
         now += 100
-        engineer.send_json(dict(op="join", token=client.tokens[ENGINEER], code=sharing["code"]))
-        assert _notice(engineer, "paired", False)["ttl"] == 200
+        engineer.send_json(_join(client.tokens[ENGINEER], sharing["code"]))
+        assert _notice(engineer, "paired")["ttl"] == 200
         now += 75
         engineer.send_json(dict(op="key", key="e2" * 32))
-        assert _notice(site, "paired", False)["ttl"] == 125
+        assert _notice(site, "paired")["ttl"] == 125
         site.send_json(dict(op="reveal", key=KEY))
         assert engineer.receive_json()["op"] == "reveal"
         site.send_json(dict(op="approve"))
-        assert _notice(site, "active", False)["ttl"] == _notice(engineer, "active", False)["ttl"] == 3600
+        assert _notice(site, "active")["ttl"] == _notice(engineer, "active")["ttl"] == 3600
 
 
-def test_control_requires_explicit_version_and_exclusive_stream(client):
-    control = dict(_share(client.tokens[SITE]), streams=["control"])
+def test_only_versioned_control_invitations_are_accepted(client):
+    invitation = _share(client.tokens[SITE])
+    unversioned = invitation.copy()
+    del unversioned["version"]
     for message, reason in (
-        (control, "invalid_streams"),
-        (dict(control, version=2, streams=["status", "control"]), "invalid_streams"),
-        (dict(control, version=2, streams=["status"]), "invalid_streams"),
-        (dict(control, version=2, lan_only=1), "invalid_request"),
-        *((dict(control, version=v), "invalid_state") for v in (2.0, "2", True, 3)),
+        (unversioned, "invalid_state"),
+        (dict(unversioned, streams=["status"]), "invalid_state"),
+        (dict(invitation, streams=["status", "control"]), "invalid_streams"),
+        (dict(invitation, streams=["status"]), "invalid_streams"),
+        (dict(invitation, lan_only=1), "invalid_request"),
+        *((dict(invitation, version=v), "invalid_state") for v in (1, 2.0, "2", True, 3)),
     ):
         with client.websocket_connect(LINK) as ws:
             ws.send_json(message)
             _closed(ws, reason)
+    assert not client.app.state.hub.invites
+    assert not client.app.state.hub.members
+
+
+def test_invalid_join_does_not_consume_the_invitation(client):
     with client.websocket_connect(LINK) as site:
-        site.send_json(dict(control, version=2))
-        sharing = _notice(site, "sharing", True)
-        join = dict(op="join", code=sharing["code"], token=client.tokens[ENGINEER])
-        with client.websocket_connect(LINK) as legacy:
-            legacy.send_json(join)
-            _closed(legacy, "invalid_code")
+        site.send_json(_share(client.tokens[SITE]))
+        sharing = _notice(site, "sharing")
+        join = _join(client.tokens[ENGINEER], sharing["code"])
+        unversioned = join.copy()
+        del unversioned["version"]
+        for invalid in (unversioned, dict(join, version=1), dict(join, version="2")):
+            with client.websocket_connect(LINK) as ws:
+                ws.send_json(invalid)
+                _closed(ws, "invalid_state")
         with client.websocket_connect(LINK) as engineer:
-            engineer.send_json(dict(join, version=2))
-            assert _notice(engineer, "paired", True)["streams"] == ["control"]
+            engineer.send_json(join)
+            assert _notice(engineer, "paired")["streams"] == ["control"]
 
 
+@pytest.mark.parametrize("from_site", [False, True])
 @pytest.mark.parametrize("signal", [False, True])
-def test_v2_join_cannot_upgrade_a_preview_room(client, signal):
-    with _paired(client, v2_join=True) as (site, engineer):
-        if signal:
-            site.send_json(dict(op="signal", data="opaque"))
-        else:
-            engineer.send_bytes(_sample(1))
-        _closed(site, "invalid_state")
-        _closed(engineer, "invalid_state")
-
-
-@pytest.mark.parametrize("signal", [False, True])
-def test_no_control_data_or_signals_before_approval(client, signal):
-    with _paired(client, approve=False, control=True) as (site, engineer):
+def test_no_control_data_or_signals_before_approval(client, signal, from_site):
+    with _paired(client, approve=False) as (site, engineer):
         site.send_json(dict(op="reveal", key=KEY))
         assert engineer.receive_json()["op"] == "reveal"
+        sender = site if from_site else engineer
         if signal:
-            engineer.send_json(dict(op="signal", data="opaque"))
+            sender.send_json(dict(op="signal", data="opaque"))
         else:
-            site.send_bytes(_sample(1))
+            sender.send_bytes(_frame(1))
         _closed(site, "invalid_state")
         _closed(engineer, "invalid_state")
     assert not client.get("/v1/usage", headers=_auth(client, ENGINEER)).json()["sessions"]
@@ -412,12 +397,12 @@ def _signal(sender, receiver, data="opaque"):
 
 
 def test_bidirectional_delivery_separate_receipts_and_no_ack_forwarding(client):
-    with _paired(client, control=True) as (site, engineer):
+    with _paired(client) as (site, engineer):
         for seq in (1, 2):
-            site.send_bytes(_sample(seq, b"response"))
-            engineer.send_bytes(_sample(seq, b"ask"))
-            assert site.receive_bytes() == _sample(seq, b"ask")
-            assert engineer.receive_bytes() == _sample(seq, b"response")
+            site.send_bytes(_frame(seq, b"response"))
+            engineer.send_bytes(_frame(seq, b"ask"))
+            assert site.receive_bytes() == _frame(seq, b"ask")
+            assert engineer.receive_bytes() == _frame(seq, b"response")
         for seq in (1, 1, 2):
             site.send_json(dict(op="ack", seq=seq))
         engineer.send_json(dict(op="ack", seq=1))
@@ -432,9 +417,9 @@ def test_bidirectional_delivery_separate_receipts_and_no_ack_forwarding(client):
 
 
 def test_control_ack_cannot_confirm_own_send(client):
-    with _paired(client, control=True) as (site, engineer):
-        engineer.send_bytes(_sample(1))
-        assert site.receive_bytes() == _sample(1)
+    with _paired(client) as (site, engineer):
+        engineer.send_bytes(_frame(1))
+        assert site.receive_bytes() == _frame(1)
         engineer.send_json(dict(op="ack", seq=1))
         _closed(engineer, "invalid_record")
         _closed(site, "invalid_record")
@@ -443,13 +428,13 @@ def test_control_ack_cannot_confirm_own_send(client):
 
 def test_control_idle_allowed_but_stalled_direction_expires(client, monkeypatch):
     monkeypatch.setattr(app, "DELIVERY_TIMEOUT", 0.2)
-    with _paired(client, control=True) as (site, engineer):
+    with _paired(client) as (site, engineer):
         time.sleep(0.3)
         _signal(site, engineer)
-        engineer.send_bytes(_sample(1))
-        assert site.receive_bytes() == _sample(1)
-        site.send_bytes(_sample(1))
-        assert engineer.receive_bytes() == _sample(1)
+        engineer.send_bytes(_frame(1))
+        assert site.receive_bytes() == _frame(1)
+        site.send_bytes(_frame(1))
+        assert engineer.receive_bytes() == _frame(1)
         engineer.send_json(dict(op="ack", seq=1))
         _closed(site, "disconnected")
         _closed(engineer, "disconnected")
@@ -459,9 +444,9 @@ def test_control_idle_allowed_but_stalled_direction_expires(client, monkeypatch)
 def test_control_can_idle_after_ack_without_dropping_token_checks(client, monkeypatch):
     monkeypatch.setattr(app, "DELIVERY_TIMEOUT", 0.1)
     monkeypatch.setattr(app, "TOKEN_CHECK", 0.05)
-    with _paired(client, control=True) as (site, engineer):
-        site.send_bytes(_sample(1))
-        assert engineer.receive_bytes() == _sample(1)
+    with _paired(client) as (site, engineer):
+        site.send_bytes(_frame(1))
+        assert engineer.receive_bytes() == _frame(1)
         engineer.send_json(dict(op="ack", seq=1))
         _signal(engineer, site)
         time.sleep(0.2)
@@ -472,7 +457,7 @@ def test_control_can_idle_after_ack_without_dropping_token_checks(client, monkey
 
 
 def test_signal_limit_per_peer_and_no_usage(client):
-    with _paired(client, control=True) as (site, engineer):
+    with _paired(client) as (site, engineer):
         for _ in range(6):
             _signal(site, engineer, "a" * 2048)
             _signal(engineer, site, "b")
@@ -485,7 +470,7 @@ def test_signal_limit_per_peer_and_no_usage(client):
 
 @pytest.mark.parametrize("data", ["", "x" * 2049, 1, ["x"]])
 def test_signal_content_is_strict(client, data):
-    with _paired(client, control=True) as (site, engineer):
+    with _paired(client) as (site, engineer):
         site.send_json(dict(op="signal", data=data))
         _closed(site, "invalid_state")
         _closed(engineer, "invalid_state")
@@ -494,52 +479,54 @@ def test_signal_content_is_strict(client, data):
 def test_control_bandwidth_budget_is_independent_and_refills(client, monkeypatch):
     now = time.monotonic()
     monkeypatch.setattr(gateway, "time", SimpleNamespace(time=time.time, monotonic=lambda: now))
-    with _paired(client, control=True) as (site, engineer):
+    with _paired(client) as (site, engineer):
         for seq in range(1, 5):
-            frame = _sample(seq, bytes(16384))
+            frame = _frame(seq, bytes(16384))
             for sender, receiver in ((site, engineer), (engineer, site)):
                 sender.send_bytes(frame)
                 assert receiver.receive_bytes() == frame
         now += 0.25
-        engineer.send_bytes(_sample(5, bytes(16384)))
-        assert site.receive_bytes() == _sample(5, bytes(16384))
-        engineer.send_bytes(_sample(6, b"x"))
+        engineer.send_bytes(_frame(5, bytes(16384)))
+        assert site.receive_bytes() == _frame(5, bytes(16384))
+        engineer.send_bytes(_frame(6, b"x"))
         _closed(engineer, "rate_limited")
         _closed(site, "rate_limited")
 
 
 def test_control_pending_window_is_bounded(client):
-    with _paired(client, control=True) as (site, engineer):
+    with _paired(client) as (site, engineer):
         for seq in range(1, 17):
-            engineer.send_bytes(_sample(seq))
-            assert site.receive_bytes() == _sample(seq)
-        engineer.send_bytes(_sample(17))
+            engineer.send_bytes(_frame(seq))
+            assert site.receive_bytes() == _frame(seq)
+        engineer.send_bytes(_frame(17))
         _closed(site, "invalid_record")
         _closed(engineer, "invalid_record")
 
 
 def test_control_frame_budget_is_independent_of_reverse_direction(client, monkeypatch):
     monkeypatch.setattr(gateway, "CONTROL_FRAMES_PER_SECOND", 2)
-    with _paired(client, control=True) as (site, engineer):
+    with _paired(client) as (site, engineer):
         for sender, receiver in ((site, engineer), (engineer, site)):
             for seq in (1, 2):
-                sender.send_bytes(_sample(seq))
-                assert receiver.receive_bytes() == _sample(seq)
-        site.send_bytes(_sample(3))
+                sender.send_bytes(_frame(seq))
+                assert receiver.receive_bytes() == _frame(seq)
+        site.send_bytes(_frame(3))
         _closed(site, "rate_limited")
         _closed(engineer, "rate_limited")
 
 
-def test_control_duplicate_ack_budget_and_metering(client, monkeypatch):
+@pytest.mark.parametrize("from_site", [False, True])
+def test_control_duplicate_ack_budget_and_metering(client, monkeypatch, from_site):
     now = time.monotonic()
     monkeypatch.setattr(gateway, "time", SimpleNamespace(time=time.time, monotonic=lambda: now))
-    with _paired(client, control=True) as (site, engineer):
-        engineer.send_bytes(_sample(1))
-        assert site.receive_bytes() == _sample(1)
+    with _paired(client) as (site, engineer):
+        sender, receiver = (site, engineer) if from_site else (engineer, site)
+        sender.send_bytes(_frame(1))
+        assert receiver.receive_bytes() == _frame(1)
         for _ in range(96):
-            site.send_json(dict(op="ack", seq=1))
-        _signal(site, engineer)
-        site.send_json(dict(op="ack", seq=1))
+            receiver.send_json(dict(op="ack", seq=1))
+        _signal(receiver, sender)
+        receiver.send_json(dict(op="ack", seq=1))
         _closed(site, "rate_limited")
         _closed(engineer, "rate_limited")
     assert client.get("/v1/usage", headers=_auth(client, ENGINEER)).json()["today"]["attributed"] == 4

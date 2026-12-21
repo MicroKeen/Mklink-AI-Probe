@@ -96,18 +96,16 @@ def pair(runtime, monkeypatch):
     return running
 
 
-@pytest.mark.parametrize("route, chunks", [("relay", 5), ("lan", 1), (None, 1)])
-def test_engineer_upload_to_old_field_agent_uses_confirmed_route(pair, route, chunks, monkeypatch, tmp_path):
+@pytest.mark.parametrize("route, chunks", [("relay", 5), ("lan", 1)])
+def test_engineer_upload_cap_uses_confirmed_route(pair, route, chunks, monkeypatch, tmp_path):
     from mklink.remote.relay_client import connect_relay
 
     async def scenario():
-        # The standalone agent in this fixture still offers full 256 KiB chunks.
+        # The standalone agent in this fixture offers full 256 KiB chunks.
         async with pair() as p:
             sid = "a" * 32
             window = {"token": "local-test-window"}
-            target = {**p.endpoint, "session_id": sid}
-            if route:
-                target["transport"] = route
+            target = {**p.endpoint, "session_id": sid, "transport": route}
             monkeypatch.setattr(sdk, "running_runtimes", lambda: [window])
 
             def request(info, method, path, **kwargs):

@@ -35,7 +35,6 @@ MCP_ALIASES = {
 MCP_HTTP_ROUTES = {
     'probe_led_brightness': 'POST /api/runtime/control/led-brightness/{action}',
     'probe_startup_config': 'POST /api/runtime/control/startup-config/{action}',
-    'remote_relay_snapshot': 'GET /_runtime/relay/snapshot/{session_id}',
     'remote_relay_connect': 'GET /_runtime/relay/endpoint/{session_id}',
 }
 # Control calls revalidate that same session before using its Site Agent socket.
@@ -166,7 +165,7 @@ def markdown(data):
              '生成的 `inventory.json` 同时保留 MCP 参数 schema 和 CLI 参数/choices，便于检查同一命令下的动作分支。命名布局的 HTTP 存储端点归为 protocol，对应的页面操作为 layout.save、layout.search、layout.load。映射列是业务能力对应关系，包装工具的参数必须按原入口转换，不能原样互换。', '',
              f"共享调用 {data['shared_count']}；灵活面板直接操作 {len(data['catalog'])}；MCP 工具 {len(data['mcp'])}；CLI 命令节点（含分组、别名及 remote 子命令）{len(data['cli'])}；HTTP 操作 {len(data['http'])}。", '',
              '`panel`：能力面板选择后执行，原校验/确认/任务边界不变。`agent-cli`：灵活面板 Agent 请求交给当前会话，使用原 CLI 并回复结果，尚不是可绑定的直接按钮。',
-             '`runtime-http` 表示 MCP 直接调用共享后台的认证接口。公网协助按授权范围区分只读快照和调试连接。',
+             '`runtime-http` 表示 MCP 直接调用共享后台的认证接口。远程协助由现场确认后，通过工程师窗口的会话 ID 接入。',
              '`relay-rpc` 表示经工程师本机已授权的指定中继会话调用现场 Site Agent。高风险操作仍需明确确认。',
              '`original-ui`：文件上传、下载、流及兼容业务入口仍在原页面，通过 gui_control 导航/原控件使用；未宣称均已成为独立子面板。`protocol`：认证、会话、代理、静态资源和控制协议，不作为任意 URL 代理开放。', '',
              '## 灵活面板直接操作', '', '| 名称 | 方法与原入口 | 验证层级 |', '| --- | --- | --- |']

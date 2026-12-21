@@ -12,22 +12,9 @@ from test_shared_device import shared
 from test_shared_runtime import runtime
 
 
-def test_default_mcp_reads_approved_relay_without_starting_a_backend(monkeypatch):
-    from mklink import runtime as local
-
+def test_default_mcp_requires_explicit_relay_without_starting_a_backend(monkeypatch):
     session = "cf" * 16
-    window = {"token": "private"}
-    sample = {"ts": 123, "status": {"connected": True, "model": "MKLink", "mcu": "HPM6E80"}}
-    reply = {"session_id": session, "streams": ["status"], "sample": sample}
-
-    def request(info, method, path, *, timeout):
-        assert info is window and method == "GET"
-        assert path == "/_runtime/relay/snapshot/" + session
-        return reply
-
     monkeypatch.setattr(runtime_mcp, "RuntimeClient", lambda **kw: pytest.fail("unexpected attach"))
-    monkeypatch.setattr(local, "running_runtimes", lambda: [window])
-    monkeypatch.setattr(local, "request", request)
 
     async def scenario():
         async with Client(runtime_mcp.build_server()) as mcp:
@@ -37,11 +24,8 @@ def test_default_mcp_reads_approved_relay_without_starting_a_backend(monkeypatch
             for site in ("", "default", "relay:" + session):
                 blocked = await mcp.call_tool("remote_status", {"site": site}, raise_on_error=False)
                 assert blocked.is_error
-            tool = tools["remote_relay_snapshot"]
-            assert set(tool.inputSchema["properties"]) == {"session_id"}
-            assert "untrusted" in tool.description
-            result = await mcp.call_tool(tool.name, {"session_id": session})
-            assert result.data == dict(reply, untrusted_data=True)
+            assert "remote_relay_snapshot" not in tools
+            assert set(tools["remote_relay_connect"].inputSchema["properties"]) == {"session_id"}
 
     asyncio.run(scenario())
 

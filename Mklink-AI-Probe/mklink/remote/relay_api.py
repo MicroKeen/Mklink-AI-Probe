@@ -85,7 +85,7 @@ class RelayController:
     def view(self):
         result = dict(server=self.server, email=self.email, error=self.error, session_id="",
                       phase="idle" if self._token else "signed_out", role="", code="", peer="",
-                      verification="", expires_at=0, streams=[], sample=None)
+                      verification="", expires_at=0, streams=[])
         if self.link:
             result.update(self.link.view())
         return result
@@ -168,9 +168,11 @@ class RelayController:
     async def action(self, op, body):
         require(op in _FIELDS and isinstance(body, dict))
         fields = _FIELDS[op]
-        if op == "share" and "lan_only" in body:
-            require(type(body["lan_only"]) is bool and body.get("streams") == ["control"])
-            fields = fields | {"lan_only"}
+        if op == "share":
+            require(body.get("streams") == ["control"], "invalid_streams")
+            if "lan_only" in body:
+                require(type(body["lan_only"]) is bool)
+                fields = fields | {"lan_only"}
         require(body.keys() == fields)
         require(all(isinstance(v, str) and len(v) <= 512 for k, v in body.items()
                     if k not in ("streams", "lan_only")))
@@ -248,18 +250,6 @@ def install_relay(app, api, info, state):
             except (RelayError, RelaySourceError) as exc:
                 await controller.stop(error_code(exc))
         return response(controller.view())
-
-    @router.get("/snapshot/{session_id}")
-    async def snapshot(session_id: str):
-        # Reading the preview must never extend the local user's consent.
-        link = controller.link
-        if link and not link.site and link.phase == "active" and link.sid == session_id and link.sample:
-            try:
-                link.check()
-                return response(dict(session_id=link.sid, streams=link.streams, sample=link.sample))
-            except RelayError:
-                pass
-        raise HTTPException(404, "invalid_state")
 
     def endpoint(session_id, transport=False):
         target = controller.engineer_endpoint(session_id)

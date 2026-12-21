@@ -25,12 +25,12 @@ def _endpoint(info, session_id):
     try:
         value = runtime.request(info, "GET", f"/_runtime/relay/endpoint/{session_id}?transport=true", timeout=2)
         if (isinstance(value, dict) and value.get("session_id") == session_id
-                and value.get("transport") in (None, "lan", "relay")
+                and value.get("transport") in ("lan", "relay")
                 and isinstance(value.get("url"), str) and isinstance(value.get("token"), str)
                 and re.fullmatch(r"ws://127\.0\.0\.1:[1-9][0-9]{0,4}", value["url"])
                 and int(value["url"].rsplit(":", 1)[1]) <= 65535
                 and re.fullmatch(r"[a-zA-Z0-9_-]{43}", value["token"])):
-            return value["url"], value["token"], value.get("transport")
+            return value["url"], value["token"], value["transport"]
     except (runtime.RuntimeErrorResponse, OSError, ValueError, KeyError):
         pass
     return None
@@ -56,7 +56,7 @@ class RelayClient(RemoteClient):
     def __init__(self, session_id: str, *, timeout: float = 30, flash_timeout=DEFAULT_FLASH_TIMEOUT_SECONDS):
         self._session_id = session_id
         self._window, (url, token, self._transport) = _discover(session_id)
-        # A previous field agent can still advertise 256 KiB upload chunks.
+        # Independently cap uploads on the metered transport.
         if self._transport == "relay":
             self._upload_chunk_cap = RELAY_UPLOAD_CHUNK_BYTES
         self._opened = False

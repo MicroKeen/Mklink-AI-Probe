@@ -142,7 +142,7 @@ async def participants(tmp_path, runtime, route, monkeypatch):
 
 @asynccontextmanager
 async def approved(site, engineer, route):
-    code, sid, _ = await pair(site, engineer, ["control"])
+    code, sid, _ = await pair(site, engineer)
     assert (await site.post("approve", json={"verification": code})).is_success
     for panel in (site, engineer):
         await wait(panel, "active", lambda row: row["transport"] == route)

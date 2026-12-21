@@ -1,4 +1,4 @@
-"""Single-worker rendezvous and bounded, opaque preview and control transport."""
+"""Single-worker rendezvous and bounded, opaque control transport."""
 from __future__ import annotations
 
 import asyncio
@@ -12,7 +12,7 @@ from fastapi import WebSocket
 
 from .store import StoreError
 
-MAX_SAMPLE = 16 * 1024
+MAX_PAYLOAD = 16 * 1024
 TAG_SIZE = 16
 HEADER_SIZE = 8
 INVITE_SECONDS = 300
@@ -73,19 +73,18 @@ class Direction:
     budget: float = CONTROL_BYTES_PER_SECOND
     updated: float = field(default_factory=lambda: time.monotonic())
 
-    def reserve(self, frame, control):
+    def reserve(self, frame):
         size = len(frame) - HEADER_SIZE - TAG_SIZE
         seq = int.from_bytes(frame[:HEADER_SIZE], "big")
-        if not 0 < size <= MAX_SAMPLE or seq != self.last_sent + 1 or len(self.pending) >= MAX_PENDING:
+        if not 0 < size <= MAX_PAYLOAD or seq != self.last_sent + 1 or len(self.pending) >= MAX_PENDING:
             raise StoreError("invalid_record")
         now = time.monotonic()
-        if control:
-            # A one-second burst covers short RPC batches in each direction.
-            refill = (now - self.updated) * CONTROL_BYTES_PER_SECOND
-            self.budget = min(CONTROL_BYTES_PER_SECOND, self.budget + refill) - size
-            self.updated = now
-            if self.budget < 0:
-                raise StoreError("rate_limited")
+        # A one-second burst covers short RPC batches in each direction.
+        refill = (now - self.updated) * CONTROL_BYTES_PER_SECOND
+        self.budget = min(CONTROL_BYTES_PER_SECOND, self.budget + refill) - size
+        self.updated = now
+        if self.budget < 0:
+            raise StoreError("rate_limited")
         self.pending[seq] = (size, now)
         self.last_sent = seq
 
@@ -93,7 +92,6 @@ class Direction:
 @dataclass
 class Room:
     site: Peer
-    streams: list
     commitment: str
     code: str
     sid: str = field(default_factory=lambda: secrets.token_hex(16))
@@ -102,26 +100,16 @@ class Room:
     phase: str = "sharing"
     to_engineer: Direction = field(default_factory=Direction)
     to_site: Direction = field(default_factory=Direction)
-    preview_ack: float = 0
     lan_only: bool = False
     guard: asyncio.Lock = field(default_factory=asyncio.Lock)
 
-    @property
-    def control(self):
-        return self.streams == ["control"]
-
     def notice(self, op, **fields):
-        # The client's wall clock may be wrong. Keep expires for old preview clients.
+        # Send the remaining time independently of the client's wall clock.
         maximum = SESSION_SECONDS if op == "active" else INVITE_SECONDS
         ttl = max(0, min(maximum, self.deadline - int(time.time())))
-        if self.control:
-            fields["version"] = 2
-            fields["lan_only"] = self.lan_only
-        return dict(op=op, expires=self.deadline, ttl=ttl, **fields)
+        return dict(op=op, expires=self.deadline, ttl=ttl, version=2, lan_only=self.lan_only, **fields)
 
     def delivery_since(self):
-        if not self.control:
-            return self.preview_ack
         # Control may be idle (e.g. while using a direct connection). Progress on
         # one direction must never keep an unacknowledged opposite direction alive.
         return min((flow.pending[flow.confirmed + 1][1]
@@ -149,22 +137,14 @@ class Hub:
         if uid in self.members:
             raise StoreError("busy")
         if hello.get("op") == "share":
-            streams = hello.get("streams")
-            if hello.get("version") == 2:
-                if streams != ["control"]:
-                    raise StoreError("invalid_streams")
-            elif (not isinstance(streams, list) or not 1 <= len(streams) <= 3
-                  or "status" not in streams or any(s not in ("status", "rtt", "superwatch")
-                                                     for s in streams)
-                  or len(set(streams)) != len(streams)):
+            if hello.get("streams") != ["control"]:
                 raise StoreError("invalid_streams")
             if sum(p is p.room.site for p in self.members.values()) >= self.limit:
                 raise StoreError("capacity")
             code = f"{secrets.randbelow(10**8):08d}"
             while code in self.invites:
                 code = f"{secrets.randbelow(10**8):08d}"
-            room = Room(peer, streams, hex32(hello.get("commitment")), code)
-            room.lan_only = hello.get("lan_only", False)
+            room = Room(peer, hex32(hello.get("commitment")), code, lan_only=hello.get("lan_only", False))
             peer.room = self.invites[code] = room
             self.members[uid] = peer
             await peer.send(room.notice("sharing", code=code, sid=room.sid))
@@ -174,7 +154,7 @@ class Hub:
         self.rates.check(("join", uid), 5)
         code = hello.get("code")
         room = self.invites.get(code) if isinstance(code, str) else None
-        if not room or room.deadline <= time.time() or (room.control and hello.get("version") != 2):
+        if not room or room.deadline <= time.time():
             raise StoreError("invalid_code")
         del self.invites[code]
         peer.room = room
@@ -183,7 +163,7 @@ class Hub:
         self.members[uid] = peer
         async with room.guard:
             await peer.send(room.notice("paired", peer=room.site.user["email"], sid=room.sid,
-                                        commitment=room.commitment, streams=room.streams))
+                                        commitment=room.commitment, streams=["control"]))
 
     async def handle(self, peer, frame):
         room = peer.room
@@ -193,12 +173,11 @@ class Hub:
             site = peer is room.site
             other = room.engineer if site else room.site
             if isinstance(frame, bytes):
-                if room.phase != "active" or room.lan_only or not (site or room.control):
+                if room.phase != "active" or room.lan_only:
                     raise StoreError("invalid_state")
-                limit = CONTROL_FRAMES_PER_SECOND if room.control else 8
-                self.rates.check(("samples", room.sid, site), limit, 1)
+                self.rates.check(("frames", room.sid, site), CONTROL_FRAMES_PER_SECOND, 1)
                 flow = room.to_engineer if site else room.to_site
-                flow.reserve(frame, room.control)
+                flow.reserve(frame)
                 await other.send(frame)
                 return
             if not isinstance(frame, dict):
@@ -219,12 +198,11 @@ class Hub:
                 await asyncio.to_thread(self.store.start_session, room.sid, room.site.user["id"],
                                         room.engineer.user["id"])
                 room.phase = "active"
-                room.preview_ack = time.monotonic()
                 room.deadline = int(time.time()) + SESSION_SECONDS
                 active = room.notice("active")
                 await room.engineer.send(active)
                 await room.site.send(active)
-            elif op == "signal" and room.control and room.phase == "active":
+            elif op == "signal" and room.phase == "active":
                 data = frame.get("data")
                 if not isinstance(data, str) or not 1 <= len(data) <= MAX_SIGNAL_CHARS:
                     raise StoreError("invalid_state")
@@ -237,7 +215,7 @@ class Hub:
                     raise StoreError("rate_limited")
                 peer.signals += 1
                 await other.send(dict(op="signal", data=data))
-            elif op == "ack" and room.phase == "active" and (not site or room.control):
+            elif op == "ack" and room.phase == "active":
                 # ACKs only apply to the direction received by this peer.
                 flow = room.to_site if site else room.to_engineer
                 direction = "to_site" if site else "to_engineer"
@@ -251,8 +229,6 @@ class Hub:
                 await asyncio.to_thread(self.store.record, room.sid, direction, seq, flow.pending[seq][0])
                 del flow.pending[seq]
                 flow.confirmed = seq
-                if not room.control:
-                    room.preview_ack = time.monotonic()
             elif peer is room.site and op == "reject" and room.phase == "pending":
                 raise StoreError("rejected")
             else:

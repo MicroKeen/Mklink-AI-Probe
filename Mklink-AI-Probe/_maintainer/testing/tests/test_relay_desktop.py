@@ -2,6 +2,7 @@
 import asyncio
 import json
 import socket
+import tempfile
 import time
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
@@ -9,12 +10,12 @@ from types import SimpleNamespace
 import httpx
 import pytest
 import uvicorn
-from cryptography.exceptions import InvalidTag
 from fastapi import FastAPI
 
-from mklink.remote.dashboards import RttChannelDecoder, RttStreamManager
+from mklink.remote import relay_lan
+from mklink.remote.client import RemoteClient
 from mklink.remote.relay_api import install_relay, server_url
-from mklink.remote.relay_protocol import PreviewKeys, RelayError
+from mklink.remote.relay_protocol import PairingKeys, RelayError
 from services.relay.app import create_app
 
 
@@ -50,18 +51,12 @@ async def wait(client, phase, check=lambda state: True):
 @asynccontextmanager
 async def participant(server, store, role):
     app = FastAPI()
-    info = dict(probe_id="test" if role == "site" else "lobby", instance_id=role)
+    info = dict(probe_id="test" if role == "site" else "lobby", instance_id=role,
+                port=8765, token="local-site-fixture")
     device = SimpleNamespace(port="Test", _bridge=SimpleNamespace(live_connection_token=(1, 1, "test")),
                              connected=True, probe_product="MKLINK", mcu_name="Example")
-    rtt = RttStreamManager()
-    rtt._device = device
-    rtt._start_info = {"channel": 0}
-    rtt._channel_cache.reset("fixture", [0])
-    rtt._channel_decoders[0] = RttChannelDecoder()
-    rtt._running = True
-    rtt._channel_cache.append(0, b"private history")
     controller = install_relay(app, app, info, dict(device=device, shared_probe_id=info["probe_id"],
-                                                   dashboard_managers={"rtt": rtt}))
+                                                   project_root=tempfile.gettempdir()))
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
                                  base_url="http://test/relay/") as client:
         email = f"{role}@example.org"
@@ -72,34 +67,38 @@ async def participant(server, store, role):
         assert "token" not in r.text and login["password"] not in r.text
         assert r.json()["email"] == email
         try:
-            yield SimpleNamespace(client=client, controller=controller, rtt=rtt, login=login)
+            yield SimpleNamespace(client=client, controller=controller, login=login)
         finally:
             await controller.shutdown()
 
 
-async def pair(site, engineer, streams):
-    inv = (await site.post("share", json={"streams": streams})).json()
+async def pair(site, engineer):
+    inv = (await site.post("share", json={"streams": ["control"]})).json()
     assert inv["phase"] == "sharing" and len(inv["code"]) == 8
     joined = (await engineer.post("join", json={"code": inv["code"]})).json()
     assert joined["phase"] == "waiting" and joined["session_id"] == inv["session_id"]
     pending = await wait(site, "pending")
     assert pending["peer"] == "engineer@example.org"
     assert not pending["code"] and not pending["verification"]
-    assert (await engineer.get("snapshot/" + joined["session_id"])).status_code == 404
+    assert (await engineer.get("endpoint/" + joined["session_id"])).status_code == 404
     return joined["verification"], joined["session_id"], inv["code"]
 
 
-def test_full_loopback_consent_delivery_end_and_user_totals(tmp_path):
+def test_full_loopback_consent_delivery_end_and_user_totals(tmp_path, monkeypatch):
+    monkeypatch.setattr(relay_lan, "interfaces", lambda: [])
+
     async def run():
         hub = create_app(tmp_path / "relay.db")
         store = hub.state.store
         async with serve(hub) as server, participant(server, store, "site") as s, \
                 participant(server, store, "engineer") as e:
             site, engineer = s.client, e.client
-            assert (await site.post("share", json={"streams": ["status", "write"]})).status_code == 400
-            assert (await engineer.post("share", json={"streams": ["status"]})).json() == {
+            for streams in ([], ["status"], ["rtt"], ["status", "rtt", "superwatch"], ["status", "control"]):
+                assert (await site.post("share", json={"streams": streams})).json() == {"detail": "invalid_streams"}
+            assert (await site.get("state")).json()["phase"] == "idle"
+            assert (await engineer.post("share", json={"streams": ["control"]})).json() == {
                 "detail": "source_unavailable"}
-            code, sid, invite = await pair(site, engineer, ["status"])
+            code, sid, invite = await pair(site, engineer)
             wrong = "000001" if code == "000000" else "000000"
             assert (await site.post("approve", json={"verification": wrong})).json() == {
                 "detail": "invalid_verification"}
@@ -107,40 +106,47 @@ def test_full_loopback_consent_delivery_end_and_user_totals(tmp_path):
             assert (await engineer.post("join", json={"code": invite})).json()["detail"] == "invalid_code"
             assert not (await site.get("usage")).json()["sessions"]
 
-            await pair(site, engineer, ["status"])
+            await pair(site, engineer)
             await site.post("reject", json={})
             await wait(engineer, "idle")
             assert not (await engineer.get("usage")).json()["sessions"]
 
-            code, sid, _ = await pair(site, engineer, ["status", "rtt"])
+            code, sid, _ = await pair(site, engineer)
             assert not (await site.get("usage")).json()["sessions"]
             assert (await site.post("approve", json={"verification": code})).is_success
-            active = await wait(engineer, "active", lambda v: v["sample"])
-            assert not active["verification"] and not active["sample"]["rtt"]["text"]
-            assert (await site.get("snapshot/" + sid)).status_code == 404
-            assert (await engineer.get("snapshot/" + "f"*32)).status_code == 404
-            s.rtt._channel_cache.append(0, "测试 tail\n".encode())
-            await wait(engineer, "active", lambda v: "tail" in v["sample"]["rtt"]["text"])
-            preview = await engineer.get("snapshot/" + sid)
-            assert preview.headers["cache-control"] == "no-store"
-            assert preview.json()["sample"]["rtt"]["text"] == "测试 tail\n"
-            assert set(preview.json()) == {"sample", "streams", "session_id"}
-            assert "private" not in preview.text and "email" not in preview.text
+            active = await wait(engineer, "active", lambda v: v["transport"] == "relay")
+            assert not active["verification"] and active["streams"] == ["control"]
+            assert "sample" not in active and (await engineer.get("snapshot/" + sid)).status_code == 404
+            endpoint = await engineer.get("endpoint/" + sid)
+            assert endpoint.headers["cache-control"] == "no-store"
+            target = endpoint.json()
+            assert target.pop("session_id") == sid
 
+            def query():
+                with RemoteClient(**target, timeout=5) as client:
+                    assert client.call("agent.status")["ready"]
+
+            await asyncio.to_thread(query)
             await site.post("stop", json={})
             await wait(engineer, "idle")
-            assert (await engineer.get("snapshot/" + sid)).status_code == 404
-            a, b = [(await c.get("usage")).json() for c in (site, engineer)]
-            assert a["today"]["sent"] == b["today"]["received"] == b["month"]["attributed"] > 0
+            assert (await engineer.get("endpoint/" + sid)).status_code == 404
+            for _ in range(70):
+                a, b = [(await c.get("usage")).json() for c in (site, engineer)]
+                if b["sessions"][0]["ended_at"]:
+                    break
+                await asyncio.sleep(.03)
+            assert a["today"]["sent"] == b["today"]["received"] > 0
+            assert a["today"]["received"] == b["today"]["sent"] > 0
+            assert b["month"]["attributed"] == b["today"]["received"] + b["today"]["sent"]
             assert a["month"]["attributed"] == 0
             assert b["sessions"][0]["id"] == sid and b["sessions"][0]["ended_at"]
             assert len(b["sessions"]) == 1
 
-            code, sid, _ = await pair(site, engineer, ["status"])
+            code, sid, _ = await pair(site, engineer)
             await site.post("approve", json={"verification": code})
-            await wait(engineer, "active", lambda v: v["sample"])
+            await wait(engineer, "active", lambda v: v["transport"] == "relay")
             e.controller.link.last_view = time.monotonic() - 61
-            assert (await engineer.get("snapshot/" + sid)).status_code == 404
+            assert (await engineer.get("endpoint/" + sid)).status_code == 404
             await wait(site, "idle")
             assert (await engineer.post("logout", json={})).json()["phase"] == "signed_out"
             assert (await engineer.get("usage")).status_code == 400
@@ -159,24 +165,15 @@ def test_credentials_only_go_to_an_explicit_origin(url):
         server_url(url)
 
 
-def test_frame_integrity_and_whitelisted_preview():
-    site, engineer = PreviewKeys(True), PreviewKeys(False)
-    args = ("0" * 32, "site@example.org", "engineer@example.org", ["status"])
-    code = site.pair(*args, engineer.public.hex())
-    with pytest.raises(RelayError):
-        engineer.pair(*args, site.public.hex(), "0" * 64)
-    assert code == engineer.pair(*args, site.public.hex(), site.commitment)
-    sample = dict(ts=42, status=dict(model="MKLink", connected=True, mcu="Example"))
-    with pytest.raises(RelayError):
-        site.seal(dict(sample, rtt={"text": "not approved"}))
-    frame = site.seal(sample)
-    assert b"Example" not in frame
-    assert len(frame) == 24 + len(json.dumps(sample, separators=(",", ":")).encode())
-    with pytest.raises(InvalidTag):
-        engineer.read(frame[:-1] + bytes([frame[-1] ^ 1]))
-    assert engineer.read(frame) == (1, sample)
-    with pytest.raises(RelayError):
-        engineer.read(frame)
+def test_pairing_requires_control_stream_and_site_commitment():
+    site, engineer = PairingKeys(True), PairingKeys(False)
+    args = ("0" * 32, "site@example.org", "engineer@example.org")
+    with pytest.raises(RelayError, match="invalid_streams"):
+        site.pair(*args, ["status"], engineer.public.hex())
+    code = site.pair(*args, ["control"], engineer.public.hex())
+    with pytest.raises(RelayError, match="invalid_verification"):
+        engineer.pair(*args, ["control"], site.public.hex(), "0" * 64)
+    assert code == engineer.pair(*args, ["control"], site.public.hex(), site.commitment)
 
 
 def test_https_and_wss_verify_server_before_sending_credentials(tmp_path, monkeypatch):
@@ -189,6 +186,7 @@ def test_https_and_wss_verify_server_before_sending_credentials(tmp_path, monkey
     from mklink.remote.relay_api import _request
     from mklink.remote.relay_link import RelayLink
 
+    monkeypatch.setattr(relay_lan, "interfaces", lambda: [])
     key = ec.generate_private_key(ec.SECP256R1())
     name = x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME, "localhost")])
     now = datetime.datetime.now(datetime.timezone.utc)
@@ -223,10 +221,10 @@ def test_https_and_wss_verify_server_before_sending_credentials(tmp_path, monkey
             # Trust only this temporary test certificate in this process.
             monkeypatch.setattr(ssl, "create_default_context", local_trust)
             async with participant(server, store, "site") as s, participant(server, store, "engineer") as e:
-                code, sid, _ = await pair(s.client, e.client, ["status"])
+                code, sid, _ = await pair(s.client, e.client)
                 await s.client.post("approve", json={"verification": code})
-                await wait(e.client, "active", lambda v: v["sample"])
-                assert (await e.client.get("snapshot/" + sid)).status_code == 200
+                await wait(e.client, "active", lambda v: v["transport"] == "relay")
+                assert (await e.client.get("endpoint/" + sid)).status_code == 200
                 await s.client.post("logout", json={})
                 await wait(e.client, "idle")
                 assert (await e.client.get("usage")).is_success
@@ -241,18 +239,20 @@ def test_broker_cannot_activate_sharing_without_site_consent():
     from mklink.remote.relay_link import RelayLink
 
     async def run():
-        source = SimpleNamespace(sample=AsyncMock(), close=AsyncMock())
+        source = SimpleNamespace(check_binding=lambda: None, close=lambda: None)
         site = RelayLink("site@example.org", source)
-        site.sid, site.streams = "a" * 32, ["status"]
+        site.sid = "a" * 32
         site.phase = "sharing"
-        site._deadline(int(time.time()) + 90, 90)
+        expires = int(time.time()) + 90
+        site._deadline(expires, 90, 90)
         site.ws = SimpleNamespace(send=AsyncMock(), close=AsyncMock(), recv=AsyncMock(side_effect=[
-            json.dumps(dict(op="paired", peer="engineer@example.org", key=PreviewKeys(False).public.hex())),
-            json.dumps(dict(op="active", expires=int(time.time()) + 300)),
+            json.dumps(dict(op="paired", peer="engineer@example.org", key=PairingKeys(False).public.hex(),
+                            version=2, ttl=90, expires=expires, lan_only=False)),
+            json.dumps(dict(op="active", version=2, ttl=300, expires=int(time.time()) + 300, lan_only=False)),
         ]))
         with pytest.raises(RelayError, match="invalid_verification"):
             await site.run()
-        source.sample.assert_not_awaited()
+        assert site.control is None
         assert [json.loads(c.args[0])["op"] for c in site.ws.send.await_args_list] == ["reveal"]
         await site.close()
     asyncio.run(run())

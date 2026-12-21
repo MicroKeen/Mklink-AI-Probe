@@ -2,6 +2,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import SiteAgentView from './SiteAgentView.vue'
 import { setLanguage } from '../composables/useLanguage'
+vi.mock('../composables/useMklinkApi', () => ({ useMklinkApi: () => ({ deviceStatus: { value: { connected: false } } }) }))
 const mocks = vi.hoisted(() => ({ invoke: vi.fn(), native: false, fetch: vi.fn() }))
 vi.mock('@tauri-apps/api/core', () => ({ invoke: mocks.invoke }))
 vi.mock('../lib/runtimeEndpoint', () => ({ API_BASE: 'http://127.0.0.1:8765', get IS_TAURI() { return mocks.native } }))

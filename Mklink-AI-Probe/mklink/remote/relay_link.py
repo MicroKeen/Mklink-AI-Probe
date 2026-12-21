@@ -1,4 +1,4 @@
-"""Consent-scoped V1 preview or V2 operation link, never an in-place upgrade."""
+"""One authenticated remote assistance session with explicit site approval."""
 
 from __future__ import annotations
 
@@ -9,12 +9,11 @@ import logging
 import math
 import re
 import time
-from email.utils import parsedate_to_datetime
 
 from websockets.exceptions import ConnectionClosed
 from websockets.legacy.client import Connect
 
-from .relay_protocol import PreviewKeys, RelayError, public_key, require, streams_for
+from .relay_protocol import PairingKeys, RelayError, public_key, require
 from .relay_source import RelaySourceError
 
 ERRORS = frozenset("""
@@ -25,7 +24,7 @@ unsupported_control lan_unavailable
 """.split())
 IDLE_SECONDS = 60
 # A debug-level frame trace would include the first authentication packet.
-_LOG = logging.Logger("mklink.preview", logging.WARNING)
+_LOG = logging.Logger("mklink.relay", logging.WARNING)
 _LOG.addHandler(logging.NullHandler())
 
 
@@ -57,60 +56,45 @@ class RelayLink:
         self.info, self.state = info, state
         self.control = None
         self.lan_only = False
-        self._server_epoch = None
         self.source = source
         self.site = source is not None
-        self.keys = PreviewKeys(self.site)
+        self.keys = PairingKeys(self.site)
         self.ws = None
         self.phase = self.sid = self.peer = self.invite = self.verification = ""
         self.approved = False
-        self.streams = []
-        self.sample = None
+        self.streams = ["control"]
         self.last_view = time.monotonic()
-        self.last_frame = 0
         self.expires = self.until = 0
 
     def view(self):
         return dict(phase=self.phase, role="site" if self.site else "engineer",
                     remaining_seconds=max(0, math.ceil(self.until - time.monotonic())),
                     lan_only=self.lan_only,
-                    transport=self.control.transport if self.control else (
-                        "relay" if self.phase == "active" else ""),
+                    transport=self.control.transport if self.control else "",
                     session_id=self.sid, expires_at=self.expires, streams=self.streams,
                     peer=self.peer, code=self.invite if self.phase == "sharing" else "",
-                    verification=self.verification if not self.site and self.phase == "waiting" else "",
-                    sample=self.sample)
+                    verification=self.verification if not self.site and self.phase == "waiting" else "")
 
     def check(self):
         now = time.monotonic()
         require(now < self.until and now - self.last_view < IDLE_SECONDS, "expired")
-        if self.streams == ["control"]:
-            if self.site:
-                self.source.check_binding()
-            if self.control:
-                self.control.check()
-        elif not self.site and self.phase == "active":
-            require(now - self.last_frame < 6, "disconnected")
+        if self.site:
+            self.source.check_binding()
+        if self.control:
+            self.control.check()
 
-    def _deadline(self, value, maximum, ttl=None, *, shorten=False):
+    def _deadline(self, value, maximum, ttl, *, shorten=False):
         require(type(value) is int and 0 < value < 2**40)
         now = time.monotonic()
-        if ttl is None:
-            # V1 deployments only send epoch seconds. Prefer the WS server's
-            # HTTP Date when available. A local wall-clock jump never renews consent.
-            epoch = self._server_epoch + now if self._server_epoch is not None else time.time()
-            ttl = min(maximum, math.ceil(value - epoch))
         require(type(ttl) is int and 0 < ttl <= maximum, "expired")
         self.expires = value
         self.until = min(self.until, now + ttl) if shorten else now + ttl
         self.check()
 
     def _check_mode(self, message):
-        if self.streams == ["control"]:
-            require(message.get("version") == 2 and message.get("lan_only", False) is self.lan_only,
-                    "unsupported_control")
-        else:
-            require("version" not in message and "lan_only" not in message)
+        require(type(message.get("version")) is int and message["version"] == 2
+                and message.get("lan_only") is self.lan_only, "unsupported_control")
+        require(message.get("streams", self.streams) == self.streams, "invalid_streams")
 
     async def send(self, op, **fields):
         await asyncio.wait_for(self.ws.send(json.dumps(dict(op=op, **fields))), 3)
@@ -122,15 +106,10 @@ class RelayLink:
 
     async def connect(self, server, token, body):
         if self.site:
-            if body["streams"] == ["control"]:
-                self.lan_only = body.get("lan_only", False)
-                require(type(self.lan_only) is bool)
-                self.streams = ["control"]
-                await self.source.open(["status"])
-            else:
-                require("lan_only" not in body)
-                self.streams = streams_for(body["streams"])
-                await self.source.open(self.streams)
+            require(body.get("streams") == self.streams, "invalid_streams")
+            self.lan_only = body.get("lan_only", False)
+            require(type(self.lan_only) is bool)
+            self.source.open()
         else:
             require(re.fullmatch("[0-9]{8}", body["code"]), "invalid_code")
         self.ws = await _DirectConnect(
@@ -138,29 +117,17 @@ class RelayLink:
             max_queue=4, close_timeout=1, open_timeout=6, ping_interval=10, ping_timeout=8,
             logger=_LOG,
         )
-        headers = self.ws.response_headers
-        v2 = headers.get("X-MKLink-Relay") == "2"
-        try:
-            self._server_epoch = parsedate_to_datetime(headers["Date"]).timestamp() - time.monotonic()
-        except (KeyError, ValueError, TypeError, OverflowError, OSError):
-            pass
+        require(self.ws.response_headers.get("X-MKLink-Relay") == "2", "unsupported_control")
         if self.site:
-            control = self.streams == ["control"]
-            require(not control or v2, "unsupported_control")
-            options = dict(version=2, lan_only=self.lan_only) if control else {}
             await self.send("share", token=token, streams=self.streams, commitment=self.keys.commitment,
-                            **options)
+                            version=2, lan_only=self.lan_only)
             hello = await self._expect("sharing")
         else:
-            await self.send("join", token=token, code=body["code"], **({"version": 2} if v2 else {}))
+            await self.send("join", token=token, code=body["code"], version=2)
             hello = await self._expect("paired")
-            if hello["streams"] == ["control"]:
-                require(v2, "unsupported_control")
-                self.streams = ["control"]
-                self.lan_only = hello.get("lan_only", False)
-                require(type(self.lan_only) is bool)
-            else:
-                self.streams = streams_for(hello["streams"])
+            require(hello.get("streams") == self.streams, "invalid_streams")
+            self.lan_only = hello.get("lan_only")
+            require(type(self.lan_only) is bool)
         self._check_mode(hello)
         self.sid = hello["sid"]
         require(re.fullmatch("[0-9a-f]{32}", self.sid))
@@ -191,9 +158,7 @@ class RelayLink:
         if self.site:
             paired = await self._expect("paired")
             self._check_mode(paired)
-            if "ttl" in paired:
-                self._deadline(paired["expires"], 300, paired["ttl"], shorten=True)
-            self.check()
+            self._deadline(paired["expires"], 300, paired.get("ttl"), shorten=True)
             self.invite = ""
             self.peer = identity(paired["peer"])
             self.verification = self.keys.pair(self.sid, self.email, self.peer, self.streams,
@@ -207,33 +172,14 @@ class RelayLink:
         self._check_mode(active)
         self._deadline(active["expires"], 3600, active.get("ttl"))
         self.verification = ""
-        self.last_frame = time.monotonic()
         self.phase = "active"
-        if self.streams == ["control"]:
-            from .relay_control import ControlSession
-            self.control = ControlSession(self, self.info, self.state)
-            return await self.control.run()
-        while True:
-            frame = await self.ws.recv()
-            self.check()
-            require(not self.site and isinstance(frame, bytes))
-            seq, data = self.keys.read(frame)
-            self.last_frame = time.monotonic()
-            if "rtt" in data:
-                row = data["rtt"]
-                if row["running"] and self.sample:
-                    previous = self.sample["rtt"]["text"] if not row["dropped"] else ""
-                    row["text"] = (previous + row["text"]).encode()[-8192:].decode(errors="ignore")
-            self.sample = data
-            await self.send("ack", seq=seq)
+        from .relay_control import ControlSession
+        self.control = ControlSession(self, self.info, self.state)
+        await self.control.run()
 
     async def _watch(self):
         while True:
             self.check()
-            if self.site and self.phase == "active" and not self.control:
-                data = await self.source.sample()
-                self.check()
-                await asyncio.wait_for(self.ws.send(self.keys.seal(data)), 3)
             await asyncio.sleep(0.25)
 
     async def run(self):
@@ -249,7 +195,6 @@ class RelayLink:
             await asyncio.gather(*tasks, return_exceptions=True)
 
     async def close(self):
-        self.sample = None
         self.verification = ""
         self.keys = None
         try:
@@ -257,6 +202,6 @@ class RelayLink:
                 await self.control.close()
         finally:
             if self.source:
-                await self.source.close()
+                self.source.close()
             if self.ws:
                 await self.ws.close()
