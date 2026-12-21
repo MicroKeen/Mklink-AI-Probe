@@ -385,7 +385,9 @@ opaque reference。`firmware_files` / `algorithm_files` 必须分别按配置ID�
 
 ### 0.3.0 共享 Modbus
 
-`modbus.read/write/scan` 已通过现场共享后台执行，不再由 Agent 直接打开串口。
+`modbus.read/write/scan` 通过现场共享后台执行。`modbus.read` 的 `kind` 可选
+`coils`（FC01 线圈）、`discrete`（FC02 离散输入）、`holding`（FC03 保持寄存器）和
+`input`（FC04 输入寄存器）。`address` 是起始地址，`count` 是位或寄存器的数量。
 多下载器环境要在启动 Agent 时通过 `--device-port` 选择命令接口，以接入该
 下载器对应的 GUI 后台；首次 Modbus 操作会固定稳定探针 ID，COM 重用不改选。
 更换这个选择需要重新启动 Agent，目标 `reconnect` 不会改变已固定的 UART 后台。

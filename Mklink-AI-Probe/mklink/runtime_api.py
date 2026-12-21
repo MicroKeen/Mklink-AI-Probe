@@ -29,6 +29,8 @@ RESOURCE_RELEASE_PATHS = frozenset({'/api/resources/release-all', '/api/resource
 PROBE_MAINTENANCE_PATHS = frozenset({'/api/probe/firmware-upgrade', '/api/probe/factory-reset/submit',
                                      '/api/probe/work-volume/submit'})
 UART_EXCLUSIVE_PATHS = RESOURCE_RELEASE_PATHS | PROBE_MAINTENANCE_PATHS
+_PROBE_CAPABILITY = '/api/offline-download/package-capability'
+_SNAPSHOT_READS = frozenset({'/api/device/read-memory', '/api/device/read-memory-regions'})
 SYMBOL_FILE_PATHS = frozenset({'/api/device/parse-axf', '/api/symbols/reparse', '/api/symbols/reload-sources'})
 # These POSTs parse host files and cache immutable image snapshots. They neither
 # access the probe nor change the active job. In particular, a replacement
@@ -417,10 +419,12 @@ class RuntimeControl:
         if active:
             raise HTTPException(409, {'busy': active, 'hint': 'Stop acquisition explicitly before changing symbols'})
 
-    async def wait_for_shared_slot(self):
+    async def wait_for_shared_slot(self, *, blockers=None):
         """Let a short GUI operation finish before a non-destructive request."""
         deadline = time.monotonic() + 2
         while self.operation_lock.locked() and not (self.stopping or self.lifecycle_pending or self.job_busy()):
+            if blockers is not None and (self.current_operation or {}).get('path') not in blockers:
+                break
             if time.monotonic() >= deadline:
                 break
             await asyncio.sleep(.025)
@@ -464,6 +468,14 @@ class RuntimeControl:
                 return await settle(task)
             finally:
                 self.uart_operations.pop(task, None)
+        # Opening the offline page briefly queries the same probe as a live
+        # memory snapshot. Serialize those reads before dispatch in either
+        # order. Never queue a write or replay an operation that already ran.
+        if self.operation_lock.locked() and (name == _PROBE_CAPABILITY or name in _SNAPSHOT_READS):
+            blockers = _SNAPSHOT_READS if name == _PROBE_CAPABILITY else {_PROBE_CAPABILITY}
+            await self.wait_for_shared_slot(blockers=blockers)
+            if self.stopping:
+                raise HTTPException(503, 'Runtime is stopping')
         if name in WATCH_SETTINGS_PATHS:
             # A desktop poll may hold admission when a user clicks Apply. Wait
             # before dispatch, keeping session, revision and lifecycle checks.

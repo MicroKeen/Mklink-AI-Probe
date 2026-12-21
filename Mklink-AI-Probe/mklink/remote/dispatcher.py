@@ -405,14 +405,15 @@ def _dispatch_modbus(operation, params, context, *, project_root, probe):
         kind = _text(params.get('kind'), 'kind')
         transaction = {'slave': slave, 'start': address}
         if operation == 'modbus.read':
-            if kind != 'holding':
+            fc = {'coils': 1, 'discrete': 2, 'holding': 3, 'input': 4}.get(kind)
+            if fc is None:
                 invalid('kind')
             count = _integer(params.get('count', 1), 'count', minimum=1)
             try:
-                validate_transaction(3, address, quantity=count)
+                validate_transaction(fc, address, quantity=count)
             except ValueError:
                 invalid('count')
-            transaction.update(fc=3, quantity=count)
+            transaction.update(fc=fc, quantity=count)
         else:
             fc = {'register': 6, 'registers': 16, 'coil': 5, 'coils': 15}.get(kind)
             if fc is None:

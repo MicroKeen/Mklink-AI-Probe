@@ -124,7 +124,7 @@ async def direct(tmp_path, info):
 
 
 @asynccontextmanager
-async def participants(tmp_path, runtime, route, monkeypatch):
+async def desktops(tmp_path, runtime, route, monkeypatch):
     # Use real LAN sockets between two loopback addresses, or offer no LAN.
     site_ip = ipaddress.IPv4Interface("127.0.0.1/8")
     engineer_ip = ipaddress.IPv4Interface("127.0.0.2/8")
@@ -140,6 +140,12 @@ async def participants(tmp_path, runtime, route, monkeypatch):
     async with serve(hub) as server, participant(server, store, "site") as s, \
             participant(server, store, "engineer") as e:
         s.controller.info, s.controller.state = runtime.info, runtime.state
+        yield s, e
+
+
+@asynccontextmanager
+async def participants(tmp_path, runtime, route, monkeypatch):
+    async with desktops(tmp_path, runtime, route, monkeypatch) as (s, e):
         yield s.client, e.client
 
 
@@ -304,8 +310,11 @@ def test_simulated_debug_and_program_readback(tmp_path, monkeypatch, route):
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("route", ["lan", "relay"])
-def test_stop_during_program_reconcile_after_new_consent(tmp_path, monkeypatch, route):
+@pytest.mark.parametrize("route,loss", [
+    ("lan", "stop"), ("relay", "stop"),
+    ("lan", "lan_lost"), ("lan", "control_lost"), ("relay", "relay_lost"),
+])
+def test_stop_during_program_reconcile_after_new_consent(tmp_path, monkeypatch, route, loss):
     entered, finish = threading.Event(), threading.Event()
 
     def submit(target, firmware):
@@ -327,18 +336,31 @@ def test_stop_during_program_reconcile_after_new_consent(tmp_path, monkeypatch, 
             program = runtime.device.flash
 
             def delayed(**kwargs):
-                # Already committed in RAM when the engineer revokes consent.
+                # Already committed in RAM when the engineer loses access.
                 result = program(**kwargs)
                 entered.set()
                 assert finish.wait(10)
                 return result
 
             runtime.device.flash = delayed
-            async with participants(tmp_path, runtime, route, monkeypatch) as (site, engineer):
+            async with desktops(tmp_path, runtime, route, monkeypatch) as (s, e):
+                site, engineer = s.client, e.client
                 try:
                     async with approved(site, engineer, route) as target:
                         pending = asyncio.create_task(asyncio.to_thread(submit, target, runtime.firmware))
                         assert await asyncio.to_thread(entered.wait, 5)
+                        if loss != "stop":
+                            # Abort only the chosen loopback socket, without an end notice.
+                            link = e.controller.link
+                            if loss == "lan_lost":
+                                link.control.socket[1].transport.abort()
+                            else:
+                                link.ws.transport.abort()
+                            state = await wait(engineer, "idle")
+                            assert state["error"] == "disconnected"
+                            assert state["interruption"] == loss
+                            assert (await engineer.get("endpoint/" + link.sid)).status_code == 404
+                            await wait(site, "idle")
                     uncertain = await asyncio.wait_for(pending, 4)
                     assert uncertain["state"] == "completion-unknown"
                     request_id = uncertain["request_id"]

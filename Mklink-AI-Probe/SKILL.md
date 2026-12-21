@@ -7,30 +7,17 @@ description: 使用 MKLink/MicroLink 调试目标 MCU，通过实板信号和事
 
 ## 开始前
 
-- **远程协助**：用户要操作当前远端设备时，先读[远程协助](references/relay.md)，
-  直接无参调用 `remote_relay_connect()`，不要向用户索要会话 ID 或密码。
-  用返回的 `site` 调用 `remote_status`、`remote_capabilities`、`remote_connect` 和其余远程工具。
-  多个会话先确认目标。无会话、换板或断线时停止，禁止回退本机、自动换会话或重发写入。
-  烧录前核对远端下载器、芯片、固件和用户授权。
-
-- 首次加载先读[安装与更新](references/install.md)，发起
-  `ping(force_update_check=True, background_update_check=True)`，本会话一次。
-  **仅当云端版本高于当前版本时提醒更新**。Skill、桌面和固件分别比较版本号。
-  离线继续；检查不阻塞任务、不额外连接、不自动安装。
-- **下载后端**：除 HPM ROM 或用户指定方式外，依次选 IDE、pyOCD、脱机。
-  先读[下载优先级](references/firmware-download-priority.md)，复用 Keil 配置；工程初始化可选。
-- CLI 复用 MCP 的绝对解释器。优先共享 MCP，先读[共享后台](references/shared-runtime.md)。
-  S32K3 用 `connect(probe=...)` 识别实物，ELF 提供符号。
-  **GUI 共用连接**：`connect(probe=...)` 复用工程/符号；`gui_call` 调用共享能力。
-  RTT 已运行时无参数 `rtt_start()` 订阅，用 `rtt_read_channel` 读取。
-  不发送旧 `RTTView.start/stop`，不另开串口；缺能力不退回独占。
-- **边展示边分析**：诊断波形或日志时，在同一后台的 Web GUI 展示和分析采集流；按需打开浏览器或指定的桌面 GUI。多项对照用[灵活面板](references/agent-ui.md)。源码足够时直接回答，也可后台分析或导出。见[实时展示](references/gui-control.md#边展示边分析)。
-- **占用先查后台**：`runtime_status(probe=...)` 无需连接，查询会话、采集和任务。
-  GUI 关闭不等于后台退出，AI 任务完成须 `detach`。占用/失败时读
-  [控制权与恢复](references/runtime-recovery.md)。
-- 文件写入用户指定的非系统盘，默认目标项目 `.mklink/`；显式传绝对 `project_root`。
-  工程缺失/在系统盘先询问；不写 Skill/上位机安装目录。
-  见[工作目录](references/work-files.md)，报告路径。
+- **远程协助**先读[远程协助](references/relay.md)，无参调用 `remote_relay_connect()`，无需用户提供会话 ID 或密码。
+  用返回的 `site` 调用 `remote_status`、`remote_capabilities`、`remote_connect` 及后续工具。
+  多会话先核对目标。无会话、换板或断线即停，禁止回退本机、自动换会话或重发写入。烧录前核对远端下载器、芯片、固件和授权。
+- 首次读[安装与更新](references/install.md)，每会话一次 `ping(force_update_check=True, background_update_check=True)`。
+  分别比较 Skill、桌面和固件。**仅当云端版本高于当前版本时提醒更新**。离线继续，不阻塞、不额外连接或自动安装。
+- **下载后端**先读[下载优先级](references/firmware-download-priority.md)。除 HPM ROM 和用户指定方式，依次选 IDE、pyOCD、脱机。复用 Keil 配置，工程初始化可选。
+- 优先[共享 MCP](references/shared-runtime.md)，CLI 复用其绝对解释器。**GUI 共用连接**时 `connect(probe=...)` 复用工程/符号，`gui_call` 调共享能力。S32K3 按实物识别，ELF 提供符号。
+  已运行 RTT 用无参 `rtt_start()` 订阅，`rtt_read_channel` 读取。不发旧 `RTTView.start/stop`，不另开串口或退回独占。
+- **边展示边分析**波形与日志，按需在同一后台打开 Web 或指定桌面 GUI，多项对照用[灵活面板](references/agent-ui.md)。源码足够可直接回答，也可后台分析或导出。见[实时展示](references/gui-control.md#边展示边分析)。
+- **占用先查后台**。免连接用 `runtime_status(probe=...)` 查会话、采集与任务。关闭 GUI 后后台可继续运行，AI 完成须 `detach`。遇占用或失败读[控制权与恢复](references/runtime-recovery.md)。
+- 文件写入用户指定的非系统盘，默认目标项目 `.mklink/`，传绝对 `project_root`。工程缺失或在系统盘先询问。不得写入 Skill/上位机安装目录，按[工作目录](references/work-files.md)报告路径。
 
 ## 不可绕过的设备边界
 
@@ -58,25 +45,16 @@ description: 使用 MKLink/MicroLink 调试目标 MCU，通过实板信号和事
   不循环 stop、`reboot_probe` 或 `reboot()`。
 - **AXF/ELF**：默认使用内置 pyelftools；`readelf_available:false` 不阻塞操作。
   只有用户明确指定 `elf_backend=external` 才调用外部 readelf/addr2line。
-- **未知 MCU / 共享算法**：先 `inspect_mcu` / `mcu-detect` 模糊搜索统一目录；
-  不能改成 `custom` 绕过匹配。缺少精确型号名称不等于没有兼容算法：先按
-  [FLM 兼容性规则](references/firmware-download-priority.md#flm-兼容性)核对工程与 Pack。
-  能确定唯一兼容项时显式指定；确有歧义再请用户选择，均不兼容或缺文件才停止。
-- **HPM**：先读 [HPM 指南](references/hpm.md)。V4/ROM API，禁用 FLM；AI 自选
-  固件声明的 JTAG 档位，默认 10 MHz，不套用任意 SWD 频率或 Cortex-M 命令。
-- **供电**：`set_power_on` 每次都先确认 1800/3300/5000 mV 并传
-  `confirm_user=True`。5000 mV 还须确认供电路径和负载耐压，并传 `confirm_5v=True`。
-  断电也须确认；诊断、ISP、OTP 和离线下载见[专用流程](references/probe-workflows.md)。
-- **加锁/解锁**：先调用 `security_status`，只有返回 `supported:true` 的精确型号才可
-  继续；不支持的型号必须停止，禁止改通用型号绕过白名单。加锁必须提供刚校验通过
-  的完整固件；解锁会永久擦除该型号声明的 Flash/EEPROM/备份数据，必须分别确认
-  操作、数据丢失和本次恢复电压。只允许工具内置的可逆保护等级，绝不尝试 RDP2。
-  0.3共享MCP必须先保存request_id；security_lock/security_unlock返回后台任务，
-  需用job_status查询终态，不能把running当作成功。断开或超时不取消，不重放未知结果。
-  当前 GD32 仅 `GD32F303xE` 512 KiB 容量组完成真机闭环；其安全操作必须使用
-  复位下连接和用户确认电压的断电复位。不要用该结果推断其他 GD32 系列也受支持。
-  当前 PY32 仅精确型号 `PY32F030K28T6` 完成真机闭环；解锁会擦除全部 64 KiB
-  Flash，并强制使用复位下连接和用户确认电压的断电复位。其他 PY32 型号保持禁用。
+- **未知 MCU / 共享算法**先用 `inspect_mcu` / `mcu-detect` 模糊搜索，禁止改 `custom` 绕过匹配。
+  无精确型号时按[FLM 兼容性规则](references/firmware-download-priority.md#flm-兼容性)核对工程和 Pack。唯一兼容项显式指定，有歧义询问，均不兼容或缺文件即停。
+- **HPM**先读[HPM 指南](references/hpm.md)。V4/ROM API 禁用 FLM。按固件声明选 JTAG 档，默认 10 MHz，不套用 SWD 频率或 Cortex-M 命令。
+- **供电**每次 `set_power_on` 先确认 1800/3300/5000 mV 并传 `confirm_user=True`。5000 mV 另确认供电路径和负载耐压，传 `confirm_5v=True`。
+  断电须确认。诊断、ISP、OTP、离线下载见[专用流程](references/probe-workflows.md)。
+- **加锁/解锁**先查 `security_status`。仅限 `supported:true` 精确型号和内置可逆等级，禁止改型号绕过白名单或尝试 RDP2。
+  加锁须有刚校验的完整固件。解锁永久擦除声明的 Flash/EEPROM/备份数据，分别确认操作、数据丢失和本次恢复电压。
+  共享 MCP 先保存 request_id，用 job_status 查 security_lock/security_unlock 终态。running 不代表成功，断开或超时不取消，不重放。
+  GD32 仅 `GD32F303xE` 512 KiB 容量组实测，须复位下连接和用户确认电压的断电复位，不外推。
+  PY32 仅 `PY32F030K28T6` 实测，解锁擦除全部 64 KiB Flash，须复位下连接和用户确认电压的断电复位。其他 PY32 禁用。
 
 ## 按需路由
 
