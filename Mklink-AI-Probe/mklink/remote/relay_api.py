@@ -15,6 +15,7 @@ from fastapi.responses import JSONResponse
 
 from .relay_link import ERRORS, RelayLink, error_code, identity
 from .relay_protocol import RelayError, require
+from .relay_route import proxy_port
 from .relay_source import RelaySource, RelaySourceError
 
 _FIELDS = {
@@ -42,19 +43,26 @@ async def _request(server, operation, body=None, token=""):
     headers = {"Accept-Encoding": "identity"}
     if token:
         headers["Authorization"] = "Bearer " + token
-    async with httpx.AsyncClient(trust_env=False, follow_redirects=False, timeout=8) as client:
-        async with client.stream("GET" if body is None else "POST", server + "/v1/" + operation,
-                                 json=body, headers=headers) as response:
-            raw = bytearray()
-            async for chunk in response.aiter_raw():
-                require(len(raw) + len(chunk) <= 32768, "unavailable")
-                raw.extend(chunk)
-            result = json.loads(raw)
-            require(isinstance(result, dict), "unavailable")
-            if response.status_code != 200:
-                detail = result.get("detail")
-                raise RelayError(detail if detail in ERRORS else "unavailable")
-            return result
+    port = await proxy_port(server)
+    proxy = f"http://127.0.0.1:{port}" if port else None
+    async with httpx.AsyncClient(trust_env=False, follow_redirects=False, timeout=8, proxy=proxy) as client:
+        try:
+            async with client.stream("GET" if body is None else "POST", server + "/v1/" + operation,
+                                     json=body, headers=headers) as response:
+                raw = bytearray()
+                async for chunk in response.aiter_raw():
+                    require(len(raw) + len(chunk) <= 32768, "unavailable")
+                    raw.extend(chunk)
+                result = json.loads(raw)
+                require(isinstance(result, dict), "unavailable")
+                if response.status_code != 200:
+                    detail = result.get("detail")
+                    raise RelayError(detail if detail in ERRORS else "unavailable")
+                return result
+        except (httpx.ProxyError, httpx.ConnectError, httpx.ConnectTimeout):
+            if port is not None:
+                raise RelayError("proxy_unavailable") from None
+            raise
 
 
 def _usage(value):

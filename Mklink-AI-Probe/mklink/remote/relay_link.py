@@ -8,19 +8,21 @@ import json
 import logging
 import math
 import re
+import socket
 import time
 
 from websockets.exceptions import ConnectionClosed
 from websockets.legacy.client import Connect
 
 from .relay_protocol import PairingKeys, RelayError, public_key, require
+from .relay_route import open_websocket
 from .relay_source import RelaySourceError
 
 ERRORS = frozenset("""
 invalid_email weak_password invalid_code email_taken invalid_credentials invalid_token account_disabled
 rate_limited mail_unavailable invalid_server unavailable invalid_state invalid_verification
 source_unavailable disconnected expired rejected capacity busy invalid_streams stopped ended
-unsupported_control lan_unavailable
+unsupported_control lan_unavailable dns_unavailable proxy_unavailable
 """.split())
 IDLE_SECONDS = 60
 # A debug-level frame trace would include the first authentication packet.
@@ -34,6 +36,13 @@ class _DirectConnect(Connect):
 
 
 def error_code(exc):
+    cause = exc
+    for _ in range(5):
+        if isinstance(cause, socket.gaierror):
+            return "dns_unavailable"
+        if cause.__cause__ is None:
+            break
+        cause = cause.__cause__
     if isinstance(exc, RelaySourceError):
         return "source_unavailable"
     if isinstance(exc, ConnectionClosed):
@@ -112,8 +121,8 @@ class RelayLink:
             self.source.open()
         else:
             require(re.fullmatch("[0-9]{8}", body["code"]), "invalid_code")
-        self.ws = await _DirectConnect(
-            "ws" + server[4:] + "/v1/link", compression=None, max_size=20 * 1024,
+        self.ws = await open_websocket(
+            _DirectConnect, server, compression=None, max_size=20 * 1024,
             max_queue=4, close_timeout=1, open_timeout=6, ping_interval=10, ping_timeout=8,
             logger=_LOG,
         )

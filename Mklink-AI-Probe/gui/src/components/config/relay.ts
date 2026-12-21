@@ -68,6 +68,8 @@ export function relayError(code: string, signingUp = false): string {
     case 'invalid_server': return tr('请输入中继服务的 HTTPS 地址，只需域名和可选端口。', 'Enter the relay HTTPS address with only a host and optional port.')
     case 'invalid_state': return tr('会话状态已改变，请检查后重试。', 'The session has changed. Check its status and try again.')
     case 'invalid_verification': return tr('核对码错误，本次配对终止。请重新发起。', 'Incorrect verification. Pairing ended. Start a new session.')
+    case 'dns_unavailable': return tr('无法解析中继域名，请检查系统 DNS 和 TUN 是否正常。', 'Cannot resolve the relay host. Check system DNS and TUN.')
+    case 'proxy_unavailable': return tr('中继域名解析失败，本机代理也无法连接。请检查代理和 TUN。', 'DNS failed and the local proxy could not connect. Check the proxy and TUN.')
     case 'source_unavailable': return tr('请先在配置页连接本机下载器，再开启共享。', 'Connect a local probe in Config before sharing.')
     case 'disconnected': return tr('协助连接已断开。如有未完成的设备操作，请先核对结果，再重新连接。', 'Connection lost. Check the result of any pending device operation before reconnecting.')
     case 'expired': return tr('连接已过期，请重新发起。', 'Connection expired. Start a new session.')

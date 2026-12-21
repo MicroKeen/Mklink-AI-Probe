@@ -296,7 +296,10 @@ it('explains expired registration codes and lets existing users sign in without 
   await click('register')
   await field('email').setValue(identity.email)
   setLanguage('zh')
-  for (const [detail, message] of [['invalid_code', '联系管理员重新签发'], ['email_taken', '已有账号，去登录']]) {
+  for (const [detail, message] of [
+    ['invalid_code', '联系管理员重新签发'], ['email_taken', '已有账号，去登录'],
+    ['dns_unavailable', '系统 DNS'], ['proxy_unavailable', '本机代理也无法连接'],
+  ]) {
     await field('activation').setValue('00012345')
     await field('password').setValue(password)
     fetch.mockResolvedValueOnce(response({ detail }, false))
