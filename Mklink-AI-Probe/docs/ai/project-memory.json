@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "updated_at": "2026-12-21",
+  "updated_at": "2026-12-22",
   "repository": {
     "url": "https://github.com/MicroKeen/Mklink-AI-Probe",
     "project_root": "Mklink-AI-Probe",
@@ -14,7 +14,7 @@
   },
   "current_session": {
     "current_task": "[草稿 PR #115](https://github.com/MicroKeen/Mklink-AI-Probe/pull/115) 推进[远程协助](../../references/relay.md)。远程窗口复用在线与脱机烧录页，限定现场下载器、上传文件和会话内任务。MCP 无参接入唯一已批准会话。协助页和远程窗口通过连接保活，区分直连、控制服务与中继中断。",
-    "status": "0ba16fa1 两台 Windows 覆盖安装，V3.8.4 与 H743 的[双路径实板验证](../verification/v060-control.md)通过。在线、脱机部署触发、四次独立回读、直连 MCP 自动接入及正常停止已核对。51b1413b 已部署试点中继和[官网后台](../../services/relay/README.md)。此前断线缺完整日志，尚未实测烧录中途断网、跨运营商或长时间满载。未收费，未正式发布。"
+    "status": "两机仍装 0ba16fa1。V3.8.4 与 H743 的[烧录断网恢复、45 分钟直连及调试实测](../verification/v060-control.md)通过。另一次 44 秒断线原因未定。333460cb 修复并发读取 409、远程布局和 Modbus 读取，3488ced0 明确 Skill 不自动安装。修复版已打包并完成模拟设备的公网中继测试，尚未覆盖安装。51b1413b 已部署试点中继和[官网后台](../../services/relay/README.md)。未收费，未正式发布。"
   },
   "milestones": [
     {
@@ -87,7 +87,7 @@
     "HPM6E80": "OTP Word 72 的既有永久写入授权已使用，永久写入继续暂停。"
   },
   "next_actions": [
-    "扩展试点前验证两端更新后的正常结束与异常断线、跨网与长时负载、流量预算及业务隔离。见[实板和模拟验证范围](../verification/v060-control.md)。保留现场核对和随时停止。结果未明时按请求编号核实，禁止自动重发写操作。",
+    "两机更新后复测实板并发读取和脱机预览、控制连接中断及跨网长测。见[实板和模拟验证范围](../verification/v060-control.md)。保留现场核对和随时停止，按原编号查结果，禁止自动重发写操作。扩大试点前确认流量预算和业务隔离。",
     "有现场复现或发布验收需要时，先核对台架使用权和镜像，再测重载后首组有效值、串口助手与 RTT 并发。按[原工况](../spec/performance.md)复测整窗选点、实际绘图、长录和资源峰值。",
     "用候选 V3 固件及含 XMC4800 制包修复的上位机，复测 XMC4800-E196x2048 的首次擦除、实际写入、回读与完成复位。联调用 MKP 为合成测试数据，仅用于模型。",
     "待用户用原始 HEX 和相同 FLM 在 V4 上复测部署到 U 盘、脱机烧录及校验。",
