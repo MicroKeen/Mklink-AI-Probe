@@ -36,6 +36,31 @@ def _endpoint(info, session_id):
     return None
 
 
+def active_session_id() -> str:
+    """Inspect local engineer windows without renewing idle invitations."""
+    from mklink import runtime
+
+    candidates = []
+    try:
+        for info in runtime.running_runtimes():
+            state = runtime.request(info, "GET", "/_runtime/relay/state?observe=true", timeout=2)
+            if not isinstance(state, dict):
+                raise RemoteConnectionError("Could not verify all local windows")
+            if state.get("role") != "engineer" or state.get("phase") != "active":
+                continue
+            sid = state.get("session_id")
+            check_session_id(sid)
+            candidates.append(sid)
+    except (runtime.RuntimeErrorResponse, OSError, ValueError, KeyError):
+        raise RemoteConnectionError("Could not verify all local windows") from None
+    if not candidates:
+        raise RemoteConnectionError(_INACTIVE)
+    if len(candidates) > 1:
+        raise RemoteConnectionError("Multiple approved sessions. Confirm the intended session before "
+                                    "passing session_id explicitly: " + ", ".join(candidates))
+    return candidates[0]
+
+
 def _discover(session_id):
     from mklink import runtime
 

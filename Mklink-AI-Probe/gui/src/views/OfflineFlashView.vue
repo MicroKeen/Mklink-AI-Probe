@@ -67,6 +67,7 @@ defineOptions({ name: 'OfflineFlashView' })
 
 const OFFLINE_STORAGE_KEY = 'mklink.offlineFlash.settings'
 function savedSettings(): { model?: ProbeModel; scriptName?: string; packageDirectory?: string; idcodeTimeout?: number; swdClock?: number; jtagClock?: number; ispBaudRate?: number; verifyAfterDownload?: boolean } {
+  if (IS_REMOTE) return {}
   try { return JSON.parse(localStorage.getItem(OFFLINE_STORAGE_KEY) || '{}') } catch { return {} }
 }
 const saved = savedSettings()
@@ -483,6 +484,7 @@ watch(finiteQuota, enabled => {
 })
 watch([model, scriptName, packageDirectory, idcodeTimeout, swdClock, jtagClock, verifyAfterDownload, () => ispConfig.value.baud_rate], () => {
   if (validIspBaud(ispConfig.value.baud_rate)) savedIspBaud = ispConfig.value.baud_rate
+  if (IS_REMOTE) return
   localStorage.setItem(OFFLINE_STORAGE_KEY, JSON.stringify({
     model: model.value || undefined,
     scriptName: scriptName.value,

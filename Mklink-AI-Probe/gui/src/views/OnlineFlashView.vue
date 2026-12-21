@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { displayError } from '../lib/requestError'
+import { IS_REMOTE } from '../lib/runtimeEndpoint'
 import HpmFlashConfigPanel from "../components/HpmFlashConfigPanel.vue"
 import { useHpmFlashConfig } from "../composables/useHpmFlashConfig"
 import { fileContentStamp } from '../lib/fileContent'
@@ -45,6 +46,7 @@ defineOptions({ name: 'OnlineFlashView' })
 type ResetVoltageMv = 1800 | 3300 | 5000
 interface SavedSettings { targetPart?: string; frequency?: number; connectMode?: string; resetMode?: string; resetVoltageMv?: number; firmwarePath?: string; baseAddress?: string; baseAddressTarget?: string }
 function savedSettings(): SavedSettings {
+  if (IS_REMOTE) return {}
   try { return JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}') as SavedSettings } catch { return {} }
 }
 const saved = savedSettings()
@@ -409,6 +411,7 @@ function message(error: unknown): string {
 }
 
 function persist(): void {
+  if (IS_REMOTE) return
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify({
       targetPart: selectedTarget.value?.part_number || desiredPart.value,
@@ -545,6 +548,10 @@ async function selectTarget(target: TargetRecord): Promise<void> {
     return
   }
   if (!target.installed) {
+    if (IS_REMOTE) {
+      packError.value = tr('请先在现场电脑安装该器件的 Pack。', 'Install the device pack on the site computer first.')
+      return
+    }
     if (!confirm(tr(`器件 ${target.part_number} 本机尚无下载算法。可先导入本地 Pack；是否现在联网下载对应 Pack？`, `No local flash algorithm is available for ${target.part_number}. You can import a Pack; download one now?`))) return
     const operation = ++packOperationToken
     packBusy.value = true; packProgress.value = 0; packPhase.value = 'preparing'; packError.value = ''

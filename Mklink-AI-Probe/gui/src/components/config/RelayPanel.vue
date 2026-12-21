@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { API_BASE } from '../../lib/runtimeEndpoint'
 import { tr } from '../../composables/useLanguage'
 import { LogOut, UserRound } from '@lucide/vue'
 import { OFFICIAL_RELAY, relayError, relayRequest, transportLabel, validServer, type Action, type RelayState } from './relay'
@@ -11,6 +12,14 @@ const props = defineProps<{ probeLabel?: string }>()
 const emit = defineEmits<{ 'session-change': [inProgress: boolean] }>()
 
 const state = ref<RelayState>()
+// Background WebViews can suspend polling for longer than the viewer lease.
+watch(() => state.value?.phase === 'active' && state.value.session_id, (sid, _, cleanup) => {
+  if (!sid || !/^[a-f0-9]{32}$/.test(sid)) return
+  const url = new URL(`${API_BASE}/_runtime/relay/presence/${sid}`, window.location.href)
+  url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:'
+  const socket = new WebSocket(url)
+  cleanup(() => socket.close())
+})
 const signingUp = ref(false)
 const server = ref(OFFICIAL_RELAY)
 const customServer = ref(false)
@@ -42,7 +51,7 @@ const canApprove = computed(() => {
     && session?.phase === 'pending' && session.role === 'site' && !!session.peer && !!session.session_id
     && isControl.value && /^\d{6}$/.test(verification.value)
 })
-const message = computed(() => error.value || state.value?.error)
+const message = computed(() => error.value || state.value?.interruption || state.value?.error)
 const messageRole = computed(() => message.value === 'ended' || message.value === 'stopped' ? 'status' : 'alert')
 let timer: number | undefined
 let request: AbortController | undefined
@@ -268,10 +277,10 @@ onBeforeUnmount(() => {
         </form>
         <template v-else-if="reporting && state.role === 'engineer' && !offline && readyForControl">
           <RelayDashboard :key="state.session_id" :session-id="state.session_id" />
-          <label v-if="state.session_id">{{ tr('会话 ID · 可供本机 MCP 工具读取', 'Session ID for local MCP tools') }}
+          <details v-if="state.session_id"><summary>{{ tr('查看会话 ID', 'Show session ID') }}</summary>
             <input data-testid="relay-session-id" readonly :value="state.session_id" @focus="($event.target as HTMLInputElement).select()" @click="($event.target as HTMLInputElement).select()" />
-          </label>
-          <p>{{ tr('使用本机 AI 时，仅将会话 ID 交给', 'For local AI, pass only this session ID to') }} <code>remote_relay_connect</code>{{ tr('，请勿提供密码或配对码。', '. Keep passwords and pairing codes private.') }}</p>
+          </details>
+          <p>{{ tr('本机 AI 调用', 'Your local AI can call') }} <code>remote_relay_connect()</code> {{ tr('即可识别当前会话，无需复制 ID。请勿提供密码或配对码。', 'to detect the active session. No ID needed. Keep passwords and pairing codes private.') }}</p>
         </template>
         <p>{{ tr('请保持此面板打开。离开后若连续 60 秒无人查看，会话将自动停止。', 'Keep this panel open. Sessions end automatically after 60 seconds without a viewer.') }}</p>
       </section>

@@ -20,6 +20,20 @@ SID = "ab" * 16
 SITE = "relay:" + SID
 
 
+def test_auto_detection_never_guesses_or_falls_back(monkeypatch, no_registry):
+    rows = [{"phase": "active", "role": "site"}, {"phase": "waiting", "role": "engineer"}]
+    monkeypatch.setattr(runtime, "running_runtimes", lambda: rows)
+    monkeypatch.setattr(runtime, "request", lambda info, *args, **kwargs: info)
+    monkeypatch.setattr(relay_client, "_endpoint", lambda info, sid: True)
+    with pytest.raises(RemoteConnectionError, match="No active"):
+        relay_client.active_session_id()
+    rows.append({"phase": "active", "role": "engineer", "session_id": SID})
+    assert relay_client.active_session_id() == SID
+    rows.append(dict(rows[-1], session_id="cd" * 16))
+    with pytest.raises(RemoteConnectionError, match="Multiple approved"):
+        relay_client.active_session_id()
+
+
 @pytest.fixture
 def no_registry(monkeypatch):
     def unexpected(*args, **kwargs):
@@ -70,6 +84,8 @@ def test_relay_cli_and_sdk_use_approved_agent_only(monkeypatch, tmp_path, capsys
     monkeypatch.setattr(runtime, "running_runtimes", lambda: [window])
 
     def endpoint(info, method, path, **kwargs):
+        if path == "/_runtime/relay/state?observe=true":
+            return {"role": "engineer", "phase": "active", "session_id": SID}
         assert info == window and method == "GET" and path == f"/_runtime/relay/endpoint/{SID}?transport=true"
         return {"session_id": SID, "url": f"ws://127.0.0.1:{agent.port}", "token": token, "transport": "relay"}
 
@@ -96,6 +112,7 @@ def test_relay_cli_and_sdk_use_approved_agent_only(monkeypatch, tmp_path, capsys
         mcp = _MCP()
         close = register_relay_tool(mcp)
         try:
+            assert mcp.tools["remote_relay_connect"]()["site"] == SITE
             assert "target.inspect" in mcp.tools["remote_relay_connect"](SID)["capabilities"]
             assert mcp.tools["remote_call"]("breakpoint.list", site=SITE)["halted"] is False
             params = {"regions": [{"address": 0, "size": 2}]}

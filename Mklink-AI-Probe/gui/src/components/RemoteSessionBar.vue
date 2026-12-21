@@ -56,7 +56,7 @@ onUnmounted(() => { clearInterval(timer); window.removeEventListener('pagehide',
     <span v-else-if="state === 'ended'" role="status">{{ tr('协助已结束。', 'Session ended.') }}</span>
     <span v-else role="alert">{{ tr('连接已断开。请先核对未完成的操作，再重新连接。', 'Disconnected. Verify pending operations before reconnecting.') }}</span>
     <small v-if="state === 'ended'">{{ tr('仪表盘已停止更新。如有未完成的操作，请先核对结果。', 'Dashboard updates stopped. Check the outcome of pending operations.') }}</small>
-    <small v-else>{{ tr('此窗口仅操作远端下载器。仪表盘不提供烧录入口。', 'This dashboard controls the remote probe only. Flashing is unavailable in this window.') }}</small>
+    <small v-else>{{ tr('调试和烧录均操作此远端下载器。烧录前请核对芯片和固件。', 'Debugging and flashing use this remote probe. Check the chip and firmware before flashing.') }}</small>
     <button class="btn" @click="local">{{ tr('返回本地 / 更换设备', 'Local / Change device') }}</button>
   </div>
 </template>

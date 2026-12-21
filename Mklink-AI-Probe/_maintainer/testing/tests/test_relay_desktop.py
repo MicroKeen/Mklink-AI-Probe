@@ -117,10 +117,19 @@ def test_full_loopback_consent_delivery_end_and_user_totals(tmp_path, monkeypatc
             active = await wait(engineer, "active", lambda v: v["transport"] == "relay")
             assert not active["verification"] and active["streams"] == ["control"]
             assert "sample" not in active and (await engineer.get("snapshot/" + sid)).status_code == 404
+            prior = e.controller.link.last_view
+            assert (await engineer.get("state?observe=true")).json()["session_id"] == sid
+            assert e.controller.link.last_view == prior
             endpoint = await engineer.get("endpoint/" + sid)
+            assert e.controller.link.last_view > prior
             assert endpoint.headers["cache-control"] == "no-store"
             target = endpoint.json()
             assert target.pop("session_id") == sid
+            prior = e.controller.link.last_view
+            assert not e.controller.dashboard_route(target["url"], "wrong")
+            assert e.controller.link.last_view == prior
+            assert e.controller.dashboard_route(**target)[0] == sid
+            assert e.controller.link.last_view >= prior
 
             def query():
                 with RemoteClient(**target, timeout=5) as client:

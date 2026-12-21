@@ -347,7 +347,7 @@ mklink-remote-mcp
 - `remote_upload`
 - `remote_flash`
 - `remote_write_memory`
-- `remote_relay_connect` 按会话 ID 接入现场已批准的调试与烧录会话。后续调用显式传入返回的 `site`。写入或烧录中断且结果未知时，禁止自动重试。
+- `remote_relay_connect()` 自动识别唯一已批准的工程师会话。多场协助同时存在时，核对目标后指定 `session_id`。后续调用显式传入返回的 `site`。写入或烧录中断且结果未知时，禁止自动重试。
 
 `remote_call` 会检查 operation schema 和能力。`remote_flash`、
 `remote_write_memory` 以及 `remote_call` 的所有高风险 operation 都要求

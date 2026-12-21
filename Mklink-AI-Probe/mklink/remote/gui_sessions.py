@@ -11,7 +11,8 @@ from dataclasses import dataclass, field
 from fastapi import APIRouter, HTTPException, Request, WebSocket
 from fastapi.responses import StreamingResponse
 from mklink.remote.gui_bridge import allowed, gui_connect
-from mklink.remote.protocol import PROTOCOL_VERSION
+from mklink.remote import gui_flash
+from mklink.remote.protocol import PROTOCOL_VERSION, RequestValidationError
 from mklink.remote.client import RemoteClient
 from mklink.runtime_api import settle
 
@@ -142,8 +143,11 @@ def install_remote_windows(app, api, *, client_factory=RemoteClient, relay_route
             await socket.accept()
             await socket.send_json({'registered': True})
             while True:
-                if (await socket.receive())['type'] == 'websocket.disconnect':
-                    break
+                try:
+                    if (await asyncio.wait_for(socket.receive(), 10))['type'] == 'websocket.disconnect':
+                        break
+                except asyncio.TimeoutError:
+                    check_route(window)
         finally:
             window.presence -= 1
             if not window.presence:
@@ -169,7 +173,7 @@ def install_remote_windows(app, api, *, client_factory=RemoteClient, relay_route
         await close(key)
         return {'closed': True}
 
-    async def tunnel(window, mode, path, method='GET', body=b'', *, latest64=False):
+    async def tunnel(window, mode, path, method='GET', body=b'', *, latest64=False, flash=None):
         if window.failed: raise HTTPException(410, 'Remote session disconnected; reconnect explicitly')
         if len(window.sockets) + window.opening >= 32: raise HTTPException(429, 'Too many remote GUI streams')
         socket = None
@@ -188,12 +192,15 @@ def install_remote_windows(app, api, *, client_factory=RemoteClient, relay_route
                 'params':{'mode':mode,'path':path,'method':method,
                           **({'latest64': True} if latest64 else {}),
                           'instance_id':window.identity['runtime_instance_id'],
-                          'body':base64.b64encode(body).decode('ascii')}}))
-            response = json.loads(await asyncio.wait_for(socket.recv(), 35))
+                          **(flash or {'body':base64.b64encode(body).decode('ascii')})}}))
+            if flash:
+                await gui_flash.send_body(socket, body)
+            response = json.loads(await asyncio.wait_for(socket.recv(), 310 if flash else 35))
             if 'error' in response: raise ValueError('Remote GUI request rejected; update or reconnect explicitly')
             return socket, response['result']
-        except BaseException:
-            window.failed = True
+        except BaseException as exc:
+            if not isinstance(exc, (asyncio.CancelledError, RequestValidationError, HTTPException)):
+                window.failed = True
             if socket:
                 window.sockets.discard(socket)
                 await socket.close()
@@ -206,27 +213,48 @@ def install_remote_windows(app, api, *, client_factory=RemoteClient, relay_route
         window = get(key)
         target = '/api/' + path
         if request.url.query: target += '?' + request.url.query
-        if not allowed(target, request.method):
+        flash = gui_flash.allowed(target, request.method)
+        if not flash and not allowed(target, request.method):
             raise HTTPException(403, 'This operation is not available in the remote GUI')
         body = bytearray()
         async for chunk in request.stream():
             body.extend(chunk)
-            if len(body) > 384*1024: raise HTTPException(413, 'Remote GUI request too large')
-        try: socket, metadata = await tunnel(window, 'http', target, request.method, bytes(body))
+            if len(body) > (gui_flash.LIMIT if flash else 384*1024):
+                raise HTTPException(413, 'Remote GUI request too large')
+        extra = None
+        try:
+            if flash:
+                mime = request.headers.get('content-type', '')
+                rid = request.headers.get('x-mklink-request-id', '')
+                gui_flash.validate_envelope(target, request.method, len(body), mime, rid)
+                await gui_flash.validate_body(target, bytes(body), mime, rid)
+                extra = {'size': len(body), 'mime': mime, 'request_id': rid}
+            socket, metadata = await tunnel(window, 'flash' if flash else 'http', target,
+                                            request.method, bytes(body), flash=extra)
+        except HTTPException:
+            raise
+        except RequestValidationError:
+            raise HTTPException(422, 'Invalid remote flash request. Use uploaded firmware files.') from None
         except Exception: raise HTTPException(410, 'Remote session lost; no local fallback or command replay') from None
         async def response_body():
             try:
+                received = 0
                 async for chunk in socket:
                     if not isinstance(chunk, bytes): raise ValueError('Invalid remote response')
                     yield chunk
+                    received += 1
+                    if flash and received % 8 == 0:
+                        await socket.send('next')
             except Exception:
                 window.failed = True
                 raise
             finally:
                 window.sockets.discard(socket)
                 await socket.close()
-        return StreamingResponse(response_body(), status_code=metadata['status'],
-                                 headers={'Content-Type': metadata['content_type'], 'Cache-Control':'no-store'})
+        response_headers = {'Content-Type': metadata['content_type'], 'Cache-Control': 'no-store'}
+        if flash and metadata.get('submission') in ('accepted', 'not-started'):
+            response_headers['X-MKLink-Submission'] = metadata['submission']
+        return StreamingResponse(response_body(), status_code=metadata['status'], headers=response_headers)
 
     @router.websocket('/{key}/ws/streams/{stream}')
     async def stream_proxy(key: str, stream: str, websocket: WebSocket):
@@ -253,7 +281,9 @@ def install_remote_windows(app, api, *, client_factory=RemoteClient, relay_route
             tasks = [asyncio.create_task(send_remote()), asyncio.create_task(send_gui())]
             try:
                 await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
-                if tasks[1].done(): window.failed = True
+                # Stopping one live view can close the upstream stream cleanly.
+                # Only a failed stream or a revoked route invalidates the window.
+                check_route(window)
                 for task in tasks:
                     if task.done() and not task.cancelled() and task.exception():
                         window.failed = True

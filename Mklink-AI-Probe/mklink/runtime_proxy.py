@@ -47,7 +47,9 @@ def _remote_management_allowed(path, method):
         return True
     if re.fullmatch(r'/_runtime/remote-windows/[A-Za-z0-9_-]{32}/api/.*', path):
         from mklink.remote.gui_bridge import allowed
-        return allowed('/api/' + path.split('/api/', 1)[1], method)
+        from mklink.remote import gui_flash
+        route = '/api/' + path.split('/api/', 1)[1]
+        return allowed(route, method) or gui_flash.allowed(route, method)
     match = re.fullmatch(r'/_runtime/remote-windows/[A-Za-z0-9_-]{32}(/close|/open)?', path)
     return bool(match and method == ('POST' if match.group(1) else 'GET'))
 

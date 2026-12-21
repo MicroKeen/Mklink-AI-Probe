@@ -19,6 +19,7 @@ export interface RelayState {
   streams: string[]
   session_id: string
   error: string
+  interruption?: 'control_lost' | 'lan_lost' | 'relay_lost'
 }
 
 export interface Counts { sent: number; received: number; attributed: number }
@@ -72,6 +73,9 @@ export function relayError(code: string, signingUp = false): string {
     case 'proxy_unavailable': return tr('中继域名解析失败，本机代理也无法连接。请检查代理和 TUN。', 'DNS failed and the local proxy could not connect. Check the proxy and TUN.')
     case 'source_unavailable': return tr('请先在配置页连接本机下载器，再开启共享。', 'Connect a local probe in Config before sharing.')
     case 'disconnected': return tr('协助连接已断开。如有未完成的设备操作，请先核对结果，再重新连接。', 'Connection lost. Check the result of any pending device operation before reconnecting.')
+    case 'control_lost': return tr('与协助服务的连接已断开，局域网直连已停止。请先核对任务结果，再重新配对。', 'The assistance service disconnected, ending the LAN session. Verify pending jobs before pairing again.')
+    case 'lan_lost': return tr('局域网直连已断开。请检查两端网络，核对任务结果后重新配对。', 'The LAN connection was lost. Check both networks and pending jobs before pairing again.')
+    case 'relay_lost': return tr('中继连接已断开。请检查网络，核对任务结果后重新配对。', 'The relay connection was lost. Check the network and pending jobs before pairing again.')
     case 'expired': return tr('连接已过期，请重新发起。', 'Connection expired. Start a new session.')
     case 'rejected': return tr('现场已拒绝本次连接。', 'The site declined this connection.')
     case 'capacity': return tr('中继服务连接已满，请稍后重试。', 'The relay is at capacity. Try again later.')

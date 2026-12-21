@@ -6,6 +6,7 @@ import re
 from urllib.parse import urlsplit
 
 import httpx
+from mklink.remote import gui_flash
 from mklink.remote.protocol import RequestValidationError, result_envelope
 
 # This is an application API boundary, never an arbitrary host/file proxy.
@@ -78,6 +79,7 @@ class GuiBridge:
         self.probe_id = info.get('probe_id')
         self.device_generation = info.get('device_generation', 0)
         self.active = 0
+        self.flash = gui_flash.FlashBridge()
         self._client = None
 
     def _http_client(self) -> httpx.AsyncClient:
@@ -98,7 +100,10 @@ class GuiBridge:
     async def __call__(self, socket, request):
         p = request.params
         mode, path, method = p.get('mode'), p.get('path'), p.get('method', 'GET')
-        if mode not in {'http', 'ws'} or not allowed(path, method, socket=mode == 'ws'):
+        if mode == 'flash':
+            if not gui_flash.allowed(path, method) or not self.probe_id:
+                raise RequestValidationError('Unavailable remote flash operation')
+        elif mode not in {'http', 'ws'} or not allowed(path, method, socket=mode == 'ws'):
             raise RequestValidationError('This remote GUI operation is unavailable')
         if p.get('instance_id') != self.info['instance_id']:
             raise RequestValidationError('Remote backend changed; connect again explicitly')
@@ -115,6 +120,14 @@ class GuiBridge:
             headers['X-MKLink-Probe'] = self.probe_id
         headers['X-MKLink-Device-Generation'] = str(self.device_generation)
         try:
+            if mode == 'flash':
+                try:
+                    await self.flash.serve(self, socket, request, headers)
+                except RequestValidationError:
+                    await socket.send(json.dumps(result_envelope(
+                        {'status': 422, 'content_type': 'application/json'}, request.request_id)))
+                    await socket.send(b'{"detail":"Remote flash request rejected. Check the probe and files."}')
+                return
             if mode == 'ws':
                 if path == '/ws/streams/superwatch' and p.get('latest64') is True:
                     path += '?continuity=1&latest64=1'

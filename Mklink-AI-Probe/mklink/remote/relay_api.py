@@ -10,7 +10,7 @@ import time
 from urllib.parse import urlsplit
 
 import httpx
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Request, WebSocket
 from fastapi.responses import JSONResponse
 
 from .relay_link import ERRORS, RelayLink, error_code, identity
@@ -88,6 +88,7 @@ class RelayController:
         self.server = self.email = self._token = self.error = ""
         self.link = self.task = None
         self._dashboard_ended = asyncio.Event()
+        self.interruption = ""
         self.lock = asyncio.Lock()
 
     def view(self):
@@ -96,6 +97,8 @@ class RelayController:
                       verification="", expires_at=0, streams=[])
         if self.link:
             result.update(self.link.view())
+        elif self.error == "disconnected" and self.interruption:
+            result["interruption"] = self.interruption
         return result
 
     def _expire(self, code):
@@ -120,6 +123,7 @@ class RelayController:
         target = self.engineer_endpoint(link.sid) if link else None
         if (target and target["url"] == url and token.isascii()
                 and hmac.compare_digest(target["token"], token)):
+            link.last_view = time.monotonic()
             return link.sid, link.peer, link.control.transport, self._dashboard_ended
         return None
 
@@ -132,6 +136,7 @@ class RelayController:
             reason = error_code(exc)
         finally:
             if self.link is link:
+                self.interruption = getattr(link.control, "interruption", "")
                 if reason in ("stopped", "ended"):
                     self._dashboard_ended.set()
                 self.link = None
@@ -139,6 +144,7 @@ class RelayController:
             await link.close()
 
     async def stop(self, reason=""):
+        self.interruption = ""
         link, task = self.link, self.task
         self.link = self.task = None
         self.error = reason
@@ -245,13 +251,35 @@ def install_relay(app, api, info, state):
     def response(data):
         return JSONResponse(data, headers={"Cache-Control": "no-store"})
 
+    @router.websocket("/presence/{session_id}")
+    async def presence(socket: WebSocket, session_id: str):
+        link = controller.link
+        if not link or link.phase != "active" or link.sid != session_id:
+            await socket.close(code=1008)
+            return
+        await socket.accept()
+        try:
+            while controller.link is link:
+                link.check()
+                link.last_view = time.monotonic()
+                try:
+                    if (await asyncio.wait_for(socket.receive(), 10))["type"] == "websocket.disconnect":
+                        return
+                    break
+                except asyncio.TimeoutError:
+                    pass
+        except (RelayError, RelaySourceError):
+            pass
+        await socket.close()
+
     @router.get("/state")
-    async def current():
+    async def current(observe: bool = False):
         link = controller.link
         if link:
             try:
                 link.check()
-                link.last_view = time.monotonic()
+                if not observe:
+                    link.last_view = time.monotonic()
             except (RelayError, RelaySourceError) as exc:
                 await controller.stop(error_code(exc))
         return response(controller.view())
@@ -260,6 +288,7 @@ def install_relay(app, api, info, state):
         target = controller.engineer_endpoint(session_id)
         if not target:
             raise HTTPException(404, "invalid_state")
+        controller.link.last_view = time.monotonic()
         extra = {"transport": controller.link.control.transport} if transport else {}
         return response(dict(session_id=session_id, **target, **extra))
 

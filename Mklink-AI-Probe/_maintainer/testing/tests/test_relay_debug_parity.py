@@ -13,6 +13,8 @@ from types import SimpleNamespace
 from urllib.parse import urlsplit
 
 import pytest
+import httpx
+from fastapi import FastAPI
 
 from mklink import debug_control as debug
 from mklink.remote import relay_lan
@@ -20,6 +22,7 @@ from mklink.remote.agent import AgentConfig, SiteAgent
 from mklink.remote.api import create_app as create_desktop
 from mklink.remote.client import RemoteClient, RemoteProtocolError
 from mklink.remote.dispatcher import OperationDispatcher
+from mklink.remote.gui_sessions import install_remote_windows
 from mklink.runtime import RuntimeClient
 from mklink.runtime_api import install_runtime
 from services.relay.app import create_app
@@ -227,9 +230,11 @@ async def simulated_runtime(tmp_path, monkeypatch):
     monkeypatch.setattr("mklink.remote.dashboards._managers", {})
     monkeypatch.setattr("mklink.runtime.ensure_runtime", lambda **kw: pytest.fail("unexpected runtime discovery"))
     device = simulated_device(tmp_path)
-    probe = dict(probe_id="usb-" + "a" * 24, identity_stable=True, port=device.port, alias="")
+    probe = dict(probe_id="usb-" + "a" * 24, identity_stable=True, port=device.port, alias="",
+                 serial_number="FAKE-9")
     monkeypatch.setattr("mklink.probes.inventory", lambda: [probe])
     app = create_desktop(auth_token=None, project_root=str(tmp_path))
+    app.state.online_flash.probe_provider = lambda: [SimpleNamespace(unique_id="FAKE-9", product_name="MKLink")]
     app.state.mklink_state["device"] = device
     info = dict(port=0, instance_id="fixture", probe_id=probe["probe_id"],
                 token=secrets.token_urlsafe(), jobs_path=str(tmp_path / "jobs.json"))
@@ -248,6 +253,39 @@ async def simulated_runtime(tmp_path, monkeypatch):
             assert (await asyncio.to_thread(local.call, "device_status"))["connected"]
         finally:
             await asyncio.to_thread(local.close)
+
+
+@pytest.mark.parametrize("route", ["lan", "relay"])
+def test_remote_flash_pages_use_real_site_apis(tmp_path, monkeypatch, route):
+    disk = tmp_path / "volume"
+    disk.mkdir()
+    monkeypatch.setattr("mklink.probe_volumes.resolve_volume", lambda _: {"root": str(disk)})
+
+    async def run():
+        app = FastAPI()
+        install_remote_windows(app, app)
+        async with simulated_runtime(tmp_path, monkeypatch) as runtime, \
+                participants(tmp_path, runtime, route, monkeypatch) as (site, engineer), \
+                approved(site, engineer, route) as target, \
+                httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            opened = await client.post("/remote-windows", json=target)
+            assert opened.is_success, opened.text
+            base = "/remote-windows/" + opened.json()["id"]
+            try:
+                online = base + "/api/online-flash/"
+                assert (await client.get(online + "probes")).json()[0]["unique_id"] == "FAKE-9"
+                status = await client.get(base + "/api/offline-download/status")
+                assert status.json()["probe_id"] == runtime.info["probe_id"]
+                assert (await client.post(base + "/api/runtime/select", json={"cmsis_dap_id": "FAKE-9"})).is_success
+                r = await client.post(online + "images/inspect", data={"base_address": "0x08000000"},
+                                      files={"file": ("image.bin", runtime.firmware.read_bytes() * 9)})
+                assert r.is_success, r.text
+                page = await client.get(online + "images/" + r.json()["image_id"] + "/preview?length=32")
+                assert page.is_success, page.text
+                assert (await client.get(base)).json()["connected"]
+            finally:
+                await client.post(base + "/close")
+    asyncio.run(run())
 
 
 @pytest.mark.parametrize("route", ["direct", "lan", "relay"])

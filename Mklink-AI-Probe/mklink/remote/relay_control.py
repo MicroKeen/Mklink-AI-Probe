@@ -23,6 +23,7 @@ class ControlSession:
         self.agent = RelayAgent(link.site, info, state, self.send)
         self.socket = None
         self.transport = "negotiating"
+        self.interruption = ""
         self.ready = False
         self._notify_stop = False
         self._next_send = 0
@@ -107,6 +108,7 @@ class ControlSession:
         try:
             packet = await self.link.ws.recv()
         except ConnectionClosed as exc:
+            self.interruption = "control_lost" if self.socket else "relay_lost"
             # Only an authenticated end signal proves a deliberate stop.
             if exc.rcvd and exc.rcvd.reason == "stopped":
                 raise RelayError("disconnected") from None
@@ -158,6 +160,8 @@ class ControlSession:
                     task.cancel()
                 await asyncio.gather(*tasks, return_exceptions=True)
         except (OSError, asyncio.IncompleteReadError, asyncio.TimeoutError):
+            if self.ready and not self.interruption:
+                self.interruption = "lan_lost" if self.socket else "relay_lost"
             raise RelayError("disconnected") from None
         finally:
             self.ready = False

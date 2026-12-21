@@ -51,7 +51,7 @@ onBeforeUnmount(() => request?.abort())
     </button>
     <p v-if="failed" role="alert">{{ tr('无法打开远程仪表盘，请核对现场连接和授权状态。', 'Could not open the remote dashboard. Check the site connection and approval.') }}</p>
     <p v-else-if="opened" role="status">{{ tr('仪表盘已在独立窗口打开。请保留此窗口，以便随时停止协助。', 'The dashboard opened in a separate window. Keep this window open to manage the session.') }}</p>
-    <p v-else>{{ tr('仪表盘用于远端调试。通过本机 AI 调用烧录功能前，请核对目标和固件。', 'Use the dashboard for debugging. Verify the target and firmware before flashing through your local AI.') }}</p>
+    <p v-else>{{ tr('在远程窗口中可调试、在线烧录和脱机烧录。请从本机选择固件。', 'Debug, flash online or prepare offline jobs in the remote window. Select firmware on this computer.') }}</p>
   </div>
 </template>
 

@@ -7,6 +7,12 @@ description: 使用 MKLink/MicroLink 调试目标 MCU，通过实板信号和事
 
 ## 开始前
 
+- **远程协助**：用户要操作当前远端设备时，先读[远程协助](references/relay.md)，
+  直接无参调用 `remote_relay_connect()`，不要向用户索要会话 ID 或密码。
+  用返回的 `site` 调用 `remote_status`、`remote_capabilities`、`remote_connect` 和其余远程工具。
+  多个会话先确认目标。无会话、换板或断线时停止，禁止回退本机、自动换会话或重发写入。
+  烧录前核对远端下载器、芯片、固件和用户授权。
+
 - 首次加载先读[安装与更新](references/install.md)，发起
   `ping(force_update_check=True, background_update_check=True)`，本会话一次。
   **仅当云端版本高于当前版本时提醒更新**。Skill、桌面和固件分别比较版本号。

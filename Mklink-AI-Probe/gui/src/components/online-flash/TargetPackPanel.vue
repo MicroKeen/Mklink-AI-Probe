@@ -3,6 +3,7 @@ import { Download, FolderInput, FilePlus2, RotateCcw } from '@lucide/vue'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import type { CustomFlmRecord, FlashAlgorithmRecord, PackStatus, TargetRecord } from '../../types/onlineFlash'
 import { tr } from '../../composables/useLanguage'
+import { IS_REMOTE } from '../../lib/runtimeEndpoint'
 
 const props = defineProps<{ targets: TargetRecord[]; query: string; selectedPart: string; selectedInstalled: boolean; selectedAlgorithmId?: string; selectedAlgorithmIds?: string[]; algorithmPlan?: Array<FlashAlgorithmRecord & { ranges: Array<{ start: number; end: number }> }>; algorithmChoices?: FlashAlgorithmRecord[]; status: PackStatus | null; busy: boolean; cancelPending: boolean; progress: number; phase: string; error: string; algorithms: CustomFlmRecord[]; flashAlgorithms?: FlashAlgorithmRecord[]; algorithmBusy: boolean; algorithmError: string; canManageAlgorithms: boolean; algorithmNotRequired: boolean; selectionLocked?: boolean }>()
 const emit = defineEmits<{ search: [value: string]; 'update:query': [value: string]; select: [target: TargetRecord]; selectAlgorithm: [algorithmId: string]; selectAlgorithms: [algorithmIds: string[]]; updateIndex: []; importPack: [file: File]; cancel: []; addAlgorithm: [file: File]; removeAlgorithm: [algorithmId: string] }>()
@@ -143,7 +144,7 @@ const phaseLabel = computed(() => ({
     </div>
     <div v-if="busy" class="pack-progress"><progress :value="progress" max="1"/><span data-testid="pack-progress-label">{{ phaseLabel }} {{ Math.round(progress * 100) }}%</span><button data-testid="pack-cancel" :disabled="cancelPending" @click="emit('cancel')">{{ cancelPending ? tr('取消中…', 'Canceling…') : tr('取消', 'Cancel') }}</button></div>
     <p v-if="error" class="error">{{ error }}</p>
-    <div class="pack-actions">
+    <div v-if="!IS_REMOTE" class="pack-actions">
       <label class="file-button" :class="{ disabled: busy || algorithmBusy || selectionLocked }"><FolderInput :size="14"/>{{ tr('导入 Pack', 'Import Pack') }}<input data-testid="pack-import-input" type="file" accept=".pack" :disabled="busy || algorithmBusy || selectionLocked" @change="importPack"></label>
       <button :title="tr('下载器件索引；选择未安装型号可下载 Pack', 'Download the device index; select an uninstalled target to download its Pack')" data-testid="pack-update-index" :disabled="busy || algorithmBusy || selectionLocked" @click="emit('updateIndex')"><Download :size="14"/>{{ tr('联网下载', 'Download Online') }}</button>
       <label v-if="!algorithmNotRequired" class="file-button" :class="{ disabled: !canManageAlgorithms || algorithmBusy }"><FilePlus2 :size="14"/>{{ tr('添加 FLM', 'Add FLM') }}<input data-testid="custom-flm-input" type="file" accept=".flm" :disabled="!canManageAlgorithms || algorithmBusy" @change="addAlgorithm"></label>
@@ -160,7 +161,7 @@ const phaseLabel = computed(() => ({
       <div class="algorithm-list" data-testid="flash-algorithm-list">
         <div v-for="algorithm in visibleAlgorithms" :key="algorithm.algorithm_id" :data-testid="algorithm.source_kind === 'custom-flm' ? `custom-flm-${algorithm.algorithm_id}` : `flash-algorithm-${algorithm.algorithm_id}`" class="algorithm-row" :class="{ chosen: chosenIds.includes(algorithm.algorithm_id) }">
           <label class="algorithm-pick"><input type="checkbox" :aria-label="algorithm.file_name + ' · ' + algorithmSource(algorithm)" :checked="chosenIds.includes(algorithm.algorithm_id)" :disabled="selectionLocked || algorithmBusy" @change="toggleAlgorithm(algorithm, ($event.target as HTMLInputElement).checked)"><span><strong>{{ algorithm.file_name }}<em v-if="algorithmPlan?.some(item => item.algorithm_id === algorithm.algorithm_id)">{{ tr('镜像使用', 'In image') }}</em></strong><small>{{ algorithmSource(algorithm) }}</small><code>{{ hex(algorithm.flash_start) }}–{{ hex(algorithm.flash_start + algorithm.flash_size) }}</code></span></label>
-          <button v-if="algorithm.source_kind === 'custom-flm'" :disabled="algorithmBusy || selectionLocked" @click="emit('removeAlgorithm', algorithm.algorithm_id)">{{ tr('移除', 'Remove') }}</button>
+          <button v-if="!IS_REMOTE && algorithm.source_kind === 'custom-flm'" :disabled="algorithmBusy || selectionLocked" @click="emit('removeAlgorithm', algorithm.algorithm_id)">{{ tr('移除', 'Remove') }}</button>
         </div>
       </div>
     </details>

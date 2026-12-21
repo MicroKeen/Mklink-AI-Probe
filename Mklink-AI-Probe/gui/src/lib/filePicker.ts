@@ -1,4 +1,5 @@
 import { isTauri } from '@tauri-apps/api/core'
+import { IS_REMOTE } from './runtimeEndpoint'
 import { takeGuiFile, takeGuiDirectory } from './guiFileSelection'
 
 const SYMBOL_FILTER = { name: 'AXF / ELF', extensions: ['axf', 'elf', 'out'] }
@@ -117,7 +118,7 @@ export function pickFirmwareFiles(multiple = false): Promise<Array<string | File
 async function pickFiles(filter: typeof FLM_FILTER, multiple: boolean): Promise<Array<string | File>> {
   const selected = takeGuiFile()
   if (selected) return [selected]
-  if (!isTauri()) return pickBrowserFiles(filter, multiple)
+  if (IS_REMOTE || !isTauri()) return pickBrowserFiles(filter, multiple)
   try {
     const { open } = await import('@tauri-apps/plugin-dialog')
     const result: unknown = await open({ multiple, filters: [filter] })
@@ -177,7 +178,7 @@ export async function listenForFirmwarePathDrops(
   onDrop: (paths: string[]) => void,
   onHover?: (active: boolean) => void,
 ): Promise<() => void> {
-  if (!isTauri()) return () => undefined
+  if (IS_REMOTE || !isTauri()) return () => undefined
   const { getCurrentWebview } = await import('@tauri-apps/api/webview')
   return getCurrentWebview().onDragDropEvent(event => {
     if (event.payload.type === 'drop') {

@@ -9,8 +9,8 @@
 - HEAD：`0.6.0 统一远程协助开发分支。共享开关和输码连接使用同一套完整调试会话，现场逐次确认。`
 - 远端 HEAD：`基于 microkeen/main 的 7f502ad9 开发。仅提交开发分支与草稿 PR。`
 - 工作树：独立工作树，保留原有源码、资源及 stash。正式分发文件和跟踪的 gui/dist 保持不变。
-- 当前任务：[草稿 PR #115](https://github.com/MicroKeen/Mklink-AI-Probe/pull/115) 推进[统一远程协助](../verification/v060-control.md)和[试点账号管理](../../services/relay/README.md)。官网后台签发绑定邮箱的一次性注册码，上位机注册后登录。自动连接提供完整操作，现场逐次批准。见[用户说明](../../references/relay.md)。
-- 状态：`早期 V2 试点已用双机、V3 与 H743 验证直连与中继。51b1413b 已部署试点中继和官网后台，原账号、会话与流量记录保留。Windows 客户端在官方域名解析失败时尝试已启用的本机 HTTP 代理，HTTPS 与 WSS 保留证书校验，自定义地址和局域网不使用此回退。新版客户端尚未双机实板复测，未收费，未正式发布。`
+- 当前任务：[草稿 PR #115](https://github.com/MicroKeen/Mklink-AI-Probe/pull/115) 推进[远程协助](../../references/relay.md)。远程窗口复用在线与脱机烧录页，限定现场下载器、上传文件和会话内任务。MCP 无参接入唯一已批准会话。协助页和远程窗口通过连接保活，区分直连、控制服务与中继中断。
+- 状态：`早期双机 V3 与 H743 验证见[试点记录](../verification/v060-control.md)。51b1413b 已部署试点中继和[官网后台](../../services/relay/README.md)。Windows 官方服务域名解析失败时尝试已启用的本机 HTTP 代理。新版 Chrome 双路径模拟设备实测可切换烧录页，尚待新版双机实板复测。此前断线缺现场日志，未确认唯一原因。未收费，未正式发布。`
 
 ## 里程碑
 

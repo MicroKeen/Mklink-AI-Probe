@@ -138,9 +138,17 @@ def test_v2_approved_only_lan_or_metered_relay(tmp_path, monkeypatch, mode, endi
                 closer = site if ending == "site" else engineer
                 assert (await closer.post("stop", json={})).json()["error"] == "stopped"
             expected = "disconnected" if ending in ("lost", "signal_lost") else "stopped"
-            assert (await wait(engineer, "idle"))["error"] == expected
+            finished = await wait(engineer, "idle")
+            assert finished["error"] == expected
+            if ending == "lost":
+                assert finished["interruption"] == ("lan_lost" if route == "lan" else "relay_lost")
             if ending != "logout":
-                assert (await wait(site, "idle"))["error"] == expected
+                local_end = await wait(site, "idle")
+                assert local_end["error"] == expected
+                if ending == "signal_lost":
+                    # The peer may receive TCP EOF before the server's close.
+                    assert local_end["interruption"] == "control_lost"
+                    assert finished["interruption"] in ("control_lost", "lan_lost")
             assert (await engineer.get(endpoint)).status_code == 404
             if ending == "logout":
                 assert (await site.post("login", json=s.login)).is_success

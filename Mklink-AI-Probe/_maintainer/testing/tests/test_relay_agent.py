@@ -53,7 +53,7 @@ def pair(runtime, monkeypatch):
 
     def select(probe, **kwargs):
         assert probe == info["probe_id"]
-        return {"probe_id": probe, "identity_stable": True, "port": "COM9"}
+        return {"probe_id": probe, "identity_stable": True, "port": "COM9", "serial_number": "DAP-9"}
 
     monkeypatch.setattr("mklink.probes.select_probe", select)
     monkeypatch.setattr("mklink.probes.inventory", lambda: [select("usb-test")])
@@ -176,6 +176,91 @@ def test_only_local_authenticated_mklink_sessions(pair):
             with pytest.raises(OSError):
                 async with connect(url):
                     pytest.fail("revoked access")
+    asyncio.run(scenario())
+
+
+def test_flash_pages_share_a_pinned_window_and_stream_large_files(pair):
+    binary = bytes(range(256)) * 5000
+    writes = []
+
+    async def scenario():
+        async with pair() as p:
+            def handler(request):
+                path = request.url.path
+                assert request.headers["x-mklink-probe"] == "usb-test"
+                assert request.headers["x-mklink-device-generation"] == "1"
+                if path.endswith("/probes"):
+                    return httpx.Response(200, json=[{"unique_id": "DAP-9"}, {"unique_id": "other"}])
+                if path.endswith("/status"):
+                    assert request.url.params["probe"] == "usb-test"
+                    return httpx.Response(200, json={"probe_id": "usb-test", "probes": [
+                        {"probe_id": "usb-test"}, {"probe_id": "other"}]})
+                if path.endswith("/inspect"):
+                    assert binary in request.content and "boundary=" in request.headers["content-type"]
+                    return httpx.Response(200, json={"image_id": "image-1"})
+                if path.endswith("/preview"):
+                    return httpx.Response(200, content=binary)
+                if path.endswith("/jobs"):
+                    assert request.headers["x-mklink-request-id"] == "online-1"
+                    writes.append(path)
+                    return httpx.Response(200, json={"job_id": "job-1"})
+                if path.endswith("/events"):
+                    return httpx.Response(200, content=b"data: done\n\n", headers={"content-type": "text/event-stream"})
+                if path.endswith("/deploy"):
+                    assert request.headers["x-mklink-request-id"] == "offline-1" and binary in request.content
+                    writes.append(path)
+                    return httpx.Response(200, json={"status": "deployed"})
+                if path.endswith("/trigger"):
+                    assert request.headers["accept"] == "application/x-ndjson"
+                    writes.append(path)
+                    return httpx.Response(200, content=b'{"status":"completed"}\n')
+                if path.endswith("/health"):
+                    return httpx.Response(200, json={"status": "ok"})
+                raise AssertionError(path)
+
+            p.site._gui._client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+
+            def dashboard():
+                app = FastAPI()
+                install_remote_windows(app, app)
+                with TestClient(app) as http:
+                    result = http.post("/remote-windows", json=p.endpoint)
+                    key = "/remote-windows/" + result.json()["id"]
+                    base = key + "/api/"
+                    online, offline = base + "online-flash/", base + "offline-download/"
+                    assert http.get(online + "probes").json() == [{"unique_id": "DAP-9"}]
+                    assert http.get(offline + "status").json()["probes"] == [{"probe_id": "usb-test"}]
+                    assert http.post(base + "runtime/select", json={"probe": "other"}).status_code == 422
+                    assert http.post(base + "runtime/select", json={"cmsis_dap_id": "DAP-9"}).is_success
+                    with RemoteClient(**p.endpoint, timeout=5) as ai:
+                        assert ai.call("agent.status")["ready"]
+                    assert http.get(base + "health").json()["status"] == "ok"
+                    assert http.post(online + "images/inspect-path", json={}).status_code == 403
+                    files = {"file": ("firmware.bin", binary)}
+                    assert http.post(online + "images/inspect", files=files).json()["image_id"] == "image-1"
+                    assert http.get(online + "images/image-1/preview").content == binary
+                    assert http.get(online + "images/unknown/preview").status_code == 422
+                    headers = {"X-MKLink-Request-Id": "online-1"}
+                    job = {"image_id": "image-1", "probe_id": "DAP-9"}
+                    assert http.post(online + "jobs", json=dict(job, probe_id="other"), headers=headers).status_code == 422
+                    assert http.post(online + "jobs", json=job, headers=headers).json()["job_id"] == "job-1"
+                    assert http.get(online + "jobs/job-1/events?after=0").text == "data: done\n\n"
+                    assert http.post(online + "jobs/not-issued/stop").status_code == 422
+                    assert http.post(offline + "preview", json={"firmwares": [{"source_path": "/private.bin"}]}).status_code == 422
+                    files = {"firmware_files": ("firmware.bin", binary)}
+                    data = {"config_json": "{}", "request_id": "offline-1"}
+                    headers = {"X-MKLink-Request-Id": "offline-1"}
+                    assert http.post(offline + "deploy", files=dict(files, issuer_credential=("k", b"x")),
+                                     data=data, headers=headers).status_code == 422
+                    assert http.post(offline + "deploy", files=files, data=data, headers=headers).is_success
+                    assert http.post(offline + "trigger", json={}).json()["status"] == "completed"
+                    assert http.get(key).json()["connected"]
+                    assert http.post(key + "/close").is_success
+                    assert http.post(offline + "trigger", json={}).status_code == 404
+
+            await asyncio.to_thread(dashboard)
+            assert writes == ["/api/online-flash/jobs", "/api/offline-download/deploy",
+                              "/api/offline-download/trigger"]
     asyncio.run(scenario())
 
 

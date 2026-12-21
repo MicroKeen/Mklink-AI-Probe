@@ -136,6 +136,7 @@ import { nextTick, computed, defineAsyncComponent, onMounted, onUnmounted, provi
 import { useRouter, useRoute } from 'vue-router'
 import { Languages } from '@lucide/vue'
 import { IS_REMOTE } from './lib/runtimeEndpoint'
+import { remoteTabs } from './lib/remoteTabs'
 import { useDownloadViewKey } from './lib/downloadProbe'
 import RemoteSessionBar from './components/RemoteSessionBar.vue'
 import DisplayMenu from './components/DisplayMenu.vue'
@@ -224,13 +225,13 @@ const currentTab = computed(() => route.name as string)
 const dashboardVisited = ref(false)
 watch(currentTab, name => { if (name === 'dashboard') dashboardVisited.value = true }, { immediate: true })
 
-const tabs = computed(() => (IS_REMOTE ? [{ key: 'dashboard', label: tr('仪表盘', 'Dashboard') }] : [
+const tabs = computed(() => [
   { key: 'config', label: tr('配置', 'Config') },
   { key: 'dashboard', label: tr('仪表盘', 'Dashboard') },
   { key: 'online-flash', label: tr('在线烧录', 'Online Flash') },
   { key: 'offline-flash', label: tr('脱机烧录', 'Offline Flash') },
   { key: 'remote-service', label: tr('远程协助', 'Remote Assistance') },
-]))
+].filter(tab => !IS_REMOTE || remoteTabs.has(tab.key)))
 
 function navigate(key: string) {
   router.push({ name: key })

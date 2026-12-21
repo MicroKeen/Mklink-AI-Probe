@@ -64,6 +64,7 @@ beforeEach(() => {
   vi.mocked(writeClipboard).mockReset()
   fetch.mockReset().mockImplementation(async (url: string) => response(url.endsWith('/usage') ? usage : current))
   vi.stubGlobal('fetch', fetch)
+  vi.stubGlobal('WebSocket', class { close() {} })
 })
 afterEach(() => {
   wrapper?.unmount()
@@ -77,6 +78,24 @@ it('accepts a relay origin or a local test server only', () => {
   for (const server of ['http://test.example.com', 'http://127.0.0.1', 'https://u:p@test.example.com', 'https://host?token=1', 'https://host/a', 'https://host:99999', 'https://host#path']) {
     expect(validServer(server)).toBe(false)
   }
+})
+
+it('keeps only the approved viewer alive while background polling is suspended', async () => {
+  const close = vi.fn()
+  const sockets: string[] = []
+  vi.stubGlobal('WebSocket', class {
+    constructor(url: URL) { sockets.push(url.href) }
+    close = close
+  })
+  await open({ ...active, transport: 'lan' })
+  expect(sockets).toEqual(['ws://127.0.0.1:8765/_runtime/relay/presence/' + active.session_id])
+  expect(wrapper.text()).toContain('No ID needed')
+  await tick()
+  expect(sockets).toHaveLength(1)
+  current = { ...idle, error: 'disconnected', interruption: 'control_lost' }
+  await tick()
+  expect(close).toHaveBeenCalledOnce()
+  expect(wrapper.text()).toContain('ending the LAN session')
 })
 
 it('uses the official origin by default and clears credentials before changing servers', async () => {
