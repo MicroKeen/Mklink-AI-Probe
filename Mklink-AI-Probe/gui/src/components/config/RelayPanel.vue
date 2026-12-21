@@ -17,7 +17,6 @@ const customServer = ref(false)
 const email = ref('')
 const password = ref('')
 const activation = ref('')
-const codeSent = ref(false)
 const verification = ref('')
 const approving = ref(false)
 const action = ref<Action>()
@@ -44,6 +43,7 @@ const canApprove = computed(() => {
     && isControl.value && /^\d{6}$/.test(verification.value)
 })
 const message = computed(() => error.value || state.value?.error)
+const messageRole = computed(() => message.value === 'ended' || message.value === 'stopped' ? 'status' : 'alert')
 let timer: number | undefined
 let request: AbortController | undefined
 let disposed = false
@@ -59,7 +59,6 @@ function setState(next: RelayState) {
     || prior.streams?.join() !== next.streams?.join()
   if (changed || prior?.phase !== next.phase) {
     password.value = activation.value = verification.value = ''
-    codeSent.value = false
     approving.value = false
     if (next.phase !== 'signed_out') signingUp.value = false
     if (next.phase === 'signed_out') email.value = ''
@@ -80,7 +79,6 @@ function setState(next: RelayState) {
 
 function resetCredentials() {
   password.value = activation.value = error.value = ''
-  codeSent.value = false
 }
 
 function switchServer() {
@@ -94,20 +92,20 @@ function toggleRegistration() {
   resetCredentials()
 }
 
-function authenticate(sendCode = false) {
+function authenticate() {
   if (!validServer(server.value)) { error.value = 'invalid_server'; return }
   if (!emailValid.value) { error.value = 'invalid_email'; return }
-  const identity = { server: server.value.replace(/\/$/, ''), email: email.value }
-  if (sendCode) {
-    codeSent.value = false
-    return transact('code', identity)
-  }
-  if (Array.from(password.value).length < 12 || Array.from(password.value).length > 128) {
+  const code = activation.value.replace(/\s+/g, '')
+  if (signingUp.value && !/^\d{8}$/.test(code)) { error.value = 'invalid_registration_format'; return }
+  const length = Array.from(password.value).length
+  if (length < 12 || length > 128 || !password.value.trim()) {
     error.value = 'weak_password'
     return
   }
-  if (signingUp.value && !/^\d{8}$/.test(activation.value)) { error.value = 'invalid_code'; return }
-  const body = { ...identity, password: password.value, ...(signingUp.value ? { code: activation.value } : {}) }
+  const body = {
+    server: server.value.replace(/\/$/, ''), email: email.value, password: password.value,
+    ...(signingUp.value ? { code } : {}),
+  }
   password.value = activation.value = ''
   return transact(signingUp.value ? 'register' : 'login', body)
 }
@@ -144,7 +142,6 @@ async function transact(operation?: Action, payload: object = {}) {
     const next = await relayRequest<RelayState>(operation ?? 'state', current.signal, operation ? payload : undefined)
     if (request !== current || disposed) return
     setState(next)
-    if (operation === 'code') codeSent.value = true
     if (operation === 'approve' && next.phase === 'pending') approving.value = true
   } catch (cause) {
     if (request !== current || disposed) return
@@ -180,7 +177,7 @@ onBeforeUnmount(() => {
 <template>
   <div class="relay-panel" data-testid="relay-panel">
     <p v-if="offline" role="alert">{{ tr('本机服务暂时无法访问。正在重试，当前状态可能已过时。', 'Local service unavailable. Retrying. The displayed status may be out of date.') }}</p>
-    <p v-else-if="message" :role="['ended', 'stopped'].includes(message) ? 'status' : 'alert'">{{ relayError(message) }}</p>
+    <p v-else-if="message && signedIn" :role="messageRole">{{ relayError(message) }}</p>
     <p v-if="!state && !offline">{{ tr('正在读取本机状态…', 'Reading local status…') }}</p>
     <section v-else-if="state?.phase === 'signed_out'" class="card account">
       <header>
@@ -189,18 +186,17 @@ onBeforeUnmount(() => {
           {{ signingUp ? tr('已有账号，去登录', 'Back to sign-in') : tr('注册账号', 'Create account') }}
         </button>
       </header>
-      <form autocomplete="off" @submit.prevent="authenticate()">
+      <form autocomplete="off" novalidate @submit.prevent="authenticate" @input="error = ''">
         <label>{{ tr('邮箱', 'Email') }}
-          <input v-model.trim="email" type="email" data-testid="relay-email" placeholder="name@example.com" required :disabled="busy" @input="codeSent = false" />
+          <input v-model.trim="email" type="email" data-testid="relay-email" placeholder="name@example.com" required :disabled="busy" />
         </label>
-        <div v-if="signingUp" class="row activation">
-          <label>{{ tr('邮箱验证码', 'Email verification code') }}
-            <input v-model.trim="activation" data-testid="relay-activation" autocomplete="off" inputmode="numeric" pattern="[0-9]{8}" maxlength="8" :placeholder="tr('8 位数字', '8 digits')" required :disabled="busy" />
-          </label>
-          <button type="button" class="btn" data-testid="relay-code" :disabled="busy" @click="authenticate(true)">{{ tr('获取验证码', 'Send code') }}</button>
-        </div>
-        <p v-if="codeSent" role="status">{{ tr('已发送，请在 10 分钟内输入邮件中的验证码。', 'Email sent. Enter the code within 10 minutes.') }}</p>
-        <label>{{ tr('密码', 'Password') }}
+        <label v-if="signingUp">{{ tr('注册码', 'Registration code') }}
+          <input v-model.trim="activation" data-testid="relay-activation" aria-describedby="relay-registration-help" inputmode="numeric" :placeholder="tr('8 位数字', '8 digits')" required :disabled="busy" />
+          <span id="relay-registration-help" data-testid="relay-registration-help" class="meta">
+            {{ tr('请向管理员提供上述邮箱，获取一次性注册码。签发后 10 分钟内有效。', 'Ask your administrator for a single-use code for this email address. It expires in 10 minutes.') }}
+          </span>
+        </label>
+        <label>{{ signingUp ? tr('设置密码', 'Create password') : tr('密码', 'Password') }}
           <input v-model="password" data-testid="relay-password" type="password" autocomplete="off" :placeholder="tr('12 至 128 个字符', '12 to 128 characters')" required :disabled="busy" />
         </label>
         <div class="row server">
@@ -212,6 +208,7 @@ onBeforeUnmount(() => {
         <label v-if="customServer">{{ tr('服务地址', 'Service address') }}
           <input v-model.trim="server" type="url" data-testid="relay-server" placeholder="https://relay.example.com" required :disabled="busy" @input="resetCredentials" />
         </label>
+        <p v-if="message && !offline" :role="messageRole">{{ relayError(message, signingUp) }}</p>
         <button class="btn btn-primary" data-testid="relay-submit" :disabled="busy">
           {{ busy ? tr('处理中…', 'Working…') : signingUp ? tr('注册并登录', 'Register and sign in') : tr('登录', 'Sign in') }}
         </button>
@@ -295,8 +292,6 @@ strong { color: var(--fg); }
 .account { width: min(100%, 490px); margin: 0 auto; }
 header, .row, .row label { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
 header { justify-content: space-between; }
-.activation { align-items: end; }
-.activation label { display: grid; flex: 1 1 130px; }
 .meta { column-gap: 24px; }
 .identity { padding: 4px 0 16px; border-bottom: 1px solid var(--border); font-size: 13px; color: var(--muted); }
 .identity .row { gap: 7px; }

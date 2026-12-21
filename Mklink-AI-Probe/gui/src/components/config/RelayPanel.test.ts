@@ -241,7 +241,7 @@ it('discards a late dashboard credential if the site stops sharing', async () =>
   expect(wrapper.html()).not.toContain(endpoint.token)
 })
 
-it('activates an account through the local runtime, then clears credentials and usage on logout', async () => {
+it('registers and signs in with one admin-issued code through the local runtime, then clears usage on logout', async () => {
   const store = vi.fn()
   vi.stubGlobal('localStorage', { setItem: store })
   vi.stubGlobal('sessionStorage', { setItem: store })
@@ -251,14 +251,15 @@ it('activates an account through the local runtime, then clears credentials and 
   await click('custom-server')
   await field('server').setValue(identity.server + '/')
   await field('email').setValue(identity.email)
-  await click('code')
-  expect(posted('code')).toEqual(identity)
-  expect(wrapper.text()).toContain('10 minutes')
-  await field('activation').setValue('01234567')
+  expect(wrapper.find('[data-testid="relay-code"]').exists()).toBe(false)
+  expect(field('registration-help').text()).toContain('administrator')
+  expect(field('registration-help').text()).toContain('10 minutes')
+  await field('activation').setValue('0123 4567')
   await field('password').setValue(password)
   current = idle
   await submit()
   expect(posted('register')).toEqual({ ...identity, code: '01234567', password })
+  expect(fetch.mock.calls.filter(([, init]) => init.method === 'POST')).toHaveLength(1)
   expect(fetch.mock.calls.every(([url]) => url.startsWith(base))).toBe(true)
   expect(wrapper.html()).not.toContain(password)
   expect(store).not.toHaveBeenCalled()
@@ -269,6 +270,56 @@ it('activates an account through the local runtime, then clears credentials and 
   expect(input('password')).toBe('')
   expect(wrapper.text()).not.toContain(identity.email)
   expect(wrapper.find('[data-testid="relay-usage"]').exists()).toBe(false)
+})
+
+it('rejects invalid registration details locally before submitting a one-time code', async () => {
+  await open(signedOut)
+  await click('register')
+  await field('email').setValue(identity.email)
+  for (const code of ['', '1234567', '123456789', '1234567a']) {
+    await field('activation').setValue(code)
+    await submit()
+    expect(wrapper.get('[role="alert"]').text()).toContain('8 digits')
+  }
+  await field('activation').setValue('01234567')
+  for (const value of ['short', ' '.repeat(12), 'a'.repeat(129)]) {
+    await field('password').setValue(value)
+    await submit()
+    expect(wrapper.get('[role="alert"]').text()).toContain('12 to 128')
+    expect(input('activation')).toBe('01234567')
+  }
+  expect(fetch).toHaveBeenCalledTimes(1)
+})
+
+it('explains expired registration codes and lets existing users sign in without resending the code', async () => {
+  await open(signedOut)
+  await click('register')
+  await field('email').setValue(identity.email)
+  setLanguage('zh')
+  for (const [detail, message] of [['invalid_code', '联系管理员重新签发'], ['email_taken', '已有账号，去登录']]) {
+    await field('activation').setValue('00012345')
+    await field('password').setValue(password)
+    fetch.mockResolvedValueOnce(response({ detail }, false))
+    await submit()
+    expect(wrapper.get('[role="alert"]').text()).toContain(message)
+    expect(input('activation')).toBe('')
+    expect(input('password')).toBe('')
+    await tick(0)
+  }
+  await click('register')
+  expect(input('email')).toBe(identity.email)
+  expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+  expect(wrapper.find('[data-testid="relay-activation"]').exists()).toBe(false)
+  await field('password').setValue(password)
+  current = idle
+  await submit()
+  expect(posted('login')).toEqual({ email: identity.email, server: 'https://download.microkeenai.com', password })
+})
+
+it('keeps normal shutdown a status message even when signing out ends the session', async () => {
+  await open({ ...signedOut, error: 'stopped' })
+  expect(wrapper.get('[role="status"]').text()).toContain('Session stopped')
+  expect(wrapper.find('[role="alert"]').exists()).toBe(false)
 })
 
 it('validates sign-in, translates errors and never reflects raw endpoint details', async () => {
@@ -292,13 +343,14 @@ it('validates sign-in, translates errors and never reflects raw endpoint details
   setLanguage('zh')
   await tick(0)
   expect(wrapper.text()).toContain('邮箱或密码错误')
-  await click('register')
-  fetch.mockResolvedValueOnce(response({ detail: 'mail_unavailable' }, false))
-  await click('code')
-  expect(wrapper.text()).toContain('管理员')
+  await field('password').setValue(password)
+  fetch.mockResolvedValueOnce(response({ detail: 'account_disabled' }, false))
+  await submit()
+  expect(wrapper.text()).toContain('账号已停用，请联系管理员')
   await tick(0)
+  await field('password').setValue(password)
   fetch.mockResolvedValueOnce(response({ detail: 'private details' }, false))
-  await click('code')
+  await submit()
   expect(wrapper.text()).not.toContain('private details')
 })
 

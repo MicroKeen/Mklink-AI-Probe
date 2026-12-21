@@ -17,7 +17,7 @@ from .relay_protocol import PairingKeys, RelayError, public_key, require
 from .relay_source import RelaySourceError
 
 ERRORS = frozenset("""
-invalid_email weak_password invalid_code email_taken invalid_credentials invalid_token
+invalid_email weak_password invalid_code email_taken invalid_credentials invalid_token account_disabled
 rate_limited mail_unavailable invalid_server unavailable invalid_state invalid_verification
 source_unavailable disconnected expired rejected capacity busy invalid_streams stopped ended
 unsupported_control lan_unavailable

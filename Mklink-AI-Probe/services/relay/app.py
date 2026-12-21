@@ -45,7 +45,7 @@ _STATUS = {
     "invalid_code": 400, "invalid_email": 400, "weak_password": 400,
     "invalid_request": 400, "email_taken": 400,
     "invalid_token": 401, "invalid_credentials": 401,
-    "forbidden": 403, "rate_limited": 429, "mail_unavailable": 503,
+    "forbidden": 403, "account_disabled": 403, "rate_limited": 429, "mail_unavailable": 503,
     "unavailable": 503, "not_found": 404,
 }
 

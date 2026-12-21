@@ -28,7 +28,7 @@ export interface Usage {
   sessions: (Counts & { id: string; role: 'site' | 'engineer'; started_at: number; ended_at: number | null })[]
 }
 
-export type Action = 'code' | 'register' | 'login' | 'logout' | 'share' | 'join' | 'approve' | 'reject' | 'stop'
+export type Action = 'register' | 'login' | 'logout' | 'share' | 'join' | 'approve' | 'reject' | 'stop'
 
 export function validServer(input: string): boolean {
   if (input.length > 300 || !/^(?:https:\/\/[a-z0-9.-]+(?::\d+)?|http:\/\/127\.0\.0\.1:\d+)\/?$/i.test(input)) return false
@@ -52,16 +52,19 @@ export async function relayRequest<T>(path: 'state' | 'usage' | 'endpoint' | Act
   return result
 }
 
-export function relayError(code: string): string {
+export function relayError(code: string, signingUp = false): string {
   switch (code) {
     case 'invalid_email': return tr('请填写有效邮箱。', 'Enter a valid email address.')
-    case 'weak_password': return tr('密码长度应为 12 至 128 个字符。', 'Use 12 to 128 characters for your password.')
-    case 'invalid_code': return tr('验证码或连接码错误，或已过期。请重新获取。', 'Incorrect or expired code. Request a new one.')
-    case 'email_taken': return tr('此邮箱已注册，请登录。', 'This email is already registered. Sign in instead.')
+    case 'weak_password': return tr('密码需为 12 至 128 个字符，不能全是空格。', 'Use 12 to 128 characters, including at least one non-space character.')
+    case 'invalid_registration_format': return tr('请输入 8 位数字注册码，保留开头的零。', 'Enter all 8 digits of the registration code, including leading zeros.')
+    case 'invalid_code': return signingUp
+      ? tr('注册码错误或已失效。请核对邮箱和注册码，或联系管理员重新签发。', 'Invalid or expired registration code. Check the email and code, or ask your administrator for a new code.')
+      : tr('连接码错误或已过期，请向现场索取新的连接码。', 'Incorrect or expired connection code. Ask the site for a new code.')
+    case 'email_taken': return tr('此邮箱已注册，请点击“已有账号，去登录”。', 'This email is already registered. Select “Back to sign-in”.')
+    case 'account_disabled': return tr('账号已停用，请联系管理员。', 'This account is disabled. Contact your administrator.')
     case 'invalid_credentials': return tr('邮箱或密码错误。', 'Incorrect email or password.')
     case 'invalid_token': return tr('登录已过期，请重新登录。', 'Sign-in expired. Sign in again.')
     case 'rate_limited': return tr('操作过于频繁，请稍后重试。', 'Too many requests. Try again later.')
-    case 'mail_unavailable': return tr('邮件服务暂不可用，请联系管理员获取激活码。', 'Email is unavailable. Ask the administrator for an activation code.')
     case 'invalid_server': return tr('请输入中继服务的 HTTPS 地址，只需域名和可选端口。', 'Enter the relay HTTPS address with only a host and optional port.')
     case 'invalid_state': return tr('会话状态已改变，请检查后重试。', 'The session has changed. Check its status and try again.')
     case 'invalid_verification': return tr('核对码错误，本次配对终止。请重新发起。', 'Incorrect verification. Pairing ended. Start a new session.')

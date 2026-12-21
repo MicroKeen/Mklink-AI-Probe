@@ -18,7 +18,7 @@ from .relay_protocol import RelayError, require
 from .relay_source import RelaySource, RelaySourceError
 
 _FIELDS = {
-    "code": {"server", "email"}, "register": {"server", "email", "password", "code"},
+    "register": {"server", "email", "password", "code"},
     "login": {"server", "email", "password"}, "logout": set(), "share": {"streams"},
     "join": {"code"}, "approve": {"verification"}, "reject": set(), "stop": set(),
 }
@@ -176,13 +176,10 @@ class RelayController:
         require(body.keys() == fields)
         require(all(isinstance(v, str) and len(v) <= 512 for k, v in body.items()
                     if k not in ("streams", "lan_only")))
-        if op in ("register", "code", "login"):
+        if op in ("register", "login"):
             require(not self._token)
             self.server = server_url(body.pop("server"))
             self.error = ""
-            if op == "code":
-                await self._call("code", body)
-                return
             if op == "register":
                 await self._call("register", body)
                 body.pop("code")

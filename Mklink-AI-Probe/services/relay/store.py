@@ -1,7 +1,7 @@
 """Durable identities and acknowledged payload counters for a single relay.
 
-The administrator's local CLI and the service may open the same database.
-Transactions, not an in-memory session map, enforce single use and deduplication.
+The relay and its administration interface use independent connections.
+Token issuance, revocation and accounting are serialized in SQLite.
 """
 from __future__ import annotations
 
@@ -44,6 +44,7 @@ CREATE TABLE IF NOT EXISTS tokens (
 );
 CREATE INDEX IF NOT EXISTS verification_expiry ON verification(issued_at);
 CREATE INDEX IF NOT EXISTS token_expiry ON tokens(expires_at);
+CREATE INDEX IF NOT EXISTS token_owner ON tokens(user_id,expires_at);
 CREATE TABLE IF NOT EXISTS sessions (
     sid TEXT PRIMARY KEY, site_id TEXT NOT NULL REFERENCES users(id),
     engineer_id TEXT NOT NULL REFERENCES users(id),
@@ -52,6 +53,7 @@ CREATE TABLE IF NOT EXISTS sessions (
 );
 CREATE INDEX IF NOT EXISTS by_site ON sessions(site_id, started_at);
 CREATE INDEX IF NOT EXISTS by_engineer ON sessions(engineer_id, started_at);
+CREATE INDEX IF NOT EXISTS active_sessions ON sessions(ended_at) WHERE ended_at IS NULL;
 CREATE TABLE IF NOT EXISTS usage_daily (
     sid TEXT NOT NULL REFERENCES sessions(sid),
     direction TEXT NOT NULL CHECK(direction IN ('to_engineer', 'to_site')),
@@ -59,6 +61,27 @@ CREATE TABLE IF NOT EXISTS usage_daily (
     payload_bytes INTEGER NOT NULL CHECK(typeof(payload_bytes) = 'integer' AND payload_bytes >= 0),
     PRIMARY KEY(sid, direction, day)
 );
+"""
+
+# Applied together for both a new database and an existing pilot ledger.
+# Existing users have no known registration time. A disable/re-enable cycle
+# must also invalidate logins that are still verifying their passwords.
+_USER_COLUMNS = {
+    "created_at": "INTEGER",
+    "disabled": "INTEGER NOT NULL DEFAULT 0 CHECK(disabled IN (0,1))",
+    "auth_version": "INTEGER NOT NULL DEFAULT 0",
+}
+_ADMIN_PAGE_SIZE = 20
+_ADMIN_USER = """
+    u.id, u.email, u.created_at, u.disabled,
+    EXISTS (SELECT 1 FROM tokens WHERE user_id=u.id AND expires_at>:now) AS online,
+    EXISTS (SELECT 1 FROM sessions WHERE ended_at IS NULL
+            AND (site_id=u.id OR engineer_id=u.id)) AS active
+"""
+_ADMIN_BYTES = """
+    COALESCE(SUM(CASE WHEN day=:today THEN payload_bytes END),0) AS today,
+    COALESCE(SUM(CASE WHEN day BETWEEN :first AND :today THEN payload_bytes END),0) AS month,
+    COALESCE(SUM(payload_bytes),0) AS total
 """
 
 
@@ -105,6 +128,11 @@ def _day(now: int) -> str:
     return datetime.fromtimestamp(now, _LOCAL).date().isoformat()
 
 
+def _admin_user(row: sqlite3.Row) -> dict:
+    return dict(row, disabled=bool(row["disabled"]), online=bool(row["online"]),
+                active=bool(row["active"]))
+
+
 class Store:
     def __init__(self, path: Path):
         path = Path(path)
@@ -129,6 +157,11 @@ class Store:
                 PRAGMA synchronous=FULL;
                 PRAGMA temp_store=MEMORY;
             """ + _SCHEMA)
+            with self._write() as db:
+                columns = {row["name"] for row in db.execute("PRAGMA table_info(users)")}
+                for name, definition in _USER_COLUMNS.items():
+                    if name not in columns:
+                        db.execute(f"ALTER TABLE users ADD COLUMN {name} {definition}")
         except (sqlite3.DatabaseError, StoreError):
             self._db.close()
             raise StoreError("invalid_database") from None
@@ -139,6 +172,13 @@ class Store:
             with self._db:
                 self._db.execute("BEGIN IMMEDIATE")
                 yield self._db
+
+    @contextmanager
+    def _read(self):
+        """One snapshot for counts, rows and totals while the relay records traffic."""
+        with self._lock, self._db as db:
+            db.execute("BEGIN")
+            yield db
 
     def close(self) -> None:
         with self._lock:
@@ -190,8 +230,8 @@ class Store:
                 (email, digest, int(time.time()) - CODE_TTL),
             ).rowcount:
                 raise StoreError("invalid_code")
-            db.execute("INSERT INTO users(id,email,salt,password_hash) VALUES(?,?,?,?)",
-                       (secrets.token_hex(16), email, salt, password_hash))
+            db.execute("INSERT INTO users(id,email,salt,password_hash,created_at) VALUES(?,?,?,?,?)",
+                       (secrets.token_hex(16), email, salt, password_hash, int(time.time())))
 
     def login(self, email: str, password: str) -> str:
         email = normalize_email(email)
@@ -216,7 +256,11 @@ class Store:
         token = secrets.token_urlsafe(32)
         with self._write() as db:
             now = int(time.time())
-            db.execute("UPDATE users SET failures=0 WHERE id=?", (row["id"],))
+            if row["disabled"] or not db.execute(
+                "UPDATE users SET failures=0 WHERE id=? AND disabled=0 AND auth_version=?",
+                (row["id"], row["auth_version"]),
+            ).rowcount:
+                raise StoreError("account_disabled")
             db.execute("DELETE FROM tokens WHERE expires_at<=?", (now,))
             db.execute("INSERT INTO tokens VALUES(?,?,?)",
                        (_token_digest(token), row["id"], now + TOKEN_TTL))
@@ -226,7 +270,7 @@ class Store:
         with self._lock:
             row = self._db.execute(
                 """SELECT id,email FROM users JOIN tokens ON user_id=id
-                   WHERE digest=? AND expires_at>?""",
+                   WHERE digest=? AND expires_at>? AND disabled=0""",
                 (_token_digest(token), int(time.time())),
             ).fetchone()
         if not row:
@@ -237,11 +281,76 @@ class Store:
         with self._write() as db:
             db.execute("DELETE FROM tokens WHERE digest=?", (_token_digest(token),))
 
+    def admin_set_disabled(self, user_id: str, disabled: bool) -> None:
+        if type(disabled) is not bool:
+            raise StoreError("invalid_request")
+        with self._write() as db:
+            if not db.execute(
+                "UPDATE users SET disabled=?,auth_version=auth_version+? WHERE id=?",
+                (disabled, int(disabled), user_id),
+            ).rowcount:
+                raise StoreError("not_found")
+            if disabled:
+                db.execute("DELETE FROM tokens WHERE user_id=?", (user_id,))
+
+    def admin_users(self, query: str = "", page: int = 1) -> dict:
+        """Search literal email fragments. The summary covers the entire relay."""
+        if (type(page) is not int or not 1 <= page <= 2**31
+                or not isinstance(query, str) or len(query) > 254 or not query.isascii()):
+            raise StoreError("invalid_request")
+        now = int(time.time())
+        today = _day(now)
+        params = dict(now=now, today=today, first=today[:7] + "-01",
+                      query=query.strip().lower(), size=_ADMIN_PAGE_SIZE,
+                      offset=(page - 1) * _ADMIN_PAGE_SIZE)
+        with self._read() as db:
+            summary = db.execute(
+                f"""SELECT (SELECT COUNT(*) FROM users) AS users,
+                           (SELECT COUNT(*) FROM users WHERE disabled=1) AS disabled,
+                           (SELECT COUNT(*) FROM sessions WHERE ended_at IS NULL) AS active,
+                           {_ADMIN_BYTES}
+                    FROM usage_daily""", params,
+            ).fetchone()
+            count = db.execute("SELECT COUNT(*) FROM users WHERE instr(email,:query)>0",
+                               params).fetchone()[0]
+            # Count sessions in both roles. Only the engineer owns the bytes,
+            # even when the same session has receipts on multiple days.
+            rows = db.execute(
+                f"""WITH selected AS (
+                       SELECT id,email,created_at,disabled FROM users
+                       WHERE instr(email,:query)>0 ORDER BY created_at DESC,id
+                       LIMIT :size OFFSET :offset
+                    )
+                    SELECT {_ADMIN_USER},
+                           (SELECT COUNT(*) FROM sessions
+                            WHERE site_id=u.id OR engineer_id=u.id) AS sessions,
+                           {_ADMIN_BYTES}
+                    FROM selected u
+                    LEFT JOIN sessions s ON s.engineer_id=u.id
+                    LEFT JOIN usage_daily d ON d.sid=s.sid
+                    GROUP BY u.id ORDER BY u.created_at DESC,u.id""", params,
+            ).fetchall()
+        return dict(page=page, page_size=_ADMIN_PAGE_SIZE, total=count,
+                    users=[_admin_user(row) for row in rows], summary=dict(summary))
+
+    def admin_detail(self, user_id: str) -> dict:
+        with self._read() as db:
+            row = db.execute(
+                f"SELECT {_ADMIN_USER} FROM users u WHERE u.id=:id",
+                {"id": user_id, "now": int(time.time())},
+            ).fetchone()
+            if row is None:
+                raise StoreError("not_found")
+            return dict(_admin_user(row), usage=self._usage(db, user_id))
+
     def start_session(self, sid: str, site_id: str, engineer_id: str) -> None:
         if not isinstance(sid, str) or not 1 <= len(sid) <= 128:
             raise StoreError("invalid_session")
         try:
             with self._write() as db:
+                if db.execute("SELECT 1 FROM users WHERE id IN (?,?) AND disabled=1",
+                              (site_id, engineer_id)).fetchone():
+                    raise StoreError("invalid_token")
                 db.execute(
                     "INSERT INTO sessions(sid,site_id,engineer_id,started_at) VALUES(?,?,?,?)",
                     (sid, site_id, engineer_id, int(time.time())),
@@ -289,35 +398,38 @@ class Store:
 
     def usage(self, user_id: str) -> dict:
         """Return both participants' own perspective, attributing only to engineering."""
+        with self._read() as db:
+            return self._usage(db, user_id)
+
+    @staticmethod
+    def _usage(db: sqlite3.Connection, user_id: str) -> dict:
         today = _day(int(time.time()))
         result = {
             "today": {"sent": 0, "received": 0, "attributed": 0},
             "month": {"sent": 0, "received": 0, "attributed": 0},
             "sessions": [],
         }
-        with self._lock, self._db as db:
-            db.execute("BEGIN")
-            totals = db.execute(
-                """SELECT engineer_id=? AS engineer, day=? AS today, direction,
-                          SUM(payload_bytes) AS amount
-                   FROM sessions JOIN usage_daily USING(sid)
-                   WHERE (site_id=? OR engineer_id=?) AND day BETWEEN ? AND ?
-                   GROUP BY engineer,today,direction""",
-                (user_id, today, user_id, user_id, today[:7] + "-01", today),
-            ).fetchall()
-            recent = db.execute(
-                """WITH recent AS (
-                     SELECT rowid AS ordinal,* FROM sessions
-                     WHERE site_id=? OR engineer_id=?
-                     ORDER BY started_at DESC, rowid DESC LIMIT 20
-                   )
-                   SELECT sid,engineer_id,started_at,ended_at,
-                          SUM(CASE direction WHEN 'to_site' THEN payload_bytes ELSE 0 END) AS to_site,
-                          SUM(CASE direction WHEN 'to_engineer' THEN payload_bytes ELSE 0 END) AS to_engineer
-                   FROM recent LEFT JOIN usage_daily USING(sid)
-                   GROUP BY sid ORDER BY started_at DESC,ordinal DESC""",
-                (user_id, user_id),
-            ).fetchall()
+        totals = db.execute(
+            """SELECT engineer_id=? AS engineer, day=? AS today, direction,
+                      SUM(payload_bytes) AS amount
+               FROM sessions JOIN usage_daily USING(sid)
+               WHERE (site_id=? OR engineer_id=?) AND day BETWEEN ? AND ?
+               GROUP BY engineer,today,direction""",
+            (user_id, today, user_id, user_id, today[:7] + "-01", today),
+        ).fetchall()
+        recent = db.execute(
+            """WITH recent AS (
+                 SELECT rowid AS ordinal,* FROM sessions
+                 WHERE site_id=? OR engineer_id=?
+                 ORDER BY started_at DESC, rowid DESC LIMIT 20
+               )
+               SELECT sid,engineer_id,started_at,ended_at,
+                      SUM(CASE direction WHEN 'to_site' THEN payload_bytes ELSE 0 END) AS to_site,
+                      SUM(CASE direction WHEN 'to_engineer' THEN payload_bytes ELSE 0 END) AS to_engineer
+               FROM recent LEFT JOIN usage_daily USING(sid)
+               GROUP BY sid ORDER BY started_at DESC,ordinal DESC""",
+            (user_id, user_id),
+        ).fetchall()
         for row in totals:
             incoming = "to_engineer" if row["engineer"] else "to_site"
             field = "received" if row["direction"] == incoming else "sent"
