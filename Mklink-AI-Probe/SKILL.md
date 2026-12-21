@@ -11,7 +11,7 @@ description: 使用 MKLink/MicroLink 调试目标 MCU，通过实板信号和事
   用返回的 `site` 调用 `remote_status`、`remote_capabilities`、`remote_connect` 及后续工具。
   多会话先核对目标。无会话、换板或断线即停，禁止回退本机、自动换会话或重发写入。烧录前核对远端下载器、芯片、固件和授权。
 - 首次读[安装与更新](references/install.md)，每会话一次 `ping(force_update_check=True, background_update_check=True)`。
-  分别比较 Skill、桌面和固件。**仅当云端版本高于当前版本时提醒更新**。离线继续，不阻塞、不额外连接或自动安装。
+  分别比较 Skill、桌面和固件。**仅当云端版本高于当前版本时提醒更新**。离线继续，不阻塞、不额外连接。不自动安装，更新前须得到用户明确同意。
 - **下载后端**先读[下载优先级](references/firmware-download-priority.md)。除 HPM ROM 和用户指定方式，依次选 IDE、pyOCD、脱机。复用 Keil 配置，工程初始化可选。
 - 优先[共享 MCP](references/shared-runtime.md)，CLI 复用其绝对解释器。**GUI 共用连接**时 `connect(probe=...)` 复用工程/符号，`gui_call` 调共享能力。S32K3 按实物识别，ELF 提供符号。
   已运行 RTT 用无参 `rtt_start()` 订阅，`rtt_read_channel` 读取。不发旧 `RTTView.start/stop`，不另开串口或退回独占。
