@@ -14,7 +14,7 @@
       </div>
     </section>
     <!-- Session approval and stop must remain reachable while managing an existing listener. -->
-    <RelayPanel v-show="relayOpen || sessionInProgress" :probe-label="probeLabel" @session-change="sessionInProgress = $event" />
+    <RelayPanel v-show="relayOpen || sessionInProgress" :probe-label="probeLabel" @session-change="sessionInProgress = $event" @approved="emit('assisting', $event)" />
     <div v-show="!relayOpen" class="direct-service">
     <RemoteConnectPanel />
 
@@ -141,6 +141,7 @@ import { useToast } from '../composables/useToast'
 
 const { deviceStatus } = useMklinkApi()
 const relayOpen = ref(true)
+const emit = defineEmits<{ assisting: [active: boolean] }>()
 const sessionInProgress = ref(false)
 
 interface SiteAgentConfig {

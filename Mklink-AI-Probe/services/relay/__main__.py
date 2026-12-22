@@ -32,7 +32,7 @@ def main(argv=None):
         uvicorn.run(app, host="127.0.0.1", port=args.port, workers=1,
                     proxy_headers=False, access_log=False, log_level="warning",
                     backlog=64, limit_concurrency=64, timeout_keep_alive=5,
-                    ws_ping_interval=10, ws_ping_timeout=8,
+                    ws_ping_interval=10, ws_ping_timeout=15,
                     ws="websockets", ws_max_size=20 * 1024, ws_max_queue=4,
                     ws_per_message_deflate=False)
     except StoreError as exc:

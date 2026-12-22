@@ -51,11 +51,31 @@ afterEach(() => {
 })
 function open() {
   wrapper = shallowMount(App, {
-    global: { stubs: { RemoteSessionBar: false, DashboardView: true, RouterView: true } },
+    global: { stubs: { RemoteSessionBar: false, RelayHealthPanel: false, DashboardView: true, RouterView: true } },
   })
 }
 const response = (value: unknown) => ({ ok: true, json: async () => value })
 const bar = () => wrapper.get('[data-testid="remote-session-bar"]')
+
+it('pauses during recovery and reconciles a previous job once per new channel', async () => {
+  const health = { recovering: true, remaining_s: 18, generation: 0, events: [] }
+  const restored = { ...health, recovering: false, generation: 1, jobs: [{ action: 'flash', state: 'unknown' }] }
+  fetch.mockResolvedValueOnce(response({ ...online, connected: false, health }))
+    .mockResolvedValue(response({ ...online, health: restored }))
+  const notify = vi.fn()
+  window.addEventListener('mklink:relay-restored', notify)
+  try {
+    open()
+    await flushPromises()
+    expect(bar().text()).toContain('操作已暂停')
+    expect(bar().find('[role="alert"]').exists()).toBe(false)
+    await vi.advanceTimersByTimeAsync(7000)
+    expect(bar().text()).toContain('结果待确认，请勿重复提交')
+    expect(notify).toHaveBeenCalledTimes(1)
+  } finally {
+    window.removeEventListener('mklink:relay-restored', notify)
+  }
+})
 
 it.each([['lan', '局域网直连'], ['relay', '云端中继']])('finishes an approved %s window without reporting a lost connection', async (transport, label) => {
   fetch.mockResolvedValueOnce(response({ ...online, transport })).mockResolvedValue(response(finished))

@@ -4,7 +4,19 @@ import { API_BASE } from '../../lib/runtimeEndpoint'
 
 export const OFFICIAL_RELAY = 'https://download.microkeenai.com'
 
+export interface RelayHealth {
+  path: '' | 'direct' | 'system_proxy'
+  latency_ms: number | null
+  heartbeat_age_s: number | null
+  jobs?: { action: string; state: string }[]
+  generation: number
+  recovering: boolean
+  remaining_s: number
+  events: { at: number; reason: string; latency_ms: number | null; path: string; generation: number }[]
+}
+
 export interface RelayState {
+  health?: RelayHealth
   server: string
   email: string
   phase: 'signed_out' | 'idle' | 'sharing' | 'waiting' | 'pending' | 'active'
@@ -75,6 +87,8 @@ export function relayError(code: string, signingUp = false): string {
     case 'disconnected': return tr('协助连接已断开。如有未完成的设备操作，请先核对结果，再重新连接。', 'Connection lost. Check the result of any pending device operation before reconnecting.')
     case 'control_lost': return tr('与协助服务的连接已断开，局域网直连已停止。请先核对任务结果，再重新配对。', 'The assistance service disconnected, ending the LAN session. Verify pending jobs before pairing again.')
     case 'lan_lost': return tr('局域网直连已断开。请检查两端网络，核对任务结果后重新配对。', 'The LAN connection was lost. Check both networks and pending jobs before pairing again.')
+    case 'resume_expired': return tr('重连超时，请重新配对并核对未完成的任务。', 'Reconnect timed out. Pair again and check pending jobs.')
+    case 'resume_denied': return tr('原授权已失效，请重新配对。', 'The approval is no longer valid. Pair again.')
     case 'relay_lost': return tr('中继连接已断开。请检查网络，核对任务结果后重新配对。', 'The relay connection was lost. Check the network and pending jobs before pairing again.')
     case 'expired': return tr('连接已过期，请重新发起。', 'Connection expired. Start a new session.')
     case 'rejected': return tr('现场已拒绝本次连接。', 'The site declined this connection.')

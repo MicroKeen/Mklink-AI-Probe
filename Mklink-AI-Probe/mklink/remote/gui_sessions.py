@@ -45,16 +45,25 @@ class Window:
                 await asyncio.sleep(delay)
             self._next_open = time.monotonic() + 0.16
 
+    def live(self):
+        lease = self.relay[3] if self.relay else None
+        return lease.current() if hasattr(lease, 'current') else None
+
     def snapshot(self):
         info = {}
         if self.relay:
             _, peer, transport, ended = self.relay
+            live = self.live()
+            if live:
+                info['health'] = live[0]
+            elif getattr(ended, 'last', None):
+                info['health'] = ended.last
             if ended.is_set():
                 info = {'ended': True}
             elif not self.failed:
-                info = {'peer': peer, 'transport': transport}
+                info.update(peer=peer, transport=transport)
         return {**info, 'endpoint': '' if self.relay else self.client.url, 'identity': self.identity,
-                'capabilities': self.capabilities, 'connected': not self.failed}
+                'capabilities': self.capabilities, 'connected': not self.failed and not info.get('health', {}).get('recovering')}
 
 
 def install_remote_windows(app, api, *, client_factory=RemoteClient, relay_route=None):
@@ -66,9 +75,20 @@ def install_remote_windows(app, api, *, client_factory=RemoteClient, relay_route
 
     def check_route(window):
         if window.relay and not window.failed:
-            if relay_route(window.client.url, window.token) != window.relay:
+            if window.live() is None and relay_route(window.client.url, window.token) != window.relay:
                 window.failed = True
         return not window.failed
+
+    def channel(window):
+        if not check_route(window):
+            raise HTTPException(410, 'Remote session closed')
+        live = window.live()
+        if live is None:
+            return window.client.url, window.token
+        health, endpoint = live
+        if health['recovering'] or not endpoint:
+            raise HTTPException(503, 'Relay reconnecting. Operation not sent.')
+        return endpoint['url'], endpoint['token']
 
     async def blocking(fn):
         return await settle(asyncio.create_task(asyncio.to_thread(fn)))
@@ -192,19 +212,20 @@ def install_remote_windows(app, api, *, client_factory=RemoteClient, relay_route
         if window.failed: raise HTTPException(410, 'Remote session disconnected; reconnect explicitly')
         if len(window.sockets) + window.opening >= 32: raise HTTPException(429, 'Too many remote GUI streams')
         socket = None
+        destination = channel(window)
         window.opening += 1
         try:
             await window.pace_open()
-            if not check_route(window): raise HTTPException(410, 'Remote session closed')
-            socket = await gui_connect(window.client.url, max_size=4*1024*1024, max_queue=4,
+            if channel(window) != destination: raise HTTPException(409, 'Transport changed')
+            socket = await gui_connect(destination[0], max_size=4*1024*1024, max_queue=4,
                                       open_timeout=8, close_timeout=2, compression=None)
             window.sockets.add(socket)
-            if not check_route(window): raise HTTPException(410, 'Remote session closed')
+            if channel(window) != destination: raise HTTPException(409, 'Transport changed')
             await socket.send(json.dumps({'jsonrpc':'2.0','id':1,'method':'system.handshake',
-                'params':{'protocol_version':PROTOCOL_VERSION,'token':window.token}}))
+                'params':{'protocol_version':PROTOCOL_VERSION,'token':destination[1]}}))
             hello = json.loads(await asyncio.wait_for(socket.recv(), 8))
             if 'error' in hello: raise ValueError('Remote authentication failed')
-            if not check_route(window): raise HTTPException(410, 'Remote session closed')
+            if channel(window) != destination: raise HTTPException(409, 'Transport changed')
             await socket.send(json.dumps({'jsonrpc':'2.0','id':2,'method':'gui.tunnel',
                 'params':{'mode':mode,'path':path,'method':method,
                           **({'latest64': True} if latest64 else {}),
@@ -216,7 +237,7 @@ def install_remote_windows(app, api, *, client_factory=RemoteClient, relay_route
             if 'error' in response: raise ValueError('Remote GUI request rejected; update or reconnect explicitly')
             return socket, response['result']
         except BaseException as exc:
-            if not isinstance(exc, (asyncio.CancelledError, RequestValidationError, HTTPException)):
+            if window.live() is None and not isinstance(exc, (asyncio.CancelledError, RequestValidationError, HTTPException)):
                 window.failed = True
             if socket:
                 window.sockets.discard(socket)
@@ -234,6 +255,7 @@ def install_remote_windows(app, api, *, client_factory=RemoteClient, relay_route
         upload_limit = gui_uart.upload_limit(target)
         if not flash and not allowed(target, request.method):
             raise HTTPException(403, 'This operation is not available in the remote GUI')
+        intended = channel(window)
         body = bytearray()
         async for chunk in request.stream():
             body.extend(chunk)
@@ -254,6 +276,8 @@ def install_remote_windows(app, api, *, client_factory=RemoteClient, relay_route
                     raise HTTPException(422, 'Select a serial file to send')
                 extra = {'size': len(body)}
             mode = 'flash' if flash else 'uart_file' if upload_limit else 'http'
+            if channel(window) != intended:
+                raise HTTPException(503, 'Relay changed. Operation not sent.')
             socket, metadata = await tunnel(window, mode, target,
                                             request.method, bytes(body), flash=extra)
         except HTTPException:
@@ -264,7 +288,10 @@ def install_remote_windows(app, api, *, client_factory=RemoteClient, relay_route
             if upload_limit:
                 raise HTTPException(422, 'Invalid remote serial upload') from None
             raise HTTPException(422, 'Invalid remote flash request. Use uploaded firmware files.') from None
-        except Exception: raise HTTPException(410, 'Remote session lost; no local fallback or command replay') from None
+        except Exception:
+            if window.live() is not None:
+                raise HTTPException(503, 'Relay request interrupted. Check the result before retrying.') from None
+            raise HTTPException(410, 'Remote session lost; no local fallback or command replay') from None
         async def response_body():
             try:
                 received = 0
@@ -275,7 +302,8 @@ def install_remote_windows(app, api, *, client_factory=RemoteClient, relay_route
                     if flash and received % 8 == 0:
                         await socket.send('next')
             except Exception:
-                window.failed = True
+                if window.live() is None:
+                    window.failed = True
                 raise
             finally:
                 window.sockets.discard(socket)
@@ -314,13 +342,13 @@ def install_remote_windows(app, api, *, client_factory=RemoteClient, relay_route
                 # Only a failed stream or a revoked route invalidates the window.
                 check_route(window)
                 for task in tasks:
-                    if task.done() and not task.cancelled() and task.exception():
+                    if task.done() and not task.cancelled() and task.exception() and window.live() is None:
                         window.failed = True
             finally:
                 for task in tasks: task.cancel()
                 await asyncio.gather(*tasks, return_exceptions=True)
         except Exception:
-            if window: window.failed = True
+            if window and window.live() is None: window.failed = True
         finally:
             if socket:
                 window.sockets.discard(socket)

@@ -101,7 +101,8 @@ def test_dashboard_identity_and_route_are_bound_to_the_original_live_grant(trans
     control = SimpleNamespace(ready=True, transport=transport, agent=SimpleNamespace(endpoint=lambda: target))
     link = controller.link = SimpleNamespace(
         sid="a" * 32, peer="fixture@example.org", site=False, phase="active",
-        check=lambda: None, control=control)
+        check=lambda: None, control=control, generation=0, recovering=False,
+        health=lambda: {"recovering": False})
     install_remote_windows(app, app, client_factory=Client, relay_route=controller.dashboard_route)
     with TestClient(app) as api:
         direct = connect(api)
@@ -145,6 +146,8 @@ def test_dashboard_termination_belongs_only_to_its_session(monkeypatch, reason, 
     link = controller.link = SimpleNamespace(
         sid="a" * 32, peer="fixture@example.org", site=False, phase="active",
         check=lambda: None, control=control, close=AsyncMock(), keys=None,
+        generation=0, recovering=False, health=lambda: {"recovering": False},
+        events=[], event=lambda reason: None,
         run=AsyncMock(side_effect=relay_api.RelayError(reason)))
     install_remote_windows(app, app, client_factory=Client, relay_route=controller.dashboard_route)
     with TestClient(app) as api:

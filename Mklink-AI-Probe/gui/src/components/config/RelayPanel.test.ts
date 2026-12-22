@@ -21,6 +21,24 @@ const active: RelayState = {
   ...idle, role: 'engineer', phase: 'active', peer: 'peer@example.com',
   session_id: 'ab'.repeat(16), streams: ['control'], remaining_seconds: 300,
 }
+it('shows heartbeat and blocks opening a new dashboard until relay recovery', async () => {
+  setLanguage('zh')
+  const health = {
+    path: 'system_proxy' as const, latency_ms: 83, heartbeat_age_s: 3, generation: 0,
+    recovering: false, remaining_s: 0, events: [],
+  }
+  await open({ ...active, health })
+  expect(field('health').text()).toContain('83 ms')
+  expect(field('health').text()).toContain('3 秒前')
+  expect(field('health').text()).toContain('经本机代理')
+  current = { ...active, health: { ...health, recovering: true, remaining_s: 17 } }
+  await vi.advanceTimersByTimeAsync(3000)
+  await flushPromises()
+  expect(field('health').text()).toContain('正在重连')
+  expect(wrapper.find('[data-testid="relay-dashboard"]:enabled').exists()).toBe(false)
+  expect(field('stop').exists()).toBe(true)
+})
+
 const usage: Usage = {
   today: { sent: 7, received: 1024, attributed: 1031 },
   month: { sent: 2048, received: 3072, attributed: 3072 },

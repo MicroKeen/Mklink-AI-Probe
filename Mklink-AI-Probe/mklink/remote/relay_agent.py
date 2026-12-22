@@ -139,6 +139,7 @@ class RelayAgent:
         self._info = info
         self._state = state
         self._send = send
+        self.receipts = None
         self._secret = secrets.token_urlsafe(32)
         self._channels = {}
         self._write_lock = asyncio.Lock()
@@ -346,6 +347,8 @@ class RelayAgent:
             async for message in socket:
                 if channel.peer_closed:
                     return
+                if self.receipts is not None:
+                    self.receipts.observe(message)
                 await channel.send(message)
 
         async def downstream():

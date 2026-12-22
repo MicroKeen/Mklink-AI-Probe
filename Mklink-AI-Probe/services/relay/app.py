@@ -32,6 +32,7 @@ _POST_FIELDS = {
 _HELLO_FIELDS = {
     "share": {"op", "token", "version", "streams", "commitment"},
     "join": {"op", "token", "version", "code"},
+    "resume": {"op", "token", "version", "sid", "ticket"},
 }
 _CONTROL_FIELDS = {
     "key": {"op", "key"},
@@ -39,6 +40,7 @@ _CONTROL_FIELDS = {
     "approve": {"op"},
     "reject": {"op"},
     "ack": {"op", "seq"},
+    "arm": {"op", "ticket"},
     "signal": {"op", "data"},
 }
 _STATUS = {
@@ -136,7 +138,7 @@ def _frame(message, hello=False):
 async def _stream(hub, peer):
     room = peer.room
     check_at = time.monotonic() + TOKEN_CHECK
-    while room.phase != "closed":
+    while room.phase != "closed" and not peer.retired:
         remaining = room.deadline - time.time()
         if remaining <= 0:
             raise StoreError("expired")
@@ -144,7 +146,7 @@ async def _stream(hub, peer):
         if since is not None:
             delivery = since + DELIVERY_TIMEOUT - time.monotonic()
             if delivery <= 0:
-                raise StoreError("disconnected")
+                raise StoreError("delivery")
             remaining = min(remaining, delivery)
         until_check = check_at - time.monotonic()
         if until_check <= 0:
@@ -174,7 +176,7 @@ async def _link(ws, hub):
             raise StoreError("capacity")
         hub.handshakes += 1
         try:
-            await ws.accept(headers=[(b"x-mklink-relay", b"2")])
+            await ws.accept(headers=[(b"x-mklink-relay", b"2"), (b"x-mklink-resume", b"1")])
             hello = _frame(await asyncio.wait_for(ws.receive(), timeout=HELLO_TIMEOUT), hello=True)
             token = hello.pop("token")
             user = await asyncio.to_thread(hub.store.user, token)
@@ -186,12 +188,12 @@ async def _link(ws, hub):
     except StoreError as exc:
         reason = str(exc)
     except asyncio.TimeoutError:
-        reason = "expired"
+        reason = "send_timeout" if peer.room else "expired"
     except WebSocketDisconnect as exc:
-        if exc.code != 1000:
-            reason = "disconnected"
+        if exc.code in (1001, 1006, 1011, 1012, 1013):
+            reason = "heartbeat" if exc.code == 1011 else "network"
     except OSError:
-        reason = "disconnected"
+        reason = "network"
     except Exception:
         # Do not forward internal exception text or peer-supplied data.
         reason = "unavailable"

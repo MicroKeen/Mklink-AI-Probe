@@ -5,11 +5,12 @@ import { tr } from '../../composables/useLanguage'
 import { LogOut, UserRound } from '@lucide/vue'
 import { OFFICIAL_RELAY, relayError, relayRequest, transportLabel, validServer, type Action, type RelayState } from './relay'
 import RelayDashboard from './RelayDashboard.vue'
+import RelayHealthPanel from './RelayHealthPanel.vue'
 import RelayPairing from './RelayPairing.vue'
 import RelayUsage from './RelayUsage.vue'
 
 const props = defineProps<{ probeLabel?: string }>()
-const emit = defineEmits<{ 'session-change': [inProgress: boolean] }>()
+const emit = defineEmits<{ 'session-change': [inProgress: boolean]; approved: [active: boolean] }>()
 
 const state = ref<RelayState>()
 // Background WebViews can suspend polling for longer than the viewer lease.
@@ -17,8 +18,22 @@ watch(() => state.value?.phase === 'active' && state.value.session_id, (sid, _, 
   if (!sid || !/^[a-f0-9]{32}$/.test(sid)) return
   const url = new URL(`${API_BASE}/_runtime/relay/presence/${sid}`, window.location.href)
   url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:'
-  const socket = new WebSocket(url)
-  cleanup(() => socket.close())
+  let stopped = false
+  let retry: ReturnType<typeof setTimeout> | undefined
+  let socket: WebSocket | undefined
+  function maintainPresence() {
+    if (stopped) return
+    socket = new WebSocket(url)
+    socket.onclose = () => {
+      if (!stopped) retry = setTimeout(maintainPresence, 2000)
+    }
+  }
+  maintainPresence()
+  cleanup(() => {
+    stopped = true
+    clearTimeout(retry)
+    socket?.close()
+  })
 })
 const signingUp = ref(false)
 const server = ref(OFFICIAL_RELAY)
@@ -40,7 +55,7 @@ const reporting = computed(() => state.value?.phase === 'active')
 const transport = computed(() => transportLabel(state.value?.transport))
 const readyForControl = computed(() => {
   const session = state.value
-  return isControl.value && remaining.value > 0 && !!session?.session_id && !busy.value
+  return isControl.value && !session?.health?.recovering && remaining.value > 0 && !!session?.session_id && !busy.value
     && (session.transport === 'lan' || session.transport === 'relay' && !session.lan_only)
 })
 const emailValid = computed(() => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.value))
@@ -51,7 +66,7 @@ const canApprove = computed(() => {
     && session?.phase === 'pending' && session.role === 'site' && !!session.peer && !!session.session_id
     && isControl.value && /^\d{6}$/.test(verification.value)
 })
-const message = computed(() => error.value || state.value?.interruption || state.value?.error)
+const message = computed(() => error.value || (state.value?.error === 'disconnected' ? state.value.interruption : '') || state.value?.error)
 const messageRole = computed(() => message.value === 'ended' || message.value === 'stopped' ? 'status' : 'alert')
 let timer: number | undefined
 let request: AbortController | undefined
@@ -82,6 +97,7 @@ function setState(next: RelayState) {
   deadline.value = prior?.session_id === next.session_id && (prior?.phase === 'active') === active
     && !!next.session_id ? Math.min(deadline.value, candidate) : candidate
   state.value = next
+  if (prior?.phase !== next.phase) emit('approved', active)
   offline.value = false
   if (prior?.phase !== next.phase) emit('session-change', !['idle', 'signed_out'].includes(next.phase))
 }
@@ -239,6 +255,7 @@ onBeforeUnmount(() => {
           {{ state.phase === 'idle' ? tr('退出登录', 'Sign out') : tr('停止并退出登录', 'Stop and sign out') }}
         </button>
       </header>
+      <RelayHealthPanel v-if="state.health && (state.phase === 'active' || state.health.events.length)" :health="state.health" :ended="state.phase === 'idle'" />
       <RelayPairing v-if="state.phase === 'idle' || state.phase === 'sharing'"
         :key="state.email + '@' + state.server" :state="state" :probe-label="probeLabel" :remaining="remaining"
         :busy="busy" :offline="offline" @share="share" @join="join" @stop="transact('stop')" />
@@ -282,7 +299,7 @@ onBeforeUnmount(() => {
           </details>
           <p>{{ tr('本机 AI 调用', 'Your local AI can call') }} <code>remote_relay_connect()</code> {{ tr('即可识别当前会话，无需复制 ID。请勿提供密码或配对码。', 'to detect the active session. No ID needed. Keep passwords and pairing codes private.') }}</p>
         </template>
-        <p>{{ tr('请保持此面板打开。离开后若连续 60 秒无人查看，会话将自动停止。', 'Keep this panel open. Sessions end automatically after 60 seconds without a viewer.') }}</p>
+        <p>{{ tr('批准后可在本窗口切换页面。关闭所有协助窗口后，60 秒内将自动停止协助。', 'After approval you can change tabs in this window. Assistance ends after 60 seconds without a viewer.') }}</p>
       </section>
 
       <RelayUsage :key="state.email + '@' + state.server" :active="reporting" :session-id="state.session_id" :transport="state.transport" />

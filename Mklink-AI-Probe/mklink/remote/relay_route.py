@@ -86,9 +86,11 @@ async def _tunnel(sock, port):
         raise RelayError("proxy_unavailable")
 
 
-async def open_websocket(connect, server, **options):
+async def open_websocket(connect, server, *, route=None, **options):
     uri = "ws" + server[4:] + "/v1/link"
     port = await proxy_port(server)
+    if route:
+        route("system_proxy" if port else "direct")
     if port is None:
         return await connect(uri, **options)
     # Keep the original WSS URI, strict TLS hostname checks and redirect policy.

@@ -246,6 +246,14 @@ async function endTracking(): Promise<void> {
   } catch (error) { if (current()) recoveryMessage.value = message(error) }
   finally { if (generation === recoveryGeneration) recoveryBusy.value = false }
 }
+function checkAfterRestore() {
+  if (disposed || !IS_REMOTE || !probeId.value) return
+  if (!pendingRequest.value) loadPending()
+  if (!pendingRequest.value) return
+  clearTimeout(recoveryTimer)
+  streamDisconnected.value = true
+  void recoverJob()
+}
 function receiptChanged(event: StorageEvent): void {
   if (event.key !== null && !event.key.startsWith(pendingPrefix())) return
   // A removed receipt does not itself prove a running operation has finished.
@@ -1198,6 +1206,7 @@ function toggleSector(address: number): void {
 }
 
 onMounted(() => {
+  if (IS_REMOTE) window.addEventListener('mklink:relay-restored', checkAfterRestore)
   window.addEventListener('storage', receiptChanged)
   startSourcePolling()
   void Promise.all([refreshProbes(true), refreshPackStatus(), searchTargets(targetQuery.value), refreshDesiredTarget(), loadCustomFlms()])
@@ -1221,6 +1230,7 @@ onBeforeUnmount(() => {
   clearTimeout(recoveryTimer)
   disposed = true
   recoveryGeneration += 1
+  window.removeEventListener('mklink:relay-restored', checkAfterRestore)
   window.removeEventListener('storage', receiptChanged)
   stopSourcePolling()
   stopNativeDrops()

@@ -81,13 +81,55 @@ def _usage(value):
     return dict(today=counts(value["today"]), month=counts(value["month"]), sessions=sessions)
 
 
+class DashboardLease(asyncio.Event):
+    """Windows are pinned to a single approval, even across transport changes."""
+
+    def __init__(self, controller):
+        super().__init__()
+        self.controller = controller
+        self.last = None
+        self.grant = self.destination = None
+        self.generation = -1
+
+    def bind(self, link, endpoint):
+        grant = (link.sid, link.peer, link.control.transport)
+        if self.grant is None:
+            self.grant = grant
+        if self.grant != grant or link.generation < self.generation:
+            return False
+        destination = (endpoint["url"], endpoint["token"])
+        if link.generation != self.generation:
+            self.generation = link.generation
+            self.destination = destination
+        return self.destination == destination
+
+    def current(self):
+        controller = self.controller
+        link = controller.link
+        if self is not controller._dashboard_ended or not link or self.is_set():
+            return None
+        if (link.site or not self.grant or (link.sid, link.peer) != self.grant[:2]
+                or link.phase != "active"):
+            return None
+        if link.recovering:
+            if self.grant[2] != "relay":
+                return None
+            endpoint = None
+        else:
+            endpoint = controller.engineer_endpoint(link.sid)
+            if not endpoint or not self.bind(link, endpoint):
+                return None
+        link.last_view = time.monotonic()
+        return link.health(), endpoint
+
+
 class RelayController:
     def __init__(self, info, state):
         self.info = info
         self.state = state
         self.server = self.email = self._token = self.error = ""
         self.link = self.task = None
-        self._dashboard_ended = asyncio.Event()
+        self._dashboard_ended = DashboardLease(self)
         self.interruption = ""
         self.lock = asyncio.Lock()
 
@@ -99,6 +141,8 @@ class RelayController:
             result.update(self.link.view())
         elif self.error == "disconnected" and self.interruption:
             result["interruption"] = self.interruption
+        if not self.link and self.error and self._dashboard_ended.last:
+            result["health"] = self._dashboard_ended.last
         return result
 
     def _expire(self, code):
@@ -109,7 +153,7 @@ class RelayController:
     def engineer_endpoint(self, session_id):
         link = self.link
         if (link and not link.site and link.phase == "active" and link.sid == session_id
-                and link.control and link.control.ready):
+                and link.control and link.control.ready and not link.recovering):
             try:
                 link.check()
                 return link.control.agent.endpoint()
@@ -122,10 +166,18 @@ class RelayController:
         link = self.link
         target = self.engineer_endpoint(link.sid) if link else None
         if (target and target["url"] == url and token.isascii()
-                and hmac.compare_digest(target["token"], token)):
+                and hmac.compare_digest(target["token"], token)
+                and self._dashboard_ended.bind(link, target)):
             link.last_view = time.monotonic()
             return link.sid, link.peer, link.control.transport, self._dashboard_ended
         return None
+
+    def _record_failure(self, link, reason):
+        self.interruption = getattr(link.control, "interruption", "")
+        if not link.events or (reason != "disconnected" and not (
+                reason == "expired" and link.events[-1]["reason"] == "viewer_gone")):
+            link.event(reason)
+        self._dashboard_ended.last = dict(link.health(), recovering=False, remaining_s=0)
 
     async def _run(self, link):
         reason = "disconnected"
@@ -134,9 +186,15 @@ class RelayController:
             reason = "ended"
         except Exception as exc:
             reason = error_code(exc)
+            if reason == "source_unavailable" and link.control and not link.recovering:
+                try:
+                    await asyncio.wait_for(link.control._tell(end=reason), 1)
+                except Exception:
+                    pass
         finally:
             if self.link is link:
-                self.interruption = getattr(link.control, "interruption", "")
+                if reason not in ("stopped", "ended"):
+                    self._record_failure(link, reason)
                 if reason in ("stopped", "ended"):
                     self._dashboard_ended.set()
                 self.link = None
@@ -150,6 +208,13 @@ class RelayController:
         self.error = reason
         if link and reason in ("stopped", "ended"):
             self._dashboard_ended.set()
+        elif link and reason:
+            self._record_failure(link, reason)
+            if reason == "source_unavailable" and link.control and link.control.ready:
+                try:
+                    await asyncio.wait_for(link.control._tell(end=reason), 1)
+                except Exception:
+                    pass
         if task:
             if link:
                 if reason == "stopped" and link.control:
@@ -227,7 +292,7 @@ class RelayController:
                 raise
             # Already-open windows keep their session's terminal status even
             # when a later invitation is approved before the next UI poll.
-            self._dashboard_ended = asyncio.Event()
+            self._dashboard_ended = DashboardLease(self)
             self.link = link
             self.task = asyncio.create_task(self._run(link))
             return

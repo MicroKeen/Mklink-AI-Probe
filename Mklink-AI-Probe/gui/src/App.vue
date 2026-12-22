@@ -1,6 +1,6 @@
 <template>
   <div class="app-root">
-    <RemoteSessionBar v-if="IS_REMOTE" :backend-unavailable="backendState === 'dead'" @ended="endRemoteSession" />
+    <RemoteSessionBar v-if="IS_REMOTE" :backend-unavailable="backendState === 'dead'" @ended="endRemoteSession" @paused="relayPaused = $event" />
     <header class="app-header">
       <h1 class="app-title">{{ probeBrand }}</h1>
       <ResponsiveStrip region="navigation" :title="tabs.find(item => item.key === currentTab)?.label || probeBrand">
@@ -9,7 +9,7 @@
           v-for="tab in tabs" :key="tab.key"
           :class="['nav-tab', { active: currentTab === tab.key }]"
           @click="navigate(tab.key)"
-        >{{ tab.label }}</button>
+        >{{ tab.label }}<span v-if="tab.key === 'remote-service' && assisting" class="assisting"> · {{ tr('协助中', 'Active') }}</span></button>
         <a
           class="external-link"
           data-testid="official-website-link"
@@ -94,15 +94,18 @@
       :notice="backendState === 'alive' && deviceStatus.connected ? deviceStatus.firmware_update : null"
       :on-firmware-page="currentTab === 'config' && route.query?.section === 'firmware'"
       @open-firmware="router.push({ name: 'config', query: { section: 'firmware' } })" />
-    <div class="app-main" :inert="IS_REMOTE && (remoteEnded || backendState !== 'alive')">
+    <div class="app-main" :inert="IS_REMOTE && (remoteEnded || relayPaused || backendState !== 'alive')">
       <DashboardView v-if="initialBackendReady && dashboardVisited" v-show="currentTab === 'dashboard'" :active="currentTab === 'dashboard'" />
       <router-view v-if="initialBackendReady" v-slot="{ Component, route: viewRoute }">
         <!-- Firmware selection keeps its pending result visible while a probe
              switch still invalidates both cached target download forms. -->
         <component :is="Component" v-if="viewRoute.name === 'config'" :key="viewRoute.path" />
         <!-- Override the shared v-if branch key so cached flash pages stay distinct. -->
+        <KeepAlive :include="assisting ? 'SiteAgentView' : []">
+          <component :is="Component" v-if="viewRoute.name === 'remote-service'" @assisting="assisting = $event" />
+        </KeepAlive>
         <KeepAlive :key="downloadViewKey" include="OnlineFlashView,OfflineFlashView">
-          <component :is="Component" v-if="viewRoute.name !== 'dashboard' && viewRoute.name !== 'config'" :key="viewRoute.path" />
+          <component :is="Component" v-if="viewRoute.name !== 'dashboard' && viewRoute.name !== 'config' && viewRoute.name !== 'remote-service'" :key="viewRoute.path" />
         </KeepAlive>
       </router-view>
       <div v-else-if="remoteEnded" class="backend-starting">{{ tr('本次协助已结束。', 'This session has ended.') }}</div>
@@ -165,6 +168,8 @@ const router = useRouter()
 // Keep the dashboard attached (hidden) rather than detaching it with KeepAlive.
 const DashboardView = defineAsyncComponent(() => import('./views/DashboardView.vue'))
 const route = useRoute()
+const assisting = ref(false)
+const relayPaused = ref(false)
 const { startStatusPolling, stopStatusPolling, deviceStatus, restoreSymbolTracking } = useMklinkApi()
 const downloadViewKey = useDownloadViewKey(computed(() => deviceStatus.value.device_generation))
 const { backendState, sharedRuntime, authenticationRequired, backendStartupError, startHealthPolling, stopHealthPolling, restart, refreshHealth, isTauri } = useBackendHealth()

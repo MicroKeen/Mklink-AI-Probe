@@ -34,7 +34,8 @@ class RelaySource:
         if type(token) is not tuple or len(token) != 3 or token[2] != device.port.casefold():
             raise RelaySourceError("No active local probe")
         return (info["instance_id"], info.get("runtime_id"), probe, generation,
-                state.get("disconnect_generation", 0), id(device), id(bridge), token)
+                state.get("disconnect_generation", 0), id(device), id(bridge), token,
+                info.get("port"), info.get("token"), state.get("project_root"))
 
     def open(self):
         if self._closed or self._binding is not None:

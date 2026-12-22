@@ -1397,6 +1397,22 @@ function deploymentNotice(result: OfflineDeployResult) {
     : tr('部署成功', 'Deployment succeeded')
 }
 
+let receiptTimer: ReturnType<typeof setTimeout> | undefined
+let receiptClosed = false
+function reconcileDeployment() {
+  clearTimeout(receiptTimer)
+  if (!IS_REMOTE || receiptClosed || !deploymentUncertain.value || !deploymentRequestId.value) return
+  const id = deploymentRequestId.value
+  const check = async (left: number) => {
+    if (receiptClosed || !deploymentUncertain.value || deploymentRequestId.value !== id) return
+    if (!operationBusy.value) await queryDeployment()
+    if (!receiptClosed && deploymentUncertain.value && deploymentRequestId.value === id && left > 0) {
+      receiptTimer = setTimeout(() => void check(left - 1), 2000)
+    }
+  }
+  void check(10)
+}
+
 async function queryDeployment(deploymentError?: unknown): Promise<void> {
   operationBusy.value = true
   deploymentUncertain.value = true
@@ -1538,6 +1554,7 @@ function refreshPacks(): void {
   void searchTargets(false)
 }
 onMounted(async () => {
+  if (IS_REMOTE) window.addEventListener('mklink:relay-restored', reconcileDeployment)
   window.addEventListener(TARGET_SELECTION_CHANGED, syncTarget)
   window.addEventListener(PACKS_CHANGED, refreshPacks)
   startDiskPolling()
@@ -1559,6 +1576,9 @@ onDeactivated(() => {
 onBeforeUnmount(() => {
   stopDiskPolling()
   invalidateOtp()
+  receiptClosed = true
+  clearTimeout(receiptTimer)
+  window.removeEventListener('mklink:relay-restored', reconcileDeployment)
   window.removeEventListener(TARGET_SELECTION_CHANGED, syncTarget)
   window.removeEventListener(PACKS_CHANGED, refreshPacks)
   targetSearchRevision++

@@ -46,7 +46,8 @@ def active_session_id() -> str:
             state = runtime.request(info, "GET", "/_runtime/relay/state?observe=true", timeout=2)
             if not isinstance(state, dict):
                 raise RemoteConnectionError("Could not verify all local windows")
-            if state.get("role") != "engineer" or state.get("phase") != "active":
+            if (state.get("role") != "engineer" or state.get("phase") != "active"
+                    or (state.get("health") or {}).get("recovering")):
                 continue
             sid = state.get("session_id")
             check_session_id(sid)

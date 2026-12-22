@@ -315,6 +315,9 @@ def test_simulated_debug_and_program_readback(tmp_path, monkeypatch, route):
     ("lan", "lan_lost"), ("lan", "control_lost"), ("relay", "relay_lost"),
 ])
 def test_stop_during_program_reconcile_after_new_consent(tmp_path, monkeypatch, route, loss):
+    if loss == "relay_lost":
+        monkeypatch.setattr("services.relay.gateway.MAX_RESUMES", 0)
+        monkeypatch.setattr("mklink.remote.relay_recovery.MAX_RESUMES", 0)
     entered, finish = threading.Event(), threading.Event()
 
     def submit(target, firmware):

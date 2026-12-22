@@ -57,6 +57,10 @@ def test_control_session_is_bound_to_direction_and_transport():
     ("lan", "lost"), ("relay", "lost"), ("lan", "signal_lost"),
 ])
 def test_v2_approved_only_lan_or_metered_relay(tmp_path, monkeypatch, mode, ending):
+    if ending == "lost" and mode == "relay":
+        # Permanent loss after exhausting the bounded recovery budget.
+        monkeypatch.setattr("services.relay.gateway.MAX_RESUMES", 0)
+        monkeypatch.setattr("mklink.remote.relay_recovery.MAX_RESUMES", 0)
     async def scenario():
         hub = create_app(tmp_path / "test.db")
         store = hub.state.store

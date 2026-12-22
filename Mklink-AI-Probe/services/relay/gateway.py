@@ -22,6 +22,8 @@ CONTROL_FRAMES_PER_SECOND = 64
 MAX_PENDING = 16
 MAX_SIGNAL_CHARS = 2048
 MAX_SIGNALS = 6
+RESUME_SECONDS = 20
+MAX_RESUMES = 3
 
 
 class Rates:
@@ -51,6 +53,8 @@ class Peer:
     token: str = field(repr=False)
     room: Room | None = None
     signals: int = 0
+    ticket: str = field(default="", repr=False)
+    retired: bool = False
 
     async def send(self, message):
         write = self.ws.send_bytes if isinstance(message, bytes) else self.ws.send_json
@@ -70,8 +74,16 @@ class Direction:
     pending: dict[int, tuple[int, float]] = field(default_factory=dict)
     last_sent: int = 0
     confirmed: int = 0
+    offset: int = 0
     budget: float = CONTROL_BYTES_PER_SECOND
     updated: float = field(default_factory=lambda: time.monotonic())
+
+    def new_transport(self):
+        # Fresh wire sequence, same monotonically increasing accounting journal.
+        # Frames with no receipt are neither charged nor redelivered.
+        self.offset += self.confirmed
+        self.last_sent = self.confirmed = 0
+        self.pending.clear()
 
     def reserve(self, frame):
         size = len(frame) - HEADER_SIZE - TAG_SIZE
@@ -102,6 +114,9 @@ class Room:
     to_site: Direction = field(default_factory=Direction)
     lan_only: bool = False
     guard: asyncio.Lock = field(default_factory=asyncio.Lock)
+    generation: int = 0
+    resume_until: float = 0
+    timer: asyncio.Task | None = field(default=None, repr=False)
 
     def notice(self, op, **fields):
         # Send the remaining time independently of the client's wall clock.
@@ -134,6 +149,9 @@ class Hub:
     async def enter(self, peer, hello):
         # Reserve identities and consume invitations before the first await.
         uid = peer.user["id"]
+        if hello.get("op") == "resume":
+            await self._resume(peer, hello)
+            return
         if uid in self.members:
             raise StoreError("busy")
         if hello.get("op") == "share":
@@ -168,7 +186,7 @@ class Hub:
     async def handle(self, peer, frame):
         room = peer.room
         async with room.guard:
-            if room.phase == "closed" or room.deadline <= time.time():
+            if peer.retired or room.phase in ("closed", "paused") or room.deadline <= time.time():
                 raise StoreError("expired")
             site = peer is room.site
             other = room.engineer if site else room.site
@@ -202,6 +220,8 @@ class Hub:
                 active = room.notice("active")
                 await room.engineer.send(active)
                 await room.site.send(active)
+            elif op == "arm" and room.phase == "active" and not room.lan_only and not peer.ticket:
+                peer.ticket = hex32(frame.get("ticket"))
             elif op == "signal" and room.phase == "active":
                 data = frame.get("data")
                 if not isinstance(data, str) or not 1 <= len(data) <= MAX_SIGNAL_CHARS:
@@ -226,7 +246,7 @@ class Hub:
                     return
                 if seq != flow.confirmed + 1:
                     raise StoreError("sequence_gap")
-                await asyncio.to_thread(self.store.record, room.sid, direction, seq, flow.pending[seq][0])
+                await asyncio.to_thread(self.store.record, room.sid, direction, flow.offset + seq, flow.pending[seq][0])
                 del flow.pending[seq]
                 flow.confirmed = seq
             elif peer is room.site and op == "reject" and room.phase == "pending":
@@ -234,7 +254,67 @@ class Hub:
             else:
                 raise StoreError("invalid_state")
 
-    async def leave(self, peer, reason):
+    async def _pause(self, room, origin, cause):
+        # Called under room.guard. Fence both old sockets before yielding.
+        if (room.phase != "active" or room.lan_only or room.generation >= MAX_RESUMES
+                or room.deadline <= time.time() or not room.site.ticket or not room.engineer.ticket):
+            return False
+        room.phase = "paused"
+        room.generation += 1
+        room.resume_until = time.monotonic() + min(RESUME_SECONDS, room.deadline - time.time())
+        both = room.site, room.engineer
+        for member in both:
+            member.retired = True
+        for direction in (room.to_site, room.to_engineer):
+            direction.new_transport()
+        room.timer = asyncio.create_task(self._expire_pause(room, room.generation))
+        role = "site" if origin is room.site else "engineer"
+        await asyncio.gather(*(member.close(f"resume_{role}_{cause}") for member in both))
+        return True
+
+    async def _expire_pause(self, room, generation):
+        await asyncio.sleep(max(0, room.resume_until - time.monotonic()))
+        await self.leave(room.site, "resume_expired", expiring=generation)
+
+    async def _resume(self, peer, hello):
+        uid = peer.user["id"]
+        self.rates.check(("resume", uid), 12)
+        old = self.members.get(uid)
+        ticket = hex32(hello.get("ticket"))
+        if not old or not old.room:
+            raise StoreError("resume_denied")
+        room = old.room
+        async with room.guard:
+            if (old is not self.members.get(uid) or not old.ticket or room.sid != hello.get("sid")
+                    or not secrets.compare_digest(old.token, peer.token)
+                    or not secrets.compare_digest(old.ticket, ticket)):
+                raise StoreError("resume_denied")
+            # The new TCP connection may beat detection of a half-open old one.
+            if room.phase == "active":
+                await self._pause(room, old, "network")
+            if (room.phase != "paused" or not old.retired or time.monotonic() >= room.resume_until
+                    or time.time() >= room.deadline):
+                raise StoreError("resume_denied")
+            peer.room = room
+            self.members[uid] = peer
+            if old is room.site:
+                room.site = peer
+            else:
+                room.engineer = peer
+            old.ticket = ""
+            if room.site.retired or room.engineer.retired:
+                return
+            for member in (room.site, room.engineer):
+                await asyncio.to_thread(self.store.user, member.token)
+            if time.monotonic() >= room.resume_until or time.time() >= room.deadline:
+                raise StoreError("resume_expired")
+            room.timer.cancel()
+            room.timer = None
+            room.phase = "active"
+            for member in (room.engineer, room.site):
+                await member.send(dict(op="resumed", sid=room.sid, generation=room.generation))
+
+    async def leave(self, peer, reason, *, expiring=None):
         room = peer.room
         if room is None:
             await peer.close(reason)
@@ -242,7 +322,18 @@ class Hub:
         async with room.guard:
             if room.phase == "closed":
                 return
-            active = room.phase == "active"
+            if expiring is not None:
+                if room.phase != "paused" or room.generation != expiring:
+                    return
+            elif peer.retired and reason != "invalid_token":
+                return
+            if reason in ("network", "delivery", "send_timeout", "heartbeat"):
+                if await self._pause(room, peer, reason):
+                    return
+                reason = "disconnected"
+            if room.timer and room.timer is not asyncio.current_task():
+                room.timer.cancel()
+            active = room.phase in ("active", "paused")
             room.phase = "closed"
             if self.invites.get(room.code) is room:
                 del self.invites[room.code]

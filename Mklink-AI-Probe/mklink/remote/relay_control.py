@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import secrets
 import time
 
 from websockets.exceptions import ConnectionClosed
@@ -45,6 +46,27 @@ class ControlSession:
         require(type(data) is dict)
         return data
 
+    async def _renew(self):
+        # Exchange fresh ephemeral public keys ONLY inside the original
+        # authenticated signal stream. Never restart a counter with an old key.
+        from .relay_protocol import PairingKeys
+        link = self.link
+        fresh = PairingKeys(link.site)
+        if link.site:
+            await self._tell(commitment=fresh.commitment, generation=link.generation)
+            answer = await self._hear()
+            require(answer.get("generation") == link.generation)
+            fresh.pair(link.sid, link.email, link.peer, link.streams, answer["key"])
+            await self._tell(key=fresh.public.hex())
+        else:
+            offer = await self._hear()
+            require(offer.get("generation") == link.generation)
+            await self._tell(key=fresh.public.hex(), generation=link.generation)
+            reveal = await self._hear()
+            fresh.pair(link.sid, link.peer, link.email, link.streams, reveal["key"], offer["commitment"])
+        link.keys, self.keys = fresh, fresh.channel
+        await self._ready("relay")
+
     async def _negotiate(self):
         lan = relay_lan.Rendezvous(self.keys)
         try:
@@ -73,14 +95,29 @@ class ControlSession:
         self.link.check()
         # A confirmed path cannot change during a command or a transfer.
         route = "lan" if self.socket else "relay"
+        await self._ready(route)
+
+    async def _ready(self, route):
+        self.link.check()
+        if not self.link.site and route == "relay":
+            self.agent.receipts = self.link.receipts
         await self.agent.start(metered=route == "relay")
+        if self.link.site:
+            if self.link.flash is None:
+                self.link.flash = self.agent._gui.flash
+            else:
+                self.agent._gui.flash = self.link.flash
+        if route == "relay" and self.link.ws.response_headers.get("X-MKLink-Resume") == "1":
+            self.link.ticket = secrets.token_hex(32)
+            await self.link.send("arm", ticket=self.link.ticket)
         await self._tell(ready=route)
         require((await self._hear()) == {"ready": route})
         self.transport = route
         self.ready = True
+        self.link.online()
 
     def check(self):
-        if self.ready:
+        if self.ready and not self.link.ws.closed:
             self.agent.check()
 
     async def send(self, frame):
@@ -102,20 +139,29 @@ class ControlSession:
                 writer.write(len(packet).to_bytes(2, "big") + packet)
                 await asyncio.wait_for(writer.drain(), 5)
             else:
-                await asyncio.wait_for(self.link.ws.send(packet), 4)
+                try:
+                    await asyncio.wait_for(self.link.ws.send(packet), 4)
+                except asyncio.TimeoutError:
+                    self.link.outage = "send_timeout"
+                    self.link.ws.fail_connection()
+                    raise
 
     async def _next_ws(self):
         try:
             packet = await self.link.ws.recv()
         except ConnectionClosed as exc:
             self.interruption = "control_lost" if self.socket else "relay_lost"
+            self.link.classify_close(exc)
             # Only an authenticated end signal proves a deliberate stop.
             if exc.rcvd and exc.rcvd.reason == "stopped":
                 raise RelayError("disconnected") from None
             raise
         if isinstance(packet, str):
             self.link.check()
-            require(self._signal(json.loads(packet)) == {"end": "stopped"})
+            notice = self._signal(json.loads(packet))
+            if notice == {"end": "source_unavailable"}:
+                raise RelayError("source_unavailable")
+            require(notice == {"end": "stopped"})
             raise RelayError("stopped")
         require(self.socket is None)
         return packet
@@ -139,11 +185,23 @@ class ControlSession:
                 self._incoming.clear()
                 await self.agent.receive(message)
             if not self.socket:
-                await self.link.send("ack", seq=seq)
+                try:
+                    await self.link.send("ack", seq=seq)
+                except ConnectionClosed as exc:
+                    self.interruption = "relay_lost"
+                    self.link.classify_close(exc)
+                    raise
+                except (asyncio.TimeoutError, OSError):
+                    self.link.outage = "send_timeout"
+                    self.link.ws.fail_connection()
+                    raise
 
     async def run(self):
         try:
-            await asyncio.wait_for(self._negotiate(), 10)
+            if self.link.generation:
+                await asyncio.wait_for(self._renew(), max(0, self.link.until_retry - time.monotonic()))
+            else:
+                await asyncio.wait_for(self._negotiate(), 10)
             if self.socket is None:
                 return await self._receive()
             # Keep rendezvous alive for consent revocation and expiry. Never
@@ -160,6 +218,8 @@ class ControlSession:
                     task.cancel()
                 await asyncio.gather(*tasks, return_exceptions=True)
         except (OSError, asyncio.IncompleteReadError, asyncio.TimeoutError):
+            if self.link.recovering:
+                raise RelayError("resume_expired") from None
             if self.ready and not self.interruption:
                 self.interruption = "lan_lost" if self.socket else "relay_lost"
             raise RelayError("disconnected") from None

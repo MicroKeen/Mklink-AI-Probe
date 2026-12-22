@@ -16,13 +16,14 @@ from websockets.legacy.client import Connect
 
 from .relay_protocol import PairingKeys, RelayError, public_key, require
 from .relay_route import open_websocket
+from .relay_recovery import LinkHealth
 from .relay_source import RelaySourceError
 
 ERRORS = frozenset("""
 invalid_email weak_password invalid_code email_taken invalid_credentials invalid_token account_disabled
 rate_limited mail_unavailable invalid_server unavailable invalid_state invalid_verification
 source_unavailable disconnected expired rejected capacity busy invalid_streams stopped ended
-unsupported_control lan_unavailable dns_unavailable proxy_unavailable
+unsupported_control lan_unavailable dns_unavailable proxy_unavailable resume_denied resume_expired
 """.split())
 IDLE_SECONDS = 60
 # A debug-level frame trace would include the first authentication packet.
@@ -59,8 +60,10 @@ def identity(value):
     return value
 
 
-class RelayLink:
+class RelayLink(LinkHealth):
     def __init__(self, email, source=None, *, info=None, state=None):
+        super().__init__()
+        self._session_token = self._server = ""
         self.email = email
         self.info, self.state = info, state
         self.control = None
@@ -76,7 +79,7 @@ class RelayLink:
         self.expires = self.until = 0
 
     def view(self):
-        return dict(phase=self.phase, role="site" if self.site else "engineer",
+        return dict(phase=self.phase, health=self.health(), role="site" if self.site else "engineer",
                     remaining_seconds=max(0, math.ceil(self.until - time.monotonic())),
                     lan_only=self.lan_only,
                     transport=self.control.transport if self.control else "",
@@ -86,7 +89,10 @@ class RelayLink:
 
     def check(self):
         now = time.monotonic()
-        require(now < self.until and now - self.last_view < IDLE_SECONDS, "expired")
+        require(now < self.until, "expired")
+        if now - self.last_view >= IDLE_SECONDS:
+            self.event("viewer_gone")
+            raise RelayError("expired")
         if self.site:
             self.source.check_binding()
         if self.control:
@@ -113,6 +119,12 @@ class RelayLink:
         require(isinstance(message, dict) and message.get("op") == op)
         return message
 
+    async def dial(self):
+        return await open_websocket(
+            _DirectConnect, self._server, route=self.route, compression=None, max_size=20 * 1024,
+            max_queue=16, close_timeout=1, open_timeout=6, ping_interval=None, logger=_LOG,
+        )
+
     async def connect(self, server, token, body):
         if self.site:
             require(body.get("streams") == self.streams, "invalid_streams")
@@ -121,11 +133,8 @@ class RelayLink:
             self.source.open()
         else:
             require(re.fullmatch("[0-9]{8}", body["code"]), "invalid_code")
-        self.ws = await open_websocket(
-            _DirectConnect, server, compression=None, max_size=20 * 1024,
-            max_queue=4, close_timeout=1, open_timeout=6, ping_interval=10, ping_timeout=8,
-            logger=_LOG,
-        )
+        self._server, self._session_token = server, token
+        self.ws = await self.dial()
         require(self.ws.response_headers.get("X-MKLink-Relay") == "2", "unsupported_control")
         if self.site:
             await self.send("share", token=token, streams=self.streams, commitment=self.keys.commitment,
@@ -182,13 +191,12 @@ class RelayLink:
         self._deadline(active["expires"], 3600, active.get("ttl"))
         self.verification = ""
         self.phase = "active"
-        from .relay_control import ControlSession
-        self.control = ControlSession(self, self.info, self.state)
-        await self.control.run()
+        await self.serve_control()
 
     async def _watch(self):
         while True:
             self.check()
+            await self.pulse()
             await asyncio.sleep(0.25)
 
     async def run(self):
@@ -206,6 +214,8 @@ class RelayLink:
     async def close(self):
         self.verification = ""
         self.keys = None
+        self.receipts.stop()
+        self.ticket = self._session_token = ""
         try:
             if self.control:
                 await self.control.close()
@@ -214,3 +224,6 @@ class RelayLink:
                 self.source.close()
             if self.ws:
                 await self.ws.close()
+            if self.draining:
+                await asyncio.gather(*self.draining, return_exceptions=True)
+                self.draining.clear()
