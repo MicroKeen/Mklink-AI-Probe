@@ -430,6 +430,81 @@ def test_modbus_explicit_open_uses_finite_write_timeout_and_real_rtu_codec(monke
     assert not wire.is_open
 
 
+@pytest.mark.parametrize("retries", [0, 1])
+def test_unrelated_uart_traffic_cannot_extend_rtu_response_deadline(monkeypatch, tmp_path, retries):
+    from pymodbus.exceptions import ModbusIOException
+    from mklink.modbus._client import ModbusClient, ModbusError
+    from mklink.modbus._session import modbus_crc16
+
+    monkeypatch.setenv('MKLINK_LOCK_DIR', str(tmp_path))
+    monkeypatch.setattr('serial.tools.list_ports.comports', lambda: [])
+
+    class BusyWire:
+        is_open = True
+        writes = 0
+        reply = False
+        pending = b''
+
+        @property
+        def in_waiting(self):
+            return len(self.pending)
+
+        def write(self, data):
+            self.writes += 1
+            self.start = time.monotonic()
+            if self.reply:
+                payload = bytes.fromhex('01 03 02 00 2A')
+                self.pending = payload + modbus_crc16(payload).to_bytes(2, 'little')
+            else:
+                self.pending = b'x'
+            return len(data)
+
+        def read(self, count):
+            if not self.reply:
+                assert time.monotonic() - self.start < 1, 'serial noise kept the request alive'
+            data = self.pending[:count]
+            if self.reply:
+                self.pending = self.pending[count:]
+            return data
+
+        def close(self):
+            self.is_open = False
+
+    wire = BusyWire()
+    monkeypatch.setattr('serial.serial_for_url', lambda *a, **k: wire)
+    client = ModbusClient('TEST', timeout=.05, retries=retries, baudrate=115200)
+    assert client.open()
+    try:
+        with pytest.raises(ModbusIOException, match='No response received'):
+            client.read_holding_registers(0, 1, 1)
+        assert wire.writes == retries + 1
+        wire.reply = True
+        assert client.read_holding_registers(0, 1, 1) == [42]
+        assert wire.writes == retries + 2
+        wire.reply = False
+        with pytest.raises(ModbusError, match='write response timed out; result unknown'):
+            client.write_register(0, 42, 1)
+        assert wire.writes == retries + 3
+    finally:
+        client.close()
+
+
+def test_rtu_caps_accumulated_noise_before_crc_search_and_trace():
+    from pymodbus.exceptions import ModbusIOException
+    from mklink.modbus._client import ModbusClient, ModbusError
+
+    seen = []
+    raw = ModbusClient('TEST', trace_packet=lambda tx, data: seen.append(data) or data).raw_client
+    trace = raw.transaction.trace_packet
+    assert trace(False, b'x' * 256) == b'x' * 256
+    with pytest.raises(ModbusError, match='No valid Modbus RTU response'):
+        trace(False, b'x' * 257)
+    raw._read_only = True
+    with pytest.raises(ModbusIOException, match='No valid Modbus RTU response'):
+        trace(False, b'x' * 257)
+    assert len(seen) == 1
+
+
 def test_disconnect_interrupts_silent_rtu_before_retry_and_releases_port(monkeypatch, tmp_path):
     from mklink.remote.api import start_dashboard_manager, stop_dashboard_manager_transaction
     from mklink.remote.dashboards import ModbusStreamManager

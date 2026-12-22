@@ -266,7 +266,28 @@ async function disconnect() {
   }
 }
 function requestPayload() { return buildTransaction(settings) }
+function transactionError(error: unknown, fc: number) {
+  const message = error instanceof Error ? error.message : String(error)
+  const code = 'FC' + String(fc).padStart(2, '0')
+  if (/No response received|No valid Modbus RTU response|Modbus request is already executing|Modbus write response timed out|Modbus disconnected during request/i.test(message)) {
+    if (!READ_FUNCTIONS.has(fc) && fc !== 7) {
+      return tr(`${code} 未收到写入确认。请先核对从站状态，不要重复写入。`,
+        `${code} write unconfirmed. Check the slave state before any further write.`)
+    }
+    if (/already executing|disconnected during request/i.test(message)) {
+      return tr(`${code} 读取尚未确认。请检查串口连接和任务状态。`,
+        `${code} read unconfirmed. Check the serial connection and request status.`)
+    }
+    const reason = /No valid Modbus RTU response/i.test(message)
+      ? tr('未收到有效的 RTU 帧', 'No valid RTU frame received')
+      : tr('读取超时，未收到有效应答', 'Read timed out without a valid response')
+    return tr(`${code} ${reason}。请检查从站地址、波特率、校验和接线。`,
+      `${code} ${reason}. Check the slave address, baud rate, parity and wiring.`)
+  }
+  return tr('请求失败。', 'Request failed. ') + message
+}
 async function sendOnce() {
+  const fc = Number(settings.fc)
   const version = connectionVersion
   sending.value = true
   requestErrorMessage.value = dismissedError.value = ''
@@ -274,7 +295,7 @@ async function sendOnce() {
     const result = await api('/api/dash/modbus/transaction', requestPayload())
     if (!disposed && version === connectionVersion) lastResult.value = result
   } catch (error) {
-    if (!disposed && version === connectionVersion) requestErrorMessage.value = tr('请求失败: ', 'Request failed: ') + String(error)
+    if (!disposed && version === connectionVersion) requestErrorMessage.value = transactionError(error, fc)
   } finally { sending.value = false }
 }
 async function startLoop() {
