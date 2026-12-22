@@ -169,6 +169,51 @@ def test_v2_approved_only_lan_or_metered_relay(tmp_path, monkeypatch, mode, endi
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("initiator", ["site", "engineer"])
+def test_relay_stop_flushes_buffered_notice_before_transport_close(tmp_path, monkeypatch, initiator):
+    """A successful send can still be in a proxy buffer when the caller closes."""
+    from test_relay_desktop import pair
+    monkeypatch.setattr(relay_lan, "interfaces", lambda: [])
+
+    async def scenario():
+        hub = create_app(tmp_path / "relay.db")
+        async with serve(hub) as server, participant(server, hub.state.store, "site") as s, \
+                participant(server, hub.state.store, "engineer") as e:
+            code, sid, _ = await pair(s.client, e.client)
+            await s.client.post("approve", json={"verification": code})
+            for p in (s, e):
+                await wait(p.client, "active", lambda state: state["transport"] == "relay")
+            closer, peer = (s, e) if initiator == "site" else (e, s)
+            link = closer.controller.link
+            send = link.send
+            sent = asyncio.Event()
+            flushes = []
+
+            async def flush(fields):
+                await asyncio.sleep(.12)
+                if not link.ws.closed:
+                    await send("signal", **fields)
+
+            async def buffered(op, **fields):
+                if op != "signal":
+                    return await send(op, **fields)
+                flushes.append(asyncio.create_task(flush(fields)))
+                sent.set()
+
+            monkeypatch.setattr(link, "send", buffered)
+            stop = asyncio.create_task(closer.client.post("stop", json={}))
+            await asyncio.wait_for(sent.wait(), 2)
+            assert closer.controller.engineer_endpoint(sid) is None
+            assert (await asyncio.wait_for(stop, 3)).json()["error"] == "stopped"
+            await asyncio.gather(*flushes)
+            assert len(flushes) == 1
+            state = await wait(peer.client, "idle")
+            assert state["error"] == "stopped"
+            assert "interruption" not in state
+
+    asyncio.run(scenario())
+
+
 def test_never_use_external_destination_or_user_supplied_port():
     local = ipaddress.IPv4Interface("192.168.4.5/24")
     for address in ("192.168.4.5", "192.168.4.255", "192.168.4.0", "1.1.1.1", "127.0.0.1"):

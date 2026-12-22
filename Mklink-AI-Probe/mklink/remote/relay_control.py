@@ -173,13 +173,12 @@ class ControlSession:
     async def _finish_transport(self):
         try:
             if self._notify_stop:
-                # The encrypted, unmetered control signal is ordered with WSS data.
-                # On LAN keep TCP alive briefly so EOF cannot overtake the notice.
-                # Local access is already revoked. Never wait on a missing peer.
+                # Local access is already revoked. A returned WSS send may only
+                # mean the end notice is queued. Give the peer time to process
+                # it and close the room before dropping either transport.
                 try:
                     await asyncio.wait_for(self._tell(end="stopped"), 1)
-                    if self.socket:
-                        await asyncio.wait_for(self.link.ws.wait_closed(), 1)
+                    await asyncio.wait_for(self.link.ws.wait_closed(), 1)
                 except (ConnectionClosed, OSError, asyncio.TimeoutError):
                     pass
         finally:
