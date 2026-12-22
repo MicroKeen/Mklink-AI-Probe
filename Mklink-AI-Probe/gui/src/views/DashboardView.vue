@@ -84,7 +84,7 @@
 
       <HardFaultTab :key="'HardFaultTab-' + (deviceStatus.device_generation || 0)" v-if="tab === 'hardfault'" :device-connected="deviceStatus.connected" :symbol-loaded="deviceStatus.axf?.loaded === true" />
       <MemoryTab v-show="tab === 'memory'" :visible="active && tab === 'memory'" :device-connected="deviceStatus.connected" />
-      <SuperWatchTab @arrange="tab = 'workbench'" ref="superwatchSurface" :key="'SuperWatchTab-' + (deviceStatus.device_generation || 0)" v-show="tab === 'superwatch'" :active="active && tab === 'superwatch'" :device-connected="deviceStatus.connected" :symbol-loaded="deviceStatus.axf?.loaded === true" :symbol-error="symbolError" />
+      <SuperWatchTab v-if="watchOpened" @arrange="tab = 'workbench'" ref="superwatchSurface" :key="'SuperWatchTab-' + (deviceStatus.device_generation || 0)" v-show="tab === 'superwatch'" :active="active && tab === 'superwatch'" :device-connected="deviceStatus.connected" :symbol-loaded="deviceStatus.axf?.loaded === true" :symbol-error="symbolError" />
       <WorkbenchTab v-if="workbenchOpened" v-show="tab === 'workbench'" ref="workbenchSurface" :agent-feedback="frontend.feedback.value" :key="'workbench-' + frontend.sessionEpoch.value" :active="active && tab === 'workbench'" :device-connected="deviceStatus.connected" :symbol-loaded="deviceStatus.axf?.loaded === true" :symbol-error="symbolError" @intent="askAgent">
         <template v-if="!IS_REMOTE" #agent-action>
           <button type="button" class="device-quick-action" aria-haspopup="dialog" :title="frontend.error.value || tr('打开 Agent 协作请求', 'Open Agent request')" @click="askAgent('workbench')"><span class="status-dot" :class="frontend.connected.value ? 'dot-user' : ''"></span>Agent</button>
@@ -152,10 +152,13 @@ const pages = computed(() => [
 const dashboardTabs = new Set(pages.value.map(page => page.key))
 const routeTab = Array.isArray(route.query.tab) ? route.query.tab[0] : route.query.tab
 const tab = ref(typeof routeTab === 'string' && dashboardTabs.has(routeTab) ? routeTab : 'rtt')
-// Mount remote UART views on first use. Switching tabs keeps open monitors alive.
+// Load remote tools on first use. Keep running monitors alive across tab changes.
+const needsWatch = (key: string) => key === 'superwatch' || key === 'workbench'
+const watchOpened = ref(!IS_REMOTE || needsWatch(tab.value))
 const serialOpened = ref(!IS_REMOTE || tab.value === 'serial')
 const modbusOpened = ref(!IS_REMOTE || tab.value === 'modbus')
 watch(tab, value => {
+  if (needsWatch(value)) watchOpened.value = true
   if (value === 'serial') serialOpened.value = true
   if (value === 'modbus') modbusOpened.value = true
 })

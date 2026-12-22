@@ -35,6 +35,35 @@ def connect(api,url='ws://test:1'):
     assert 'secret' not in r.text
     return '/remote-windows/'+r.json()['id']
 
+def test_wan_tunnel_pacing_is_serialized_per_window(monkeypatch):
+    import asyncio
+    from mklink.remote import gui_sessions
+
+    async def run():
+        clock = [100.0]
+        waits = []
+        async def sleep(seconds):
+            waits.append(seconds)
+            await asyncio.sleep(0)
+            clock[0] += seconds
+
+        monkeypatch.setattr(gui_sessions, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+        monkeypatch.setattr(gui_sessions, "asyncio", SimpleNamespace(sleep=sleep))
+        window = gui_sessions.Window(None, {}, [], "token")
+        await window.pace_open()
+        window.relay = ("id", "peer", "lan", asyncio.Event())
+        await window.pace_open()
+        assert window._next_open == 0 and not waits
+        window.relay = ("id", "peer", "relay", asyncio.Event())
+        await asyncio.gather(*(window.pace_open() for _ in range(4)))
+        assert waits == pytest.approx([0.16] * 3)
+        clock[0] += 2
+        await window.pace_open()
+        assert len(waits) == 3
+
+    asyncio.run(run())
+
+
 def test_isolated_windows_route_to_their_own_clients_and_close_independently(api):
     a,b=connect(api),connect(api,'ws://test:2')
     assert api.get(a).json()['endpoint']=='ws://test:1'

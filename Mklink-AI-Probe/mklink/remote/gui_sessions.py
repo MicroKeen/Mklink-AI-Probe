@@ -30,6 +30,21 @@ class Window:
     presence: int = 0
     relay: tuple[str, str, str, asyncio.Event] | None = field(default=None, repr=False)
 
+    # Each short HTTP tunnel also carries its own handshake and close frames.
+    # Smooth concurrent dashboard refreshes before they enter the ordered
+    # transport. Leave room for streams and acknowledgements on a slow WAN.
+    _next_open: float = 0.0
+    _open_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+
+    async def pace_open(self):
+        if not self.relay or self.relay[2] != 'relay':
+            return
+        async with self._open_lock:
+            delay = self._next_open - time.monotonic()
+            if delay > 0:
+                await asyncio.sleep(delay)
+            self._next_open = time.monotonic() + 0.16
+
     def snapshot(self):
         info = {}
         if self.relay:
@@ -179,6 +194,8 @@ def install_remote_windows(app, api, *, client_factory=RemoteClient, relay_route
         socket = None
         window.opening += 1
         try:
+            await window.pace_open()
+            if not check_route(window): raise HTTPException(410, 'Remote session closed')
             socket = await gui_connect(window.client.url, max_size=4*1024*1024, max_queue=4,
                                       open_timeout=8, close_timeout=2, compression=None)
             window.sockets.add(socket)

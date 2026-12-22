@@ -10,6 +10,7 @@ it('opens remote memory, RTT, serial and Modbus panels while blocking host-only 
   const wrapper = shallowMount(DashboardView, { global: { stubs: { ResponsiveStrip: false } } })
   expect(wrapper.findComponent({ name: 'RttViewTab' }).exists()).toBe(true)
   expect(wrapper.findComponent({ name: 'SerialMonitorTab' }).exists()).toBe(false)
+  expect(wrapper.findComponent({ name: 'SuperWatchTab' }).exists()).toBe(false)
   for (const label of ['串口助手', 'Modbus']) {
     const button = wrapper.findAll('.tab-btn').find(b => b.text() === label)!
     expect((button.element as HTMLButtonElement).disabled).toBe(false)
@@ -18,6 +19,9 @@ it('opens remote memory, RTT, serial and Modbus panels while blocking host-only 
   }
   await wrapper.findAll('.tab-btn').find(b => b.text() === 'Memory')!.trigger('click')
   expect(wrapper.findComponent({ name: 'MemoryTab' }).exists()).toBe(true)
+  expect(wrapper.findComponent({ name: 'SuperWatchTab' }).exists()).toBe(false)
+  await wrapper.findAll('.tab-btn').find(b => b.text() === 'SuperWatch')!.trigger('click')
+  expect(wrapper.findComponent({ name: 'SuperWatchTab' }).exists()).toBe(true)
   expect(wrapper.find('[data-testid="vofa-page"]').exists()).toBe(false)
   expect(fetch.mock.calls.every(([url]) => String(url).startsWith('/_runtime/remote-windows/fixed/'))).toBe(true)
   expect(fetch.mock.calls.some(([url]) => String(url).includes('/runtime/frontend/pages'))).toBe(false)
