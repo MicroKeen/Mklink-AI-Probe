@@ -249,7 +249,8 @@ def test_approved_relay_sdk_and_mcp_use_agent_without_hardware_or_fallback(
     controller = install_relay(app, api, {}, {})
     app.include_router(api)
     access = SimpleNamespace(ready=True, agent=None, transport="relay")
-    link = SimpleNamespace(site=False, phase="active", sid=sid, control=access, check=lambda: None)
+    link = SimpleNamespace(site=False, phase="active", sid=sid, control=access,
+                           recovering=False, check=lambda: None)
 
     @app.middleware("http")
     async def authenticate(req: Request, call_next):
@@ -310,7 +311,8 @@ def test_approved_relay_sdk_and_mcp_use_agent_without_hardware_or_fallback(
             await engineer.start()
             access.agent = engineer
             token = engineer.endpoint()["token"]
-            for change in (dict(phase="pending"), dict(site=True), dict(control=None), dict(sid="e"*32)):
+            for change in (dict(phase="pending"), dict(site=True), dict(control=None),
+                           dict(recovering=True), dict(sid="e"*32)):
                 controller.link = SimpleNamespace(**{**vars(link), **change})
                 with pytest.raises(RemoteConnectionError):
                     await asyncio.to_thread(connect_relay, sid)
