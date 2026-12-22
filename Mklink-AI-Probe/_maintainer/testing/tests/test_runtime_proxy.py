@@ -117,6 +117,29 @@ def test_desktop_proxy_auth_stream_and_shutdown_do_not_stop_runtime():
         assert stopped == ['adapter']
 
 
+def test_remote_uart_query_validation_on_desktop():
+    upstream = FastAPI()
+    prefix = '/_runtime/remote-windows/' + 'a' * 32 + '/api/dash/serial/'
+
+    @upstream.api_route(prefix + '{operation:path}', methods=['GET', 'POST'])
+    async def echo(request: Request):
+        return {'query': request.url.query, 'size': len(await request.body())}
+
+    app = create_proxy({'port': 8765, 'token': 'secret'}, port=8766,
+                       instance_id='desktop', transport=httpx.ASGITransport(app=upstream))
+    with TestClient(app, base_url='http://127.0.0.1:8766') as client:
+        for op, args in [('file/upload', 'port=COM8&hex=false'),
+                         ('ymodem/start', 'port=COM8&filename=demo%20test.bin')]:
+            result = client.post(prefix + op + '?' + args, content=b'abc',
+                                 headers={'Content-Type': 'application/octet-stream'})
+            assert result.json() == {'query': args, 'size': 3}
+            assert client.post(prefix + op + '?' + args + '&path=foo').status_code == 403
+            assert client.post(prefix + op).status_code == 403
+        assert client.get(prefix + 'ymodem/trace?after=1&limit=128').is_success
+        assert client.get(prefix + 'ymodem/trace?after=x&limit=128').status_code == 403
+        assert client.post(prefix + 'ymodem/start?port=COM8&filename=..%2Ffile').status_code == 403
+
+
 def test_desktop_proxy_cors_is_limited_to_native_origins():
     app = create_proxy({'port': 8765, 'token': 'secret'}, port=8766, instance_id='desktop')
     with TestClient(app, base_url='http://127.0.0.1:8766') as client:
