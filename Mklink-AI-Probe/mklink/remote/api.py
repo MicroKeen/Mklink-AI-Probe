@@ -562,6 +562,9 @@ async def start_dashboard_manager(
         result = await _start_dashboard_manager_transaction(
             state, dashboard, manager, start_call,
         )
+        if dashboard in ('serial', 'modbus') and result[0] == 'started':
+            from mklink.remote.gui_uart import owner
+            manager._remote_uart_owner = owner.get()
         if shared and result[0] == 'started':
             shared[0].acquisition_started(dashboard, shared[1])
         return result
@@ -709,6 +712,11 @@ async def stop_dashboard_manager_transaction(
         from mklink.runtime_api import active_operation
         shared = active_operation.get()
         local_stop = False
+        if dashboard in ('serial', 'modbus'):
+            from mklink.remote.gui_uart import cleanup
+            expected = cleanup.get()
+            if expected and expected != getattr(manager, '_remote_uart_owner', None):
+                return
         if operator_request is not None and dashboard == 'superwatch' and shared:
             local_stop = shared[0].check_superwatch_stop(shared[1], operator_request, manager)
         elif shared:

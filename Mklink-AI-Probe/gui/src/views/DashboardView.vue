@@ -14,7 +14,7 @@
       <div class="dashboard-nav-row">
         <ResponsiveStrip region="dashboard" :title="pages.find(page => page.key === tab)?.title || 'Dashboard'">
           <div class="tabs-bar">
-            <button v-for="page in pages" :key="page.key" :disabled="page.disabled"
+            <button v-for="page in pages" :key="page.key"
               :class="['tab-btn', { active: tab === page.key }]" @click="tab = page.key">{{ page.title }}</button>
           </div>
         </ResponsiveStrip>
@@ -90,8 +90,8 @@
           <button type="button" class="device-quick-action" aria-haspopup="dialog" :title="frontend.error.value || tr('打开 Agent 协作请求', 'Open Agent request')" @click="askAgent('workbench')"><span class="status-dot" :class="frontend.connected.value ? 'dot-user' : ''"></span>Agent</button>
         </template>
       </WorkbenchTab>
-      <SerialMonitorTab :key="'SerialMonitorTab-' + (deviceStatus.disconnect_generation || 0)" v-if="!IS_REMOTE" v-show="tab === 'serial'" />
-      <ModbusTab :key="'ModbusTab-' + (deviceStatus.disconnect_generation || 0)" v-if="!IS_REMOTE" v-show="tab === 'modbus'" />
+      <SerialMonitorTab :key="'SerialMonitorTab-' + (deviceStatus.disconnect_generation || 0)" v-if="serialOpened" v-show="tab === 'serial'" />
+      <ModbusTab :key="'ModbusTab-' + (deviceStatus.disconnect_generation || 0)" v-if="modbusOpened" v-show="tab === 'modbus'" />
       <SystemViewTab :key="'SystemViewTab-' + (deviceStatus.device_generation || 0)" v-show="tab === 'systemview'" :active="tab === 'systemview'" :device-connected="deviceStatus.connected" />
       <SymbolsTab :key="'SymbolsTab-' + (deviceStatus.device_generation || 0)" v-if="tab === 'symbols'" :device-connected="deviceStatus.connected" :symbol-loaded="deviceStatus.axf?.loaded === true" :symbol-error="symbolError" />
     </div>
@@ -144,14 +144,21 @@ const { refresh: refreshResource, getBridgeOwner } = useResourceStatus()
 const pages = computed(() => [
   { key: 'rtt', title: 'RTT View' }, { key: 'superwatch', title: 'SuperWatch' },
   { key: 'hardfault', title: 'HardFault' }, { key: 'memory', title: 'Memory' },
-  { key: 'serial', title: tr('串口助手', 'Serial Assistant'), disabled: IS_REMOTE },
-  { key: 'modbus', title: 'Modbus', disabled: IS_REMOTE }, { key: 'systemview', title: 'RTOS Trace' },
+  { key: 'serial', title: tr('串口助手', 'Serial Assistant') },
+  { key: 'modbus', title: 'Modbus' }, { key: 'systemview', title: 'RTOS Trace' },
   { key: 'symbols', title: tr('符号表', 'Symbols') },
   { key: 'workbench', title: tr('灵活面板', 'Flexible Panels') },
 ])
 const dashboardTabs = new Set(pages.value.map(page => page.key))
 const routeTab = Array.isArray(route.query.tab) ? route.query.tab[0] : route.query.tab
-const tab = ref(typeof routeTab === 'string' && dashboardTabs.has(routeTab) && (!IS_REMOTE || !['serial', 'modbus'].includes(routeTab)) ? routeTab : 'rtt')
+const tab = ref(typeof routeTab === 'string' && dashboardTabs.has(routeTab) ? routeTab : 'rtt')
+// Mount remote UART views on first use. Switching tabs keeps open monitors alive.
+const serialOpened = ref(!IS_REMOTE || tab.value === 'serial')
+const modbusOpened = ref(!IS_REMOTE || tab.value === 'modbus')
+watch(tab, value => {
+  if (value === 'serial') serialOpened.value = true
+  if (value === 'modbus') modbusOpened.value = true
+})
 const workbenchOpened = ref(tab.value === 'workbench')
 watch(tab, value => { if (value === 'workbench') workbenchOpened.value = true })
 const superwatchSurface = ref<SemanticSurface | null>(null)
@@ -167,7 +174,7 @@ function askAgent(id: string) {
   intentOpen.value = true
 }
 watch(() => route.query.tab, value => {
-  if (typeof value === 'string' && dashboardTabs.has(value) && (!IS_REMOTE || !['serial', 'modbus'].includes(value))) tab.value = value
+  if (typeof value === 'string' && dashboardTabs.has(value)) tab.value = value
 })
 watch(tab, value => {
   if (route.query.tab !== value) void router.replace({ query: { ...route.query, tab: value } })

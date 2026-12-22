@@ -86,7 +86,7 @@
       :port="portName" :frame="latestFrames[portName]" @update:model-value="editAutomation"
     />
 
-    <SerialRecordingPanel :status="recording" :running="running && !stopping" :port="portName"
+    <SerialRecordingPanel v-if="!IS_REMOTE" :status="recording" :running="running && !stopping" :port="portName"
       :busy="recordingBusy" :error="recordingError" @start="startRecording" @stop="stopRecording" />
 
     <SerialSequencePanel :statuses="sequences" :port="portName" :running="running && !stopping"
@@ -168,7 +168,7 @@
         </span>
       </div>
 
-      <TrafficLogControls ref="trafficControls" kind="serial" @state="setReplay" @reset="resetReplay" @batch="appendReplay" />
+      <TrafficLogControls v-if="!IS_REMOTE" ref="trafficControls" kind="serial" @state="setReplay" @reset="resetReplay" @batch="appendReplay" />
     </div>
     <VirtualLogPanel
       v-if="viewMode === 'log'" ref="logPanel" class="serial-log"
@@ -217,7 +217,7 @@ import LogDisplayControls, { type LogDisplayMode } from './LogDisplayControls.vu
 import RttTransmitBar from './RttTransmitBar.vue'
 import SetupHint from './SetupHint.vue'
 import VirtualLogPanel, { type VirtualLogInput } from './VirtualLogPanel.vue'
-import { API_BASE } from '../../lib/runtimeEndpoint'
+import { API_BASE, IS_REMOTE } from '../../lib/runtimeEndpoint'
 import SerialAutomationPanel, { type SerialAutomation, type SerialParsedFrame } from './SerialAutomationPanel.vue'
 
 import SerialRecordingPanel, { type SerialRecordingStatus, type SerialRecordingRequest } from './SerialRecordingPanel.vue'
@@ -377,7 +377,9 @@ const logDisplayMode = ref<LogDisplayMode>('text')
 const showLogTimestamp = ref(true)
 const logPanel = ref<InstanceType<typeof VirtualLogPanel> | null>(null)
 const terminalPanel = ref<InstanceType<typeof RttTerminalPanel> | null>(null)
-const serialSettings = ref<SerialAssistantSettings>(loadSerialAssistantSettings(localStorage))
+// Keep a remote operator's send history out of the local device's presets.
+const serialStorage = IS_REMOTE ? { getItem: () => null, setItem: () => {} } : localStorage
+const serialSettings = ref<SerialAssistantSettings>(loadSerialAssistantSettings(serialStorage))
 const ymodemFile = ref<File | null>(null)
 const ymodemStatus = ref<YmodemStatus>(idleYmodemStatus())
 const ymodemStarting = ref(false)
@@ -750,7 +752,7 @@ async function refreshStatus(): Promise<void> {
 
 async function pollStatus(): Promise<void> {
   await refreshStatus()
-  if (!disposed) statusTimer = setTimeout(pollStatus, 1000)
+  if (!disposed) statusTimer = setTimeout(pollStatus, IS_REMOTE && !running.value ? 4000 : 1000)
 }
 
 async function doStart(): Promise<void> {
@@ -871,7 +873,7 @@ async function sendSerial(payload: Uint8Array): Promise<void> {
 }
 
 function persistTransmitSettings(next: DesktopSettings): void {
-  serialSettings.value = saveSerialAssistantSettings(localStorage, {
+  serialSettings.value = saveSerialAssistantSettings(serialStorage, {
     transmitMode: next.transmitMode,
     lineEnding: next.lineEnding,
     sendHistory: next.sendHistory,

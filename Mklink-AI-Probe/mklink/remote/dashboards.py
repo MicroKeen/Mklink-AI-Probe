@@ -4487,7 +4487,8 @@ class ModbusStreamManager:
                 yield _sse_json({"event": "history", "points": history})
             while self.running:
                 try:
-                    data = await asyncio.wait_for(q.get(), timeout=30.0)
+                    # Stay comfortably inside the GUI bridge's 30s read timeout.
+                    data = await asyncio.wait_for(q.get(), timeout=10.0)
                 except asyncio.TimeoutError:
                     yield _sse_format("", event="ping")
                     continue

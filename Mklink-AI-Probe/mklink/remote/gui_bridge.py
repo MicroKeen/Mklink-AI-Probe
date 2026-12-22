@@ -6,7 +6,7 @@ import re
 from urllib.parse import urlsplit
 
 import httpx
-from mklink.remote import gui_flash
+from mklink.remote import gui_flash, gui_uart
 from mklink.remote.protocol import RequestValidationError, result_envelope
 
 # This is an application API boundary, never an arbitrary host/file proxy.
@@ -18,7 +18,7 @@ DEVICE_PATHS = {
     'read-memory', 'write-memory', 'halt', 'resume', 'step', 'core-registers',
     'hardfault', 'hardfault-detail', 'debug-speed', 'symbols', 'symbol-catalog',
 }
-STREAMS = {'rtt', 'rtt-terminal', 'superwatch', 'systemview'} | {f'{prefix}-{ch}' for prefix in ('rtt', 'rtt-terminal') for ch in range(8)}
+STREAMS = {'serial', 'rtt', 'rtt-terminal', 'superwatch', 'systemview'} | {f'{prefix}-{ch}' for prefix in ('rtt', 'rtt-terminal') for ch in range(8)}
 
 
 def gui_connect(url, **options):
@@ -46,6 +46,8 @@ def allowed(path, method, *, socket=False):
         return False
     if socket:
         return method == 'GET' and route in {f'/ws/streams/{name}' for name in STREAMS} and not parsed.query
+    if gui_uart.allowed(path, method):
+        return True
     if method == 'GET' and route in READ_PATHS:
         return True
     if route in {'/api/rtt-find', '/api/device/rtt-control-block'}:
@@ -80,6 +82,7 @@ class GuiBridge:
         self.device_generation = info.get('device_generation', 0)
         self.active = 0
         self.flash = gui_flash.FlashBridge()
+        self.uart = gui_uart.UartOwner()
         self._client = None
 
     def _http_client(self) -> httpx.AsyncClient:
@@ -95,7 +98,10 @@ class GuiBridge:
     async def aclose(self) -> None:
         if self._client is not None:
             client, self._client = self._client, None
-            await client.aclose()
+            try:
+                await self.uart.close(client, self.info)
+            finally:
+                await client.aclose()
 
     async def __call__(self, socket, request):
         p = request.params
@@ -103,6 +109,11 @@ class GuiBridge:
         if mode == 'flash':
             if not gui_flash.allowed(path, method) or not self.probe_id:
                 raise RequestValidationError('Unavailable remote flash operation')
+        elif mode == 'uart_file':
+            if not gui_uart.upload_limit(path) or not allowed(path, method) or not self.probe_id:
+                raise RequestValidationError('Unavailable remote serial upload')
+        elif mode == 'http' and gui_uart.upload_limit(path):
+            raise RequestValidationError('Serial uploads require the bounded file channel')
         elif mode not in {'http', 'ws'} or not allowed(path, method, socket=mode == 'ws'):
             raise RequestValidationError('This remote GUI operation is unavailable')
         if p.get('instance_id') != self.info['instance_id']:
@@ -136,12 +147,24 @@ class GuiBridge:
                     await socket.send(json.dumps(result_envelope({'status': 101}, request.request_id)))
                     await relay(socket, upstream)
                 return
-            encoded = p.get('body', '')
-            if not isinstance(encoded, str) or len(encoded) > 512*1024:
-                raise RequestValidationError('Remote GUI request is too large')
-            try: body = base64.b64decode(encoded, validate=True)
-            except ValueError: raise RequestValidationError('Invalid remote GUI body') from None
-            headers['Content-Type'] = 'application/json'
+            if mode == 'uart_file':
+                size = p.get('size')
+                gui_flash.require(type(size) is int and 0 < size <= gui_uart.upload_limit(path))
+                body = await gui_flash.receive_body(socket, size)
+                headers['Content-Type'] = 'application/octet-stream'
+            else:
+                encoded = p.get('body', '')
+                if not isinstance(encoded, str) or len(encoded) > 512*1024:
+                    raise RequestValidationError('Remote GUI request is too large')
+                try: body = base64.b64decode(encoded, validate=True)
+                except ValueError: raise RequestValidationError('Invalid remote GUI body') from None
+                headers['Content-Type'] = 'application/json'
+            if not await gui_uart.valid_ports(path, body):
+                await socket.send(json.dumps(result_envelope(
+                    {'status': 422, 'content_type': 'application/json'}, request.request_id)))
+                await socket.send(b'{"detail":"Select an available UART on the remote computer"}')
+                return
+            self.uart.opening(path, headers)
             async with self._http_client().stream(method, f"http://127.0.0.1:{self.info['port']}{path}",
                                                   content=body, headers=headers) as response:
                 await socket.send(json.dumps(result_envelope({'status': response.status_code,

@@ -727,7 +727,7 @@ class RuntimeGate:
         expected_generation = headers.get(b'x-mklink-device-generation', b'').decode()
         def check_connection():
             check_frontend_target()
-            if not is_uart_path(path) and (
+            if (not is_uart_path(path) or expected_generation) and (
                     (expected_probe and expected_probe != c.info.get('probe_id'))
                     or (expected_generation and expected_generation != str(c.app.state.mklink_state.get('device_generation', 0)))):
                 raise HTTPException(409, 'Device connection changed; reconnect explicitly before accessing the target')
@@ -764,6 +764,9 @@ class RuntimeGate:
                 return await reject(exc.status_code, exc.detail)
         if is_uart_path(path):
             async def uart_operation():
+                from mklink.remote import gui_uart
+                gui_uart.owner.set(headers.get(b'x-mklink-uart-owner'))
+                gui_uart.cleanup.set(headers.get(b'x-mklink-uart-cleanup'))
                 check_connection()
                 return await self.app(scope, receive, send)
             try:

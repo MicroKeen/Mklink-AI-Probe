@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 from fastapi import APIRouter, HTTPException, Request, WebSocket
 from fastapi.responses import StreamingResponse
 from mklink.remote.gui_bridge import allowed, gui_connect
-from mklink.remote import gui_flash
+from mklink.remote import gui_flash, gui_uart
 from mklink.remote.protocol import PROTOCOL_VERSION, RequestValidationError
 from mklink.remote.client import RemoteClient
 from mklink.runtime_api import settle
@@ -214,12 +214,13 @@ def install_remote_windows(app, api, *, client_factory=RemoteClient, relay_route
         target = '/api/' + path
         if request.url.query: target += '?' + request.url.query
         flash = gui_flash.allowed(target, request.method)
+        upload_limit = gui_uart.upload_limit(target)
         if not flash and not allowed(target, request.method):
             raise HTTPException(403, 'This operation is not available in the remote GUI')
         body = bytearray()
         async for chunk in request.stream():
             body.extend(chunk)
-            if len(body) > (gui_flash.LIMIT if flash else 384*1024):
+            if len(body) > (gui_flash.LIMIT if flash else upload_limit or 384*1024):
                 raise HTTPException(413, 'Remote GUI request too large')
         extra = None
         try:
@@ -229,11 +230,18 @@ def install_remote_windows(app, api, *, client_factory=RemoteClient, relay_route
                 gui_flash.validate_envelope(target, request.method, len(body), mime, rid)
                 await gui_flash.validate_body(target, bytes(body), mime, rid)
                 extra = {'size': len(body), 'mime': mime, 'request_id': rid}
-            socket, metadata = await tunnel(window, 'flash' if flash else 'http', target,
+            if upload_limit:
+                if not body or request.headers.get('content-type', '').split(';')[0] != 'application/octet-stream':
+                    raise HTTPException(422, 'Select a serial file to send')
+                extra = {'size': len(body)}
+            mode = 'flash' if flash else 'uart_file' if upload_limit else 'http'
+            socket, metadata = await tunnel(window, mode, target,
                                             request.method, bytes(body), flash=extra)
         except HTTPException:
             raise
         except RequestValidationError:
+            if upload_limit:
+                raise HTTPException(422, 'Invalid remote serial upload') from None
             raise HTTPException(422, 'Invalid remote flash request. Use uploaded firmware files.') from None
         except Exception: raise HTTPException(410, 'Remote session lost; no local fallback or command replay') from None
         async def response_body():

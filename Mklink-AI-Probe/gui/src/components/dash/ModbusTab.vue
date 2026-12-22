@@ -127,7 +127,7 @@ import type { PortInfo } from '../../types/mklink'
 import { orderUartPorts, uartPortLabel } from '../../lib/uartPortOptions'
 import { tr } from '../../composables/useLanguage'
 import SetupHint from './SetupHint.vue'
-import { API_BASE } from '../../lib/runtimeEndpoint'
+import { API_BASE, IS_REMOTE } from '../../lib/runtimeEndpoint'
 import { BIT_FUNCTIONS, buildTransaction, DEFAULT_MODBUS_SETTINGS, FUNCTION_OPTIONS, loadModbusSettings, MODBUS_SETTINGS_KEY, READ_FUNCTIONS } from '../../lib/modbusWorkbench'
 
 interface TransactionResult { id: number; fc: number; slave?: number; start: number | null; values: Array<number | boolean>; duration_ms: number; and_mask?: number; or_mask?: number; write_start?: number }
@@ -135,7 +135,7 @@ interface LogEntry { event: string; timestamp: number; direction?: string; hex?:
 
 const toast = useToast()
 const { listUartPorts: fetchPorts } = useMklinkApi()
-const stored = loadModbusSettings(typeof localStorage === 'undefined' ? null : localStorage)
+const stored = loadModbusSettings(IS_REMOTE || typeof localStorage === 'undefined' ? null : localStorage)
 const settings = reactive({ ...DEFAULT_MODBUS_SETTINGS, ...stored })
 const ports = ref<PortInfo[]>([])
 const portsLoaded = ref(false), refreshingPorts = ref(false), connecting = ref(false), sending = ref(false)
@@ -168,7 +168,7 @@ const isBit = computed(() => BIT_FUNCTIONS.has(Number(settings.fc)))
 const isResultBit = computed(() => lastResult.value ? BIT_FUNCTIONS.has(Number(lastResult.value.fc)) : false)
 const maxQuantity = computed(() => [1, 2].includes(Number(settings.fc)) ? 2000 : 125)
 
-watch(settings, value => { if (typeof localStorage !== 'undefined') localStorage.setItem(MODBUS_SETTINGS_KEY, JSON.stringify(value)) }, { deep: true })
+watch(settings, value => { if (!IS_REMOTE && typeof localStorage !== 'undefined') localStorage.setItem(MODBUS_SETTINGS_KEY, JSON.stringify(value)) }, { deep: true })
 
 async function api(path: string, body?: unknown) {
   const response = await fetch(`${API_BASE}${path}`, body === undefined ? undefined : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })

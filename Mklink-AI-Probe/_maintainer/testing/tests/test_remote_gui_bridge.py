@@ -33,7 +33,15 @@ def test_existing_dashboard_requests_and_raw_streams_are_supported():
     assert allowed('/api/dash/superwatch/workspace','PUT')
     assert allowed('/api/symbols/catalog?offset=0&limit=500','GET')
     assert allowed('/ws/streams/rtt-terminal','GET',socket=True)
-    assert not allowed('/ws/streams/serial','GET',socket=True)
+    assert allowed('/ws/streams/serial','GET',socket=True)
+    assert allowed('/api/dash/modbus/stream', 'GET')
+    assert allowed('/api/dash/serial/file/upload?port=COM4&hex=false', 'POST')
+    assert allowed('/api/dash/serial/ymodem/start?port=COM4&filename=demo.bin', 'POST')
+    assert not allowed('/api/dash/serial/ymodem/start?port=COM4&filename=..%5Cdemo', 'POST')
+    assert not allowed('/api/dash/serial/status', 'POST')
+    assert not allowed('/api/dash/modbus/start', 'GET')
+    for op in ('file', 'ymodem/file', 'recording/start', 'recording/stop', 'exchange'):
+        assert not allowed('/api/dash/serial/' + op, 'POST')
 
 
 def test_runtime_identity_change_rejected_before_opening_upstream():
