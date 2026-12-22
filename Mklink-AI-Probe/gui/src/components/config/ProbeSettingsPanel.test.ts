@@ -218,10 +218,32 @@ it('rejects late identity results after an unplug and blocks remote targetless p
   await wrapper.setProps({ present: true, generation: 5, remote: true })
   finish(reply(props.settings)); await flushPromises()
   expect(wrapper.find(button('power-read')).exists()).toBe(false)
-  expect(wrapper.get(button('settings-identity')).attributes('disabled')).toBeDefined()
+  expect(wrapper.find(button('settings-identity')).exists()).toBe(false)
   expect(fetch).toHaveBeenCalledTimes(1)
 })
 
+it('reads a pinned remote V4 without changing power and clears samples on generation change', async () => {
+  const fetch = vi.fn().mockResolvedValue(reply({
+    voltage_mv: 3298, current_ma: 16, power_mw: 52.768, current_supported: true, sample_age_ms: 3,
+  }))
+  vi.stubGlobal('fetch', fetch)
+  const wrapper = mount(ProbeSettingsPanel, { props: {
+    ...props, remote: true, fieldControls: true, settings: { ...props.settings, product: 'V4' },
+  } })
+  expect(fetch).not.toHaveBeenCalled()
+  await wrapper.get(button('power-read')).trigger('click')
+  await flushPromises()
+  expect(fetch).toHaveBeenCalledTimes(1)
+  const [url, opts] = fetch.mock.calls[0]
+  expect(String(url)).toMatch(/\/api\/probe\/power-read$/)
+  expect(opts.body).toBe('{}')
+  expect(new Headers(opts.headers).get('X-MKLink-Device-Generation')).toBe('4')
+  expect(wrapper.get(button('power-result')).text()).toContain('3298 mV')
+  expect(wrapper.get(button('power-result')).text()).toContain('16 mA')
+  await wrapper.setProps({ generation: 5, fieldControls: false })
+  expect(wrapper.find(button('power-result')).exists()).toBe(false)
+  expect(wrapper.get(button('power-read')).attributes('disabled')).toBeDefined()
+})
 
 it('allows reads on a targetless serial-less device and blocks power writes and editing saved startup values', async () => {
   const fetch = vi.fn().mockResolvedValueOnce(reply({ ...props.settings, startup: true }))

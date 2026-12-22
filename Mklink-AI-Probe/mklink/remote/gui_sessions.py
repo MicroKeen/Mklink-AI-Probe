@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 from fastapi import APIRouter, HTTPException, Request, WebSocket
 from fastapi.responses import StreamingResponse
 from mklink.remote.gui_bridge import allowed, gui_connect
-from mklink.remote import gui_flash, gui_uart
+from mklink.remote import gui_flash, gui_settings, gui_uart
 from mklink.remote.protocol import PROTOCOL_VERSION, RequestValidationError
 from mklink.remote.client import RemoteClient
 from mklink.runtime_api import settle
@@ -241,6 +241,8 @@ def install_remote_windows(app, api, *, client_factory=RemoteClient, relay_route
                 raise HTTPException(413, 'Remote GUI request too large')
         extra = None
         try:
+            if (target, request.method) in gui_settings.ROUTES:
+                gui_settings.validate(target, request.method, bytes(body), window.identity['probe_id'])
             if flash:
                 mime = request.headers.get('content-type', '')
                 rid = request.headers.get('x-mklink-request-id', '')
@@ -257,6 +259,8 @@ def install_remote_windows(app, api, *, client_factory=RemoteClient, relay_route
         except HTTPException:
             raise
         except RequestValidationError:
+            if (target, request.method) in gui_settings.ROUTES:
+                raise HTTPException(422, 'Invalid remote settings request') from None
             if upload_limit:
                 raise HTTPException(422, 'Invalid remote serial upload') from None
             raise HTTPException(422, 'Invalid remote flash request. Use uploaded firmware files.') from None

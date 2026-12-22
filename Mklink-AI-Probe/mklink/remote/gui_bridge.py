@@ -6,7 +6,7 @@ import re
 from urllib.parse import urlsplit
 
 import httpx
-from mklink.remote import gui_flash, gui_uart
+from mklink.remote import gui_flash, gui_settings, gui_uart
 from mklink.remote.protocol import RequestValidationError, result_envelope
 
 # This is an application API boundary, never an arbitrary host/file proxy.
@@ -38,7 +38,7 @@ def gui_connect(url, **options):
 
 
 def allowed(path, method, *, socket=False):
-    if not isinstance(path, str) or len(path) > 4096:
+    if not isinstance(path, str) or not isinstance(method, str) or len(path) > 4096:
         return False
     parsed = urlsplit(path)
     route = parsed.path
@@ -46,6 +46,8 @@ def allowed(path, method, *, socket=False):
         return False
     if socket:
         return method == 'GET' and route in {f'/ws/streams/{name}' for name in STREAMS} and not parsed.query
+    if (path, method) in gui_settings.ROUTES:
+        return True
     if gui_uart.allowed(path, method):
         return True
     if method == 'GET' and route in READ_PATHS:
@@ -159,6 +161,8 @@ class GuiBridge:
                 try: body = base64.b64decode(encoded, validate=True)
                 except ValueError: raise RequestValidationError('Invalid remote GUI body') from None
                 headers['Content-Type'] = 'application/json'
+            if (path, method) in gui_settings.ROUTES:
+                gui_settings.validate(path, method, body, self.probe_id)
             if not await gui_uart.valid_ports(path, body):
                 await socket.send(json.dumps(result_envelope(
                     {'status': 422, 'content_type': 'application/json'}, request.request_id)))
@@ -167,6 +171,17 @@ class GuiBridge:
             self.uart.opening(path, headers)
             async with self._http_client().stream(method, f"http://127.0.0.1:{self.info['port']}{path}",
                                                   content=body, headers=headers) as response:
+                if response.is_success and (path, method) in gui_settings.ROUTES and path in (
+                        gui_settings.STATUS, gui_settings.CLOCK):
+                    data = json.loads(await response.aread())
+                    if path == gui_settings.STATUS:
+                        data = gui_settings.public_status(data, self.probe_id, self.device_generation)
+                    else:
+                        data = gui_settings.select(data, 'clock_interface swd_clock jtag_clock')
+                    await socket.send(json.dumps(result_envelope(
+                        {'status': 200, 'content_type': 'application/json'}, request.request_id)))
+                    await socket.send(json.dumps(data).encode())
+                    return
                 await socket.send(json.dumps(result_envelope({'status': response.status_code,
                     'content_type': response.headers.get('content-type', 'application/octet-stream')}, request.request_id)))
                 async for chunk in response.aiter_bytes():

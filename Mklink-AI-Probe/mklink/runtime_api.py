@@ -587,13 +587,16 @@ class RuntimeControl:
             raise HTTPException(422, f'Arguments must be an object of at most {argument_limit // 1024} KiB')
         return validate_arguments(capability, arguments)
 
-    async def invoke(self, method, path, arguments=None, *, session_id=None, sleep_notice=None, frontend_session=None, request_id=None):
+    async def invoke(self, method, path, arguments=None, *, session_id=None, sleep_notice=None, frontend_session=None,
+                     request_id=None, bound_device=None):
         if (method == 'POST' and path == '/api/device/read-memory' and session_id
                 and callable(getattr(self.app.state, 'shared_memory_read', None))):
             from mklink.runtime_memory import MemoryCall
             return await MemoryCall(self, arguments, session_id, sleep_notice).run()
         import httpx
         headers = {"X-Auth-Token": self.info["token"]}
+        if bound_device:
+            headers['X-MKLink-Probe'], headers['X-MKLink-Device-Generation'] = bound_device
         if frontend_session:
             headers['X-MKLink-Frontend-Session'] = frontend_session
         if request_id:

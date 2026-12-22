@@ -13,7 +13,7 @@ const router = createRouter({
     {
       path: '/config',
       name: 'config',
-      component: () => import('./views/ConfigView.vue'),
+      component: IS_REMOTE ? () => import('./views/RemoteConfigView.vue') : () => import('./views/ConfigView.vue'),
     },
     {
       path: '/dashboard',

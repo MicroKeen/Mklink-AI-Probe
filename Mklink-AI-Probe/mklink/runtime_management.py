@@ -4,7 +4,7 @@ from __future__ import annotations
 import time
 import secrets
 import json
-from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from starlette.routing import Mount
 from mklink.runtime_capabilities import STREAMS, LIFECYCLE_CAPABILITIES, CAPABILITIES
 
@@ -170,13 +170,20 @@ def install_management(app, control):
         return {'detached': True, 'device_closed': False}
 
     @api.post('/stop-acquisition')
-    async def stop_acquisition(body: dict):
+    async def stop_acquisition(body: dict, request: Request):
         stream = body.get('stream')
         capability = f'{stream}_stop'
         if capability not in LIFECYCLE_CAPABILITIES:
             raise HTTPException(422, 'Select a supported acquisition')
         confirm_idle(control, body, target=stream in STREAMS)
         method, path = CAPABILITIES[capability]
+        probe = request.headers.get('x-mklink-probe')
+        generation = request.headers.get('x-mklink-device-generation')
+        if probe or generation:
+            if (not probe or probe != control.info.get('probe_id') or
+                    generation != str(control.app.state.mklink_state.get('device_generation', 0))):
+                raise HTTPException(409, 'Probe connection changed')
+            return await control.invoke(method, path, bound_device=(probe, generation))
         return await control.invoke(method, path)
 
     @api.post('/release-device')

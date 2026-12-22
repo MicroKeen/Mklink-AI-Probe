@@ -47,7 +47,7 @@ _CAPABILITIES = {
     "probe.diagnostics": Capability(
         "probe.diagnostics",
         1,
-        ("probe.info",),
+        ("probe.info", "probe.presence", "probe.power"),
     ),
     "flash.online": Capability(
         "flash.online",
@@ -144,6 +144,8 @@ CAPABILITIES: Mapping[str, Capability] = MappingProxyType(_CAPABILITIES)
 _SCHEMAS = {
     "jobs.status": OperationSchema("runtime.jobs", ("job_id", "request_id")),
     "probe.info": OperationSchema("probe.diagnostics"),
+    "probe.presence": OperationSchema("probe.diagnostics", ("interface",)),
+    "probe.power": OperationSchema("probe.diagnostics"),
     "flash.program": OperationSchema(
         "flash.online",
         ("firmware", "target_part", "base_address", "board", "hpm_flash_cfg", "swd_clock",

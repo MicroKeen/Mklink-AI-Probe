@@ -1,12 +1,12 @@
 import { afterEach, expect, it, vi } from 'vitest'
 afterEach(() => { history.replaceState({}, '', '/'); vi.resetModules() })
-it('opens both flash pages without crossing into the local configuration or assistance pages', async () => {
+it('opens the dedicated remote configuration and flash pages but never local assistance', async () => {
   history.replaceState({}, '', '/?remote=probe-session#/dashboard')
   vi.resetModules()
   const { default: router } = await import('../router')
   for (const name of ['online-flash', 'offline-flash', 'config', 'remote-service']) {
     await router.push({ name })
-    expect(router.currentRoute.value.name).toBe(name.endsWith('-flash') ? name : 'dashboard')
+    expect(router.currentRoute.value.name).toBe(name === 'remote-service' ? 'dashboard' : name)
     expect(location.search).toBe('?remote=probe-session')
   }
   router.options.history.destroy()

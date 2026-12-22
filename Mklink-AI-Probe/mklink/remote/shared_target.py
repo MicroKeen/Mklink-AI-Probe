@@ -11,6 +11,7 @@ from mklink.remote.protocol import AgentOperationError, RequestValidationError
 
 
 OPERATIONS = frozenset({
+    'probe.presence', 'probe.power',
     'offline.deploy', 'jobs.status', 'probe.info', 'flash.program', 'flash.erase_chip', 'flash.erase_sector', 'target.reset',
     'target.halt', 'target.resume', 'target.step', 'breakpoint.set', 'breakpoint.clear',
     'breakpoint.clear_all', 'breakpoint.list', 'registers.core', 'memory.read', 'memory.regions',
@@ -187,6 +188,14 @@ class SharedTarget:
                 return self._client(client_id).call('read_memory_regions', {'regions': params['regions']})
             client = self._client(client_id)
             call = client.call
+            if operation == 'probe.presence':
+                if set(params) != {'interface'} or params['interface'] not in ('SWD', 'JTAG'):
+                    raise RequestValidationError('Select SWD or JTAG explicitly')
+                return call('probe_presence', params)
+            if operation == 'probe.power':
+                if params:
+                    raise RequestValidationError('probe.power accepts no parameters')
+                return call('power_read', {})
             if operation == 'probe.info':
                 status = call('device_status')
                 info = {'probe_id': self.info.get('probe_id'), 'runtime_instance_id': self.info.get('instance_id'), 'connected': status['connected'], 'idcode': int(status.get('idcode') or '0', 0),
