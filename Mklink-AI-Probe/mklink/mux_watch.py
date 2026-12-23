@@ -12,6 +12,17 @@ class PackedWatchSample(NamedTuple):
     break_before: int = 0
 
 
+class PackedWatchBatch(NamedTuple):
+    """One validated WATCH event, with the same extended clock as individual reads."""
+    timestamps: tuple[int, ...]
+    rows: tuple[tuple, ...]
+    break_before: int
+
+    @property
+    def timestamp_us(self):
+        return self.timestamps[0]
+
+
 class MuxWatchCapacityError(ValueError):
     """Configuration cannot fit the bounded multiplex sampler."""
 
@@ -66,6 +77,7 @@ class MuxWatchSession:
             raise MuxWatchCapacityError('Multiplex watch allows 15 regions of at most 128 bytes; select fewer/smaller variables')
         self._original_parts = self.parts
         self._batch_size = sum(n for _, _, n in self.parts)
+        self.batch_decoder = None  # Only the dashboard opts into event-sized batches.
         self._word_batch = 4 <= self._batch_size <= 64 and self._batch_size % 4 == 0
         if not math.isfinite(period) or period < 0:
             raise MuxWatchCapacityError('Multiplex watch period must be finite and nonnegative')
@@ -220,6 +232,13 @@ class MuxWatchSession:
                     raise RuntimeError('Invalid multiplex watch batch')
                 self._pending = []
                 self._read_failure_since = None
+                if packed and self.batch_decoder is not None:
+                    rows = self.batch_decoder(memoryview(event)[4:], stride)
+                    if rows is not None:
+                        timestamps = tuple(self._timestamp(row[0]) for row in rows)
+                        result.append(PackedWatchBatch(timestamps, rows, self._take_break()))
+                        continue
+                    # Preserve the per-row rejection and boundary rules for NaNs.
                 for offset in range(4, len(event), stride):
                     timestamp = struct.unpack_from('<I', event, offset)[0]
                     if packed:

@@ -142,11 +142,17 @@ class GuiBridge:
                     await socket.send(b'{"detail":"Remote flash request rejected. Check the probe and files."}')
                 return
             if mode == 'ws':
+                watch_flow = path == '/ws/streams/superwatch' and p.get('watch_flow') is True
                 if path == '/ws/streams/superwatch' and p.get('latest64') is True:
                     path += '?continuity=1&latest64=1'
+                if watch_flow:
+                    path += ('&' if '?' in path else '?') + 'watch_flow=1'
                 async with gui_connect(f"ws://127.0.0.1:{self.info['port']}{path}", extra_headers=headers,
                                    max_size=4*1024*1024, max_queue=4, compression=None) as upstream:
-                    await socket.send(json.dumps(result_envelope({'status': 101}, request.request_id)))
+                    reply = {'status': 101}
+                    if watch_flow:
+                        reply['watch_flow'] = True
+                    await socket.send(json.dumps(result_envelope(reply, request.request_id)))
                     await relay(socket, upstream)
                 return
             if mode == 'uart_file':

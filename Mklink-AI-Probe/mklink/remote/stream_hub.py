@@ -119,10 +119,10 @@ class StreamHub:
             with self._lock:
                 self._subscribe_callback = callback
 
-    def subscribe(self) -> asyncio.Queue:
+    def subscribe(self, *, jitter_batches: int = 0) -> asyncio.Queue:
         loop = self._running_loop()
         queue: _SubscriberQueue = _SubscriberQueue(
-            maxsize=self._max_batches_per_client
+            maxsize=max(self._max_batches_per_client, jitter_batches)
         )
         with self._lock:
             callback = self._subscribe_callback

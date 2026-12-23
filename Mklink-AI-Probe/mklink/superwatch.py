@@ -8,7 +8,10 @@ and compatibility APIs; they are never a SuperWatch sampling fallback.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from itertools import chain
+from operator import itemgetter
 import json
+import math
 import os
 import re
 import struct
@@ -121,6 +124,42 @@ class CompiledFrameDecoder:
                 if cursor == offset and len(formats) == len(channel_names):
                     self._word_unpack = struct.Struct("<" + "".join(formats)).unpack_from
         self._packed_complete = {f.channel_index for _, f in self._packed_fields} == set(range(len(channel_names)))
+
+    def batch_decoder(self):
+        """Decode whole validated MUX events. Keep channel order independent of wire order."""
+        if not self._packed_complete or not self.channel_names or self._packed_size > 64:
+            return None
+        # WATCH includes a uint32 timestamp before each concatenated set of regions.
+        layout = ["<I"]
+        cursor = 0
+        order = [0] * len(self.channel_names)
+        floating = False
+        for index, (pos, field) in enumerate(sorted(self._packed_fields, key=lambda pair: pair[0]), 1):
+            fmt = field.unpacker.format
+            if (pos < cursor or field.bit_mask is not None or field.size != field.unpacker.size
+                    or fmt not in ("<b", "<B", "<h", "<H", "<i", "<I", "<q", "<Q", "<f", "<d")):
+                return None
+            if pos > cursor:
+                layout.append(f"{pos - cursor}x")
+            layout.append(fmt[1])
+            order[field.channel_index] = index
+            floating |= fmt in ("<f", "<d")
+            cursor = pos + field.size
+        if cursor < self._packed_size:
+            layout.append(f"{self._packed_size - cursor}x")
+        unpacker = struct.Struct("".join(layout))
+        reorder = None if order == list(range(1, len(order)+1)) else itemgetter(0, *order)
+
+        def decode_batch(data, stride):
+            if stride != unpacker.size:
+                raise ValueError("WATCH event layout changed")
+            raw = unpacker.iter_unpack(data)
+            rows = tuple(map(reorder, raw)) if reorder else tuple(raw)
+            # Unusual values go through the existing individual rejection path.
+            if floating and not all(map(math.isfinite, chain.from_iterable(rows))):
+                return None
+            return rows
+        return decode_batch
 
     def decode(self, frame: dict | PackedWatchSample) -> list[float] | None:
         if isinstance(frame, PackedWatchSample):

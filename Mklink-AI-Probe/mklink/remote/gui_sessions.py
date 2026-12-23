@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 from fastapi import APIRouter, HTTPException, Request, WebSocket
 from fastapi.responses import StreamingResponse
 from mklink.remote.gui_bridge import allowed, gui_connect
-from mklink.remote import gui_flash, gui_settings, gui_uart
+from mklink.remote import gui_flash, gui_settings, gui_uart, watch_transport
 from mklink.remote.protocol import PROTOCOL_VERSION, RequestValidationError
 from mklink.remote.client import RemoteClient
 from mklink.runtime_api import settle
@@ -229,6 +229,7 @@ def install_remote_windows(app, api, *, client_factory=RemoteClient, relay_route
             await socket.send(json.dumps({'jsonrpc':'2.0','id':2,'method':'gui.tunnel',
                 'params':{'mode':mode,'path':path,'method':method,
                           **({'latest64': True} if latest64 else {}),
+                          **({'watch_flow': True} if mode == 'ws' and path == '/ws/streams/superwatch' else {}),
                           'instance_id':window.identity['runtime_instance_id'],
                           **(flash or {'body':base64.b64encode(body).decode('ascii')})}}))
             if flash:
@@ -321,19 +322,28 @@ def install_remote_windows(app, api, *, client_factory=RemoteClient, relay_route
             return
         socket = None
         window = None
+        delivery_failed = False
         try:
             window = get(key)
-            socket, _ = await tunnel(window, 'ws', target, latest64=(
+            socket, metadata = await tunnel(window, 'ws', target, latest64=(
                 stream == 'superwatch' and websocket.query_params.get('latest64') == '1'))
+            watch_flow = stream == 'superwatch' and metadata.get('watch_flow') is True
             await websocket.accept()
             async def send_remote():
                 while True:
                     message = await websocket.receive()
                     if message['type'] == 'websocket.disconnect': return
+                    if watch_flow: continue  # Receipts come only from the local delivery loop.
                     await socket.send(message.get('bytes') if message.get('bytes') is not None else message.get('text'))
             async def send_gui():
+                delivered = 0
                 async for message in socket:
-                    if isinstance(message, bytes): await websocket.send_bytes(message)
+                    if watch_flow:
+                        await websocket.send_bytes(watch_transport.unpack(message))
+                        delivered += 1
+                        if delivered % watch_transport.ACK_EVERY == 0:
+                            await socket.send(watch_transport.ACK)
+                    elif isinstance(message, bytes): await websocket.send_bytes(message)
                     else: await websocket.send_text(message)
             tasks = [asyncio.create_task(send_remote()), asyncio.create_task(send_gui())]
             try:
@@ -342,18 +352,21 @@ def install_remote_windows(app, api, *, client_factory=RemoteClient, relay_route
                 # Only a failed stream or a revoked route invalidates the window.
                 check_route(window)
                 for task in tasks:
-                    if task.done() and not task.cancelled() and task.exception() and window.live() is None:
-                        window.failed = True
+                    if task.done() and not task.cancelled() and task.exception():
+                        delivery_failed = True
+                        if window.live() is None:
+                            window.failed = True
             finally:
                 for task in tasks: task.cancel()
                 await asyncio.gather(*tasks, return_exceptions=True)
         except Exception:
+            delivery_failed = True
             if window and window.live() is None: window.failed = True
         finally:
             if socket:
                 window.sockets.discard(socket)
                 await socket.close()
-            try: await websocket.close(code=1000 if window and not window.failed else 1011)
+            try: await websocket.close(code=1000 if window and not window.failed and not delivery_failed else 1011)
             except RuntimeError: pass
 
     api.include_router(router)

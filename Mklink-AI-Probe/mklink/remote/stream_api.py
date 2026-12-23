@@ -14,6 +14,7 @@ import anyio
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
 from mklink.remote.stream_hub import StreamHub
+from mklink.remote import watch_transport
 from mklink.remote.stream_protocol import (
     Frame, StreamType, encode_frame, SUPERWATCH_CONTINUITY_FLOAT32,
     SUPERWATCH_CONTINUITY_HEADER, SUPERWATCH_TIMESTAMPED_FLOAT32, SUPERWATCH_LATEST_FLOAT64,
@@ -140,7 +141,16 @@ async def stream_websocket(
     # Snapshot the sequence before subscribe can enqueue retained metadata.
     # A peer may publish as soon as it sees READY, before send_bytes returns.
     ready_frame = _encoded_status_frame(stream_type, hub)
-    queue = hub.subscribe()
+    window = (watch_transport.WatchWindow() if stream_type == StreamType.SUPERWATCH
+              and websocket.query_params.get("watch_flow") == "1"
+              and websocket.headers.get("x-mklink-view-owner") == "remote-gui" else None)
+    queue = hub.subscribe(jitter_batches=watch_transport.JITTER_BATCHES) if window else hub.subscribe()
+
+    async def deliver(frame):
+        if window:
+            await window.reserve()
+            frame = watch_transport.pack(frame)
+        await websocket.send_bytes(frame)
 
     async def send_batches():
         next_status = time.monotonic() + HEARTBEAT_INTERVAL_SECONDS
@@ -153,7 +163,7 @@ async def stream_websocket(
                     queue.get(), timeout=HEARTBEAT_INTERVAL_SECONDS,
                 )
             except asyncio.TimeoutError:
-                await websocket.send_bytes(
+                await deliver(
                     _encoded_status_frame(stream_type, hub)
                 )
                 next_status = time.monotonic() + HEARTBEAT_INTERVAL_SECONDS
@@ -163,9 +173,9 @@ async def stream_websocket(
                     await websocket.close(code=1012, reason='Probe changed; subscribe again')
                     return
                 if time.monotonic() >= next_status:
-                    await websocket.send_bytes(_encoded_status_frame(stream_type, hub))
+                    await deliver(_encoded_status_frame(stream_type, hub))
                     next_status = time.monotonic() + HEARTBEAT_INTERVAL_SECONDS
-                await websocket.send_bytes(
+                await deliver(
                     _encoded_data_frame(stream_type, batch, continuity=(
                         stream_type == StreamType.SUPERWATCH and websocket.query_params.get('continuity') == '1'
                     ), latest64=(stream_type == StreamType.SUPERWATCH and websocket.query_params.get('latest64') == '1'))
@@ -180,11 +190,13 @@ async def stream_websocket(
             message = await websocket.receive()
             if message["type"] == "websocket.disconnect":
                 return
+            if window and message.get("bytes") == watch_transport.ACK:
+                window.acknowledge()
 
     try:
         # Keep CONTROL first on the wire and release the queue even if this
         # first send fails or is cancelled.
-        await websocket.send_bytes(ready_frame)
+        await deliver(ready_frame)
         async with anyio.create_task_group() as tasks:
             tasks.start_soon(send_batches)
             try:
@@ -195,6 +207,11 @@ async def stream_websocket(
         pass
     except Exception as exc:
         logger.debug("Binary stream WebSocket closed: %s", exc)
+        if window:
+            try:
+                await websocket.close(code=1011, reason="SuperWatch delivery interrupted")
+            except (RuntimeError, WebSocketDisconnect, OSError):
+                pass
     finally:
         hub.unsubscribe(queue)
 
