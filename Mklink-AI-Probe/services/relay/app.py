@@ -12,7 +12,7 @@ from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException
 
 from . import mail
-from .bandwidth import PAIR_KIB
+from .bandwidth import MAX_ROOMS, PAIR_KIB
 from .gateway import Hub, Peer
 from .store import Store, StoreError, normalize_email
 
@@ -173,7 +173,10 @@ async def _link(ws, hub):
     peer = Peer(ws, {}, "")
     reason = "stopped"
     try:
-        _check_client(ws, hub, "link", 60, 180)
+        # The local reverse proxy is a single socket address for all clients.
+        # Leave room for two handshakes per pair plus reconnects. Login,
+        # admission and the global attempt budget remain independently bounded.
+        _check_client(ws, hub, "link", max(60, 2 * hub.limit + MAX_HANDSHAKES), 180)
         if hub.handshakes >= MAX_HANDSHAKES:
             raise StoreError("capacity")
         hub.handshakes += 1
@@ -207,7 +210,7 @@ async def _link(ws, hub):
 
 
 def create_app(database: Path, limit=10, *, egress_mbps=0) -> FastAPI:
-    if type(limit) is not int or not 1 <= limit <= 10:
+    if type(limit) is not int or not 1 <= limit <= MAX_ROOMS:
         raise ValueError("invalid_limit")
     if type(egress_mbps) is not int or not 0 <= egress_mbps <= 200:
         raise ValueError("invalid_egress")

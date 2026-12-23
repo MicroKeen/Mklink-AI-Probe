@@ -6,6 +6,7 @@ import time
 from pathlib import Path
 
 KIB = 1024
+MAX_ROOMS = 50
 PAIR_KIB = 5120
 MIN_FRAME_COST = 8 * KIB  # Also bound tiny-frame and durable receipt rates.
 

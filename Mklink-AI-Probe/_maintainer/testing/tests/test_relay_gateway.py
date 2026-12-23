@@ -635,11 +635,13 @@ def test_cli_is_loopback_only_and_admin_command_preserves_active_sessions(
 
     monkeypatch.setattr(uvicorn, "run", run)
     with pytest.raises(SystemExit):
-        main(args + ["serve", "--limit", "11"])
+        main(args + ["serve", "--limit", "51"])
     assert not options
     main(args + ["serve"])
     assert options["host"] == "127.0.0.1" and options["port"] == 29460 and options["workers"] == 1
     assert not options["proxy_headers"] and not options["access_log"]
     assert options["limit_concurrency"] == 64 and options["backlog"] == 64
+    main(args + ["serve", "--limit", "50", "--egress-mbps", "180"])
+    assert options["limit_concurrency"] == 128
     assert not options["ws_per_message_deflate"]
     assert options["ws_max_size"] == 20 * 1024 and options["ws_max_queue"] == 4
