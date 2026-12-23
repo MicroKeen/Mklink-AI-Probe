@@ -1,6 +1,7 @@
 """Exercise the relay at the ASGI boundary, without SMTP, TCP or a probe."""
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import shutil
 import time
@@ -12,7 +13,7 @@ import uvicorn
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
-from services.relay import app, gateway, mail
+from services.relay import app, bandwidth, gateway, mail
 from services.relay.__main__ import main
 from services.relay.store import Store
 
@@ -491,6 +492,86 @@ def test_control_bandwidth_budget_is_independent_and_refills(client, monkeypatch
         engineer.send_bytes(_frame(6, b"x"))
         _closed(engineer, "rate_limited")
         _closed(site, "rate_limited")
+
+
+def test_high_speed_window_and_both_direction_accounting(tmp_path, accounts):
+    path, tokens = accounts
+    db = tmp_path / "fast.db"
+    shutil.copyfile(path, db)
+    with TestClient(app.create_app(db, egress_mbps=180)) as api:
+        api.tokens = tokens
+        with _paired(api) as (site, engineer):
+            for ws in (site, engineer):
+                assert (b"x-mklink-pair-kib", b"5120") in ws.extra_headers
+            for seq in range(1, 25):
+                frame = _frame(seq, bytes(16384))
+                site.send_bytes(frame)
+                assert engineer.receive_bytes() == frame
+            for seq in (8, 16, 16, 24):
+                engineer.send_json(dict(op="ack_batch", seq=seq, count=8))
+            _signal(engineer, site)
+            engineer.send_bytes(_frame(1))
+            assert site.receive_bytes() == _frame(1)
+            site.send_json(dict(op="ack", seq=1))
+            _signal(site, engineer)
+        assert api.get("/v1/usage", headers=_auth(api, ENGINEER)).json()["today"]["attributed"] == 24 * 16384 + 4
+
+
+@pytest.mark.parametrize("count,reason", [(2, "sequence_gap"), (9, "invalid_record"), (True, "invalid_record")])
+def test_batch_ack_cannot_skip_or_invent_bytes(client, count, reason):
+    client.app.state.hub.egress = bandwidth.Egress(180)
+    with _paired(client) as (site, engineer):
+        for seq in range(1, 4):
+            site.send_bytes(_frame(seq))
+            assert engineer.receive_bytes() == _frame(seq)
+        engineer.send_json(dict(op="ack_batch", seq=3, count=count))
+        _closed(engineer, reason)
+    assert client.get("/v1/usage", headers=_auth(client, ENGINEER)).json()["today"]["attributed"] == 0
+
+
+@pytest.mark.parametrize("value", [-1, 201, True, 20.5])
+def test_invalid_ceiling_before_database_open(tmp_path, value):
+    path = tmp_path / "absent.db"
+    with pytest.raises(ValueError, match="invalid_egress"):
+        app.create_app(path, egress_mbps=value)
+    assert not path.exists()
+
+
+def test_egress_yields_to_other_traffic_then_recovers(monkeypatch):
+    tx = iter([0, 20000000, 20000000, None])
+    monkeypatch.setattr(bandwidth, "tx_bytes", lambda: next(tx))
+    shaper = bandwidth.Egress(180)
+    shaper.sent = 1000000
+    shaper._sample(shaper.sample_at + 1)
+    assert shaper.rate == 3500000
+    shaper._sample(shaper.sample_at + 1)
+    assert shaper.rate == 3500000 + shaper.ceiling / 8
+    shaper._sample(shaper.sample_at + 1)
+    assert shaper.rate == 1000000
+
+
+def test_fair_queue_shared_between_directions_and_cancelled_waits(monkeypatch):
+    async def run():
+        monkeypatch.setattr(bandwidth, "tx_bytes", lambda: 0)
+        shaper = bandwidth.Egress(1)
+        # Freeze credits until both directions of one pair and a second
+        # pair are queued. The second pair should get the first equal turn.
+        shaper.updated = time.monotonic() + 60
+        busy, fresh = bandwidth.Pair(), bandwidth.Pair()
+        tasks = [asyncio.create_task(shaper.acquire(pair, 16384)) for pair in (busy, busy, fresh)]
+        await asyncio.sleep(0)
+        assert len(shaper.waiting) == 3 and busy.finish == 32768
+        shaper.timer.cancel()
+        shaper.updated = time.monotonic()
+        shaper.credit = 32768
+        shaper._pump()
+        await asyncio.sleep(0)
+        assert [t.done() for t in tasks] == [True, False, True]
+        tasks[1].cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        assert not shaper.waiting and shaper.timer is None
+
+    asyncio.run(run())
 
 
 def test_control_pending_window_is_bounded(client):

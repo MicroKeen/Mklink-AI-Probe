@@ -358,9 +358,10 @@ class Store:
         except sqlite3.IntegrityError:
             raise StoreError("invalid_session") from None
 
-    def record(self, sid: str, direction: str, seq: int, size: int) -> bool:
-        """Acknowledge one contiguous payload. Replayed receipts add zero bytes."""
+    def record(self, sid: str, direction: str, seq: int, size: int, *, count: int = 1) -> bool:
+        """Acknowledge contiguous payloads atomically. Replayed receipts add zero bytes."""
         if (direction not in ("to_site", "to_engineer") or type(seq) is not int
+                or type(count) is not int or not 1 <= count <= 8
                 or not 0 < seq < 2**63 or type(size) is not int or not 0 <= size < 2**31):
             raise StoreError("invalid_record")
         with self._write() as db:
@@ -376,7 +377,7 @@ class Store:
                 return False
             if session["ended_at"] is not None:
                 raise StoreError("invalid_session")
-            if seq != last + 1:
+            if seq != last + count:
                 raise StoreError("sequence_gap")
             db.execute(
                 """INSERT INTO usage_daily VALUES(?,?,?,?,?)

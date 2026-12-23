@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 
 from fastapi import WebSocket
 
+from .bandwidth import Egress, Pair
 from .store import StoreError
 
 MAX_PAYLOAD = 16 * 1024
@@ -85,18 +86,18 @@ class Direction:
         self.last_sent = self.confirmed = 0
         self.pending.clear()
 
-    def reserve(self, frame):
+    def reserve(self, frame, *, paced=False):
         size = len(frame) - HEADER_SIZE - TAG_SIZE
         seq = int.from_bytes(frame[:HEADER_SIZE], "big")
-        if not 0 < size <= MAX_PAYLOAD or seq != self.last_sent + 1 or len(self.pending) >= MAX_PENDING:
+        if not 0 < size <= MAX_PAYLOAD or seq != self.last_sent + 1 or len(self.pending) >= (128 if paced else MAX_PENDING):
             raise StoreError("invalid_record")
         now = time.monotonic()
-        # A one-second burst covers short RPC batches in each direction.
-        refill = (now - self.updated) * CONTROL_BYTES_PER_SECOND
-        self.budget = min(CONTROL_BYTES_PER_SECOND, self.budget + refill) - size
-        self.updated = now
-        if self.budget < 0:
-            raise StoreError("rate_limited")
+        if not paced:
+            refill = (now - self.updated) * CONTROL_BYTES_PER_SECOND
+            self.budget = min(CONTROL_BYTES_PER_SECOND, self.budget + refill) - size
+            self.updated = now
+            if self.budget < 0:
+                raise StoreError("rate_limited")
         self.pending[seq] = (size, now)
         self.last_sent = seq
 
@@ -112,6 +113,7 @@ class Room:
     phase: str = "sharing"
     to_engineer: Direction = field(default_factory=Direction)
     to_site: Direction = field(default_factory=Direction)
+    bandwidth: Pair = field(default_factory=Pair)
     lan_only: bool = False
     guard: asyncio.Lock = field(default_factory=asyncio.Lock)
     generation: int = 0
@@ -138,9 +140,10 @@ def hex32(value):
 
 
 class Hub:
-    def __init__(self, store, limit=10):
+    def __init__(self, store, limit=10, egress_mbps=0):
         self.store = store
         self.limit = limit
+        self.egress = Egress(egress_mbps) if egress_mbps else None
         self.invites = {}
         self.members = {}
         self.rates = Rates()
@@ -185,6 +188,15 @@ class Hub:
 
     async def handle(self, peer, frame):
         room = peer.room
+        # Never block ACK, stop or resume processing behind the traffic shaper.
+        # Recheck membership and phase under the lock after waiting.
+        if isinstance(frame, bytes) and self.egress:
+            if peer.retired or room.phase != "active" or room.lan_only:
+                raise StoreError("invalid_state")
+            size = len(frame) - HEADER_SIZE - TAG_SIZE
+            if not 0 < size <= MAX_PAYLOAD:
+                raise StoreError("invalid_record")
+            await self.egress.acquire(room.bandwidth, size)
         async with room.guard:
             if peer.retired or room.phase in ("closed", "paused") or room.deadline <= time.time():
                 raise StoreError("expired")
@@ -193,9 +205,10 @@ class Hub:
             if isinstance(frame, bytes):
                 if room.phase != "active" or room.lan_only:
                     raise StoreError("invalid_state")
-                self.rates.check(("frames", room.sid, site), CONTROL_FRAMES_PER_SECOND, 1)
+                if not self.egress:
+                    self.rates.check(("frames", room.sid, site), CONTROL_FRAMES_PER_SECOND, 1)
                 flow = room.to_engineer if site else room.to_site
-                flow.reserve(frame)
+                flow.reserve(frame, paced=self.egress is not None)
                 await other.send(frame)
                 return
             if not isinstance(frame, dict):
@@ -235,19 +248,25 @@ class Hub:
                     raise StoreError("rate_limited")
                 peer.signals += 1
                 await other.send(dict(op="signal", data=data))
-            elif op == "ack" and room.phase == "active":
+            elif (op == "ack" or (op == "ack_batch" and self.egress)) and room.phase == "active":
                 # ACKs only apply to the direction received by this peer.
                 flow = room.to_site if site else room.to_engineer
                 direction = "to_site" if site else "to_engineer"
                 seq = frame.get("seq")
+                count = frame.get("count") if op == "ack_batch" else 1
+                if type(count) is not int or not 1 <= count <= 8:
+                    raise StoreError("invalid_record")
                 if type(seq) is not int or not 1 <= seq <= flow.last_sent:
                     raise StoreError("invalid_record")
                 if seq <= flow.confirmed:
                     return
-                if seq != flow.confirmed + 1:
+                if seq != flow.confirmed + count:
                     raise StoreError("sequence_gap")
-                await asyncio.to_thread(self.store.record, room.sid, direction, flow.offset + seq, flow.pending[seq][0])
-                del flow.pending[seq]
+                records = range(flow.confirmed + 1, seq + 1)
+                size = sum(flow.pending[i][0] for i in records)
+                await asyncio.to_thread(self.store.record, room.sid, direction, flow.offset + seq, size, count=count)
+                for i in records:
+                    del flow.pending[i]
                 flow.confirmed = seq
             elif peer is room.site and op == "reject" and room.phase == "pending":
                 raise StoreError("rejected")

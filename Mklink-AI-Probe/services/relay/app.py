@@ -12,6 +12,7 @@ from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException
 
 from . import mail
+from .bandwidth import PAIR_KIB
 from .gateway import Hub, Peer
 from .store import Store, StoreError, normalize_email
 
@@ -40,6 +41,7 @@ _CONTROL_FIELDS = {
     "approve": {"op"},
     "reject": {"op"},
     "ack": {"op", "seq"},
+    "ack_batch": {"op", "seq", "count"},
     "arm": {"op", "ticket"},
     "signal": {"op", "data"},
 }
@@ -159,9 +161,9 @@ async def _stream(hub, peer):
             continue
         frame = _frame(message)
         if isinstance(frame, dict):
-            if frame["op"] == "ack":
+            if frame["op"] in ("ack", "ack_batch"):
                 # ACKs can arrive in a burst, independently of local commands.
-                hub.rates.check(("acks", peer.user["id"]), 96, 1)
+                hub.rates.check(("acks", peer.user["id"]), 896 if hub.egress else 96, 1)
             else:
                 hub.rates.check(("control", peer.user["id"]), 24, 1)
         await hub.handle(peer, frame)
@@ -176,7 +178,10 @@ async def _link(ws, hub):
             raise StoreError("capacity")
         hub.handshakes += 1
         try:
-            await ws.accept(headers=[(b"x-mklink-relay", b"2"), (b"x-mklink-resume", b"1")])
+            headers = [(b"x-mklink-relay", b"2"), (b"x-mklink-resume", b"1")]
+            if hub.egress:
+                headers.append((b"x-mklink-pair-kib", str(PAIR_KIB).encode("ascii")))
+            await ws.accept(headers=headers)
             hello = _frame(await asyncio.wait_for(ws.receive(), timeout=HELLO_TIMEOUT), hello=True)
             token = hello.pop("token")
             user = await asyncio.to_thread(hub.store.user, token)
@@ -201,16 +206,18 @@ async def _link(ws, hub):
         await hub.leave(peer, reason)
 
 
-def create_app(database: Path, limit=10) -> FastAPI:
+def create_app(database: Path, limit=10, *, egress_mbps=0) -> FastAPI:
     if type(limit) is not int or not 1 <= limit <= 10:
         raise ValueError("invalid_limit")
+    if type(egress_mbps) is not int or not 0 <= egress_mbps <= 200:
+        raise ValueError("invalid_egress")
     store = Store(database)
     try:
         store.recover_sessions()
     except Exception:
         store.close()
         raise
-    hub = Hub(store, limit)
+    hub = Hub(store, limit, egress_mbps)
 
     @asynccontextmanager
     async def lifespan(app):

@@ -28,6 +28,7 @@ class ControlSession:
         self.ready = False
         self._notify_stop = False
         self._next_send = 0
+        self._high_speed = False
         self._incoming = bytearray()
 
     async def _tell(self, **fields):
@@ -98,6 +99,8 @@ class ControlSession:
         await self._ready(route)
 
     async def _ready(self, route):
+        self._high_speed = (route == "relay" and
+                            self.link.ws.response_headers.get("X-MKLink-Pair-KiB") == "5120")
         self.link.check()
         if not self.link.site and route == "relay":
             self.agent.receipts = self.link.receipts
@@ -120,6 +123,19 @@ class ControlSession:
         if self.ready and not self.link.ws.closed:
             self.agent.check()
 
+    async def _pace(self, size):
+        now = time.monotonic()
+        if self._high_speed:
+            # Allow up to 25 ms of catch-up for timer jitter. The gateway
+            # shares 5 MiB/s across both directions and shapes all rooms.
+            start = max(self._next_send, now - 0.025)
+            self._next_send = start + max(1 / 448, size / (4096 * 1024))
+            if self._next_send > now:
+                await asyncio.sleep(self._next_send - now)
+        else:
+            await asyncio.sleep(max(0, self._next_send - now))
+            self._next_send = time.monotonic() + max(1 / 40, size / 49152)
+
     async def send(self, frame):
         """One message at a time, serialized by the agent. One outstanding path."""
         require(self.ready and 0 < len(frame) <= _MAX)
@@ -128,8 +144,7 @@ class ControlSession:
             data = bytes([int(offset + len(part) == len(frame))]) + part
             if not self.socket:
                 # Pace both tiny RPCs and large transfers below gateway limits.
-                await asyncio.sleep(max(0, self._next_send - time.monotonic()))
-                self._next_send = time.monotonic() + max(1 / 40, len(data) / 49152)
+                await self._pace(len(data))
             self.link.check()
             self.agent.check()
             require(self.ready)
@@ -167,6 +182,7 @@ class ControlSession:
         return packet
 
     async def _receive(self):
+        unconfirmed = 0
         while True:
             if self.socket:
                 reader = self.socket[0]
@@ -185,8 +201,17 @@ class ControlSession:
                 self._incoming.clear()
                 await self.agent.receive(message)
             if not self.socket:
+                # Coalesce contiguous fragments, never across a message or
+                # transport boundary. A small RPC is acknowledged immediately.
+                unconfirmed += 1
+                if self._high_speed and not data[0] and unconfirmed < 8:
+                    continue
                 try:
-                    await self.link.send("ack", seq=seq)
+                    if unconfirmed > 1:
+                        await self.link.send("ack_batch", seq=seq, count=unconfirmed)
+                    else:
+                        await self.link.send("ack", seq=seq)
+                    unconfirmed = 0
                 except ConnectionClosed as exc:
                     self.interruption = "relay_lost"
                     self.link.classify_close(exc)
