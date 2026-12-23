@@ -14,6 +14,10 @@ from .relay_agent import RelayAgent
 from .relay_protocol import RelayError, require
 
 _CHUNK = 16384
+# Leave room for the authenticated record and masked WebSocket envelope
+# inside a single TLS record. A full 16 KiB payload spills a tiny tail onto
+# the next record, stalling sustained transfers on some CONNECT routes.
+_RELAY_SEND_CHUNK = _CHUNK - 512
 _MAX = 16 * 1024 * 1024
 
 
@@ -139,8 +143,9 @@ class ControlSession:
     async def send(self, frame):
         """One message at a time, serialized by the agent. One outstanding path."""
         require(self.ready and 0 < len(frame) <= _MAX)
-        for offset in range(0, len(frame), _CHUNK - 1):
-            part = frame[offset:offset + _CHUNK - 1]
+        payload_size = (_RELAY_SEND_CHUNK if self._high_speed and not self.socket else _CHUNK) - 1
+        for offset in range(0, len(frame), payload_size):
+            part = frame[offset:offset + payload_size]
             data = bytes([int(offset + len(part) == len(frame))]) + part
             if not self.socket:
                 # Pace both tiny RPCs and large transfers below gateway limits.

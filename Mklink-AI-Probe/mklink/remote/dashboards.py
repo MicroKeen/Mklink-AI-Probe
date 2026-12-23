@@ -1964,6 +1964,7 @@ class SuperWatchStreamManager:
         self._collecting = threading.Event()
         self._stop_event = threading.Event()
         self._interval = 0.001  # 1ms default
+        self._fastest = False
         self._device = None
         self._runtime = None
         self._catalog_lock = threading.Lock()
@@ -2264,7 +2265,11 @@ class SuperWatchStreamManager:
     def _validate_scalar_edit_locked(self, items):
         self._validate_sampling_layout_locked(self._array_snapshot, items)
 
-    def start(self, device) -> None:
+    @property
+    def fastest(self) -> bool:
+        return self._fastest
+
+    def start(self, device, *, fastest=False) -> None:
         catalog = getattr(device, "symbol_catalog", None)
         if catalog is not None and catalog.is_stale():
             raise RuntimeError("AXF content changed; reparse symbols before collecting")
@@ -2307,6 +2312,7 @@ class SuperWatchStreamManager:
         self._running = True
         with self._read_lock:
             self._flush_binary_batch_locked()
+            self._fastest = fastest
             self._origin_us = None
             self._layout_boundary_pending = False
             self._write_event_seq = 0
@@ -2333,6 +2339,7 @@ class SuperWatchStreamManager:
                                 runtime = None
                             config_generation = self._config_generation
                             origin_us = self._origin_us
+                            fastest_mode, period = self._fastest, self._interval
                         else:
                             runtime = None
                     if runtime is None:
@@ -2362,7 +2369,8 @@ class SuperWatchStreamManager:
                         decoder = compile_frame_decoder(items, dump_blocks)
                         scalar_count = len(scalar_items)
                         session = DumpMemoryStreamSession(
-                            bridge, region_pairs, self._interval,
+                            bridge, region_pairs, 0 if fastest_mode else period,
+                            **({"fastest": True} if fastest_mode else {}),
                             write_ranges=self._live_write_ranges,
                             wait_after_sample=True,
                         )
@@ -3068,7 +3076,8 @@ class SuperWatchStreamManager:
                     self._layout_boundary_pending = True
                 self._metadata_version += 1
                 self._config_generation += 1
-            payload = encode_superwatch_metadata(self._metadata_version, channels, sample_period_ms=self._interval * 1000,
+            payload = encode_superwatch_metadata(self._metadata_version, channels,
+                sample_period_ms=None if self._fastest else self._interval * 1000,
                 continues_from=self._metadata_version - 1 if changed and continuation else None)
             self._published_metadata_signature = signature
             self._metadata_cache = (
@@ -3232,7 +3241,7 @@ class SuperWatchStreamManager:
             self._pending_sample_count >= self._batch_samples
             or estimated_bytes >= self._batch_bytes
             or elapsed >= self._batch_max_latency
-            or self._interval >= self._batch_max_latency
+            or (not self._fastest and self._interval >= self._batch_max_latency)
         )
 
     def _flush_binary_batch_if_due(self) -> bool:
@@ -3364,6 +3373,7 @@ class SuperWatchStreamManager:
     def set_interval(self, interval: float) -> float:
         normalized = normalize_superwatch_interval(interval)
         with self._read_lock:
+            self._fastest = False
             self._interval = normalized
             if self._running:
                 self._rebuild_metadata_cache_locked(publish=True)
@@ -3387,6 +3397,7 @@ class SuperWatchStreamManager:
         return {
             "state": state,
             "target_read_interrupted": interrupted,
+            "fastest": self._fastest and self._running,
             "interval": self._interval,
             "error": self._error,
             "items": json.loads(snapshot_json),

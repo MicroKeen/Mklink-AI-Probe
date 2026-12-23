@@ -153,3 +153,25 @@ def test_remote_jitter_queue_absorbs_pause_without_delaying_local_or_growing_unb
         assert hub.stats().dropped_items == 4096
         hub.unsubscribe(remote)
     asyncio.run(scenario())
+
+
+def test_paced_relay_leaves_tls_headroom_and_preserves_end_of_message():
+    from mklink.remote.relay_control import ControlSession
+
+    async def scenario():
+        parts = []
+        async def send(packet):
+            parts.append(packet)
+        async def pace(size):
+            assert size < 16384
+        channel = SimpleNamespace(
+            _high_speed=True, socket=None, _pace=pace, ready=True, transport='relay',
+            keys=SimpleNamespace(pack=lambda route, data: data),
+            link=SimpleNamespace(check=lambda: None, ws=SimpleNamespace(send=send)),
+            agent=SimpleNamespace(check=lambda: None))
+        original = bytes(range(256))*270
+        await ControlSession.send(channel, original)
+        assert all(len(p) + 24 + 8 <= 16384 for p in parts)
+        assert [p[0] for p in parts] == [0]*(len(parts)-1)+[1]
+        assert b''.join(p[1:] for p in parts) == original
+    asyncio.run(scenario())

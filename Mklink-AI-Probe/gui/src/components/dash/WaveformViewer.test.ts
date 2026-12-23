@@ -3442,6 +3442,21 @@ describe('VOFA viewer hot path source guard', () => {
     } finally { runtime.cleanup(); vi.unstubAllGlobals() }
   })
 
+  it('starts fastest sampling explicitly without sending a saved or zero interval', async () => {
+    const requests = vi.fn(async (_url: any, _options?: RequestInit) => ({
+      ok: true, json: async () => ({ state: 'stopped', interval: 0.001, items: [] }),
+    }))
+    const runtime = await loadRttViewerRuntime('SuperWatch', 4, requests as typeof fetch)
+    try {
+      await flushPromises()
+      document.getElementById('btn-fastest')!.click()
+      await flushPromises()
+      const start = requests.mock.calls.find(([url]) => String(url).endsWith('/start'))!
+      expect(JSON.parse(String(start[1]!.body))).toEqual({ fastest: true })
+      expect((document.getElementById('interval-input') as HTMLInputElement).value).toBe('0.001')
+    } finally { runtime.cleanup() }
+  })
+
   it('routes SuperWatch sample-log export through the desktop save bridge', async () => {
     const runtime = await loadRttViewerRuntime('SuperWatch')
     const nativeSave = vi.fn().mockResolvedValue(true)

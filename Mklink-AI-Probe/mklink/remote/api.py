@@ -3398,7 +3398,10 @@ def create_app(
     async def superwatch_start(
         interval: float | None = Body(None, embed=True, ge=SUPERWATCH_MIN_INTERVAL, le=60),
         profile: str | None = Body(None),
+        fastest: bool = Body(False, strict=True),
     ):
+        if fastest is True and interval is not None:
+            raise HTTPException(422, 'Choose fastest sampling or a fixed interval')
         if not get_managers()["superwatch"].running:
             await verify_profile_target(_state.get("device"))
         if not _state["device"] or not _state["device"].connected:
@@ -3410,19 +3413,26 @@ def create_app(
         # This callback is also retained for exclusive-operation resume, so the
         # initial preference must be applied only once, not on later resumes.
         pending_interval = interval
+        pending_fastest = fastest is True
         profile_error = None
-        if pending_interval is None and watch_profile.path and watch_profile.raw is not None:
+        if not pending_fastest and pending_interval is None and watch_profile.path and watch_profile.raw is not None:
             pending_interval = watch_profile.section('viewer')['viewer']['interval']
 
         def start_requested():
-            nonlocal pending_interval, profile_error
+            nonlocal pending_interval, pending_fastest, profile_error
             if isinstance(profile, str) and profile != str(watch_profile.path or ''):
                 raise HTTPException(409, 'The active AXF/ELF changed; reload settings')
             save_requested_interval = interval is not None and pending_interval is not None
             if pending_interval is not None:
                 sw.set_interval(pending_interval)
                 pending_interval = None
-            sw.start(_state["device"])
+            # Exclusive operations may resume the producer through this callback.
+            # An interval applied while live must remain in effect on resume.
+            if pending_fastest is True or (pending_fastest is None and sw.fastest):
+                sw.start(_state["device"], fastest=True)
+            else:
+                sw.start(_state["device"])
+            pending_fastest = None
             if save_requested_interval and watch_profile.path:
                 try:
                     watch_profile.save_interval(sw.get_status()['interval'])

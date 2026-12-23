@@ -1011,6 +1011,7 @@ var IS_BINARY_WAVEFORM_MODE = IS_VOFA_MODE || IS_SUPERWATCH_MODE;
 var collectionState = 'stopped';
 var acquisitionState = 'stopped';
 var currentInterval = IS_SUPERWATCH_MODE ? 0.001 : 0;
+var fastestActive = false;
 var intervalInput = document.getElementById('interval-input');
 var intervalError = document.getElementById('interval-error');
 function setIntervalError(invalid) {
@@ -1186,6 +1187,7 @@ function syncDashboardStatus(d) {
   var nextState = d.state;
   if (!nextState && d.running !== undefined) nextState = d.running ? 'running' : 'stopped';
   if (nextState) acquisitionState = nextState;
+  if (IS_SUPERWATCH_MODE && typeof d.fastest === 'boolean') fastestActive = d.fastest;
   if ((nextState === 'running' || nextState === 'paused') && restoredInterval !== null) {
     // A live shared acquisition owns its interval; opening a view must not change it.
     restoredInterval = null;
@@ -1229,7 +1231,13 @@ function updateCollectionUI(state) {
   var badge = document.getElementById('collection-status-badge');
   var connStatus = document.getElementById('conn-status');
 
-  btnStart.classList.toggle('active', state === 'running');
+  var btnFastest = document.getElementById('btn-fastest');
+  if (state === 'stopped') fastestActive = false;
+  btnStart.classList.toggle('active', state === 'running' && !fastestActive);
+  if (btnFastest) {
+    btnFastest.disabled = state !== 'stopped' || CONFIG.deviceConnected === false;
+    btnFastest.classList.toggle('active', fastestActive);
+  }
   btnPause.classList.toggle('active', state === 'paused');
   var pauseLabel = state === 'paused' ? 'resume' : 'pause';
   if (CONFIG.workbenchCapture) pauseLabel += '_display';
@@ -1316,7 +1324,11 @@ function startCollection(context) {
     });
   }
   // The backend applies this only inside its shared start transaction.
-  if (IS_SUPERWATCH_MODE && restoredInterval !== null) {
+  var fastest = IS_SUPERWATCH_MODE && context && context.fastest === true;
+  if (fastest) {
+    opts.headers = {'Content-Type': 'application/json'};
+    opts.body = JSON.stringify(withWatchProfile({fastest: true}));
+  } else if (IS_SUPERWATCH_MODE && restoredInterval !== null) {
     opts.headers = {'Content-Type': 'application/json'};
     opts.body = JSON.stringify(withWatchProfile({interval: restoredInterval}));
   }
@@ -1328,7 +1340,8 @@ function startCollection(context) {
       });
     })
     .then(function(d){
-      if (IS_SUPERWATCH_MODE && restoredInterval !== null) {
+      if (fastest) fastestActive = true;
+      if (!fastest && IS_SUPERWATCH_MODE && restoredInterval !== null) {
         restoredInterval = null;
         intervalDirty = false;
         if (Number(d.interval) > 0) syncIntervalFromServer(d.interval);
@@ -1361,6 +1374,9 @@ function startCollection(context) {
     });
 }
 document.getElementById('btn-start').addEventListener('click', function() { startCollection().catch(function() {}); });
+if (IS_SUPERWATCH_MODE) document.getElementById('btn-fastest')?.addEventListener('click', function() {
+  startCollection({fastest: true}).catch(function() {});
+});
 document.getElementById('btn-pause').addEventListener('click', function() {
   if (replaySession) { replaySession.control('toggle'); return; }
   if (collectionState === 'stopped') return;
@@ -3977,6 +3993,8 @@ function updateReplayControls() {
   if (!replaySession) return;
   var playing = replaySession.playing;
   document.getElementById('btn-start').disabled = playing;
+  var fastestButton = document.getElementById('btn-fastest');
+  if (fastestButton) fastestButton.disabled = true;
   document.getElementById('btn-pause').disabled = false;
   document.getElementById('btn-pause').setAttribute('data-i18n', playing ? 'pause' : 'resume');
   document.getElementById('btn-pause').removeAttribute('title');
