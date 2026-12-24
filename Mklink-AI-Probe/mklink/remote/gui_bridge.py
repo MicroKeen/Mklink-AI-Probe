@@ -91,9 +91,13 @@ class GuiBridge:
         if self._client is None:
             # Only literal plain-HTTP loopback URLs use this pool. Constructing
             # a default TLS context would synchronously load the CA bundle.
+            # Uvicorn retires idle loopback connections after 5 s. Expire
+            # ours earlier so a 5 s status poll can't race that close. Keep
+            # reusing sockets for bursts without replaying any requests.
             self._client = httpx.AsyncClient(
                 trust_env=False, verify=False, follow_redirects=False, timeout=30,
-                limits=httpx.Limits(max_connections=64, max_keepalive_connections=16),
+                limits=httpx.Limits(max_connections=64, max_keepalive_connections=16,
+                                    keepalive_expiry=2.0),
             )
         return self._client
 

@@ -62,6 +62,8 @@ def test_authenticated_end_to_end_gui_http_uses_only_bound_runtime(monkeypatch):
         assert options['trust_env'] is False
         assert options['verify'] is False
         assert options['follow_redirects'] is False
+        # Retire idle connections well before the runtime's 5 s timeout.
+        assert 0 < options['limits'].keepalive_expiry <= 2
         pool = original(**options, transport=httpx.MockTransport(handler))
         pools.append(pool)
         return pool
