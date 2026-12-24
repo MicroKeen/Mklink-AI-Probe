@@ -858,8 +858,9 @@ function acceptFirmwareSources(sources: PickedFirmwareSource[], droppedHandle?: 
   else if (source instanceof File) {
     setFirmware(source)
     const selection = firmwareSelection
+    const selectedFile = firmware.value
     void droppedHandle?.then(handle => {
-      if (!disposed && selection === firmwareSelection && firmware.value === source &&
+      if (!disposed && selection === firmwareSelection && firmware.value === selectedFile &&
           handle?.kind === 'file' && handle.name === source.name) firmwareHandle = handle
     })
   }

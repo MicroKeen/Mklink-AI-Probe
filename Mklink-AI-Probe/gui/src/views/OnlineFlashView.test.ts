@@ -2138,6 +2138,7 @@ describe('online flash task workspace behavior', () => {
   })
 
   it.each(['elf', 'axf'])('keeps a dropped %s handle and reads it again at start', async suffix => {
+    vi.stubGlobal('isTauri', false)
     const fetchMock = viewFetch()
     vi.stubGlobal('fetch', fetchMock)
     const wrapper = mount(await onlineFlashView())
@@ -2153,7 +2154,7 @@ describe('online flash task workspace behavior', () => {
     await vi.waitFor(() => expect(wrapper.get('[data-testid="start-job"]').attributes('disabled')).toBeUndefined())
     getFile.mockClear()
     await wrapper.get('[data-testid="start-job"]').trigger('click')
-    expect(getFile).toHaveBeenCalled()
+    await vi.waitFor(() => expect(getFile).toHaveBeenCalled())
     await vi.waitFor(() => expect(fetchMock.mock.calls.some(([url, opts]) => String(url).endsWith('/jobs') && opts?.method === 'POST')).toBe(true))
     wrapper.unmount()
   })
