@@ -1480,6 +1480,10 @@ class Device:
         if getattr(self, "_hardware_target", None):
             self._reset_hardware_profile()
             return
+        from mklink import rp2350
+        if rp2350.candidate(self):
+            rp2350.reset_mux(self._bridge)
+            return
         from contextlib import nullcontext
         from mklink.mux import MuxTransport, SLEEP_COMMAND_TIMEOUT
         from mklink.sleep_debug import advertised_atomic_sleep, slow_control

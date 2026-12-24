@@ -43,6 +43,8 @@ PROFILE_ATTACH_COMMAND = 0x18
 PROFILE_ATTACH_CAPABILITY = 1 << 13
 HARDWARE_ID_CAPABILITY = 1 << 14
 SWD_IDENTITY_COMMAND = 0x19
+PROFILE_RESET_COMMAND = 0x1D
+PROFILE_RESET_CAPABILITY = 1 << 18
 PROFILE_MAX_STEPS = 16
 PROFILE_STEP = struct.Struct('<BBHIII')
 PROFILE_DIAGNOSTIC = struct.Struct('<BBBBI')
@@ -137,7 +139,9 @@ class MuxTargetError(RuntimeError):
         self.status = status
         self.op = op
         self.response = response
-        if status == 1 and op in (0x10, 0x11, 0x12, 0x13, 0x15, 0x16, 0x17,
+        if status == 7 and op == PROFILE_RESET_COMMAND:
+            message = '芯片身份不匹配，下载器未执行复位。Target identity mismatch; reset not sent (status 7)'
+        elif status == 1 and op in (0x10, 0x11, 0x12, 0x13, 0x15, 0x16, 0x17, PROFILE_RESET_COMMAND,
                                   0x20, 0x21, 0x22, 0x23, 0x24, 0x25,
                                   0x31, 0x32, 0x33, 0x34, 0x36, 0x37):
             message = upgrade_message('Requested host operation', f'MUX command 0x{op:02X} (status 1: unsupported)')
@@ -299,6 +303,7 @@ class MuxTransport:
         self._prepare_watch = prepare_watch
         self._condition = threading.Condition()
         self._commands = command_lock or threading.RLock()
+        self.target_port = None  # Set from STATUS on target attach, never from a UI preference.
         self._rx = bytearray()
         self._pending = None
         self._request_waiting = False
@@ -383,7 +388,8 @@ class MuxTransport:
         if op == NATIVE_JOB_COMMAND or (op == SECURE_JOB_COMMAND and payload[:1] in (b'\x01', b'\x03')):
             from mklink._types import FLM_LOAD_TIMEOUT
             timeout = max(timeout, FLM_LOAD_TIMEOUT)
-        elif op in (SLEEP_ACCESS_COMMAND, self.SOFTWARE_RESET_COMMAND) and self.supports_atomic_sleep:
+        elif op == PROFILE_RESET_COMMAND or (
+                op in (SLEEP_ACCESS_COMMAND, self.SOFTWARE_RESET_COMMAND) and self.supports_atomic_sleep):
             timeout = max(timeout, SLEEP_COMMAND_TIMEOUT)
         elif self.sleep_access:
             # A slow legacy WFI poll needs up to 4.8 s of the local 5 s lease.
@@ -659,7 +665,8 @@ class MuxTransport:
                     heartbeat = self._pending[3]
                     self._last_reply = time.monotonic()
                     self._reply = payload
-                    if self._pending[0] == self.SOFTWARE_RESET_COMMAND and payload[:1] in (b'\0', b'\x05'):
+                    if (self._pending[0] in (self.SOFTWARE_RESET_COMMAND, PROFILE_RESET_COMMAND)
+                            and payload[:1] in (b'\0', b'\x05')):
                         # Mark the boundary before subsequent events arrive.
                         # Queued pre-reset samples keep their own generation.
                         self._reset_generation += 1

@@ -2764,7 +2764,15 @@ class PyOcdBackend:
             return
         if self._algorithm_reset_done:
             return
-        dual_h7 = uses_cm7_flash((self._connection_arguments or {}).get("target", ""))
+        from mklink import rp2350
+        part = (self._connection_arguments or {}).get("target", "")
+        if rp2350.requested(part):
+            try:
+                rp2350.read_pyocd_identity(target)
+            except Exception as exc:
+                raise FlashError(FlashErrorCode.CONNECT_FAIL,
+                                 f"RP2350 identity check failed before Flash preparation: {exc}") from exc
+        dual_h7 = uses_cm7_flash(part)
         if dual_h7:
             bind_cm7(target)
             secondary_core(target)
@@ -3216,7 +3224,14 @@ class PyOcdBackend:
                                 )
                         self._py32f030_unlock_transition_pending = False
                     return
-                if dual_h7 and mode in {"default", "software", "system"}:
+                from mklink import rp2350
+                if (rp2350.requested((self._connection_arguments or {}).get("target"))
+                        and mode in {"default", "software", "system"}):
+                    # A second reset or a resume on error can restart a stale
+                    # core or a RAM algorithm. Only inspect state after the pulse.
+                    session.options["resume_on_disconnect"] = False
+                    rp2350.reset_pyocd(session.target)
+                elif dual_h7 and mode in {"default", "software", "system"}:
                     Target = import_pyocd_attr("pyocd.core.target", "Target")
                     session.target.reset(Target.ResetType.SYSTEM)
                 elif mode == "default":

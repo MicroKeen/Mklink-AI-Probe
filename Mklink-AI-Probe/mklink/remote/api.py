@@ -2754,7 +2754,21 @@ def create_app(
                 })
             operation = 'capture-reset' if active else 'reset'
             async with async_target_debug_lease(_state, operation):
-                await run_in_threadpool(device.reset)
+                from mklink.firmware_compatibility import FirmwareUpgradeRequired
+                from mklink.mux import MuxTargetError, PROFILE_RESET_COMMAND
+                from mklink.rp2350 import ResetNotSent
+                try:
+                    await run_in_threadpool(device.reset)
+                except FirmwareUpgradeRequired as error:
+                    raise HTTPException(409, error.to_detail()) from error
+                except ResetNotSent as error:
+                    raise HTTPException(409, str(error)) from error
+                except MuxTargetError as error:
+                    # Only explicit non-execution is a rejection. A missing
+                    # receipt or status 5 must leave the job outcome unknown.
+                    if error.op == PROFILE_RESET_COMMAND and error.status in (1, 2, 6, 7):
+                        raise HTTPException(409, str(error)) from error
+                    raise
         return {"status": "ok", "stopped": []}
 
     @app.post("/api/device/sleep-debug")
