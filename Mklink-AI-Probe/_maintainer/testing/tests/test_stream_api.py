@@ -45,6 +45,47 @@ def test_superwatch_continuity_is_opt_in_and_preserves_legacy_payload(client, ap
         assert frame.payload == (payload if extended else values)
 
 
+def test_superwatch_slow_remote_receipts_do_not_gate_or_compress_local_frames(client, app, monkeypatch):
+    from mklink.remote import watch_transport as wire
+    from mklink.remote.stream_protocol import SUPERWATCH_CONTINUITY_FLOAT32
+
+    packed = []
+    pack = wire.pack
+
+    def record(frame):
+        packed.append(len(frame))
+        return pack(frame)
+
+    monkeypatch.setattr(wire, 'pack', record)
+    hub = app.state.stream_registry['superwatch']
+    url = '/ws/streams/superwatch?continuity=1'
+    rows = struct.pack('<512d512f', *range(512), *range(512))
+    with client.websocket_connect(url) as local:
+        assert decode_frame(local.receive_bytes()).stream_type == StreamType.CONTROL
+
+        def exchange(i):
+            payload = struct.pack('<QII', i * 512, 0, 0) + rows
+            hub.publish(payload, item_count=512, flags=SUPERWATCH_CONTINUITY_FLOAT32)
+            frame = _receive_data_frame(local)
+            while not frame.item_count:
+                frame = _receive_data_frame(local)
+            assert frame.payload == payload
+
+        exchange(0)
+        assert not packed
+        # Never send receipts on the second socket. Its window must saturate
+        # without making the ordinary local socket wait for a single credit.
+        with client.websocket_connect(url + '&watch_flow=1',
+                                      headers={'X-MKLink-View-Owner': 'remote-gui'}) as remote:
+            assert decode_frame(wire.unpack(remote.receive_bytes())).stream_type == StreamType.CONTROL
+            for i in range(1, 3 * wire.MAX_OUTSTANDING):
+                exchange(i)
+            assert len(packed) == wire.MAX_OUTSTANDING
+            assert not hub.stats().dropped_items
+        exchange(3 * wire.MAX_OUTSTANDING)
+        assert len(packed) == wire.MAX_OUTSTANDING
+
+
 @pytest.fixture
 def app():
     return create_app(auth_token=None, project_root=".")
