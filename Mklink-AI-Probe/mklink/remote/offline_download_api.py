@@ -1223,11 +1223,15 @@ def create_offline_download_router(
                 await file.close()
 
     @router.get("/algorithms")
-    async def algorithms(part_number: str) -> object:
+    async def algorithms(part_number: str, probe: str | None = None) -> object:
         from mklink.discovery import find_microkeen_disk
 
         try:
-            disk = await asyncio.to_thread(find_microkeen_disk)
+            if probe:
+                from mklink.probe_volumes import resolve_volume
+                disk = (await asyncio.to_thread(resolve_volume, probe))['root']
+            else:
+                disk = await asyncio.to_thread(find_microkeen_disk)
         except (ConnectionError, RuntimeError):
             disk = None  # Local catalog remains usable without a selected probe.
         root = Path(disk) if disk else None

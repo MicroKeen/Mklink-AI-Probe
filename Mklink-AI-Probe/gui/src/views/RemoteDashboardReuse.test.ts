@@ -4,20 +4,27 @@ import DashboardView from './DashboardView.vue'
 vi.mock('../lib/runtimeEndpoint', () => ({ API_BASE: '/_runtime/remote-windows/fixed', IS_REMOTE: true, IS_TAURI: false, REMOTE_WINDOW_ID: 'fixed' }))
 vi.mock('vue-router', () => ({ useRoute: () => ({ query: {} }), useRouter: () => ({ push: vi.fn(), replace: vi.fn() }) }))
 afterEach(() => vi.unstubAllGlobals())
-it('reuses existing memory and RTT panels while blocking host-only controls', async () => {
+it('opens remote memory, RTT, serial and Modbus panels while blocking host-only controls', async () => {
   const fetch = vi.fn(async () => ({ ok: true, json: async () => ({}) }))
   vi.stubGlobal('fetch', fetch)
   const wrapper = shallowMount(DashboardView, { global: { stubs: { ResponsiveStrip: false } } })
   expect(wrapper.findComponent({ name: 'RttViewTab' }).exists()).toBe(true)
   expect(wrapper.findComponent({ name: 'SerialMonitorTab' }).exists()).toBe(false)
+  expect(wrapper.findComponent({ name: 'SuperWatchTab' }).exists()).toBe(false)
   for (const label of ['串口助手', 'Modbus']) {
     const button = wrapper.findAll('.tab-btn').find(b => b.text() === label)!
-    expect((button.element as HTMLButtonElement).disabled).toBe(true)
+    expect((button.element as HTMLButtonElement).disabled).toBe(false)
+    await button.trigger('click')
+    expect(wrapper.findComponent({ name: label === 'Modbus' ? 'ModbusTab' : 'SerialMonitorTab' }).exists()).toBe(true)
   }
   await wrapper.findAll('.tab-btn').find(b => b.text() === 'Memory')!.trigger('click')
   expect(wrapper.findComponent({ name: 'MemoryTab' }).exists()).toBe(true)
+  expect(wrapper.findComponent({ name: 'SuperWatchTab' }).exists()).toBe(false)
+  await wrapper.findAll('.tab-btn').find(b => b.text() === 'SuperWatch')!.trigger('click')
+  expect(wrapper.findComponent({ name: 'SuperWatchTab' }).exists()).toBe(true)
   expect(wrapper.find('[data-testid="vofa-page"]').exists()).toBe(false)
   expect(fetch.mock.calls.every(([url]) => String(url).startsWith('/_runtime/remote-windows/fixed/'))).toBe(true)
+  expect(fetch.mock.calls.some(([url]) => String(url).includes('/runtime/frontend/pages'))).toBe(false)
   wrapper.unmount()
 })
 it('retains the last remote snapshot on transport loss instead of clearing displayed data', async () => {

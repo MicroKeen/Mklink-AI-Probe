@@ -10,7 +10,7 @@ const names: Record<WorkbenchTool, [string, string]> = {
   peripherals: ['外设寄存器', 'Peripheral registers'], modbus: ['Modbus', 'Modbus'],
   'online-flash': ['在线烧录', 'Online flash'], 'offline-flash': ['脱机烧录与 OTP', 'Offline flash and OTP'],
   files: ['文件与符号来源', 'File sources'], firmware: ['探针固件', 'Probe firmware'], runtime: ['后台设置', 'Backend settings'],
-  'remote-service': ['远程服务', 'Remote service'],
+  'remote-service': ['远程协助', 'Remote assistance'],
 }
 export function toolLabel(type: WorkbenchTool) { return tr(...names[type]) }
 export const remoteTools: readonly WorkbenchTool[] = ['superwatch', 'rtt', 'memory', 'trace', 'hardfault', 'symbols', 'peripherals']

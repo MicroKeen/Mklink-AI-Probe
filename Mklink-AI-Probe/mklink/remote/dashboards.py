@@ -34,7 +34,7 @@ import uuid
 from typing import Any, Generator
 
 from mklink.remote.loop_delivery import LoopDelivery
-from mklink.mux_watch import PackedWatchSample
+from mklink.mux_watch import MuxWatchSession, PackedWatchBatch, PackedWatchSample
 from mklink.serial._frame import json_fields
 
 from mklink.remote.stream_protocol import (
@@ -1902,6 +1902,7 @@ class SystemViewStreamManager:
 # ---------------------------------------------------------------------------
 
 SUPERWATCH_MIN_INTERVAL = 0.000001
+SUPERWATCH_PERIODIC_MIN_INTERVAL = 0.000005
 
 
 def normalize_superwatch_interval(interval: float) -> float:
@@ -2264,6 +2265,12 @@ class SuperWatchStreamManager:
     def _validate_scalar_edit_locked(self, items):
         self._validate_sampling_layout_locked(self._array_snapshot, items)
 
+    @property
+    def fastest(self) -> bool:
+        # Retain the requested interval for profiles and resumes. Only the
+        # negotiated MUX command uses the special zero-period encoding.
+        return self._interval < SUPERWATCH_PERIODIC_MIN_INTERVAL
+
     def start(self, device) -> None:
         catalog = getattr(device, "symbol_catalog", None)
         if catalog is not None and catalog.is_stale():
@@ -2333,6 +2340,7 @@ class SuperWatchStreamManager:
                                 runtime = None
                             config_generation = self._config_generation
                             origin_us = self._origin_us
+                            fastest_mode, period = self.fastest, self._interval
                         else:
                             runtime = None
                     if runtime is None:
@@ -2362,7 +2370,8 @@ class SuperWatchStreamManager:
                         decoder = compile_frame_decoder(items, dump_blocks)
                         scalar_count = len(scalar_items)
                         session = DumpMemoryStreamSession(
-                            bridge, region_pairs, self._interval,
+                            bridge, region_pairs, 0 if fastest_mode else period,
+                            **({"fastest": True} if fastest_mode else {}),
                             write_ranges=self._live_write_ranges,
                             wait_after_sample=True,
                         )
@@ -2373,6 +2382,8 @@ class SuperWatchStreamManager:
                             session.start()
                             self._active_mux_watch = getattr(session, '_mux_watch', None)
                             if self._active_mux_watch is not None:
+                                if isinstance(self._active_mux_watch, MuxWatchSession) and scalar_count:
+                                    self._active_mux_watch.batch_decoder = decoder.batch_decoder()
                                 if last_mux_clock is not None:
                                     self._active_mux_watch.resume_sample_clock(last_mux_clock)
                                 self._acquisition_mode = "cdc-mux"
@@ -2406,7 +2417,7 @@ class SuperWatchStreamManager:
                                     stop_event.wait(0.0005)
                                     continue
                                 if origin_us is None:
-                                    origin_us = (frames[0].timestamp_us if isinstance(frames[0], PackedWatchSample)
+                                    origin_us = (frames[0].timestamp_us if isinstance(frames[0], (PackedWatchSample, PackedWatchBatch))
                                                  else int(frames[0]["timestamp_us"]))
                                     with self._read_lock:
                                         self._origin_us = origin_us
@@ -2414,17 +2425,32 @@ class SuperWatchStreamManager:
                                     continue
                                 # Amortize clocks/statistics/locking while keeping
                                 # configuration and stop latency bounded.
-                                for offset in range(0, len(frames), 256):
+                                stride = 2 if any(isinstance(f, PackedWatchBatch) for f in frames) else 256
+                                for offset in range(0, len(frames), stride):
                                     with self._read_lock:
                                         if config_generation != self._config_generation:
-                                            self._dropped_read_cycles += len(frames) - offset
+                                            self._dropped_read_cycles += sum(
+                                                len(f.rows) if isinstance(f, PackedWatchBatch) else 1
+                                                for f in frames[offset:])
                                             break
                                         if not self._collecting.is_set():
                                             break
                                         batch_time = self._clock()
                                         completed = 0
                                         first_sample_time = None
-                                        for frame in frames[offset:offset+256]:
+                                        for frame in frames[offset:offset+stride]:
+                                            if isinstance(frame, PackedWatchBatch):
+                                                first, sample_time_ms = self._publish_mux_batch_locked(
+                                                    frame, origin_us, batch_time, pending_break, scalar_count)
+                                                if self._array_snapshot is not None:
+                                                    self._update_array_snapshot_values_locked(
+                                                        frame.rows[-1][1:], decoder.channel_index,
+                                                        frame.timestamps[-1], count=len(frame.rows))
+                                                pending_break = 0
+                                                if first_sample_time is None:
+                                                    first_sample_time = first
+                                                completed += len(frame.rows)
+                                                continue
                                             # A rejected row must not consume a gap in the plotted trace.
                                             packed = isinstance(frame, PackedWatchSample)
                                             pending_break |= frame.break_before if packed else frame.get('break_before', 0)
@@ -3008,6 +3034,7 @@ class SuperWatchStreamManager:
         row,
         channel_index: dict[str, int],
         timestamp_us: int,
+        *, count: int = 1,
     ) -> bool:
         """Update the optional array view from an already decoded numeric row."""
         if self._array_snapshot is None:
@@ -3023,7 +3050,7 @@ class SuperWatchStreamManager:
             return False
         self._array_snapshot = {
             **self._array_snapshot,
-            "sequence": self._array_snapshot["sequence"] + 1,
+            "sequence": self._array_snapshot["sequence"] + count,
             "timestamp_us": timestamp_us,
             "values": values,
         }
@@ -3050,7 +3077,8 @@ class SuperWatchStreamManager:
                     self._layout_boundary_pending = True
                 self._metadata_version += 1
                 self._config_generation += 1
-            payload = encode_superwatch_metadata(self._metadata_version, channels, sample_period_ms=self._interval * 1000,
+            payload = encode_superwatch_metadata(self._metadata_version, channels,
+                sample_period_ms=None if self.fastest else self._interval * 1000,
                 continues_from=self._metadata_version - 1 if changed and continuation else None)
             self._published_metadata_signature = signature
             self._metadata_cache = (
@@ -3117,6 +3145,42 @@ class SuperWatchStreamManager:
             row, channel_count=len(row), sample_time=sample_time,
         )
 
+    def _publish_mux_batch_locked(self, frame, origin_us, now, pending_break, channels):
+        """Append all rows, preserving timestamps, ordered channels and exact last values."""
+        times = array("d", [(tick - origin_us) / 1000.0 for tick in frame.timestamps])
+        rows = frame.rows
+        if channels == 1:
+            values = array("f", [row[1] for row in rows])
+        else:
+            values = array("f", [v for row in rows for v in row[1:channels+1]])
+        if self._pending_sample_count and self._pending_channel_count != channels:
+            self._flush_binary_batch_locked()
+        if now - self._last_metadata_publish_at >= 1.0:
+            self._publish_cached_metadata()
+        width = 8 + 4 * channels
+        limit = min(self._batch_samples, (self._batch_bytes + width - 1) // width)
+        boundary = pending_break | frame.break_before
+        if self._layout_boundary_pending:
+            boundary |= 2
+            self._layout_boundary_pending = False
+        pos = 0
+        while pos < len(rows):
+            if not self._pending_sample_count:
+                self._pending_channel_count = channels
+                self._pending_started_at = now
+            if boundary:
+                self._pending_boundaries.append((self._pending_sample_count, boundary))
+                boundary = 0
+            end = min(len(rows), pos + limit - self._pending_sample_count)
+            self._pending_values.extend(values[pos*channels:end*channels])
+            self._pending_sample_times.extend(times[pos:end])
+            self._pending_sample_count += end - pos
+            self._pending_latest_row = list(map(float, rows[end-1][1:channels+1]))
+            pos = end
+            if self._binary_batch_due_locked(now):
+                self._flush_binary_batch_locked()
+        return times[0], times[-1]
+
     def _publish_sample_values_locked(
         self,
         values,
@@ -3178,7 +3242,7 @@ class SuperWatchStreamManager:
             self._pending_sample_count >= self._batch_samples
             or estimated_bytes >= self._batch_bytes
             or elapsed >= self._batch_max_latency
-            or self._interval >= self._batch_max_latency
+            or (self._interval >= self._batch_max_latency and not self.fastest)
         )
 
     def _flush_binary_batch_if_due(self) -> bool:
@@ -3310,7 +3374,14 @@ class SuperWatchStreamManager:
     def set_interval(self, interval: float) -> float:
         normalized = normalize_superwatch_interval(interval)
         with self._read_lock:
+            # Editing the displayed interval within fastest mode does not
+            # change the device command. Keep the current stream continuous.
+            same_timing = self._interval == normalized or (
+                self.fastest and normalized < SUPERWATCH_PERIODIC_MIN_INTERVAL
+            )
             self._interval = normalized
+            if same_timing:
+                return normalized
             if self._running:
                 self._rebuild_metadata_cache_locked(publish=True)
             self._rate_timestamps.clear()
@@ -3328,12 +3399,14 @@ class SuperWatchStreamManager:
         with self._read_lock:
             _payload, snapshot_json, metadata_version = self._metadata_cache
             write_events = list(self._write_events)
+            interval, fastest = self._interval, self.fastest
         watch = self._active_mux_watch
         interrupted = state == "running" and watch is not None and watch.target_read_interrupted
         return {
             "state": state,
             "target_read_interrupted": interrupted,
-            "interval": self._interval,
+            "fastest": fastest and self._running,
+            "interval": interval,
             "error": self._error,
             "items": json.loads(snapshot_json),
             "metadata_version": metadata_version,
@@ -3355,6 +3428,8 @@ class SuperWatchStreamManager:
             },
             "acquisition_mode": self._acquisition_mode,
             "stream_integrity": dict(self._stream_integrity),
+            "remote_delivery": (self._stream_hub.delivery_stats()
+                                if hasattr(self._stream_hub, "delivery_stats") else []),
             "stream": self._stream_hub.stats().__dict__ if self._stream_hub else None,
         }
 
@@ -4487,7 +4562,8 @@ class ModbusStreamManager:
                 yield _sse_json({"event": "history", "points": history})
             while self.running:
                 try:
-                    data = await asyncio.wait_for(q.get(), timeout=30.0)
+                    # Stay comfortably inside the GUI bridge's 30s read timeout.
+                    data = await asyncio.wait_for(q.get(), timeout=10.0)
                 except asyncio.TimeoutError:
                     yield _sse_format("", event="ping")
                     continue

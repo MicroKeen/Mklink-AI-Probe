@@ -1,0 +1,8 @@
+.env
+.env.*
+*.db
+*.db-*
+*.sqlite*
+*.key
+*.pem
+data/

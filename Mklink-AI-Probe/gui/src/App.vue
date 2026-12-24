@@ -1,6 +1,6 @@
 <template>
   <div class="app-root">
-    <RemoteSessionBar v-if="IS_REMOTE" />
+    <RemoteSessionBar v-if="IS_REMOTE" :backend-unavailable="backendState === 'dead'" @ended="endRemoteSession" @paused="relayPaused = $event" />
     <header class="app-header">
       <h1 class="app-title">{{ probeBrand }}</h1>
       <ResponsiveStrip region="navigation" :title="tabs.find(item => item.key === currentTab)?.label || probeBrand">
@@ -9,7 +9,7 @@
           v-for="tab in tabs" :key="tab.key"
           :class="['nav-tab', { active: currentTab === tab.key }]"
           @click="navigate(tab.key)"
-        >{{ tab.label }}</button>
+        >{{ tab.label }}<span v-if="tab.key === 'remote-service' && assisting" class="assisting"> · {{ tr('协助中', 'Active') }}</span></button>
         <a
           class="external-link"
           data-testid="official-website-link"
@@ -60,7 +60,7 @@
           <Languages :size="15" aria-hidden="true" />
           <span>{{ language === 'zh' ? 'EN' : '中文' }}</span>
         </button>
-        <StatusBar />
+        <StatusBar v-if="!IS_REMOTE || (!remoteEnded && backendState === 'alive')" />
       </div>
     </header>
     <AppUpdateBanner
@@ -77,7 +77,9 @@
       @retry="retryUpdate"
       @dismiss="updateDismissed = true"
     />
-    <div v-if="initialBackendReady && backendState === 'dead'" class="backend-interrupted alert-error" data-testid="backend-interrupted" role="alert">
+    <!-- A remote health request may return 410 before the normal stop notice
+         reaches the dashboard. Its session bar owns connection feedback. -->
+    <div v-if="!IS_REMOTE && initialBackendReady && backendState === 'dead'" class="backend-interrupted alert-error" data-testid="backend-interrupted" role="alert">
       <div>
         <strong>{{ recoveryTitle }}</strong>
         <p>{{ tr('页面保留的是此前的数据，当前未确认实时状态。', 'The page retains previous data; live status is currently unconfirmed.') }}</p>
@@ -92,17 +94,22 @@
       :notice="backendState === 'alive' && deviceStatus.connected ? deviceStatus.firmware_update : null"
       :on-firmware-page="currentTab === 'config' && route.query?.section === 'firmware'"
       @open-firmware="router.push({ name: 'config', query: { section: 'firmware' } })" />
-    <div class="app-main" :inert="IS_REMOTE && backendState !== 'alive'">
+    <div class="app-main" :inert="IS_REMOTE && (remoteEnded || relayPaused || backendState !== 'alive')">
       <DashboardView v-if="initialBackendReady && dashboardVisited" v-show="currentTab === 'dashboard'" :active="currentTab === 'dashboard'" />
       <router-view v-if="initialBackendReady" v-slot="{ Component, route: viewRoute }">
         <!-- Firmware selection keeps its pending result visible while a probe
              switch still invalidates both cached target download forms. -->
         <component :is="Component" v-if="viewRoute.name === 'config'" :key="viewRoute.path" />
         <!-- Override the shared v-if branch key so cached flash pages stay distinct. -->
+        <KeepAlive :include="assisting ? 'SiteAgentView' : []">
+          <component :is="Component" v-if="viewRoute.name === 'remote-service'" @assisting="assisting = $event" />
+        </KeepAlive>
         <KeepAlive :key="downloadViewKey" include="OnlineFlashView,OfflineFlashView">
-          <component :is="Component" v-if="viewRoute.name !== 'dashboard' && viewRoute.name !== 'config'" :key="viewRoute.path" />
+          <component :is="Component" v-if="viewRoute.name !== 'dashboard' && viewRoute.name !== 'config' && viewRoute.name !== 'remote-service'" :key="viewRoute.path" />
         </KeepAlive>
       </router-view>
+      <div v-else-if="remoteEnded" class="backend-starting">{{ tr('本次协助已结束。', 'This session has ended.') }}</div>
+      <div v-else-if="IS_REMOTE" class="backend-starting" role="status">{{ tr('正在等待远程仪表盘数据…', 'Waiting for remote dashboard data…') }}</div>
       <div v-else-if="backendState === 'starting'" class="backend-starting" data-testid="backend-starting" role="status">
         {{ tr('正在启动本地服务…', 'Starting local service…') }}
       </div>
@@ -132,6 +139,7 @@ import { nextTick, computed, defineAsyncComponent, onMounted, onUnmounted, provi
 import { useRouter, useRoute } from 'vue-router'
 import { Languages } from '@lucide/vue'
 import { IS_REMOTE } from './lib/runtimeEndpoint'
+import { remoteTabs } from './lib/remoteTabs'
 import { useDownloadViewKey } from './lib/downloadProbe'
 import RemoteSessionBar from './components/RemoteSessionBar.vue'
 import DisplayMenu from './components/DisplayMenu.vue'
@@ -160,6 +168,8 @@ const router = useRouter()
 // Keep the dashboard attached (hidden) rather than detaching it with KeepAlive.
 const DashboardView = defineAsyncComponent(() => import('./views/DashboardView.vue'))
 const route = useRoute()
+const assisting = ref(false)
+const relayPaused = ref(false)
 const { startStatusPolling, stopStatusPolling, deviceStatus, restoreSymbolTracking } = useMklinkApi()
 const downloadViewKey = useDownloadViewKey(computed(() => deviceStatus.value.device_generation))
 const { backendState, sharedRuntime, authenticationRequired, backendStartupError, startHealthPolling, stopHealthPolling, restart, refreshHealth, isTauri } = useBackendHealth()
@@ -184,6 +194,7 @@ const {
   retry: retryUpdate,
 } = useAppUpdater(() => !firmwareBusy.value)
 const initialBackendReady = ref(false)
+const remoteEnded = ref(false)
 const updateDismissed = ref(false)
 const clientInstalling = computed(() => ['waiting', 'installing', 'restart-required'].includes(updateState.value))
 const clientPending = computed(() => !updateDismissed.value && ['checking', 'available', 'downloading', 'ready'].includes(updateState.value))
@@ -191,6 +202,13 @@ provide(updateCoordinationKey, { clientPending, clientInstalling, firmwareBusy }
 let statusPollingStarted = false
 let stopWindowLease: () => void = () => undefined
 let windowLeaseMode: boolean | undefined
+function endRemoteSession() {
+  remoteEnded.value = true
+  if (statusPollingStarted) stopStatusPolling()
+  statusPollingStarted = false
+  stopHealthPolling()
+  stopWindowLease()
+}
 const guiAutomation = createGuiAutomation(router, () => ({
   backend: backendState.value, connected: deviceStatus.value.connected,
   probe_id: deviceStatus.value.probe_id, device_generation: deviceStatus.value.device_generation,
@@ -212,13 +230,13 @@ const currentTab = computed(() => route.name as string)
 const dashboardVisited = ref(false)
 watch(currentTab, name => { if (name === 'dashboard') dashboardVisited.value = true }, { immediate: true })
 
-const tabs = computed(() => (IS_REMOTE ? [{ key: 'dashboard', label: tr('仪表盘', 'Dashboard') }] : [
+const tabs = computed(() => [
   { key: 'config', label: tr('配置', 'Config') },
   { key: 'dashboard', label: tr('仪表盘', 'Dashboard') },
   { key: 'online-flash', label: tr('在线烧录', 'Online Flash') },
   { key: 'offline-flash', label: tr('脱机烧录', 'Offline Flash') },
-  { key: 'remote-service', label: tr('远程服务', 'Remote Service') },
-]))
+  { key: 'remote-service', label: tr('远程协助', 'Remote Assistance') },
+].filter(tab => !IS_REMOTE || remoteTabs.has(tab.key)))
 
 function navigate(key: string) {
   router.push({ name: key })

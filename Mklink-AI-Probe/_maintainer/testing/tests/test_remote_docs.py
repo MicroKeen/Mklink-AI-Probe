@@ -21,6 +21,7 @@ DOCUMENTS = (
     ROOT / "references" / "workflows.md",
     REMOTE_DOC,
     ROOT / "references" / "commands-remote-gui.md",
+    ROOT / "references" / "relay.md",
 )
 HIGH_RISK_OPERATIONS = {
     "flash.program",
@@ -37,6 +38,7 @@ HIGH_RISK_OPERATIONS = {
     "modbus.write",
 }
 MCP_TOOLS = {
+    "remote_relay_connect",
     "remote_sites",
     "remote_status",
     "remote_connect",
@@ -237,7 +239,7 @@ def test_every_documented_engineer_and_field_command_matches_real_parsers():
 
     engineer_commands = _documented_commands("python -m mklink remote")
     field_commands = _documented_commands(r".\mklink-remote-agent.exe")
-    assert len(engineer_commands) == 19
+    assert len(engineer_commands) == 21
     assert len(field_commands) == 9
 
     remote_parser = build_remote_parser()
@@ -304,6 +306,19 @@ def test_mcp_documentation_matches_the_no_flag_stdio_entry_and_exact_tools(monke
     mcp = FakeMcp()
     remote_mcp.register_tools(mcp, FakeRegistry())
     assert set(mcp.tools) == MCP_TOOLS
+    shared = FakeMcp()
+    remote_mcp.register_relay_tool(shared)
+    assert set(shared.tools) == MCP_TOOLS - {"remote_sites"}
+    relay_doc = _read(ROOT / "references" / "relay.md")
+    assert "from mklink.remote.relay_client import connect_relay" in relay_doc
+    assert "relay:<会话 ID>" in relay_doc and "completion-unknown" in relay_doc
+    assert set(re.findall(r"\bremote_[a-z_]+\b", relay_doc)) == set(shared.tools)
+    for name, tool in shared.tools.items():
+        params = inspect.signature(tool).parameters
+        if name.startswith("remote_relay_"):
+            assert set(params) == {"session_id"}
+        else:
+            assert "site" in params
     for name in ("remote_call", "remote_flash", "remote_write_memory"):
         signature = inspect.signature(mcp.tools[name])
         assert signature.parameters["confirm"].default is False
@@ -376,6 +391,7 @@ def test_named_sites_project_pointer_sdk_and_reconnect_documentation_match(tmp_p
         "ports",
         "agent.reconnect",
         "RemoteClient.reconnect()",
+        "client.watch_local_symbols(",
         "flash_timeout=300.0",
         "completion-unknown",
     ):
@@ -421,6 +437,7 @@ def test_named_sites_project_pointer_sdk_and_reconnect_documentation_match(tmp_p
         RemoteClient.reconnect: ("self",),
         RemoteClient.handshake: ("self",),
         RemoteClient.supports: ("self", "capability"),
+        RemoteClient.watch_local_symbols: ("self", "axf", "names"),
     }
     for function, expected in expected_signatures.items():
         assert tuple(inspect.signature(function).parameters) == expected

@@ -117,6 +117,29 @@ def test_desktop_proxy_auth_stream_and_shutdown_do_not_stop_runtime():
         assert stopped == ['adapter']
 
 
+def test_remote_uart_query_validation_on_desktop():
+    upstream = FastAPI()
+    prefix = '/_runtime/remote-windows/' + 'a' * 32 + '/api/dash/serial/'
+
+    @upstream.api_route(prefix + '{operation:path}', methods=['GET', 'POST'])
+    async def echo(request: Request):
+        return {'query': request.url.query, 'size': len(await request.body())}
+
+    app = create_proxy({'port': 8765, 'token': 'secret'}, port=8766,
+                       instance_id='desktop', transport=httpx.ASGITransport(app=upstream))
+    with TestClient(app, base_url='http://127.0.0.1:8766') as client:
+        for op, args in [('file/upload', 'port=COM8&hex=false'),
+                         ('ymodem/start', 'port=COM8&filename=demo%20test.bin')]:
+            result = client.post(prefix + op + '?' + args, content=b'abc',
+                                 headers={'Content-Type': 'application/octet-stream'})
+            assert result.json() == {'query': args, 'size': 3}
+            assert client.post(prefix + op + '?' + args + '&path=foo').status_code == 403
+            assert client.post(prefix + op).status_code == 403
+        assert client.get(prefix + 'ymodem/trace?after=1&limit=128').is_success
+        assert client.get(prefix + 'ymodem/trace?after=x&limit=128').status_code == 403
+        assert client.post(prefix + 'ymodem/start?port=COM8&filename=..%2Ffile').status_code == 403
+
+
 def test_desktop_proxy_cors_is_limited_to_native_origins():
     app = create_proxy({'port': 8765, 'token': 'secret'}, port=8766, instance_id='desktop')
     with TestClient(app, base_url='http://127.0.0.1:8766') as client:
@@ -160,6 +183,42 @@ def test_remote_service_proxy_allowlist_preserves_internal_runtime_boundary():
         assert client.options('/_runtime/remote-windows/'+'a'*32+'/call',headers={**headers,'Access-Control-Request-Method':'DELETE'}).status_code==403
         assert client.options('/_runtime/stop',headers={**headers,'Access-Control-Request-Method':'POST'}).status_code==403
         assert client.post('/_runtime/remote-service',json={},headers={'Origin':'https://untrusted.invalid'}).status_code==403
+
+
+def test_lobby_desktop_forwards_only_relay_panel_requests():
+    seen = []
+
+    def handle(request):
+        if request.url.path != '/api/runtime/control/view':
+            seen.append((request.method, request.url.path, request.headers['x-auth-token']))
+            assert 'origin' not in request.headers
+        return httpx.Response(200, stream=httpx.ByteStream(b'{"ok":true}'))
+
+    info = {'port': 8765, 'token': 'backend-secret', 'probe_id': 'lobby'}
+    app = create_proxy(info, port=8766, instance_id='desktop', transport=httpx.MockTransport(handle))
+    origin = 'http://tauri.localhost'
+    headers = {'Origin': origin}
+    with TestClient(app, base_url='http://127.0.0.1:8766') as client:
+        for operation in ('state', 'usage', 'code', 'register', 'login', 'logout',
+                          'share', 'join', 'approve', 'reject', 'stop', 'endpoint'):
+            path = '/_runtime/relay/' + operation
+            method = 'GET' if operation in ('state', 'usage') else 'POST'
+            options = {**headers, 'Access-Control-Request-Method': method}
+            assert client.options(path, headers=options).status_code == 200
+            response = client.request(method, path, headers=headers, json={} if method == 'POST' else None)
+            assert response.status_code == 200
+            assert response.headers['access-control-allow-origin'] == origin
+            assert seen[-1] == (method, path, 'backend-secret')
+            wrong_method = 'POST' if method == 'GET' else 'GET'
+            assert client.request(wrong_method, path, headers=headers).status_code == 403
+
+        for operation in ('snapshot/' + 'a' * 32, 'endpoint/' + 'a' * 32, 'call', 'join/extra', 'token'):
+            path = '/_runtime/relay/' + operation
+            assert client.get(path, headers=headers).status_code == 403
+            assert client.post(path, headers=headers).status_code == 403
+            assert client.options(path, headers={**headers, 'Access-Control-Request-Method': 'GET'}).status_code == 403
+        assert client.post('/_runtime/relay/join', headers={'Origin': 'https://untrusted.invalid'}).status_code == 403
+        assert len(seen) == 12
 
 
 def test_idle_desktop_follows_live_owner_without_a_second_connect(monkeypatch):

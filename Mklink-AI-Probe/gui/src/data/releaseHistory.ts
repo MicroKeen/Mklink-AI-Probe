@@ -9,6 +9,33 @@ export interface ReleaseHistoryEntry {
 
 export const releaseHistory: ReleaseHistoryEntry[] = [
   {
+    version: '0.6.0', date: '2026-12-21',
+    summary: '远程协助、自动直连和账号流量统计（开发版）',
+    summaryEn: 'Remote assistance, automatic LAN connections and account usage (development)',
+    changes: [
+      '首次使用「远程协助」时，向管理员索取一次性注册码。填写对应邮箱、注册码和自设密码，注册后自动登录。',
+      'Windows 解析官方中继域名失败时，可自动使用已开启的本机代理登录和连接，无需修改系统 DNS。',
+      '远程窗口可切换仪表盘、在线烧录和脱机烧录。本机 AI 自动识别唯一已批准的会话，无需复制会话 ID。',
+      '协助页在后台时保持会话，单独停止数据流不会结束协助。断线时可区分局域网、协助服务和中继连接。',
+      '双方登录后用一次性连接码配对，现场核对工程师身份和核对码后批准。手动直连与隧道移至「高级连接」。',
+      '开启「共享本机下载器」即可生成连接码。在「连接对方下载器」输入对方的连接码，现场确认后即可远程调试和烧录，也可用本机 AI 接入。',
+      '优先局域网直连，无法直连时自动中继，也可选仅局域网。',
+      '按账号查看今日、本月和最近会话的收发流量。直连不计入中继流量，双向中继用量归属工程师，试用免费。',
+      '管理员可在官网后台签发注册码、启用或停用账号，并按用户查看会话和中继流量。',
+    ],
+    changesEn: [
+      'To register for Remote Assistance, ask your administrator for a single-use code. Enter the matching email address, the code and a new password to register and sign in automatically.',
+      'If Windows cannot resolve the official relay host, sign-in and assistance can use the enabled local proxy without changing system DNS.',
+      'Switch between Dashboard, Online Flash and Offline Flash in the remote window. Local AI detects a single approved session without copying its ID.',
+      'Keep assistance active in background windows and when closing an individual stream. Connection errors distinguish LAN, control service and relay interruptions.',
+      'After signing in, both users pair with a one-time connection code. The site verifies the engineer’s identity and code before approval. Manual connections and tunnels are under Advanced.',
+      'Turn on “Share this probe” to get a code. Enter it under “Connect to another probe”. Once the site confirms, you can debug and flash remotely or connect your local AI assistant.',
+      'Connections try the LAN first and fall back to the relay unless LAN only is selected.',
+      'View daily, monthly and recent session usage. Only relay traffic counts, in both directions, toward the engineer’s account. The trial is free.',
+      'Administrators can issue registration codes, enable or disable accounts, and review each user’s sessions and relay traffic on the website.',
+    ],
+  },
+  {
     version: '0.5.7', date: '2026-12-19',
     summary: '小窗与多图布局、采样优化、下载器连接和烧录修复',
     summaryEn: 'Adaptive layouts, multi-plot sampling, probe connections and programming fixes',

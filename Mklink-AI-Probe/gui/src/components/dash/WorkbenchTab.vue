@@ -84,7 +84,7 @@
           <span v-if="panel.type !== 'watch' && !(panel.type === 'rtt' && panel.title === 'RTT ' + panel.source.channel) && panel.title !== (panel.source.tool ? toolLabel(panel.source.tool) : labels[panel.type])" class="panel-kind" :title="panelOrigin(panel)">{{ panel.source.tool ? toolLabel(panel.source.tool) : labels[panel.type] }}</span>
           <div class="workbench-header-actions">
             <span v-if="floating?.id !== panel.id" :ref="el => placeTools(panel.id, el)" class="plot-tools"></span>
-            <button type="button" :aria-label="tr('请求 Agent 分析', 'Ask Agent')" @click="emit('intent', panel.id)">Agent</button>
+            <button v-if="!IS_REMOTE" type="button" :aria-label="tr('请求 Agent 分析', 'Ask Agent')" @click="emit('intent', panel.id)">Agent</button>
             <button v-if="!reading" type="button" class="panel-read" :aria-label="tr('专注查看', 'Enlarge panel')" :title="tr('专注查看', 'Enlarge panel')" @click="viewPanel(panel.id)"><Maximize2 :size="15" /></button>
             <button v-if="layoutEditing && !reading" type="button" :aria-label="tr('配置面板', 'Configure panel')" :aria-expanded="editing === panel.id" @click="edit(panel)"><SlidersHorizontal :size="14" />{{ tr('面板配置', 'Settings') }}</button>
             <button type="button" :title="tr('关闭面板', 'Close panel')" :aria-label="tr('关闭面板', 'Close panel')" @click="closing = panel.id"><X :size="16" /></button>
@@ -128,7 +128,9 @@
         </div>
         <PanelColumnDivider v-if="!reading && dividers[panel.id]" v-bind="dividers[panel.id]!" @preview="width => previewPair(panel.id, width)" @resize="width => resizePair(panel.id, width)" />
       </article>
-      <p v-if="!layout.panels.length" class="workbench-empty">{{ tr('添加波形、变量、RTT 或串口面板，组成你的工作区。', 'Add waveform, variable, RTT or serial panels to build your workspace.') }}</p>
+      <p v-if="!layout.panels.length" class="workbench-empty">{{ IS_REMOTE
+        ? tr('点击“编辑布局”添加波形、变量或 RTT 面板。布局在刷新或关闭远程窗口后清除。', 'Choose Edit layout to add waveform, variable or RTT panels. Refreshing or closing this window clears its layouts.')
+        : tr('添加波形、变量、RTT 或串口面板，组成你的工作区。', 'Add waveform, variable, RTT or serial panels to build your workspace.') }}</p>
     </div>
     </div>
   </section>
@@ -139,6 +141,7 @@ import { computed, ref, shallowRef, reactive, onMounted, onUnmounted, nextTick, 
 import { useArrangementHistory } from '../../composables/useArrangementHistory'
 import { tr } from '../../composables/useLanguage'
 import { API_BASE, IS_REMOTE } from '../../lib/runtimeEndpoint'
+import { remoteLayouts } from '../../lib/remoteLayouts'
 import { frontendRequest, objectSchema, interaction, type JsonObject, type SemanticSurface, type SemanticAction, type SemanticExecutionContext } from '../../lib/frontendControl'
 import WorkbenchMore from './WorkbenchMore.vue'
 import { display, useNarrow } from '../../composables/useDisplayLayout'
@@ -423,7 +426,9 @@ function layoutKey(value: WorkbenchLayout) {
 }
 const savedKey = ref(layoutKey(layout.value)), imported = ref(false)
 const dirty = computed(() => imported.value || changedViews.value || layoutKey(layout.value) !== savedKey.value)
-const savedNotice = computed(() => tr('布局已保存。恢复布局不会启动采集或连接设备。', 'Layout saved. Restoring it does not start acquisition or connect devices.'))
+const savedNotice = computed(() => IS_REMOTE
+  ? tr('布局已保存在当前窗口，刷新或关闭后清除。', 'Layout saved in this window until refresh or close.')
+  : tr('布局已保存。恢复布局不会启动采集或连接设备。', 'Layout saved. Restoring it does not start acquisition or connect devices.'))
 function entries() { return layout.value.panels.map(panel => ({ id: panel.id, title: panel.title, type: panel.type, source: panel.source, surface: surfaces.get(panel.id) })) }
 function read() { return { layout: layout.value, unavailable_panels: missingPanels.value, protected: protectedCurrent.value, dirty: dirty.value, snapshotPath: snapshotPath.value, loading: loading.value, saving: saving.value, error: error.value, editing: editing.value, enlarged: reading.value, floating: floating.value?.id || null } }
 function find(id: string) { const panel = layout.value.panels.find(item => item.id === id); if (!panel) throw new Error('Panel no longer exists'); return panel }
@@ -534,7 +539,7 @@ async function save(context?: SemanticExecutionContext) {
   saving.value = true; error.value = ''; notice.value = ''
   try {
     const payload = capture(), generation = restoreGeneration.value
-    const saved = validateLayout(await frontendRequest('layout', payload, 'PUT', context))
+    const saved = IS_REMOTE ? remoteLayouts.save(payload) : validateLayout(await frontendRequest('layout', payload, 'PUT', context))
     if (generation !== restoreGeneration.value) return { revision: saved.revision }
     savedKey.value = layoutKey(payload); imported.value = false
     for (const id of watchedViews.keys()) watchedViews.set(id, JSON.stringify(payload.panels.find(panel => panel.id === id)?.view))
@@ -546,11 +551,17 @@ async function save(context?: SemanticExecutionContext) {
   } finally { saving.value = false }
 }
 async function searchLayouts(query = '', scope = 'project', context?: SemanticExecutionContext) {
+  if (IS_REMOTE) return remoteLayouts.search(query)
   return frontendRequest(`layouts?scope=${scope}&query=${encodeURIComponent(query)}`, undefined, 'GET', context)
 }
 async function saveNamed(name: string, revision = 0, scope = 'project', context?: SemanticExecutionContext) {
   saving.value = true; error.value = ''; notice.value = ''
   try {
+    if (IS_REMOTE) {
+      const result = remoteLayouts.save(capture(), name, revision)
+      notice.value = tr(`“${result.name}”已保存在当前窗口，刷新或关闭后清除。`, `Saved “${result.name}” until window refresh or close.`)
+      return { ...result, scope: 'window' }
+    }
     const result = await frontendRequest('layouts', { name, revision, scope, layout: capture() }, 'POST', context)
     const destination = scope === 'global' ? tr('全局模板', 'global templates') : tr('工程布局库', 'project layout library')
     notice.value = tr(`布局“${result.name}”已保存到${destination}。`, `Saved “${result.name}” to ${destination}.`)
@@ -560,14 +571,14 @@ async function saveNamed(name: string, revision = 0, scope = 'project', context?
 async function load(name?: string, scope = 'project', context?: SemanticExecutionContext) {
   loading.value = true; error.value = ''; notice.value = ''; reloadPrompt.value = false
   try {
-    const stored = name
+    const stored = IS_REMOTE ? remoteLayouts.load(name) : name
       ? (await frontendRequest(`layouts/item?scope=${scope}&name=${encodeURIComponent(name)}`, undefined, 'GET', context)).layout
       : await frontendRequest('layout', undefined, 'GET', context)
     // Recovery metadata is read-only. Never include it in saved projects or copies.
     const { unavailable_panels: missing = [], ...content } = stored
     const saved = validateLayout(name ? { ...content, revision: layout.value.revision } : content)
     let migration: ReturnType<typeof migrateLegacyWorkbench> | undefined
-    if (!name && !missing.length && saved.revision === 0 && saved.panels.length === 0) {
+    if (!IS_REMOTE && !name && !missing.length && saved.revision === 0 && saved.panels.length === 0) {
       const prefs = useWatchWorkspace()
       await prefs.load()
       if (!prefs.ready.value) throw new Error(prefs.error.value || 'Existing SuperWatch groups could not be read')
@@ -600,7 +611,9 @@ async function load(name?: string, scope = 'project', context?: SemanticExecutio
     if (!name) protectedCurrent.value = missing.length > 0
     layout.value = upgraded
     resetHistory()
-    if (name && !missing.length && !protectedCurrent.value) notice.value = tr(`已加载“${name}”；点击“保存布局”可将它设为下次打开的当前布局。`, `Loaded “${name}”; Save layout to make it the current layout on next opening.`)
+    if (name && !missing.length && !protectedCurrent.value) notice.value = IS_REMOTE
+      ? tr(`已加载当前窗口的“${name}”。`, `Loaded “${name}” in this window.`)
+      : tr(`已加载“${name}”，点击“保存布局”可将它设为下次打开的当前布局。`, `Loaded “${name}”. Save layout to make it the current layout on next opening.`)
     if (saved.version === 1 && !migration && !missing.length && !protectedCurrent.value) notice.value = tr('旧布局已适配组件最小尺寸；保存后升级为版本 2。', 'Legacy layout adapted to component minimum sizes; save to upgrade to version 2.')
     restoreGeneration.value++
     await nextTick()
@@ -650,7 +663,7 @@ function dropControl(event: DragEvent, target: string) {
 const idProperty = { panel_id: { type: 'string', maxLength: 80 } }
 function catalog(): SemanticAction[] {
   const { type: _type, ...sourceProperties } = panelInputSchema.properties
-  const scope = { type: 'string', enum: ['project', 'global'] }
+  const scope = { type: 'string', enum: IS_REMOTE ? ['project'] : ['project', 'global'] }
   return [
     { name: 'panel.add', description: 'Add an independent view; does not connect or start acquisition', args: panelInputSchema, effect: 'view' },
     { name: 'panel.closed', description: 'List recently closed panel IDs, titles and types, newest first', args: objectSchema(), effect: 'view' },

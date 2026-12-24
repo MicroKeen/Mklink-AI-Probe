@@ -129,6 +129,9 @@ class OperationDispatcher:
             detail='Shared capture; v2 bounded cursor pages and cached task names; stop detaches borrowers')
         capabilities['target.memory'] = replace(capabilities['target.memory'],
             detail='Shared backend; memory transfers limited to 4096 bytes per request')
+        capabilities['target.inspect'] = replace(capabilities['target.inspect'],
+            available=self._target.supports_inspection,
+            detail='breakpoint.list, memory.regions (1 to 16 regions, 4096 bytes total)')
         return capabilities
 
     def connect_target(self, *, port=None, axf=None):
@@ -402,14 +405,15 @@ def _dispatch_modbus(operation, params, context, *, project_root, probe):
         kind = _text(params.get('kind'), 'kind')
         transaction = {'slave': slave, 'start': address}
         if operation == 'modbus.read':
-            if kind != 'holding':
+            fc = {'coils': 1, 'discrete': 2, 'holding': 3, 'input': 4}.get(kind)
+            if fc is None:
                 invalid('kind')
             count = _integer(params.get('count', 1), 'count', minimum=1)
             try:
-                validate_transaction(3, address, quantity=count)
+                validate_transaction(fc, address, quantity=count)
             except ValueError:
                 invalid('count')
-            transaction.update(fc=3, quantity=count)
+            transaction.update(fc=fc, quantity=count)
         else:
             fc = {'register': 6, 'registers': 16, 'coil': 5, 'coils': 15}.get(kind)
             if fc is None:

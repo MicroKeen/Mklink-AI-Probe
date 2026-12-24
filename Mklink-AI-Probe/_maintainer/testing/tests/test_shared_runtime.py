@@ -84,6 +84,43 @@ def call(client, session, capability, arguments=None):
     return client.post("/_runtime/call", json={"session_id": session, "capability": capability, "arguments": arguments or {}})
 
 
+@pytest.mark.parametrize("snapshot", ["/api/device/read-memory", "/api/device/read-memory-regions"])
+@pytest.mark.parametrize("reverse", [False, True])
+def test_offline_probe_and_memory_snapshot_serialize_without_replay(runtime, snapshot, reverse):
+    _, control, calls, _, _ = runtime
+    first, second = "/api/offline-download/package-capability", snapshot
+    if reverse:
+        first, second = second, first
+
+    async def scenario():
+        entered, release = asyncio.Event(), asyncio.Event()
+
+        async def busy():
+            calls.append(first)
+            entered.set()
+            await release.wait()
+
+        async def read():
+            calls.append(second)
+
+        owner = asyncio.create_task(control.run_operation(first, busy))
+        await asyncio.wait_for(entered.wait(), 1)
+        pending = asyncio.create_task(control.run_operation(second, read))
+        try:
+            await asyncio.sleep(0)
+            assert not pending.done()
+            with pytest.raises(HTTPException) as exc:
+                await control.run_operation("/api/device/write-memory", read)
+            assert exc.value.status_code == 409 and calls == [first]
+        finally:
+            release.set()
+            await owner
+        await asyncio.wait_for(pending, 1)
+        assert calls == [first, second]
+
+    asyncio.run(scenario())
+
+
 def test_symbol_file_admission_leaves_live_rebind_to_the_handler(runtime, monkeypatch):
     _, control, calls, _, _ = runtime
 

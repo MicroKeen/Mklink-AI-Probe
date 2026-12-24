@@ -27,7 +27,7 @@ interface ClockStatus {
   migration?: { from_hz: number; to_hz: number; pending: boolean } | null
   warning?: string | null
 }
-const props = defineProps<{ deviceConnected: boolean; deviceGeneration?: number; disabled?: boolean }>()
+const props = defineProps<{ deviceConnected: boolean; deviceGeneration?: number; disabled?: boolean; remote?: boolean }>()
 const emit = defineEmits<{ busy: [value: boolean] }>()
 const status = ref<ClockStatus | null>(null)
 const selected = ref('10000000')
@@ -93,7 +93,7 @@ async function refresh() {
 
 async function poll() {
   if (!busy.value) await refresh()
-  if (!disposed) timer = setTimeout(poll, 1000)
+  if (!disposed) timer = setTimeout(poll, props.remote ? 5000 : 1000)
 }
 
 async function apply() {
@@ -124,6 +124,11 @@ async function apply() {
       await refresh() // Read cached truth even after an unknown or rejected result. Never replay the POST.
     }
   }
+}
+
+async function presetOneMHz() {
+  selected.value = '1000000'
+  await selectClock()
 }
 
 async function selectClock() {
@@ -187,18 +192,22 @@ onUnmounted(() => { disposed = true; revision++; clearTimeout(timer); emit('busy
         <option v-if="legacyChoice" :value="selected" disabled>{{ frequency(Number(selected)) }} · {{ tr('旧配置，请重新选择', 'Previous setting; select a supported clock') }}</option>
         <option v-for="hz in clocks" :key="hz" :value="String(hz)">{{ frequency(hz) }}</option>
       </select>
+      <button v-if="remote && selectedInterface === 'SWD' && supportsConnectionClock(status, 'SWD', 1_000_000)"
+        class="btn btn-sm" data-testid="clock-1mhz" :disabled="busy || disabled || !status?.connected"
+        @click="presetOneMHz">{{ matchingInterface ? tr('应用 1 MHz', 'Apply 1 MHz') : tr('保存 1 MHz', 'Save 1 MHz') }}</button>
       <button v-if="dirty || (matchingInterface && status?.apply_state === 'configured')" class="btn btn-sm" data-testid="apply-connection-clock" :disabled="!canApply" @click="apply">{{ busy ? tr('保存中…', 'Saving…') : status?.clock_deferred ? tr('保存', 'Save') : dirty ? tr('应用', 'Apply') : tr('重新应用', 'Apply again') }}</button>
       <span class="clock-state" data-testid="connection-clock-state">{{ effectiveLabel }}</span>
       <span v-if="deviceConnected && status?.connected && !status.clock_deferred" class="clock-state">{{ tr('当前接口：', 'Active interface: ') }}{{ activeInterface === 'unknown' ? tr('未确认', 'Unconfirmed') : activeInterface }}</span>
     </div>
     <p v-if="customRange && dirty && !busy && !disabled && !canApply" class="clock-message" role="status">{{ tr('请输入 1 至 10,000,000 的整数 Hz，或 20,000,000、30,000,000。', 'Enter an integer from 1 to 10,000,000 Hz, or 20,000,000 or 30,000,000.') }}</p>
     <p v-if="deviceConnected && status?.connected && status.clock_deferred" class="clock-message" role="status" data-testid="target-board-missing">
-      {{ tr('下载器已连接，未检测到目标板。请检查目标板供电和接线后重新连接。', 'Probe connected. No target board detected. Check the board power and wiring, then reconnect.') }}
+      {{ remote ? tr('连接时未启用调试端口。时钟仅保存，现场重新连接后生效。可先重新检测目标。', 'The debug port was inactive at connection. Clock changes are saved for reconnection at the site. You can check the target first.') : tr('下载器已连接，未检测到目标板。请检查目标板供电和接线后重新连接。', 'Probe connected. No target board detected. Check the board power and wiring, then reconnect.') }}
     </p>
     <p v-else class="clock-help">{{ tr('SWD/JTAG 分别保存，默认 10 MHz；连接后按下载器支持的档位应用，采集与内存访问共用。', 'SWD/JTAG settings are saved separately, defaulting to 10 MHz. Supported settings apply on connection and are shared by acquisition and memory access.') }}</p>
     <p v-if="clockRangeLimited" class="clock-message" role="status" data-testid="clock-range-limited">
       {{ tr('下载器未声明完整时钟档位，当前显示兼容档位。', 'The probe did not advertise its full clock range. The list shows compatible settings.') }}
     </p>
+    <p v-if="remote && customRange" class="clock-help">{{ tr('频率单位为 Hz，1 MHz 请输入 1000000。', 'Enter 1000000 Hz for 1 MHz.') }}</p>
     <p v-if="migration?.pending" role="status" data-testid="clock-migration">{{ tr('旧 4 MHz 配置需要迁移：请选择 2 MHz 并应用。确认前保留原设置，不会自动切换。', 'The old 4 MHz configuration needs migration: select 2 MHz and apply. The previous setting is retained until confirmed; it will not change automatically.') }}</p>
     <p v-if="matchingInterface && status?.apply_state === 'configured'" role="status">{{ tr('下载器已保存采集设置，尚未确认应用。退出 Keil 调试并停止采集后，可显式重新应用；不会自动停止或重试。', 'The probe saved the acquisition setting but has not confirmed application. After exiting Keil debugging and stopping captures, explicitly apply it again; nothing is automatically stopped or retried.') }}</p>
     <p v-if="interfaceConfig?.clock_source?.endsWith('-advertised') && Number(selected) > 0 && Number(selected) < 1000000" class="clock-help">{{ tr('低频采集会延长总线占用，可能明显增加并行 Keil 调试的等待时间。', 'Low-frequency acquisition holds the bus longer and can significantly increase waiting time during concurrent Keil debugging.') }}</p>

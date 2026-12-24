@@ -12,6 +12,24 @@ from test_shared_device import shared
 from test_shared_runtime import runtime
 
 
+def test_default_mcp_requires_explicit_relay_without_starting_a_backend(monkeypatch):
+    session = "cf" * 16
+    monkeypatch.setattr(runtime_mcp, "RuntimeClient", lambda **kw: pytest.fail("unexpected attach"))
+
+    async def scenario():
+        async with Client(runtime_mcp.build_server()) as mcp:
+            tools = {tool.name: tool for tool in await mcp.list_tools()}
+            assert {"remote_relay_connect", "remote_call", "remote_flash"} <= tools.keys()
+            assert "remote_sites" not in tools
+            for site in ("", "default", "relay:" + session):
+                blocked = await mcp.call_tool("remote_status", {"site": site}, raise_on_error=False)
+                assert blocked.is_error
+            assert "remote_relay_snapshot" not in tools
+            assert set(tools["remote_relay_connect"].inputSchema["properties"]) == {"session_id"}
+
+    asyncio.run(scenario())
+
+
 def test_runtime_recovery_does_not_require_or_create_attachment(runtime, monkeypatch):
     from mklink.runtime import RuntimeErrorResponse
     client, control, calls, managers, _ = runtime

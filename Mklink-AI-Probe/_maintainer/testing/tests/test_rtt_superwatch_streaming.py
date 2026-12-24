@@ -1521,7 +1521,15 @@ def _dump_frame(timestamp_us, payload):
     return body + struct.pack("<I", binascii.crc32(body) & 0xFFFFFFFF)
 
 
-def test_superwatch_uses_dump_stream_and_reports_protocol_integrity():
+@pytest.mark.parametrize("interval,wire_us,next_interval,next_us", [
+    (0.001, 1000, 0.002, 2000),
+    (1e-6, 0, 5e-6, 5),
+    (4e-6, 0, 10e-6, 10),
+    (4.999e-6, 0, 5e-6, 5),
+    (5e-6, 5, 1e-6, 0),
+    (6e-6, 6, 4e-6, 0),
+])
+def test_superwatch_uses_dump_stream_and_reports_protocol_integrity(interval, wire_us, next_interval, next_us):
     item = SimpleNamespace(
         name="value", type_name="float", size=4, address=0x20000000,
         source="ram", enum_values=None, metadata={},
@@ -1548,13 +1556,22 @@ def test_superwatch_uses_dump_stream_and_reports_protocol_integrity():
     assert manager.get_status()["interval"] == 0.001
     manager._runtime = runtime
     bridge = bridge_for(transport)
+    manager.set_interval(interval)
     manager.start(SimpleNamespace(_bridge=bridge))
     deadline = time.perf_counter() + 1.0
     while manager.get_status()["read_cycles"] < 1 and time.perf_counter() < deadline:
         time.sleep(0.001)
-    manager.set_interval(0.002)
+    assert manager.get_status()["fastest"] is (wire_us == 0)
+    assert manager.get_status()["interval"] == interval
+    assert (0x32, struct.pack("<IBIB", wire_us, 1, 0x20000000, 4)) in calls
+    if wire_us == 0:
+        manager.set_interval(2e-6)
+        assert manager.get_status()["interval"] == 2e-6
+        assert not manager._dump_restart.is_set()
+    manager.set_interval(next_interval)
+    assert manager.get_status()["fastest"] is (next_us == 0)
     restart_deadline = time.perf_counter() + 1.0
-    expected_restart = (0x32, struct.pack("<IBIB", 2000, 1, 0x20000000, 4))
+    expected_restart = (0x32, struct.pack("<IBIB", next_us, 1, 0x20000000, 4))
     while expected_restart not in calls and time.perf_counter() < restart_deadline:
         time.sleep(0.001)
     manager.stop()

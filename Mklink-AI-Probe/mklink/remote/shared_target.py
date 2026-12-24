@@ -11,9 +11,11 @@ from mklink.remote.protocol import AgentOperationError, RequestValidationError
 
 
 OPERATIONS = frozenset({
+    'probe.presence', 'probe.power',
     'offline.deploy', 'jobs.status', 'probe.info', 'flash.program', 'flash.erase_chip', 'flash.erase_sector', 'target.reset',
     'target.halt', 'target.resume', 'target.step', 'breakpoint.set', 'breakpoint.clear',
-    'breakpoint.clear_all', 'registers.core', 'memory.read', 'memory.write', 'register.read',
+    'breakpoint.clear_all', 'breakpoint.list', 'registers.core', 'memory.read', 'memory.regions',
+    'memory.write', 'register.read',
     'variable.read', 'variable.write', 'symbols.status', 'symbols.parse', 'symbols.list',
     'symbols.search', 'symbols.memory_map', 'hardfault.check', 'hardfault.decode',
     'systemview.start', 'systemview.read', 'systemview.stop', 'systemview.resolve_task_names',
@@ -29,6 +31,7 @@ class SharedTarget:
         self.select_probe = select_probe
         self.info = None
         self.runtime_info = runtime_info
+        self._attached_capabilities = None
         self._clients = {}
         self._captures = {}
         self._lock = threading.Lock()
@@ -37,6 +40,22 @@ class SharedTarget:
     def connected(self):
         # Last known attachment state: diagnostics must not block on target I/O.
         return self.info is not None
+
+    @property
+    def supports_inspection(self):
+        # Before first attach, advertise only what this Site Agent can serve
+        # with its matching runtime. An attached runtime can narrow this set.
+        try:
+            from mklink.runtime_capabilities import CAPABILITIES
+        except ImportError:
+            # A minimal agent must still negotiate its other capabilities.
+            return False
+        required = {'breakpoints', 'read_memory_regions'}
+        available = self._attached_capabilities
+        if available is None:
+            available = (self.runtime_info or {}).get('capabilities', list(CAPABILITIES))
+        return (required.issubset(CAPABILITIES) and isinstance(available, (list, tuple))
+                and all(name in available for name in required))
 
     def connect(self, *, port=None, axf=None):
         from mklink.runtime import RuntimeClient
@@ -47,10 +66,11 @@ class SharedTarget:
         bootstrap = RuntimeClient(info=self.runtime_info, project_root=self.project_root,
                                   kind='sdk', name='Remote service connection')
         try:
-            bootstrap.connect(probe=probe, axf=axf)
+            attached = bootstrap.connect(probe=probe, axf=axf)
             info = bootstrap.info
         finally:
             bootstrap.close()
+        self._attached_capabilities = (attached.get('capabilities') or ()) if isinstance(attached, dict) else ()
         self.info = dict(info)
         return self
 
@@ -76,6 +96,7 @@ class SharedTarget:
             clients, self._clients = self._clients, {}
             streams, self._captures = self._captures, {}
             self.info = None
+            self._attached_capabilities = None
         error = None
         # Detach this Agent's borrowers before its producer tries to stop.
         for client in [*sorted(streams.values(), key=lambda stream: stream.owned), *clients.values()]:
@@ -150,8 +171,31 @@ class SharedTarget:
                         stream = factory(self.info, self.project_root, client_id)
                         self._captures[(client_id, kind)] = stream
                 return stream.dispatch(operation, params)
+            if operation in ('breakpoint.list', 'memory.regions'):
+                if not self.supports_inspection:
+                    raise CapabilityUnavailableError(data={'capability': 'target.inspect'})
+                if operation == 'breakpoint.list':
+                    if params:
+                        raise RequestValidationError('breakpoint.list accepts no parameters')
+                    return self._client(client_id).call('breakpoints', {'action': 'list'})
+                from mklink.memory_access import validate_memory_regions
+                if set(params) != {'regions'}:
+                    raise RequestValidationError('memory.regions requires only regions')
+                try:
+                    validate_memory_regions(params['regions'])
+                except ValueError as exc:
+                    raise RequestValidationError(str(exc)) from None
+                return self._client(client_id).call('read_memory_regions', {'regions': params['regions']})
             client = self._client(client_id)
             call = client.call
+            if operation == 'probe.presence':
+                if set(params) != {'interface'} or params['interface'] not in ('SWD', 'JTAG'):
+                    raise RequestValidationError('Select SWD or JTAG explicitly')
+                return call('probe_presence', params)
+            if operation == 'probe.power':
+                if params:
+                    raise RequestValidationError('probe.power accepts no parameters')
+                return call('power_read', {})
             if operation == 'probe.info':
                 status = call('device_status')
                 info = {'probe_id': self.info.get('probe_id'), 'runtime_instance_id': self.info.get('instance_id'), 'connected': status['connected'], 'idcode': int(status.get('idcode') or '0', 0),

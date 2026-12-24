@@ -25,15 +25,33 @@ REMOTE_SERVICE_METHODS = {
     '/_runtime/remote-service/addresses': {'GET'},
     '/_runtime/remote-service/token': {'POST'},
     '/_runtime/remote-service/stop': {'POST'},
+    # Only the native panel's operations. MCP reads authenticated snapshots
+    # directly from the shared backend, never through this desktop proxy.
+    '/_runtime/relay/state': {'GET'},
+    '/_runtime/relay/usage': {'GET'},
+    '/_runtime/relay/code': {'POST'},
+    '/_runtime/relay/register': {'POST'},
+    '/_runtime/relay/login': {'POST'},
+    '/_runtime/relay/logout': {'POST'},
+    '/_runtime/relay/share': {'POST'},
+    '/_runtime/relay/join': {'POST'},
+    '/_runtime/relay/approve': {'POST'},
+    '/_runtime/relay/reject': {'POST'},
+    '/_runtime/relay/stop': {'POST'},
+    '/_runtime/relay/endpoint': {'POST'},
 }
 
 
-def _remote_management_allowed(path, method):
+def _remote_management_allowed(path, method, query=""):
     if method in REMOTE_SERVICE_METHODS.get(path, set()):
         return True
     if re.fullmatch(r'/_runtime/remote-windows/[A-Za-z0-9_-]{32}/api/.*', path):
         from mklink.remote.gui_bridge import allowed
-        return allowed('/api/' + path.split('/api/', 1)[1], method)
+        from mklink.remote import gui_flash
+        route = '/api/' + path.split('/api/', 1)[1]
+        if query:
+            route += '?' + query
+        return allowed(route, method) or gui_flash.allowed(route, method)
     match = re.fullmatch(r'/_runtime/remote-windows/[A-Za-z0-9_-]{32}(/close|/open)?', path)
     return bool(match and method == ('POST' if match.group(1) else 'GET'))
 
@@ -123,7 +141,7 @@ def create_proxy(info, *, port, instance_id, transport=None):
             return JSONResponse({"detail": "Local desktop origin required"}, status_code=403)
         if request.url.path.startswith("/_runtime/"):
             method = request.headers.get('access-control-request-method', '') if request.method == 'OPTIONS' else request.method
-            if _remote_management_allowed(request.url.path, method):
+            if _remote_management_allowed(request.url.path, method, request.url.query):
                 return await call_next(request)
             return JSONResponse({"detail": "Use mklink runtime to manage the shared backend"}, status_code=403)
         return await call_next(request)
