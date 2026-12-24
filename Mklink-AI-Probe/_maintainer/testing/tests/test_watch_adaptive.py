@@ -1,5 +1,6 @@
 """Private desktop transport. Exercise both clock representations and slow WANs."""
 import asyncio
+from collections import deque
 import random
 import struct
 import zlib
@@ -92,6 +93,42 @@ def test_window_grows_only_after_delivery_then_decays_and_limits_bytes():
         await asyncio.wait_for(blocked, 1)
         assert window.snapshot()['inflight_bytes'] == 512 + 4 * 128 * 1024
     asyncio.run(run())
+
+
+def test_420ms_receipts_catch_up_at_full_single_channel_rate():
+    """Two virtual minutes with an explicit 420 ms receipt delay and no link bottleneck."""
+    async def replay(fixed):
+        now = 0.0
+        window = wire.WatchWindow(lambda: now)
+        receipts = deque()
+        backlog = dropped = peak = sent = 0
+        period = 4096 / 275000
+        batches = round(120 / period)
+        for i in range(batches):
+            now = i * period
+            while receipts and receipts[0] <= now:
+                receipts.popleft()
+                window.acknowledge(backlog)
+                if fixed:
+                    window.limit = wire.INITIAL_WINDOW
+            if backlog == wire.JITTER_BATCHES:
+                dropped += 1
+            else:
+                backlog += 1
+            while backlog and window.outstanding < window.limit:
+                await window.reserve(15000)
+                sent += 1
+                backlog -= 1
+                if not sent % wire.ACK_EVERY:
+                    receipts.append(now + .420)
+            peak = max(peak, backlog)
+        assert sent + dropped + backlog == batches
+        return dropped, peak, backlog
+
+    lost, peak, _ = asyncio.run(replay(True))
+    assert lost > 0 and peak == wire.JITTER_BATCHES
+    lost, peak, remaining = asyncio.run(replay(False))
+    assert lost == remaining == 0 and 0 < peak < wire.MAX_OUTSTANDING
 
 
 def test_control_preference_is_bounded_and_cancellation_does_not_stall():
