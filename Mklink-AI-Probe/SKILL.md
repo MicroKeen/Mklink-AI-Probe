@@ -31,6 +31,8 @@ description: 使用 MKLink/MicroLink 调试目标 MCU，通过实板信号和事
   128 B 分片；MUX 大块采集最多 4096 B，须协商能力。兼容 DMPM 须显式选择、
   固件支持且连接空闲，命令最多 **511 UTF-8 字节**；不自动回退。
   见[内存与符号](references/commands-memory.md)。
+- **查找变量**：大结构体和数组要用 `search_symbols(query="轴名或成员路径")`。目录只预加载部分字段。
+  `has_more` 为真时保持查询不变，使用刚返回的 `next_cursor` 作为 `cursor` 继续。不要根据首页判断字段不存在。
 - **内存通道**：读写优先 MUX；失败不改道重发。缺少能力时说明受限的操作。
 - **flush**：单批总数据最多 **12 KiB**、最多 **8 个地址项**。超额时按批串行，
   每批等待提示符；不得与 dump、VOFA、RTT 或 SystemView 并发。

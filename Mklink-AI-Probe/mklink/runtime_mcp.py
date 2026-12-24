@@ -570,9 +570,14 @@ def build_server():
         return client().call('read_register', {'name': name})
 
     @server.tool()
-    def search_symbols(query: str) -> dict:
-        """Search the backend's loaded symbols without reading hardware."""
-        return client().call('symbol_search', {'q': query})
+    def search_symbols(query: str, limit: int = 50, cursor: str = "") -> dict:
+        """Search all RAM fields without hardware I/O, including nested arrays beyond the preview.
+
+        Use an exact path or a fragment, e.g. axes[1].loop or IqFdb. Pages contain up to
+        500 fields. While has_more, repeat the same query with the latest next_cursor,
+        even for an empty page. Restart after changing symbols or on cursor expiry.
+        """
+        return client().call('symbol_search', {'q': query, 'limit': limit, 'cursor': cursor})
 
     def runtime_selector(probe):
         # Rediscover by stable identity, never reuse a cached HTTP endpoint.

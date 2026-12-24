@@ -247,6 +247,7 @@ class SharedTarget:
             if operation in ('symbols.list', 'symbols.search'):
                 return call('symbol_catalog', {'q': str(params.get('query', '')),
                     'writable': bool(params.get('writable', False)),
+                    **({'cursor': _text(params['cursor'], 'cursor')} if params.get('cursor') else {}),
                     'offset': _integer(params.get('offset', 0), 'offset'),
                     'limit': _integer(params.get('limit', 200), 'limit', minimum=1)})
             if operation == 'symbols.parse':

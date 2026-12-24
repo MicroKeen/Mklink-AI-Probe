@@ -98,7 +98,7 @@ vi.mock('../../composables/useSymbolCatalog', () => ({
     applyCLayout: mocks.applyCLayout,
     writeSymbol: mocks.writeSymbol,
     loadBrowseChildren: mocks.loadBrowseChildren,
-    searchSymbols: mocks.searchSymbols,
+    searchSymbols: async (q: string) => ({ items: await mocks.searchSymbols(q), nextCursor: null }),
     resolveSymbol: async (path: string) => (await mocks.searchSymbols(path)).find((item: any) => item.path === path),
   }),
 }))
@@ -289,9 +289,10 @@ describe('SymbolVariablePanel', () => {
     const field = { ...catalogItems[0], path: 'controller.bits', writable: false,
       scalar_kind: 'unsigned', type_name: 'uint8_t', bit_offset: 1, bit_size: 2 }
     mocks.searchSymbols.mockResolvedValue([field])
+    mocks.searchSymbols.mockClear()
     mocks.generation.value += 1
     await flushPromises()
-    expect(mocks.searchSymbols).toHaveBeenLastCalledWith('controller')
+    expect(mocks.searchSymbols).toHaveBeenCalledWith('controller')
     expect(wrapper.find('[data-testid="leaf-controller.bits"]').exists()).toBe(true)
     await wrapper.get('[data-testid="leaf-controller.bits"] button.variable-name').trigger('click')
     expect(wrapper.get('[data-testid="edit-controller.bits"]').attributes('disabled')).toBeDefined()
@@ -742,6 +743,7 @@ describe('SymbolVariablePanel', () => {
     await flushPromises()
 
     await wrapper.get('[data-testid="variable-search"]').setValue('target')
+    await flushPromises()
     expect(wrapper.get('[data-testid="leaf-controller.target"]').exists()).toBe(true)
 
     await wrapper.get('[data-testid="variable-search"]').setValue('')
@@ -767,6 +769,7 @@ describe('SymbolVariablePanel', () => {
 
     await wrapper.get('[data-testid="branch-controller"]').trigger('click')
     await wrapper.get('[data-testid="variable-search"]').setValue('target')
+    await flushPromises()
     mocks.items.value = [catalogItems[2]]
     mocks.reparse.mockImplementationOnce(async () => {
       mocks.browseChildren.value = new Map()

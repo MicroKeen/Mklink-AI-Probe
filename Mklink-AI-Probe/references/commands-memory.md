@@ -312,6 +312,29 @@ python -m mklink typeinfo --source path/to/firmware.axf --struct AppConfig
 python -m mklink typeinfo --source path/to/firmware.axf --enum AppMode
 ```
 
+#### 在已连接的共享后台查找完整变量路径
+
+SuperWatch 和符号表可清空搜索框逐层展开，也可搜索数组下标、成员路径、变量名或类型。
+未筛选的 `symbol_catalog` 是启动预览，`deferred_roots` 标识还有未预加载的分支。
+查找具体变量请使用 MCP 的 `search_symbols`。空格表示同时匹配，逗号表示任意匹配。
+
+```python
+query = "axes[1].current"
+page = search_symbols(query=query, limit=100)
+while True:
+    for row in page["results"]:
+        print(row["name"], row["address"], row["type"])
+    if not page["has_more"]:
+        break
+    page = search_symbols(query=query, limit=100, cursor=page["next_cursor"])
+```
+
+每页默认 50 项，最多 500 项。遇到空页仍看 `has_more`。游标只供原查询继续一次，
+换工程、重解析或游标过期后从首页重新查找。已知完整字段名可直接查找，
+通常无需遍历整个数组。搜索只访问已解析的符号信息，不读取硬件，也不增加可同时采样的地址数。
+独立现场代理的 `symbols.search` 同样接受 `cursor`，分页过程中 `total_is_exact=false` 时
+`total` 为已知下限。
+
 #### `python -m mklink symbols --source <firmware.axf> [--filter <正则>]`
 从 ELF/AXF 列出 RAM 全局变量。`--filter` 为正则，用于缩小符号列表。只有用户明确传 `--elf-backend external` 时才调用本机 `readelf`。
 

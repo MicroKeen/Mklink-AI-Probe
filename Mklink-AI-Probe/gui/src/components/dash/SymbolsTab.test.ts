@@ -45,7 +45,7 @@ vi.mock('../../composables/useSymbolCatalog', () => ({
     refreshStatus: mocks.refreshStatus,
     reparse: mocks.reparse,
     loadBrowseChildren: mocks.loadBrowseChildren,
-    searchSymbols: mocks.searchSymbols,
+    searchSymbols: async (q: string) => ({ items: await mocks.searchSymbols(q), nextCursor: null }),
   }),
 }))
 
@@ -155,6 +155,7 @@ describe('SymbolsTab', () => {
   it('filters the loaded catalog locally', async () => {
     const wrapper = mount(SymbolsTab, { props: { deviceConnected: true } })
     await wrapper.get('[data-testid="symbol-search"]').setValue('target')
+    await flushPromises()
 
     expect(wrapper.get('[data-symbol="controller.target"]').exists()).toBe(true)
     expect(wrapper.text()).not.toContain('gain')

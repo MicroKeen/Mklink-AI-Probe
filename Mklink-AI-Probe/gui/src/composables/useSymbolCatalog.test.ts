@@ -122,21 +122,21 @@ describe('useSymbolCatalog', () => {
     vi.stubGlobal('fetch', vi.fn().mockImplementation(async (url: string) => {
       if (url.includes('/catalog?')) return jsonResponse({ ...firstPage, total: loaded.length, items: loaded })
       const q = new URL(url, 'http://localhost').searchParams.get('q')!
-      const matches = q.includes('[999]') ? [lazy] : q === 'superwatch_' ? array.slice(0, 50) : []
-      return jsonResponse({ results: matches.map(descriptor => ({ descriptor })) })
+      const matches = q.includes('[999]') ? [lazy] : q === 'superwatch_' ? [...array, ...channels] : q.includes('SUPERWATCH_CH') ? [...channels, firstPage.items[1]] : []
+      return jsonResponse({ generation: firstPage.generation, next_cursor: null, results: matches.map(descriptor => ({ descriptor })) })
     }))
     const symbols = await freshCatalog()
     const loading = symbols.ensureLoaded()
-    const results = await symbols.searchSymbols('superwatch_')
+    const { items: results } = await symbols.searchSymbols('superwatch_')
     await loading
     expect(results).toHaveLength(80)
     expect(results.filter(item => item.path.startsWith('superwatch_ch'))).toEqual(channels)
     expect(new Set(results.map(item => item.path)).size).toBe(results.length)
-    expect((await symbols.searchSymbols('SUPERWATCH_CH，gain')).map(item => item.path)).toEqual([
+    expect((await symbols.searchSymbols('SUPERWATCH_CH，gain')).items.map(item => item.path)).toEqual([
       ...channels.map(item => item.path), 'gain',
     ])
-    expect(await symbols.searchSymbols('superwatch_array_wave[999]')).toEqual([lazy])
-    expect(await symbols.searchSymbols('not_present')).toEqual([])
+    expect((await symbols.searchSymbols('superwatch_array_wave[999]')).items).toEqual([lazy])
+    expect((await symbols.searchSymbols('not_present')).items).toEqual([])
   })
 
   it('loads the catalog once and shares it across consumers', async () => {

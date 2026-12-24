@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+from collections import OrderedDict
+from itertools import islice
+import secrets
+from threading import Lock
 from dataclasses import dataclass, field
 from functools import cached_property
 import math
@@ -26,6 +30,46 @@ _BROWSE_PAGE_SIZE = 256
 
 class SymbolCatalogError(ValueError):
     """Base error for catalog lookup and generation failures."""
+
+
+class InvalidSearchCursor(SymbolCatalogError):
+    """The cursor has expired or belongs to a different query/catalog."""
+
+
+class _SearchPages:
+    """Only keep bounded, single-consumer iterators, never materialised result sets."""
+
+    def __init__(self):
+        self.lock = Lock()
+        self.pending = OrderedDict()
+
+    def take(self, catalog, query, cursor, limit, *, writable=False, offset=0):
+        key = (query, writable)
+        if cursor:
+            with self.lock:
+                entry = self.pending.get(cursor)
+                if not entry or entry[0] != key:
+                    raise InvalidSearchCursor("Symbol search changed or expired. Restart the search.")
+                _, stream, head, offset = self.pending.pop(cursor)
+        else:
+            stream = catalog._matches(query)
+            if writable:
+                stream = (item for item in stream if item is None or item.writable)
+            if offset:
+                # Offset callers count actual matches. Interactive clients resume by cursor.
+                stream = islice((item for item in stream if item is not None), offset, None)
+            head = None
+        rows = [] if head is None else [head]
+        for item in stream:
+            if item is None or len(rows) == limit:
+                token = secrets.token_urlsafe(16)
+                with self.lock:
+                    self.pending[token] = (key, stream, item, offset + len(rows))
+                    if len(self.pending) > 32:
+                        self.pending.popitem(last=False)
+                return rows, token, offset
+            rows.append(item)
+        return rows, None, offset
 
 
 class SymbolValueError(SymbolCatalogError):
@@ -187,6 +231,9 @@ class SymbolCatalog:
     _info: DwarfInfo | None = field(default=None, repr=False, compare=False)
     _ram_ranges: tuple[tuple[int, int], ...] = field(default=(), repr=False, compare=False)
     _map_source: object = field(default=None, repr=False, compare=False)
+    deferred_roots: tuple[str, ...] = ()
+    # A reparse or layout override starts a new catalog with independent continuations.
+    _search_pages: _SearchPages = field(default_factory=_SearchPages, init=False, repr=False, compare=False)
 
     @cached_property
     def index(self) -> dict[str, SymbolDescriptor]:
@@ -347,46 +394,44 @@ class SymbolCatalog:
             return True
 
     def search(self, query: str, *, limit: int = 50) -> tuple[SymbolDescriptor, ...]:
+        """Bounded suggestions for in-process callers. Interactive clients use search_page."""
+        return tuple(islice((item for item in self._matches(query) if item is not None),
+                            max(1, min(int(limit), 500))))
+
+    def search_page(self, query: str, *, limit: int = 50, cursor: str = ""):
+        rows, token, _ = self._search_pages.take(self, query.strip(), cursor, max(1, min(int(limit), 500)))
+        return rows, token
+
+    def _matches(self, query):
         terms = list(dict.fromkeys(term.strip() for term in re.split(r'[,，;；\n]+', query) if term.strip()))
         query_keys = [term.casefold().split() for term in terms]
-        count = max(1, min(int(limit), 500))
-        found: list[SymbolDescriptor] = []
-        seen: set[str] = set()
-
+        # Keep only the exact hits, never a growing set of every array element.
+        exact_paths = set()
         for term in terms[:50]:
             exact = self.by_path(term, writable_only=False)
-            if exact is not None and not self._in_ram(exact.address, exact.size):
-                exact = None
-            if exact is not None and exact.path not in seen:
-                found.append(exact)
-                seen.add(exact.path)
+            if (exact is not None and self._in_ram(exact.address, exact.size)
+                    and exact.path not in exact_paths):
+                exact_paths.add(exact.path)
+                yield exact
         for item in self.items:
-            if item.path in seen:
+            if item.path in exact_paths:
                 continue
-            if query_keys and not any(all(key in item.path.casefold() or key in item.type_name.casefold() for key in keys) for keys in query_keys):
-                continue
-            found.append(item)
-            seen.add(item.path)
-            if len(found) >= count:
-                break
-        # Catalog pages intentionally cap eager leaves per root. Search the DWARF
-        # tree as well, independent of which branches the UI has expanded.
-        if query_keys and len(found) < count and self._info is not None:
-            for descriptor in self._search_lazy(query_keys):
-                if descriptor.path in seen:
+            if query_keys:
+                text = (item.path + ' ' + item.type_name).casefold()
+                if not any(all(key in text for key in keys) for keys in query_keys):
                     continue
-                found.append(descriptor)
-                seen.add(descriptor.path)
-                if len(found) >= count:
-                    break
-        return tuple(found[:count])
+            yield item
+        if self._info is not None and self.deferred_roots:
+            for item in self._search_lazy(query_keys):
+                if item is None or (item.path not in exact_paths and item.path not in self.index):
+                    yield item
 
     def _search_lazy(self, query_keys):
         info = self._info
         assert info is not None
         def matches(text):
             folded = text.casefold()
-            return any(all(key in folded for key in keys) for keys in query_keys)
+            return not query_keys or any(all(key in folded for key in keys) for keys in query_keys)
 
         # Type summaries prune arrays that cannot contain the requested member.
         # Only names/types are inspected; pointers are never dereferenced.
@@ -407,7 +452,13 @@ class SymbolCatalog:
             summaries[offset] = text
             return text
 
+        visits = 0
+
         def walk(node, ancestors=frozenset(), depth=0):
+            nonlocal visits
+            visits += 1
+            if visits % 8192 == 0:
+                yield None  # Allow a sparse search to resume without monopolising a worker.
             if depth > 32:
                 return
             descriptor = self._descriptor_from_node(node)
@@ -419,17 +470,25 @@ class SymbolCatalog:
             if shape is not None:
                 dimensions, element = shape
                 possible = node.path + ' ' + node.type_name + ' ' + summary(element)
-                # Only actual index syntax/bare index terms can be absent from
-                # the array summary. A digit in ID2/uint32_t is not a reason to
-                # traverse every element of every target buffer.
+                # A type summary has names, not dotted paths or array indices.
+                # A query such as axes[1].loop.iq must not be pruned as a literal.
                 folded = possible.casefold()
-                possible_index = any(all(
-                    key.isdecimal() or re.sub(r'\[\d+\]', '', key) in folded
-                    for key in keys
-                ) for keys in query_keys)
-                if not matches(possible) and not possible_index:
-                    return
-                for index in range(dimensions[0]):
+                path = node.path.casefold()
+                indexes = set()
+                all_indexes = not query_keys
+                for keys in query_keys:
+                    if not all(part.isdecimal() or part in folded for key in keys
+                               for part in re.split(r'[.\[\]]+', key) if part):
+                        continue
+                    # Jump to an explicitly addressed element (also for multidimensional arrays).
+                    index = next((match.group(1) for key in keys if key.startswith(path)
+                                  if (match := _SYMBOL_INDEX_RE.match(key, len(path)))), None)
+                    if index is None:
+                        all_indexes = True
+                        break
+                    if len(index) <= 10 and int(index) < dimensions[0]:
+                        indexes.add(int(index))
+                for index in range(dimensions[0]) if all_indexes else sorted(indexes):
                     yield from walk(self._array_child(node, index), ancestors, depth + 1)
                 return
             record = self._record_for(node)
@@ -439,7 +498,7 @@ class SymbolCatalog:
                 child = _member_node(node, member, record, info)
                 if child is not None:
                     yield from walk(child, ancestors | {record.offset}, depth + 1)
-        for name in sorted(info.variables, key=_natural_path_key):
+        for name in self.deferred_roots:
             if self.is_overridden(name):
                 continue  # All override leaves were searched in items; never revive DWARF fields.
             node = self._resolve_node(name)
@@ -719,7 +778,7 @@ class SymbolCatalog:
             if kind == "index":
                 try:
                     node = self._array_child(node, int(value))
-                except (IndexError, SymbolCatalogError):
+                except (IndexError, SymbolCatalogError, ValueError):
                     return None
                 continue
             record = self._record_for(node)
@@ -797,33 +856,45 @@ class SymbolCatalog:
         writable: bool = False,
         offset: int = 0,
         limit: int = 200,
+        cursor: str = "",
     ) -> dict:
         query_key = query.strip().casefold()
-        filtered = self.items if not query_key and not writable else [
-            item
-            for item in self.items
-            if (not query_key or query_key in item.path.casefold() or query_key in item.type_name.casefold())
-            and (not writable or item.writable)
-        ]
+        start = max(0, int(offset))
+        count = max(1, min(int(limit), 500))
+        # Unfiltered bootstrap remains bounded. A filtered catalog (including a
+        # Site Agent query) must search past that preview just like the panels.
+        if query_key or writable or cursor:
+            page, token, start = self._search_pages.take(
+                self, query.strip(), cursor, count, writable=writable, offset=start,
+            )
+            more = token is not None
+            total = start + len(page) + int(more)
+        else:
+            token = None
+            total = len(self.items)
+            page = self.items[start:start + count]
+            more = start + len(page) < total
         filtered_containers = self.containers if not query_key else [
             item
             for item in self.containers
             if query_key in item.path.casefold()
             or query_key in item.type_name.casefold()
         ]
-        start = max(0, int(offset))
-        count = max(1, min(int(limit), 500))
         return {
             "generation": self.generation,
             "axf_path": self.axf_path,
             "parsed_at": self.parsed_at,
             "fingerprint": self.fingerprint.to_dict(),
             "stale": self.is_stale(),
-            "total": len(filtered),
-            "items": [item.to_dict() for item in filtered[start : start + count]],
+            "total": total,
+            "total_is_exact": token is None,
+            "has_more": more,
+            "next_cursor": token,
+            "items": [item.to_dict() for item in page],
             "truncated_roots": list(self.truncated_roots),
+            "deferred_roots": list(self.deferred_roots),
             "containers": [item.to_dict() for item in filtered_containers],
-            "browse_roots": [node.to_dict() for node in self.browse_roots()] if start == 0 else [],
+            "browse_roots": [node.to_dict() for node in self.browse_roots()] if not (query_key or cursor or start or writable) else [],
         }
 
     @classmethod
@@ -909,6 +980,7 @@ class SymbolCatalog:
             if root_path in truncated_roots:
                 return
             if depth > 16:
+                truncated_roots.add(root_path)
                 return
             if append_scalar(
                 root_path=root_path,
@@ -1025,7 +1097,7 @@ class SymbolCatalog:
             fingerprint=AxfFingerprint.from_path(axf_path),
             parsed_at=time.time(),
             items=tuple(sorted(descriptors, key=lambda item: _natural_path_key(item.path))),
-            truncated_roots=(),
+            deferred_roots=tuple(sorted(truncated_roots, key=_natural_path_key)),
             containers=tuple(sorted(containers, key=lambda item: _natural_path_key(item.path))),
             _info=info,
             _ram_ranges=ranges,
@@ -1072,6 +1144,7 @@ class SymbolCatalog:
             fingerprint=self.fingerprint,
             parsed_at=time.time(),
             items=tuple(sorted((*retained, *replacements), key=lambda item: _natural_path_key(item.path))),
+            deferred_roots=tuple(path for path in self.deferred_roots if path != root_path),
             truncated_roots=tuple(path for path in self.truncated_roots if path != root_path),
             containers=tuple(item for item in self.containers if item.path != root_path),
             _info=self._info,

@@ -163,25 +163,27 @@ async function loadBrowseChildren(node: SymbolBrowseNode): Promise<void> {
   }
 }
 
-async function searchSymbols(query: string): Promise<SymbolDescriptor[]> {
-  // The search box is usable while the initial catalog pages are still loading.
+async function searchSymbols(query: string, cursor = '') {
+  // Only a page is rendered. Never enumerate the full preview or all array elements per keypress.
   if (loadingPromise) await loadingPromise
   else if (generation.value <= 0) await startLoad()
-  const params = new URLSearchParams({ q: query })
-  const payload = await request<{ results: SymbolSearchResult[] }>(
+  const epoch = deviceEpoch
+  const version = generation.value
+  const aliases = Object.entries(useWatchWorkspace().workspace.value.signals)
+    .filter(([path, style]) => style.alias && matchesSignal(query, path, style.alias) && !matchesSignal(query, path))
+    .map(([path]) => path)
+  const params = new URLSearchParams({ q: [query, ...aliases].join(','), limit: '256' })
+  if (cursor) params.set('cursor', cursor)
+  const payload = await request<{ results: SymbolSearchResult[]; generation: number; next_cursor: string | null }>(
     `/api/symbols/search?${params.toString()}`,
   )
-  // The suggestion endpoint is capped at 50 leaves; a single array can fill it.
-  // Search the full loaded catalog too, retaining backend-only exact lazy paths.
-  const matches = items.value.filter(item => matchesSignal(query, item.path, item.type_name, useWatchWorkspace().style(item.path).alias))
-  const merged = new Map<string, SymbolDescriptor>()
-  for (const result of payload.results) {
-    if (result.descriptor) merged.set(result.descriptor.path, result.descriptor)
+  if (epoch !== deviceEpoch || version !== generation.value || payload.generation !== version) {
+    throw new Error(tr('符号表已变化，请重新搜索', 'Symbols changed. Search again.'))
   }
-  for (const item of matches) {
-    if (!merged.has(item.path)) merged.set(item.path, item)
+  return {
+    items: payload.results.flatMap(result => result.descriptor ? [result.descriptor] : []),
+    nextCursor: payload.next_cursor,
   }
-  return [...merged.values()]
 }
 
 async function resolveSymbol(path: string): Promise<SymbolDescriptor | undefined> {

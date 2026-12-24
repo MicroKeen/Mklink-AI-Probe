@@ -4649,6 +4649,7 @@ def create_app(
             "total": len(catalog.items),
             "container_count": len(catalog.containers),
             "truncated_roots": list(catalog.truncated_roots),
+            "deferred_roots": list(catalog.deferred_roots),
             "file_source_change": _state.get('file_source_change'),
         }
 
@@ -4658,15 +4659,16 @@ def create_app(
         writable: bool = False,
         offset: int = 0,
         limit: int = 200,
+        cursor: str = "",
     ):
+        from mklink.symbol_catalog import InvalidSearchCursor
         catalog = _require_symbol_catalog()
-        # to_page already serializes each descriptor to JSON primitives.
-        return JSONResponse(catalog.to_page(
-            query=q,
-            writable=writable,
-            offset=offset,
-            limit=limit,
-        ))
+        try:
+            return await run_in_threadpool(lambda: JSONResponse(catalog.to_page(
+                query=q, writable=writable, offset=offset, limit=limit, cursor=cursor,
+            )))
+        except InvalidSearchCursor as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
 
     @app.get("/api/symbols/browse")
     async def symbols_browse(
@@ -4727,22 +4729,27 @@ def create_app(
         }
 
     @app.get("/api/symbols/search")
-    async def symbols_search(q: str = ""):
+    async def symbols_search(q: str = "", limit: int = 50, cursor: str = ""):
+        from mklink.symbol_catalog import InvalidSearchCursor
+        catalog = _require_symbol_catalog()
         try:
-            catalog = _require_symbol_catalog()
-            results = [
-                {
-                    "name": item.path,
-                    "address": item.address,
-                    "type": item.type_name,
-                    "size": item.size,
-                    "descriptor": item.to_dict(),
-                }
-                for item in await run_in_threadpool(catalog.search, q, limit=50)
-            ]
-            return {"results": results}
-        except Exception as e:
-            raise HTTPException(status_code=500, detail=str(e))
+            rows, next_cursor = await run_in_threadpool(
+                catalog.search_page, q, limit=limit, cursor=cursor,
+            )
+        except InvalidSearchCursor as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        if _require_symbol_catalog() is not catalog:
+            raise HTTPException(status_code=409, detail="Symbol catalog changed. Restart the search.")
+        return {
+            "generation": catalog.generation,
+            "next_cursor": next_cursor,
+            "has_more": next_cursor is not None,
+            "results": [
+                {"name": item.path, "address": item.address, "type": item.type_name,
+                 "size": item.size, "descriptor": item.to_dict()}
+                for item in rows
+            ],
+        }
 
     @app.get("/api/symbols/resolve")
     async def symbols_resolve(path: str = ""):
