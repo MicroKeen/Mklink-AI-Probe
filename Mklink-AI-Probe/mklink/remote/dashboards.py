@@ -2219,19 +2219,21 @@ class SuperWatchStreamManager:
     def _sampling_layout_locked(self):
         return self._layout_for_snapshot_locked(self._array_snapshot)
 
-    def _layout_for_snapshot_locked(self, snapshot, scalar_items=None, disabled=None, runtime=None):
+    def _layout_for_snapshot_locked(self, snapshot, scalar_items=None, disabled=None, runtime=None,
+                                    *, preview_banks=None):
         from mklink.superwatch import (
             SUPERWATCH_DUMP_MERGE_GAP,
             build_read_blocks,
         )
 
         runtime = self._runtime if runtime is None else runtime
+        banks = self._word_banks if preview_banks is None else preview_banks
         if disabled is None:
             disabled = self._sampling_disabled
         if scalar_items is None:
             scalar_items = tuple(self._runtime.items) if self._runtime is not None else ()
             if (snapshot is None and not disabled and
-                    (self._word_banks is None or not any(item.size < 4 for item in scalar_items))):
+                    (banks is None or not any(item.size < 4 for item in scalar_items))):
                 blocks = tuple(self._runtime.blocks) if self._runtime is not None else ()
                 return scalar_items, scalar_items, blocks
         scalar_items = tuple(item for item in scalar_items if item.name not in disabled)
@@ -2240,17 +2242,18 @@ class SuperWatchStreamManager:
             items_by_name.setdefault(item.name, item)
         items = tuple(items_by_name.values())
         ranges = getattr(runtime, "ram_ranges", ())
-        if self._word_banks is not None:
+        if banks is not None:
             # A preview made before connection cannot authorize a live read.
             # Re-evaluate catalog bounds on every snapshot and layout change.
             from mklink.watch_layout import qualified_word_ranges
-            ranges = qualified_word_ranges(ranges, self._word_banks)
+            ranges = qualified_word_ranges(ranges, banks)
         return (
             scalar_items,
             items,
             tuple(build_read_blocks(
                 items, max_gap=SUPERWATCH_DUMP_MERGE_GAP,
                 ram_ranges=ranges,
+                allow_partial_words=bool(banks and ranges),
             )),
         )
 
@@ -2258,6 +2261,18 @@ class SuperWatchStreamManager:
         _, _, blocks = self._layout_for_snapshot_locked(snapshot, scalar_items, disabled, runtime)
         if not blocks:
             return  # An empty selection is a valid idle configuration.
+        from mklink.dump_memory import MAX_SAMPLING_REGIONS
+        if len(blocks) > MAX_SAMPLING_REGIONS and self._word_banks is None:
+            # The first edit can exceed the region budget before the first
+            # START. Validate a fresh projection, never cache its authority.
+            from mklink.watch_layout import sampling_word_banks
+            catalog = getattr(self._runtime if runtime is None else runtime, "symbol_catalog", None)
+            if (catalog is not None and catalog is getattr(self._device, "symbol_catalog", None)
+                    and not catalog.is_stale()):
+                banks = sampling_word_banks(self._device)
+                if banks:
+                    _, _, blocks = self._layout_for_snapshot_locked(
+                        snapshot, scalar_items, disabled, runtime, preview_banks=banks)
         regions = [(block.address, block.size) for block in blocks]
         from mklink.mux_watch import MuxWatchSession
         MuxWatchSession(None, regions, self._interval)
@@ -2361,9 +2376,12 @@ class SuperWatchStreamManager:
                         from mklink.dump_memory import (
                             DumpMemoryStreamSession,
                         )
-                        from mklink.superwatch import compile_frame_decoder, peripheral_region_indices
+                        from mklink.superwatch import compile_frame_decoder, group_mixed_watch_blocks, peripheral_region_indices
 
                         self._acquisition_mode = "dump-memory"
+                        if fastest_mode and len(dump_blocks) >= 4:
+                            dump_blocks = group_mixed_watch_blocks(
+                                dump_blocks, getattr(runtime, "ram_ranges", ()), bridge)
                         region_pairs = [
                             (block.address, block.size) for block in dump_blocks
                         ]

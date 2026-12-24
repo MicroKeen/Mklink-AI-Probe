@@ -952,12 +952,14 @@ class DumpMemoryStreamSession:
         if watch.transport is None:
             raise DumpMemoryUnsupported('SuperWatch requires MUX sampling firmware')
         from mklink.mux_watch import MuxWatchSession
-        if self.register_regions:
+        if isinstance(watch, MuxWatchSession):
             from mklink.capture_clock import active_clock_interface
+            watch.swd = active_clock_interface(self.bridge) == 'SWD'
+            watch.swd_clock_hz = getattr(getattr(self.bridge, '_ctx', None), 'swd_clock_hz', None)
+        if self.register_regions:
             if not isinstance(watch, MuxWatchSession):
                 raise ValueError("Peripheral sampling supports at most 15 MUX regions")
             watch.register_regions = self.register_regions
-            watch.swd = active_clock_interface(self.bridge) == 'SWD'
         elif self.word_read_ranges and isinstance(watch, MuxWatchSession):
             watch.word_read_ranges = self.word_read_ranges
         self._mux_watch = watch

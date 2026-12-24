@@ -139,7 +139,7 @@ class MuxTargetError(RuntimeError):
         self.response = response
         if status == 1 and op in (0x10, 0x11, 0x12, 0x13, 0x15, 0x16, 0x17,
                                   0x20, 0x21, 0x22, 0x23, 0x24, 0x25,
-                                  0x31, 0x32, 0x33, 0x34, 0x36):
+                                  0x31, 0x32, 0x33, 0x34, 0x36, 0x37):
             message = upgrade_message('Requested host operation', f'MUX command 0x{op:02X} (status 1: unsupported)')
         elif op == PRIVATE_STARTUP_COMMAND and status == 9:
             message = '开机参数已被其他操作修改，请重新读取。Startup field conflict (status 9)'
@@ -359,7 +359,7 @@ class MuxTransport:
     def _send(self, op, payload, heartbeat=False, *, background=False, job_deadline=None, delivery_deadline=None):
         if op == SLEEP_ACCESS_COMMAND and not self.supports_atomic_sleep:
             raise ValueError(upgrade_message('Atomic Cortex-M sleep access', 'MUX HELLO 0x1000'))
-        if self.sleep_access and self.supports_atomic_sleep and op in (0x20, 0x23, 0x32, 0x33, 0x34, 0x36):
+        if self.sleep_access and self.supports_atomic_sleep and op in (0x20, 0x23, 0x32, 0x33, 0x34, 0x36, 0x37):
             raise RuntimeError('Asynchronous sampling is unavailable in atomic sleep access mode; disable sleep access to start a stream')
         if op == 0x12 and len(payload) > 4 + self.transfer_quantum:
             raise ValueError('Memory write exceeds negotiated transfer size')
@@ -368,7 +368,7 @@ class MuxTransport:
             raise ValueError('Fast RTT write requires negotiated 480-byte capability')
         # Only admitted WATCH starts need the worker. Posting the first reads
         # takes time, so recheck the caller's deadline before sending START.
-        if op in (0x32, 0x33, 0x36) and self._prepare_watch is not None:
+        if op in (0x32, 0x33, 0x36, 0x37) and self._prepare_watch is not None:
             self._prepare_watch()
             if delivery_deadline is not None and time.monotonic() >= delivery_deadline:
                 raise TimeoutError('Memory capture deadline expired before command delivery')
