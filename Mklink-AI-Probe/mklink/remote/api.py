@@ -2225,6 +2225,16 @@ def create_app(
             for name in BRIDGE_DASHBOARD_TYPES:
                 runtime.created_streams.pop(name, None)
 
+    async def validate_rtt_address(device, addr, search_size, mode):
+        from mklink.rp2350 import rtt_candidate
+        if rtt_candidate(device):
+            await run_in_threadpool(device.validate_live_rtt_stream_request, addr,
+                                    search_size=search_size, mode=mode)
+        else:
+            validate = getattr(device, "validate_rtt_stream_request", None)
+            if callable(validate):
+                validate(addr, search_size=search_size, mode=mode)
+
     async def verify_profile_target(device):
         if isinstance(getattr(device, '_hardware_target', None), dict):
             try:
@@ -3140,11 +3150,7 @@ def create_app(
             validate_channels = getattr(_state["device"], "validate_rtt_channels", None)
             if callable(validate_channels):
                 await asyncio.to_thread(validate_channels, channel, channels)
-            validate_request = getattr(
-                _state["device"], "validate_rtt_stream_request", None,
-            )
-            if callable(validate_request):
-                validate_request(addr, search_size=search_size, mode=mode)
+            await validate_rtt_address(_state["device"], addr, search_size, mode)
         except (ValueError, DeviceError) as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         managers = get_managers()
@@ -3334,11 +3340,7 @@ def create_app(
                 _state["project_root"],
                 source_path=getattr(_state["device"], "_axf", None),
             )
-            validate_request = getattr(
-                _state["device"], "validate_rtt_stream_request", None,
-            )
-            if callable(validate_request):
-                validate_request(addr, search_size=search_size, mode=mode)
+            await validate_rtt_address(_state["device"], addr, search_size, mode)
         except (ValueError, DeviceError) as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         managers = get_managers()

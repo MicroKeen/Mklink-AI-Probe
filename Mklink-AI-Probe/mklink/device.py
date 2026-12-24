@@ -96,7 +96,7 @@ def _live_mux_capture(session):
             and bool(getattr(inner, '_running', False)))
 
 
-def _with_ram_snapshot(operation):
+def _with_ram_snapshot(operation, *, live_rtt=False):
     """Resolve trusted memory once per operation, never across starts/threads."""
     @wraps(operation)
     def wrapped(self, *args, **kwargs):
@@ -104,7 +104,17 @@ def _with_ram_snapshot(operation):
         if snapshot is not None and snapshot[0] is self:
             return operation(self, *args, **kwargs)
         started = time.monotonic()
-        ranges = self._target_writable_ram_ranges()
+        from mklink import rp2350
+        verified_ram = None
+        if live_rtt and rp2350.rtt_candidate(self):
+            self._require_connected()
+            try:
+                verified_ram = rp2350.verified_rtt_ram(self)
+            except (OSError, RuntimeError, struct.error) as exc:
+                raise DeviceError(f"无法确认 RP2350 的 RTT 内存范围。{exc}") from exc
+        # A confirmed part uses only physical SRAM, even if project metadata
+        # also describes aliases or executable XIP sections.
+        ranges = (verified_ram,) if verified_ram else self._target_writable_ram_ranges()
         ram_ms = (time.monotonic()-started)*1000
         token = _ram_validation_snapshot.set((self, ranges))
         try:
@@ -117,6 +127,10 @@ def _with_ram_snapshot(operation):
         finally:
             _ram_validation_snapshot.reset(token)
     return wrapped
+
+
+def _with_live_rtt_ram(operation):
+    return _with_ram_snapshot(operation, live_rtt=True)
 
 
 _RT_THREAD_NAME_RE = re.compile(rb"[A-Za-z_][A-Za-z0-9_.-]*")
@@ -2045,7 +2059,12 @@ class Device:
             purpose = "RTT control block"
         self._require_target_ram_range(address, span, purpose=purpose)
 
-    @_with_ram_snapshot
+    @_with_live_rtt_ram
+    def validate_live_rtt_stream_request(self, addr, *, search_size, mode):
+        """Explicit capture preflight, separate from pure validation and status polling."""
+        self.validate_rtt_stream_request(addr, search_size=search_size, mode=mode)
+
+    @_with_live_rtt_ram
     def _find_rtt_control_block(
         self, start_address: int, search_size: int,
     ) -> int | None:
@@ -2108,6 +2127,7 @@ class Device:
             )
         return None
 
+    @_with_live_rtt_ram
     def _wait_for_rtt_ready_after_download(
         self, addr=None, *, channel=0, channels=None, all_channels=False,
         mode=0, search_size=0, require_down=False, timeout=5.0,
@@ -2195,7 +2215,7 @@ class Device:
             "validation_error": "; ".join(problems),
         }
 
-    @_with_ram_snapshot
+    @_with_live_rtt_ram
     def _read_rtt_control_block(self, control_block_addr: int) -> dict[str, Any]:
         """Read and validate the standard SEGGER RTT header/descriptors."""
         if control_block_addr % 4:
@@ -2343,7 +2363,7 @@ class Device:
                 'This firmware supports one RTT channel (0, 1 or 2); select one channel.'
             )
 
-    @_with_ram_snapshot
+    @_with_live_rtt_ram
     def rtt_start(
         self,
         addr: str | int | None = None,
@@ -2625,7 +2645,7 @@ class Device:
             return configured
         raise DeviceError('Cannot identify a unique SystemView RTT channel; specify channel explicitly')
 
-    @_with_ram_snapshot
+    @_with_live_rtt_ram
     def systemview_start(
         self,
         addr: str | int | None = None,
