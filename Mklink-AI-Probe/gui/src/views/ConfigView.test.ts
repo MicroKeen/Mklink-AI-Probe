@@ -465,6 +465,7 @@ describe('ConfigView', () => {
   beforeEach(() => {
     sharedRuntime.value = false
     vi.clearAllMocks()
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, json: async () => ({}) })))
     mocks.api.parseAxf.mockReset()
     mocks.api.findRtt.mockReset()
     Object.assign(mocks.deviceStatus, {
@@ -852,7 +853,7 @@ describe('ConfigView', () => {
     await flushPromises()
 
     expect(mocks.api.parseAxf).toHaveBeenCalledWith('C:\\saved\\app.axf', undefined, true, undefined)
-    expect(mocks.refreshSymbolCatalog).toHaveBeenCalledWith(true)
+    expect(mocks.refreshSymbolCatalog).toHaveBeenCalledWith()
     expect(mocks.toastSuccess).toHaveBeenCalledWith(expect.stringContaining('3'))
   })
 

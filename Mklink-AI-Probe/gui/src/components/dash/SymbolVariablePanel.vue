@@ -104,9 +104,11 @@
       </span>
     </WatchCatalogFilters>
     <SymbolSearchPager v-if="!favoritesOnly" :search="search" />
-      <div class="variable-section-rows" tabindex="0" :aria-label="tr('搜索变量', 'Find variables')">
+    <SymbolBrowseWindow v-slot="{ visible, offset }" :rows="rows" :generation="catalog.generation.value"
+      :query="query" :selected-only="selectedOnly" :favorites-only="favoritesOnly">
+      <div :key="offset" class="variable-section-rows" tabindex="0" :aria-label="tr('搜索变量', 'Find variables')">
       <template v-if="symbolLoaded && !symbolError && !catalog.error.value && !catalog.loading.value">
-      <template v-for="row in rows" :key="row.node.key">
+      <template v-for="row in visible" :key="row.node.key">
         <div v-if="favoritesOnly && !row.node.descriptor" class="missing-pin" :data-testid="`missing-pin-${row.node.key}`">
           <WatchFavoriteStar :active="pinnedPaths.has(row.node.key)" :disabled="pinsBusy || !pinsReady" :data-testid="`pin-${row.node.key}`"
               :label="(pinnedPaths.has(row.node.key) ? tr('移出常用变量 ', 'Remove from favorites: ') : tr('加入常用变量 ', 'Add to favorites: ')) + row.node.key"
@@ -240,6 +242,7 @@
       <div v-if="rows.length === 0 && !search.busy.value && !search.hasNext.value" class="empty-state">{{ tr('无匹配变量', 'No matching variables') }}</div>
       </template>
       </div>
+    </SymbolBrowseWindow>
       </div>
       </section>
     </div>
@@ -337,6 +340,7 @@ import { trackedSymbolPending, reloadTrackedSymbolSource } from '../../lib/track
 import { flushWatchProfile, useWatchProfile } from '../../composables/useWatchProfile'
 import { Activity, ChevronDown, ChevronRight, Code2, Eye, EyeOff, LoaderCircle, RefreshCw, X } from '@lucide/vue'
 import SymbolSearchPager from './SymbolSearchPager.vue'
+import SymbolBrowseWindow from './SymbolBrowseWindow.vue'
 import { useSymbolSearch } from '../../composables/useSymbolSearch'
 import { useSymbolCatalog } from '../../composables/useSymbolCatalog'
 import { useToast } from '../../composables/useToast'

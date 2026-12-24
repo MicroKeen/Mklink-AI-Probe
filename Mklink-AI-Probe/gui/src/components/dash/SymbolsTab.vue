@@ -52,8 +52,10 @@
         <span v-if="catalog.stale.value" class="stale-label">{{ tr('AXF 已变化', 'AXF changed') }}</span>
       </div>
       <div v-if="catalog.loading.value" class="sym-empty">{{ tr('正在加载符号表...', 'Loading symbols...') }}</div>
-      <div v-else-if="rows.length" class="sym-results">
-        <template v-for="row in rows" :key="row.node.key">
+      <SymbolBrowseWindow v-else-if="rows.length" v-slot="{ visible, offset }"
+        :rows="rows" :generation="catalog.generation.value" :query="query">
+      <div :key="offset" class="sym-results">
+        <template v-for="row in visible" :key="row.node.key">
           <button
             v-if="row.node.kind === 'branch' || row.node.kind === 'range'"
             class="sym-item sym-branch"
@@ -96,6 +98,7 @@
           </div>
         </template>
       </div>
+      </SymbolBrowseWindow>
       <div v-else-if="search.busy.value || search.hasNext.value" class="sym-empty">
         {{ search.busy.value ? tr('正在搜索…', 'Searching…') : tr('本页无匹配，请继续下一页', 'No matches on this page. Continue to the next page.') }}
       </div>
@@ -129,6 +132,7 @@ import { computed, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
 import { ChevronDown, ChevronRight, LoaderCircle } from '@lucide/vue'
 import { useSymbolsApi } from '../../composables/useDashboard'
 import SymbolSearchPager from './SymbolSearchPager.vue'
+import SymbolBrowseWindow from './SymbolBrowseWindow.vue'
 import { useSymbolSearch } from '../../composables/useSymbolSearch'
 import { useSymbolCatalog } from '../../composables/useSymbolCatalog'
 import { useToast } from '../../composables/useToast'

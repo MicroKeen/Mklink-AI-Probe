@@ -60,6 +60,7 @@ import { useDashboardSetup } from './useDashboardSetup'
 describe('useDashboardSetup', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, json: async () => ({}) })))
     storage.clear()
     vi.stubGlobal('localStorage', storage)
     Object.defineProperty(window, 'localStorage', { value: storage, configurable: true })
@@ -110,7 +111,7 @@ describe('useDashboardSetup', () => {
     expect(loadDesktopSettings(storage).symbolPath).toBe('C:\\firmware\\app.axf')
     expect(mocks.parseAxf).toHaveBeenCalledWith('C:\\firmware\\app.axf', undefined, true, 'C:\\firmware\\app.axf')
     expect(mocks.findRtt).toHaveBeenCalledWith('C:\\firmware\\app.axf')
-    expect(mocks.ensureLoaded).toHaveBeenCalledWith(true)
+    expect(mocks.ensureLoaded).toHaveBeenCalledWith()
     expect(loadDesktopSettings(storage).rttAddress).toBe('0x20001A40')
   })
 

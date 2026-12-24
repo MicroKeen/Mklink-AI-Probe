@@ -5,7 +5,7 @@ import { requestError } from '../lib/requestError'
 import { ref, readonly } from 'vue'
 import { useToast } from './useToast'
 import { tr } from './useLanguage'
-import { flushWatchProfile, useWatchProfile } from './useWatchProfile'
+import { switchWatchProfile } from './useWatchProfile'
 import { recordStatusFailure, recordStatusRestored } from '../lib/connectionDiagnostics'
 import type {
   PortInfo,
@@ -137,10 +137,8 @@ export function useMklinkApi(context?: SemanticExecutionContext) {
       return apiRequest<UploadedFileSource>('/api/files/symbol', { method: 'POST', body: data }, operation)
     },
     reload: async (path, expectedPath, operation, scope = 'symbols') => {
-      if (scope === 'symbols') await flushWatchProfile()
-      const result = await apiRequest<{ state?: string; rtt_addr?: string }>(`/api/symbols/reload-sources?${new URLSearchParams({ source_path: path, expected_axf: expectedPath, scope })}`, { method: 'POST' }, operation)
-      if (scope === 'symbols') await useWatchProfile().load()
-      return result
+      const reload = () => apiRequest<{ state?: string; rtt_addr?: string }>(`/api/symbols/reload-sources?${new URLSearchParams({ source_path: path, expected_axf: expectedPath, scope })}`, { method: 'POST' }, operation)
+      return scope === 'symbols' ? switchWatchProfile(reload) : reload()
     },
   }
 
@@ -355,7 +353,6 @@ export function useMklinkApi(context?: SemanticExecutionContext) {
   }
 
   async function parseAxf(axf?: string, elfBackend?: 'builtin' | 'external', preserveCapture = false, displayName?: string) {
-    await flushWatchProfile()
     const result = await api('/api/device/parse-axf', {
       method: 'POST',
       body: JSON.stringify({
@@ -366,7 +363,6 @@ export function useMklinkApi(context?: SemanticExecutionContext) {
       }),
     })
     const status = await refreshStatus()
-    await useWatchProfile().load()
     // A second client can finish a switch while this window refreshes its views.
     // Do not let the older parse receipt publish its path over a newer selection.
     const active = deviceStatus.value.axf?.loaded ? deviceStatus.value.axf : status.axf

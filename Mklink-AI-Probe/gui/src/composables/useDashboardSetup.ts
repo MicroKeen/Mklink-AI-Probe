@@ -1,6 +1,7 @@
 import { displayError } from '../lib/requestError'
 import type { SemanticExecutionContext } from '../lib/frontendControl'
 import { computed, readonly, ref } from 'vue'
+import { switchWatchProfile } from './useWatchProfile'
 import { useMklinkApi } from './useMklinkApi'
 import { useSymbolCatalog } from './useSymbolCatalog'
 import { useToast } from './useToast'
@@ -111,20 +112,27 @@ export function useDashboardSetup() {
     if (!isSymbolFilePath(path)) return false
     loadingSymbols.value = true
     try {
-      const result = await (context ? useMklinkApi(context) : api).parseAxf(path, undefined, true, displayName) as AxlStatus
-      if (!current()) return false
-      if (!result.loaded) throw new Error(displayError(result.error) || tr('AXF / ELF 解析失败', 'AXF / ELF parsing failed'))
-      if (!isSameFileSourcePath(path, result.axf_path)) {
-        throw new Error(tr('后端未切换到所选符号文件', 'The backend did not switch to the selected symbol file') + ' · ' + (result.axf_path || '—'))
-      }
-      publishActiveSymbols(path, displayName)
-      rememberSymbolPath(window.localStorage, path, displayName)
-      syncSettings()
-      onLoaded?.()
-      if (api.deviceStatus.value.connected) await refreshRttForSymbols(path)
-      if (!current()) return false
+      // Avoid applying viewer settings from the previous image while RTT discovery
+      // is still holding the shared backend's operation slot.
+      const result = await switchWatchProfile(async () => {
+        const result = await (context ? useMklinkApi(context) : api).parseAxf(path, undefined, true, displayName) as AxlStatus
+        if (!current()) return null
+        if (!result.loaded) throw new Error(displayError(result.error) || tr('AXF / ELF 解析失败', 'AXF / ELF parsing failed'))
+        if (!isSameFileSourcePath(path, result.axf_path)) {
+          throw new Error(tr('后端未切换到所选符号文件', 'The backend did not switch to the selected symbol file') + ' · ' + (result.axf_path || '—'))
+        }
+        publishActiveSymbols(path, displayName)
+        rememberSymbolPath(window.localStorage, path, displayName)
+        syncSettings()
+        onLoaded?.()
+        if (api.deviceStatus.value.connected) await refreshRttForSymbols(path)
+        return result
+      })
+      if (!result || !current()) return false
       try {
-        await catalog.ensureLoaded(true)
+        // Reuse a catalog fetch started by a mounted view. A same-path reparse
+        // is detected by the catalog's generation/fingerprint check.
+        await catalog.ensureLoaded()
       } catch (error) {
         toast.error(tr('符号目录刷新失败: ', 'Failed to refresh symbol catalog: ') + displayError(error))
         return false

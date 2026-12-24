@@ -188,7 +188,7 @@ describe('RTT API contracts', () => {
       method: 'POST',
       body: JSON.stringify({ axf: 'C:\\firmware\\app.axf' }),
     }))
-    expect(fetchMock).toHaveBeenNthCalledWith(4, '/api/device/parse-axf', expect.objectContaining({
+    expect(fetchMock).toHaveBeenNthCalledWith(3, '/api/device/parse-axf', expect.objectContaining({
       method: 'POST',
       body: JSON.stringify({ axf: 'C:\\firmware\\app.axf', elf_backend: 'external' }),
     }))
@@ -342,8 +342,11 @@ describe('RTT API contracts', () => {
   })
 
   it('rejects a superseded parse receipt when another window switched the live source', async () => {
-    fetchMock.mockResolvedValueOnce({ ok: true, json: async () => ({ loaded: true, axf_path: 'D:/a.elf' }) })
-      .mockResolvedValueOnce({ ok: true, json: async () => ({ connected: true, axf: { loaded: true, axf_path: 'D:/b.elf' } }) })
+    fetchMock.mockImplementation(async (url: string) => ({
+      ok: true,
+      json: async () => url === '/api/device/parse-axf' ? { loaded: true, axf_path: 'D:/a.elf' }
+        : url === '/api/device/status' ? { connected: true, axf: { loaded: true, axf_path: 'D:/b.elf' } } : {},
+    }))
     await expect(useMklinkApi().parseAxf('D:/a.elf')).rejects.toThrow('D:/b.elf')
   })
 
