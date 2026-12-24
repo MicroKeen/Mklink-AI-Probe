@@ -544,7 +544,7 @@ def _resolve_sources(config, firmware_files, flm_files, temp, disk_root, paths, 
     for firmware in config.firmwares:
         if firmware.source_path:
             source = Path(firmware.source_path).expanduser().resolve()
-            if source.suffix.casefold() != f".{firmware.format}" or not source.is_file():
+            if source.suffix.casefold() != f".{firmware.source_format or firmware.format}" or not source.is_file():
                 raise OfflineDownloadError(
                     f"local firmware source is unavailable: {firmware.file_name}"
                 )
@@ -599,6 +599,15 @@ def _resolve_sources(config, firmware_files, flm_files, temp, disk_root, paths, 
             source = (disk_root / relative).resolve()
             if source.is_relative_to(disk_root.resolve()) and source.is_file():
                 algorithm_sources[algorithm.id] = source
+    for index, firmware in enumerate(config.firmwares):
+        if firmware.source_format in ("elf", "axf"):
+            from mklink.offline_hex import stage_elf, FlashError
+            try:
+                firmware_sources[firmware.id] = stage_elf(
+                    firmware_sources[firmware.id], temp / f"load-{index}.hex", hpm=config.is_hpm,
+                )
+            except FlashError as error:
+                raise OfflineDownloadError(str(error)) from error
     return firmware_sources, algorithm_sources
 
 

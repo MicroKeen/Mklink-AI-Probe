@@ -814,8 +814,8 @@ function setFirmware(file: File | null, handle: BrowserFirmwareFileHandle | null
 function setFirmwarePath(path: string): void {
   capturedReadSource = false
   const suffix = path.split('.').pop()?.toLowerCase()
-  if (suffix !== 'bin' && suffix !== 'hex') {
-    inspectError.value = tr('固件只支持 BIN 或 HEX', 'Only BIN or HEX firmware is supported')
+  if (suffix !== 'bin' && suffix !== 'hex' && suffix !== 'elf' && suffix !== 'axf') {
+    inspectError.value = tr('固件支持 BIN、HEX、ELF 和 AXF', 'Select BIN, HEX, ELF or AXF firmware')
     return
   }
   firmware.value = null
@@ -851,11 +851,18 @@ function cancelBinAddress(): void {
   setBase('')
 }
 
-function acceptFirmwareSources(sources: PickedFirmwareSource[]): void {
+function acceptFirmwareSources(sources: PickedFirmwareSource[], droppedHandle?: Promise<BrowserFirmwareFileHandle | null>): void {
   const source = sources[0]
   if (typeof source === 'string') setFirmwarePath(source)
   else if (isTrackedBrowserFirmwareFile(source)) setFirmware(source.file, source.handle)
-  else if (source instanceof File) setFirmware(source)
+  else if (source instanceof File) {
+    setFirmware(source)
+    const selection = firmwareSelection
+    void droppedHandle?.then(handle => {
+      if (!disposed && selection === firmwareSelection && firmware.value === source &&
+          handle?.kind === 'file' && handle.name === source.name) firmwareHandle = handle
+    })
+  }
 }
 
 async function browseFirmware(): Promise<void> {
@@ -1004,11 +1011,17 @@ async function inspectForProgramming(): Promise<ImageInspection | undefined> {
       return
     }
   } else if (!firmwarePath.value && file && !capturedReadSource) {
-    // A browser upload has no persistent link to the file on disk.
-    const fresh = await repickFirmwareCopy()
-    if (!fresh) return
-    if (fresh.name !== file.name) throw new Error(tr(`请重新选择 ${file.name}`, `Select ${file.name} again`))
-    file = fresh
+    // Drag/drop can return just a File. Reuse it while readable. inspectImage
+    // below always uploads and validates its bytes again before creating a job.
+    try {
+      await file.slice(0, 1).arrayBuffer()
+    } catch {
+      if (disposed || generation !== inspectionGeneration) return
+      const fresh = await repickFirmwareCopy()
+      if (!fresh) return
+      if (fresh.name !== file.name) throw new Error(tr(`请重新选择 ${file.name}`, `Select ${file.name} again`))
+      file = fresh
+    }
   }
   if (disposed || generation !== inspectionGeneration) return
   if (file) firmware.value = file

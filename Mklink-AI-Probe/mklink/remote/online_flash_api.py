@@ -586,8 +586,8 @@ def _local_firmware_path(raw_path: str, limit: int) -> Path:
     from mklink.file_content import is_metadata_file
     if is_metadata_file(source):
         raise ValueError("macOS metadata is not a firmware file")
-    if source.suffix.casefold() not in (".bin", ".hex"):
-        raise ValueError("firmware path must use .bin or .hex")
+    if source.suffix.casefold() not in (".bin", ".hex", ".elf", ".axf"):
+        raise ValueError("firmware path must use .bin, .hex, .elf or .axf")
     if not source.is_file():
         raise ValueError("firmware path is not a readable file")
     size = source.stat().st_size
@@ -1616,10 +1616,10 @@ def create_online_flash_router(services: OnlineFlashServices) -> APIRouter:
         from mklink.hpm_config import is_hpm_target
 
         target = await _blocking(_resolved_target, services.catalog, part_number) if part_number.strip() else None
-        if target and is_hpm_target(target.part_number) and source.suffix.casefold() not in (".bin", ".hex"):
+        if target and is_hpm_target(target.part_number) and source.suffix.casefold() not in (".bin", ".hex", ".elf", ".axf"):
             _raise_http(FlashError(
                 FlashErrorCode.FILE_FORMAT_ERROR,
-                "HPM ROM API supports BIN and HEX firmware",
+                "HPM ROM API supports BIN, HEX and ELF firmware",
             ))
         if target:
             regions, fingerprint, _paths = await _blocking(
@@ -1643,6 +1643,8 @@ def create_online_flash_router(services: OnlineFlashServices) -> APIRouter:
             regions,
             base_address=parsed_base,
             require_flash_coverage=False,
+            **({"hpm": is_hpm_target(target.part_number)}
+               if target and source.suffix.casefold() in (".elf", ".axf") else {}),
         )
         from mklink.cmsis_dap.images import ImageInspector
         from mklink.cmsis_dap.models import ImageSegment
@@ -2148,7 +2150,7 @@ def create_online_flash_router(services: OnlineFlashServices) -> APIRouter:
         temporary = None  # type: Optional[Path]
         try:
             temporary, _digest, _size = await _blocking(
-                _stream_upload, file, services.paths, (".hex", ".bin"), services.upload_limit
+                _stream_upload, file, services.paths, (".hex", ".bin", ".elf", ".axf"), services.upload_limit
             )
             return await inspect_source(
                 temporary,

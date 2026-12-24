@@ -2008,12 +2008,29 @@ describe('online flash task workspace behavior', () => {
     wrapper.unmount()
   })
 
-  it('leaves the target untouched if the upload is cancelled or a different filename is selected', async () => {
+  it('reuses an unchanged browser file without a new picker and inspects it before starting', async () => {
     const fetchMock = viewFetch()
     vi.stubGlobal('fetch', fetchMock)
     const wrapper = mount(await onlineFlashView())
     await readyToStart(wrapper)
     const picker = vi.mocked(filePicker.repickFirmwareCopy)
+    picker.mockClear()
+    const inspected = () => fetchMock.mock.calls.filter(([url]) => String(url).includes('/images/inspect')).length
+    const before = inspected()
+    await wrapper.get('[data-testid="start-job"]').trigger('click')
+    await vi.waitFor(() => expect(fetchMock.mock.calls.some(([url, opts]) => String(url).endsWith('/jobs') && opts?.method === 'POST')).toBe(true))
+    expect(picker).not.toHaveBeenCalled()
+    expect(inspected()).toBeGreaterThan(before)
+    wrapper.unmount()
+  })
+
+  it('leaves the target untouched if an unreadable upload is cancelled or a different filename is selected', async () => {
+    const fetchMock = viewFetch()
+    vi.stubGlobal('fetch', fetchMock)
+    const wrapper = mount(await onlineFlashView())
+    await readyToStart(wrapper)
+    const picker = vi.mocked(filePicker.repickFirmwareCopy)
+    vi.spyOn(File.prototype, 'slice').mockImplementation(() => { throw new Error('unreadable') })
     picker.mockResolvedValueOnce(null).mockResolvedValueOnce(new File(['B'], 'other.bin'))
     const start = wrapper.get('[data-testid="start-job"]')
     await start.trigger('click')
@@ -2117,6 +2134,27 @@ describe('online flash task workspace behavior', () => {
     await wrapper.get('[data-testid="target-HPM5300"]').trigger('click')
 
     expect(wrapper.get<HTMLInputElement>('[data-testid="bin-base"]').element.value).toBe('0x80000400')
+    wrapper.unmount()
+  })
+
+  it.each(['elf', 'axf'])('keeps a dropped %s handle and reads it again at start', async suffix => {
+    const fetchMock = viewFetch()
+    vi.stubGlobal('fetch', fetchMock)
+    const wrapper = mount(await onlineFlashView())
+    await vi.waitFor(() => expect(wrapper.find('[data-testid="target-DEVICE_A"]').exists()).toBe(true))
+    await wrapper.get('[data-testid="target-DEVICE_A"]').trigger('click')
+    const file = new File(['firmware'], `app.${suffix}`)
+    const getFile = vi.fn(async () => file)
+    const item = { getAsFileSystemHandle: async () => ({ kind: 'file', name: file.name, getFile }) }
+    await wrapper.get('[data-testid="firmware-drop-zone"]').trigger('drop', {
+      dataTransfer: { files: [file], items: [item] },
+    })
+    expect(wrapper.find('[data-testid="bin-address-dialog"]').exists()).toBe(false)
+    await vi.waitFor(() => expect(wrapper.get('[data-testid="start-job"]').attributes('disabled')).toBeUndefined())
+    getFile.mockClear()
+    await wrapper.get('[data-testid="start-job"]').trigger('click')
+    expect(getFile).toHaveBeenCalled()
+    await vi.waitFor(() => expect(fetchMock.mock.calls.some(([url, opts]) => String(url).endsWith('/jobs') && opts?.method === 'POST')).toBe(true))
     wrapper.unmount()
   })
 

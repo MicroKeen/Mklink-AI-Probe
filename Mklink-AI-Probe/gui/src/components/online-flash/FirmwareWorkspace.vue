@@ -5,10 +5,10 @@ import { Save, Trash2, Upload } from '@lucide/vue'
 import { HEX_ROW_BYTES, formatHexRow, type FormattedHexRow } from '../../lib/hexPreview'
 import type { ImageInspection } from '../../types/onlineFlash'
 import { tr } from '../../composables/useLanguage'
-import { supportsTrackedFirmwarePicker } from '../../lib/filePicker'
+import { supportsTrackedFirmwarePicker, type BrowserFirmwareFileHandle } from '../../lib/filePicker'
 
 const props = defineProps<{ file: File | null; sourcePath?: string; nativeDropActive?: boolean; baseAddress: string; baseError: string; inspection: ImageInspection | null; rows: FormattedHexRow[]; paddingTop: number; paddingBottom: number; loading: boolean; error: string; memoryData?: Uint8Array | null; memoryAddress?: number; readDisabled?: boolean; readBusy?: boolean }>()
-const emit = defineEmits<{ file: [file: File | null]; browse: []; dropFiles: [files: File[]]; base: [value: string]; scroll: [top: number, height: number]; read: []; save: []; clearData: [] }>()
+const emit = defineEmits<{ file: [file: File | null]; browse: []; dropFiles: [files: File[], handle?: Promise<BrowserFirmwareFileHandle | null>]; base: [value: string]; scroll: [top: number, height: number]; read: []; save: []; clearData: [] }>()
 const sourceName = computed(() => props.file?.name || props.sourcePath?.split(/[\\/]/).pop() || '')
 const isBin = computed(() => sourceName.value.toLowerCase().endsWith('.bin'))
 const fileInput = ref<HTMLInputElement | null>(null)
@@ -41,7 +41,17 @@ function fileChanged(event: Event) {
 function dropped(event: DragEvent) {
   dragging.value = false
   const files = Array.from(event.dataTransfer?.files || [])
-  if (files.length) emit('dropFiles', files)
+  if (!files.length) return
+  // A dropped item can only grant its handle during this event.
+  const item = event.dataTransfer?.items?.[0] as { getAsFileSystemHandle?: () => Promise<BrowserFirmwareFileHandle | null> } | undefined
+  if (item?.getAsFileSystemHandle && !isTauri()) {
+    try {
+      const handle = item.getAsFileSystemHandle().catch(() => null)
+      emit('dropFiles', files, handle)
+      return
+    } catch { /* Plain File is still usable. */ }
+  }
+  emit('dropFiles', files)
 }
 function scrolled(event: Event) {
   const el = event.currentTarget as HTMLElement
@@ -63,10 +73,10 @@ function address(value: number) { return `0x${value.toString(16).toUpperCase().p
     @drop.prevent="dropped"
   >
   <div class="firmware-toolbar">
-    <button v-if="nativeApp || trackedBrowserPicker" data-testid="firmware-trigger" data-gui-file-picker class="file-button" type="button" @click="emit('browse')">{{ tr('选择 BIN / HEX', 'Select BIN / HEX') }}</button>
-    <label v-else data-testid="firmware-trigger" class="file-button" role="button" tabindex="0" @keydown.enter.prevent="openFile" @keydown.space.prevent="openFile">{{ tr('选择 BIN / HEX', 'Select BIN / HEX') }}<input ref="fileInput" class="visually-hidden" data-testid="firmware-input" type="file" accept=".bin,.hex" @change="fileChanged"></label>
-    <label v-if="trackedBrowserPicker && !nativeApp" class="file-button" role="button" tabindex="0" :title="tr('上传当前文件副本，不跟随源文件更新', 'Upload a snapshot without tracking source changes')" @keydown.enter.prevent="openFile" @keydown.space.prevent="openFile">{{ tr('上传副本', 'Upload copy') }}<input ref="fileInput" class="visually-hidden" data-testid="firmware-copy-input" type="file" accept=".bin,.hex" @change="fileChanged"></label>
-    <span class="filename" :title="sourceName">{{ sourceName || tr('拖拽 BIN / HEX 到此处，或选择固件', 'Drop BIN / HEX here, or select firmware') }}</span>
+    <button v-if="nativeApp || trackedBrowserPicker" data-testid="firmware-trigger" data-gui-file-picker class="file-button" type="button" @click="emit('browse')">{{ tr('选择 BIN / HEX / ELF / AXF', 'Select BIN / HEX / ELF / AXF') }}</button>
+    <label v-else data-testid="firmware-trigger" class="file-button" role="button" tabindex="0" @keydown.enter.prevent="openFile" @keydown.space.prevent="openFile">{{ tr('选择 BIN / HEX / ELF / AXF', 'Select BIN / HEX / ELF / AXF') }}<input ref="fileInput" class="visually-hidden" data-testid="firmware-input" type="file" accept=".bin,.hex,.elf,.axf" @change="fileChanged"></label>
+    <label v-if="trackedBrowserPicker && !nativeApp" class="file-button" role="button" tabindex="0" :title="tr('上传当前文件副本，不跟随源文件更新', 'Upload a snapshot without tracking source changes')" @keydown.enter.prevent="openFile" @keydown.space.prevent="openFile">{{ tr('上传副本', 'Upload copy') }}<input ref="fileInput" class="visually-hidden" data-testid="firmware-copy-input" type="file" accept=".bin,.hex,.elf,.axf" @change="fileChanged"></label>
+    <span class="filename" :title="sourceName">{{ sourceName || tr('拖拽 BIN / HEX / ELF / AXF 到此处，或选择固件', 'Drop BIN / HEX / ELF / AXF here, or select firmware') }}</span>
     <label v-if="isBin" class="base-field">{{ tr('基地址', 'Base Address') }}<input data-testid="bin-base" :value="baseAddress" :placeholder="tr('如 0x08000000', 'e.g. 0x08000000')" @input="emit('base', ($event.target as HTMLInputElement).value)"></label>
     <span v-if="loading" class="inspection-status">{{ tr('自动检查中…', 'Inspecting…') }}</span>
     <span v-else-if="inspection" class="inspection-status inspection-ok">{{ tr('已自动检查', 'Inspected') }}</span>

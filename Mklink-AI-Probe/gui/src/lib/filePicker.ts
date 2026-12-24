@@ -3,7 +3,7 @@ import { IS_REMOTE } from './runtimeEndpoint'
 import { takeGuiFile, takeGuiDirectory } from './guiFileSelection'
 
 const SYMBOL_FILTER = { name: 'AXF / ELF', extensions: ['axf', 'elf', 'out'] }
-const FIRMWARE_FILTER = { name: 'BIN / HEX', extensions: ['bin', 'hex'] }
+const FIRMWARE_FILTER = { name: 'BIN / HEX / ELF / AXF', extensions: ['bin', 'hex', 'elf', 'axf'] }
 const FLM_FILTER = { name: 'CMSIS Flash Algorithm', extensions: ['flm'] }
 
 export type PickedFile = string | File | null
@@ -150,7 +150,7 @@ export async function pickTrackedFirmwareFiles(multiple = false): Promise<Picked
       excludeAcceptAllOption: true,
       types: [{
         description: FIRMWARE_FILTER.name,
-        accept: { 'application/octet-stream': ['.bin', '.hex'] },
+        accept: { 'application/octet-stream': ['.bin', '.hex', '.elf', '.axf'] },
       }],
     })
     return Promise.all(handles.map(async handle => ({

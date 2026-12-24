@@ -26,6 +26,7 @@ from .flash_bounds import (
 from .flash_launch import install_flash_launch_checks
 from .flash_interrupts import mask_flash_interrupts
 from .flash_workspace import check_flash_workspace
+from .elf_image import ELF_FORMATS, decode_elf
 from .images import ImageInspector
 from .models import ImageInspection, ImageSegment, MemoryRegion
 from .pyocd_runtime import import_pyocd_attr
@@ -747,10 +748,14 @@ class HpmRomBackend:
                     flash_options["progress_callback"] = (
                         lambda percent: progress_callback(float(percent) / 100.0)
                     )
-                result = device.flash(
-                    str(path),
-                    **flash_options,
-                )
+                if image.format.casefold() in ELF_FORMATS:
+                    from tempfile import TemporaryDirectory
+                    from mklink.offline_hex import stage_elf
+                    with TemporaryDirectory(prefix="mklink-hpm-elf-") as folder:
+                        staged = stage_elf(path, Path(folder) / "image.hex", hpm=True)
+                        result = device.flash(str(staged), **flash_options)
+                else:
+                    result = device.flash(str(path), **flash_options)
                 if not isinstance(result, Mapping) or result.get("success") is not True:
                     raise FlashError(FlashErrorCode.PROGRAM_FAIL, "HPM ROM programming failed")
                 self._program_result = dict(result)
@@ -781,9 +786,12 @@ class HpmRomBackend:
                 with path.open("rb") as stream:
                     offset = 0
                     total = path.stat().st_size
-                    if image.format.casefold() == "hex":
+                    if image.format.casefold() != "bin":
                         from mklink.hpm_image import decode_hpm_hex
-                        _segments, chunks = decode_hpm_hex(path)
+                        if image.format.casefold() in ELF_FORMATS:
+                            _segments, chunks = decode_elf(path, hpm=True, max_decoded_size=32 << 20)
+                        else:
+                            _segments, chunks = decode_hpm_hex(path)
                         total = sum(len(payload) for _, payload in chunks)
                         blocks = (
                             (segment.start + start, payload[start:start + self._verify_chunk_size])
@@ -881,17 +889,22 @@ class HpmRomBackend:
         return self._device
 
     def _validated_image(self, image: ImageInspection) -> Tuple[Path, int | None]:
-        if image.format.casefold() not in ("bin", "hex"):
-            raise FlashError(FlashErrorCode.FILE_FORMAT_ERROR, "HPM ROM API supports BIN and HEX firmware")
+        if image.format.casefold() not in ("bin", "hex", *ELF_FORMATS):
+            raise FlashError(FlashErrorCode.FILE_FORMAT_ERROR, "HPM ROM API supports BIN, HEX and ELF firmware")
         path = Path(image.file_path)
         if not path.is_file():
             raise FlashError(FlashErrorCode.FILE_NOT_FOUND, "firmware snapshot file was not found")
         from mklink.hpm_config import hpm_flash_region
         from mklink.hpm_image import file_erase_ranges
         region = hpm_flash_region(self._target, self._board)
-        if image.format.casefold() == "hex":
+        if image.format.casefold() != "bin":
             try:
-                file_erase_ranges(region, path, "hex", None)
+                if image.format.casefold() in ELF_FORMATS:
+                    from mklink.hpm_image import checked_erase_ranges
+                    segments, _ = decode_elf(path, hpm=True, max_decoded_size=32 << 20)
+                    checked_erase_ranges(region, segments)
+                else:
+                    file_erase_ranges(region, path, "hex", None)
             except ValueError as error:
                 raise FlashError(FlashErrorCode.IMAGE_OUT_OF_RANGE, str(error)) from error
             return path, None
@@ -2603,8 +2616,8 @@ class PyOcdBackend:
                     )
                 binary = None
                 if self._flash_profile is not None:
-                    if image.format.lower() not in {"bin", "hex"}:
-                        raise FlashError(FlashErrorCode.FILE_FORMAT_ERROR, "Flash profile requires a BIN or HEX image")
+                    if image.format.lower() not in {"bin", "hex", *ELF_FORMATS}:
+                        raise FlashError(FlashErrorCode.FILE_FORMAT_ERROR, "Flash profile requires a BIN, HEX or ELF image")
                     if image.format.lower() == "bin":
                         if type(image.base_address) is not int or image.base_address < 0:
                             raise FlashError(FlashErrorCode.BIN_ADDRESS_MISSING, "BIN requires an explicit base address")
@@ -2617,7 +2630,7 @@ class PyOcdBackend:
                             raise FlashError(FlashErrorCode.FILE_FORMAT_ERROR, "BIN snapshot differs from its inspection")
                 hex_data = (
                     self._decode_hex_image(image)
-                    if image.format.lower() == "hex" else None
+                    if image.format.lower() in ("hex", *ELF_FORMATS) else None
                 )
                 factory = self._programmer_factory
                 if factory is None:
@@ -3190,7 +3203,9 @@ class PyOcdBackend:
                     Target = import_pyocd_attr("pyocd.core.target", "Target")
                     reset_types = {
                         "hardware": Target.ResetType.HARDWARE,
-                        "software": Target.ResetType.DEFAULT,
+                        # A Pack's default sequence can drive nRESET. Explicit
+                        # software reset must stay on the SWD AIRCR path.
+                        "software": Target.ResetType.SYSRESETREQ,
                         "core": Target.ResetType.CORE,
                         "system": Target.ResetType.SYSTEM,
                     }
@@ -3468,7 +3483,10 @@ class PyOcdBackend:
     def _decode_hex_image(
         image: ImageInspection,
     ) -> Tuple[Tuple[ImageSegment, bytes], ...]:
-        segments, data = ImageInspector.decode_hex(Path(image.file_path))
+        if image.format.lower() in ELF_FORMATS:
+            segments, data = decode_elf(image.file_path, hpm=False)
+        else:
+            segments, data = ImageInspector.decode_hex(Path(image.file_path))
         if (
             segments != image.segments
             or segments[0].start != image.start
@@ -3476,7 +3494,7 @@ class PyOcdBackend:
         ):
             raise FlashError(
                 FlashErrorCode.FILE_FORMAT_ERROR,
-                "HEX image data does not match its inspection",
+                "Addressed image data does not match its inspection",
             )
         return data
 

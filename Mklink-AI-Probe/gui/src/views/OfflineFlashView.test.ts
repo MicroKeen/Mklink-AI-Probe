@@ -948,7 +948,7 @@ describe('OfflineFlashView', () => {
   it('provides multi-file firmware selection and an editable BIN address', () => {
     const source = readFileSync('src/views/OfflineFlashView.vue', 'utf8')
 
-    expect(source).toContain('multiple accept=".bin,.hex"')
+    expect(source).toContain('multiple accept=".bin,.hex,.elf,.axf"')
     expect(source).toContain('v-model="item.base_address"')
     expect(source).toContain('自动烧录次数')
     expect(source).toContain('data-testid="offline-clock"')
@@ -1505,7 +1505,7 @@ describe('OfflineFlashView', () => {
     expect(unlock.element.checked).toBe(false)
   })
 
-  it.each(['bin', 'hex'])('selects the only FLM covering the whole %s image', async format => {
+  it.each(['bin', 'hex', 'elf', 'axf'])('selects the only FLM covering the whole %s image', async format => {
     onlineMocks.searchTargets.mockResolvedValue([{ part_number: 'STM32F103RE', installed: true }])
     offlineMocks.listAlgorithms.mockResolvedValue([
       { id: 'main', file_name: 'main.FLM', flash_base: '0x08000000', flash_size: 524288, available: true, default: true },

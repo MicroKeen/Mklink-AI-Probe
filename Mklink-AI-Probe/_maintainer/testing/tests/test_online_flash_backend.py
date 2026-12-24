@@ -2757,7 +2757,7 @@ def test_reset_uses_stored_and_overridden_public_reset_types() -> None:
     assert [getattr(value, "name", None) for value in target.reset_calls] == [
         "HARDWARE",
         None,
-        "DEFAULT",
+        "SYSRESETREQ",
         "CORE",
         "SYSTEM",
     ]
