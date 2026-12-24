@@ -145,11 +145,14 @@ async def stream_websocket(
               and websocket.query_params.get("watch_flow") == "1"
               and websocket.headers.get("x-mklink-view-owner") == "remote-gui" else None)
     queue = hub.subscribe(jitter_batches=watch_transport.JITTER_BATCHES) if window else hub.subscribe()
+    if window:
+        hub.monitor_delivery(queue, window.snapshot)
 
     async def deliver(frame):
         if window:
-            await window.reserve()
+            original = len(frame)
             frame = watch_transport.pack(frame)
+            await window.reserve(len(frame), original)
         await websocket.send_bytes(frame)
 
     async def send_batches():
@@ -191,7 +194,7 @@ async def stream_websocket(
             if message["type"] == "websocket.disconnect":
                 return
             if window and message.get("bytes") == watch_transport.ACK:
-                window.acknowledge()
+                window.acknowledge(queue.qsize())
 
     try:
         # Keep CONTROL first on the wire and release the queue even if this

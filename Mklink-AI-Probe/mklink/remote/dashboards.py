@@ -3428,6 +3428,8 @@ class SuperWatchStreamManager:
             },
             "acquisition_mode": self._acquisition_mode,
             "stream_integrity": dict(self._stream_integrity),
+            "remote_delivery": (self._stream_hub.delivery_stats()
+                                if hasattr(self._stream_hub, "delivery_stats") else []),
             "stream": self._stream_hub.stats().__dict__ if self._stream_hub else None,
         }
 

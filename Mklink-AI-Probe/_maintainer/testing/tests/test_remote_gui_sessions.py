@@ -35,6 +35,33 @@ def connect(api,url='ws://test:1'):
     assert 'secret' not in r.text
     return '/remote-windows/'+r.json()['id']
 
+@pytest.mark.parametrize("method,operation,change,attempts", [
+    ("GET", "status", False, 2), ("GET", "status", True, 1), ("POST", "stop", False, 1),
+])
+def test_only_interrupted_watch_poll_reopens_once_on_same_grant(monkeypatch, method, operation, change, attempts):
+    from mklink.remote import gui_sessions
+
+    app = FastAPI()
+    endpoint = dict(url="ws://test:1", token="secret")
+    calls = []
+
+    async def interrupt(url, **kwargs):
+        calls.append(url)
+        if change:
+            endpoint["url"] = "ws://other:2"
+        raise ConnectionResetError()
+
+    monkeypatch.setattr(gui_sessions, 'gui_connect', interrupt)
+    lease = SimpleNamespace(current=lambda: ({"recovering": False}, endpoint), is_set=lambda: False)
+    install_remote_windows(app, app, client_factory=Client,
+                           relay_route=lambda *_: ("id", "test", "relay", lease))
+    with TestClient(app) as api:
+        window = connect(api)
+        result = api.request(method, window + "/api/dash/superwatch/" + operation)
+        assert result.status_code == 503
+        assert calls == ["ws://test:1"] * attempts
+
+
 def test_wan_tunnel_pacing_is_serialized_per_window(monkeypatch):
     import asyncio
     from mklink.remote import gui_sessions

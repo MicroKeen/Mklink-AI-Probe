@@ -120,14 +120,14 @@ def test_flow_control_pauses_before_next_send_and_does_not_create_credits():
         window = wire.WatchWindow()
         with pytest.raises(ValueError):
             window.acknowledge()
-        for _ in range(wire.MAX_OUTSTANDING):
+        for _ in range(wire.INITIAL_WINDOW):
             await window.reserve()
         blocked = asyncio.create_task(window.reserve())
         await asyncio.sleep(0)
         assert not blocked.done()
         window.acknowledge()
         await asyncio.wait_for(blocked, 1)
-        assert window.outstanding == wire.MAX_OUTSTANDING - wire.ACK_EVERY + 1
+        assert window.outstanding == wire.INITIAL_WINDOW - wire.ACK_EVERY + 1
     asyncio.run(scenario())
 
 

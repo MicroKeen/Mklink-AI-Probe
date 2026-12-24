@@ -13,7 +13,8 @@ import logging
 import secrets
 import struct
 import tempfile
-from contextlib import AsyncExitStack
+from collections import deque
+from contextlib import AsyncExitStack, asynccontextmanager
 from http import HTTPStatus
 from pathlib import Path
 
@@ -29,6 +30,7 @@ from .protocol import AuthenticationError, ProtocolLimits, RequestEnvelope, erro
 from .relay_protocol import RelayError, require
 from .relay_source import RelaySource
 from .transfer import RELAY_UPLOAD_CHUNK_BYTES, TransferLimits, UploadManager
+from .watch_transport import MAX_OUTSTANDING
 
 # Operation, channel number, strictly increasing message number per direction.
 _HEADER = struct.Struct("!BIQ")
@@ -70,13 +72,57 @@ def _hello(payload, *, expected=None, inject=None):
                       separators=(",", ":"))
 
 
+class _SendOrder:
+    """Schedule whole messages before numbering. Never interrupt a fragment train."""
+
+    def __init__(self):
+        self._busy = False
+        self._queues = (deque(), deque())
+        self._controls = 0
+
+    def _advance(self):
+        control, samples = self._queues
+        while control or samples:
+            bulk = bool(samples and (not control or self._controls >= 4))
+            waiter = self._queues[bulk].popleft()
+            if not waiter.done():
+                self._controls = 0 if bulk else self._controls + 1
+                waiter.set_result(None)
+                return
+        self._busy = False
+        self._controls = 0
+
+    @asynccontextmanager
+    async def turn(self, bulk):
+        if self._busy:
+            waiter = asyncio.get_running_loop().create_future()
+            self._queues[bulk].append(waiter)
+            try:
+                await waiter
+            except asyncio.CancelledError:
+                if not waiter.cancelled():  # Already selected but not resumed.
+                    self._advance()
+                elif waiter in self._queues[bulk]:
+                    self._queues[bulk].remove(waiter)
+                raise
+        else:
+            self._busy = True
+        try:
+            yield
+        finally:
+            self._advance()
+
+
 class _Channel:
     """Message-preserving WebSocket surface used by SiteAgent and GuiBridge."""
 
     def __init__(self, owner, number):
         self.owner = owner
         self.number = number
-        self.queue = asyncio.Queue(maxsize=32)
+        # The engineer can receive a full receipt window plus handshake/close.
+        # Keep the shared byte ceiling and site command queue unchanged.
+        self.queue = asyncio.Queue(maxsize=32 if owner._site else MAX_OUTSTANDING + 4)
+        self.watch = False
         self.peer_closed = False
         self.health = None
         self.task = None
@@ -142,7 +188,7 @@ class RelayAgent:
         self.receipts = None
         self._secret = secrets.token_urlsafe(32)
         self._channels = {}
-        self._write_lock = asyncio.Lock()
+        self._order = _SendOrder()
         self._next = self._tx = self._rx = self._buffered = 0
         self._server = self._agent = self._gui = self._dispatcher = None
         self._source = self._binding = self._uploads = None
@@ -240,11 +286,14 @@ class RelayAgent:
         require(isinstance(path, str) and path.startswith("/") and not any(ord(c) < 32 for c in path))
         if path.partition("?")[0] == "/api/health":
             channel.health = bytearray()
+        channel.watch = path == "/ws/streams/superwatch"
         await self._gui(channel, request)
 
     async def _emit(self, kind, number, payload=b""):
         require(len(payload) + _HEADER.size <= _MAX_MESSAGE)
-        async with self._write_lock:
+        channel = self._channels.get(number)
+        bulk = kind == _BINARY and channel is not None and channel.watch
+        async with self._order.turn(bulk):
             self.check(_sending=True)
             if self._secret.encode() in payload or (self._site and (
                     self._runtime["token"].encode() in payload

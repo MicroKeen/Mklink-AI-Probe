@@ -1,0 +1,114 @@
+"""Private desktop transport. Exercise both clock representations and slow WANs."""
+import asyncio
+import random
+import struct
+import zlib
+
+import pytest
+
+from mklink.remote import watch_transport as wire
+from mklink.remote.relay_agent import _SendOrder
+from mklink.remote.stream_protocol import Frame, StreamType, encode_frame
+
+
+def batch(channels=1, mode=12, times=None, noise=False):
+    count = 4096 if channels == 1 else 512
+    if times is None:
+        times = [(2**32 + (i * 40) // 11 + i // 401) / 1000 for i in range(count)]
+    clock = struct.pack(f'<{count}d', *times)
+    values = (random.Random(77).randbytes(count * channels * 4) if noise else
+              struct.pack(f'<{channels}f', *range(channels)) * count)
+    rows = clock + values
+    if mode & 7 == 4:
+        rows = struct.pack('<QII', 44003, 1, 0) + rows + struct.pack('<II', 9, 33)
+    if mode & 8:
+        rows += struct.pack(f'<{channels}d', *[i + 1e-12 for i in range(channels)])
+    return encode_frame(Frame(StreamType.SUPERWATCH, mode, 4, 12, 44, count, rows))
+
+
+@pytest.mark.parametrize('channels', [1, 2, 3, 4, 8, 15, 16])
+@pytest.mark.parametrize('mode', [3, 4, 11, 12])
+@pytest.mark.parametrize('noise', [False, True])
+def test_clock_deltas_channels_markers_and_latest_values(channels, mode, noise):
+    frame = batch(channels, mode, noise=noise)
+    packed = wire.pack(frame)
+    assert wire.unpack(packed) == frame
+    generic = wire._PREFIX + zlib.compress(wire._shuffle(frame, 8), 1)
+    if channels == 1 and not noise:
+        assert packed.startswith(wire._TICKS) and len(packed) < len(generic) // 4
+    if channels > 1:
+        assert len(packed) <= min(len(generic), len(frame))
+
+
+@pytest.mark.parametrize('special', [-0.0, -1.0, 1.123456, float('inf'), float('nan'), 1e300, 123.0])
+def test_clock_fallback_is_bit_exact(special):
+    frame = batch(times=[special] + [i / 1000 for i in range(1, 4096)])
+    assert wire.unpack(wire.pack(frame)) == frame
+
+
+def test_expansion_rejects_invalid_lengths_and_trailing_data():
+    data = wire.pack(batch())
+    raw = zlib.decompress(data[4:])
+    for payload in (raw[:30], raw[:-1], raw + b'x', raw[:28] + b'\xff'*4 + raw[32:],
+                    raw[:32] + struct.pack('<I', wire._MAX + 1) + raw[36:]):
+        with pytest.raises(ValueError):
+            wire.unpack(wire._TICKS + zlib.compress(payload))
+    for invalid in (data + b'x', data[:-1], data[:4] + b'corrupt'):
+        with pytest.raises(ValueError):
+            wire.unpack(invalid)
+
+
+def test_window_grows_only_after_delivery_then_decays_and_limits_bytes():
+    async def run():
+        now = 0.0
+        window = wire.WatchWindow(lambda: now)
+        for _ in range(wire.INITIAL_WINDOW):
+            await window.reserve(100, 1200)
+            now += .015
+        task = asyncio.create_task(window.reserve(100, 1200))
+        await asyncio.sleep(0)
+        assert not task.done()
+        now = .52
+        window.acknowledge(queued=19)
+        await task
+        reading = window.snapshot()
+        assert wire.INITIAL_WINDOW < window.limit <= wire.MAX_OUTSTANDING
+        assert reading['acked_bytes'] == 400 and reading['packed_bytes'] == 1700
+        assert reading['blocked_ms'] == 280 and reading['acked_bytes_per_s'] > 0
+        for _ in range(3):
+            window.acknowledge()
+        for _ in range(20):
+            now += .31
+            while window.outstanding < wire.ACK_EVERY:
+                await window.reserve()
+            window.acknowledge()
+        assert window.limit == wire.INITIAL_WINDOW
+        for _ in range(8):
+            await window.reserve(128 * 1024)
+        blocked = asyncio.create_task(window.reserve(512))
+        await asyncio.sleep(0)
+        assert not blocked.done()
+        window.acknowledge()
+        await asyncio.wait_for(blocked, 1)
+        assert window.snapshot()['inflight_bytes'] == 512 + 4 * 128 * 1024
+    asyncio.run(run())
+
+
+def test_control_preference_is_bounded_and_cancellation_does_not_stall():
+    async def run():
+        order, sent = _SendOrder(), []
+
+        async def send(i):
+            async with order.turn(i < 0):
+                sent.append(i)
+
+        async with order.turn(True):
+            tasks = [asyncio.create_task(send(i)) for i in (-1, -2, 0, 1, 2, 3, 4, 5, 6)]
+            await asyncio.sleep(0)
+            tasks[1].cancel()
+        tasks[2].cancel()  # First selected RPC cancelled before resuming.
+        await asyncio.wait_for(asyncio.gather(*tasks, return_exceptions=True), 1)
+        assert [i for i in sent if i > 0] == list(range(1, 7))
+        assert 0 < sent.index(-1) <= 4 and len(sent) == 7
+        await asyncio.wait_for(send(-3), 1)
+    asyncio.run(run())

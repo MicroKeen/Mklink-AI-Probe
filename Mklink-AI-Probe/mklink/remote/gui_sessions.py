@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 
 from fastapi import APIRouter, HTTPException, Request, WebSocket
 from fastapi.responses import StreamingResponse
+from websockets.exceptions import ConnectionClosed
 from mklink.remote.gui_bridge import allowed, gui_connect
 from mklink.remote import gui_flash, gui_settings, gui_uart, watch_transport
 from mklink.remote.protocol import PROTOCOL_VERSION, RequestValidationError
@@ -279,8 +280,16 @@ def install_remote_windows(app, api, *, client_factory=RemoteClient, relay_route
             mode = 'flash' if flash else 'uart_file' if upload_limit else 'http'
             if channel(window) != intended:
                 raise HTTPException(503, 'Relay changed. Operation not sent.')
-            socket, metadata = await tunnel(window, mode, target,
-                                            request.method, bytes(body), flash=extra)
+            try:
+                socket, metadata = await tunnel(window, mode, target,
+                                                request.method, bytes(body), flash=extra)
+            except (ConnectionClosed, OSError, asyncio.TimeoutError):
+                # One new tunnel for an interrupted read-only poll. Never retry
+                # a response, a delivery with side effects, or a changed route.
+                if (request.method != 'GET' or target != '/api/dash/superwatch/status'
+                        or body or window.live() is None or channel(window) != intended):
+                    raise
+                socket, metadata = await tunnel(window, mode, target)
         except HTTPException:
             raise
         except RequestValidationError:

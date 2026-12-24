@@ -80,10 +80,15 @@ def test_superwatch_slow_remote_receipts_do_not_gate_or_compress_local_frames(cl
             assert decode_frame(wire.unpack(remote.receive_bytes())).stream_type == StreamType.CONTROL
             for i in range(1, 3 * wire.MAX_OUTSTANDING):
                 exchange(i)
-            assert len(packed) == wire.MAX_OUTSTANDING
+            # One encoded batch waits outside the queue for wire-byte credit.
+            assert len(packed) == wire.INITIAL_WINDOW + 1
+            delivery, = hub.delivery_stats()
+            assert delivery['outstanding'] == wire.INITIAL_WINDOW
+            assert delivery['queued'] and delivery['acked_bytes'] == 0
             assert not hub.stats().dropped_items
         exchange(3 * wire.MAX_OUTSTANDING)
-        assert len(packed) == wire.MAX_OUTSTANDING
+        assert len(packed) == wire.INITIAL_WINDOW + 1
+        assert hub.delivery_stats() == []
 
 
 @pytest.fixture
