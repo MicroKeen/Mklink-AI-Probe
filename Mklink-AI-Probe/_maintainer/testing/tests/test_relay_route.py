@@ -12,6 +12,36 @@ from mklink.remote.relay_link import error_code
 from mklink.remote.relay_protocol import RelayError
 
 
+def test_relay_drain_serializes_stream_receipt_and_keepalive_under_pressure():
+    from types import SimpleNamespace
+    from mklink.remote.relay_link import _RelaySocket
+
+    async def scenario():
+        socket = _RelaySocket()
+        socket.transport = SimpleNamespace(is_closing=lambda: False)
+        socket.pause_writing()
+        stream, receipt, pulse = [asyncio.create_task(socket.drain()) for _ in range(3)]
+        await asyncio.sleep(0)
+        assert not any(t.done() for t in (stream, receipt, pulse))
+        receipt.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await receipt
+        socket.resume_writing()
+        await asyncio.wait_for(asyncio.gather(stream, pulse), 1)
+        socket.pause_writing()
+        stream = asyncio.create_task(socket.drain())
+        await asyncio.sleep(0)
+        stream.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await stream
+        next_send = asyncio.create_task(socket.drain())
+        await asyncio.sleep(0)
+        assert not next_send.done()
+        socket.resume_writing()
+        await asyncio.wait_for(next_send, 1)
+    asyncio.run(scenario())
+
+
 @pytest.mark.parametrize("config,expected", [
     ("127.0.0.1:6789", 6789), ("http://localhost:1234", 1234),
     ("http=other:8888;https=127.0.0.1:3128", 3128), ("https=127.0.0.1:5;https=127.0.0.1:6", None),

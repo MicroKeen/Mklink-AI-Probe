@@ -18,6 +18,8 @@ _CHUNK = 16384
 # inside a single TLS record. A full 16 KiB payload spills a tiny tail onto
 # the next record, stalling sustained transfers on some CONNECT routes.
 _RELAY_SEND_CHUNK = _CHUNK - 512
+_STREAM_BYTES_PER_SECOND = 4864 * 1024  # 95% of the negotiated pair budget.
+_FRAGMENTS_PER_SECOND = 480
 _MAX = 16 * 1024 * 1024
 
 
@@ -133,7 +135,7 @@ class ControlSession:
             # Allow up to 25 ms of catch-up for timer jitter. The gateway
             # shares 5 MiB/s across both directions and shapes all rooms.
             start = max(self._next_send, now - 0.025)
-            self._next_send = start + max(1 / 448, size / (4096 * 1024))
+            self._next_send = start + max(1 / _FRAGMENTS_PER_SECOND, size / _STREAM_BYTES_PER_SECOND)
             if self._next_send > now:
                 await asyncio.sleep(self._next_send - now)
         else:

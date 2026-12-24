@@ -15,6 +15,27 @@ from services.relay.app import create_app
 from test_relay_desktop import participant, serve, wait
 
 
+def test_fast_relay_pacer_leaves_receipt_headroom(monkeypatch):
+    from mklink.remote import relay_control
+    from services.relay.bandwidth import PAIR_KIB
+
+    async def run():
+        clock = SimpleNamespace(now=10.0)
+
+        async def sleep(dt):
+            clock.now += dt
+
+        monkeypatch.setattr(relay_control, "time", SimpleNamespace(monotonic=lambda: clock.now))
+        monkeypatch.setattr(relay_control, "asyncio", SimpleNamespace(sleep=sleep))
+        for size, target in ((15872, PAIR_KIB * 1024 * .95), (100, 480 * 100)):
+            start = clock.now
+            session = SimpleNamespace(_next_send=start, _high_speed=True)
+            for _ in range(1000):
+                await relay_control.ControlSession._pace(session, size)
+            assert 1000 * size / (clock.now - start) == pytest.approx(target)
+    asyncio.run(run())
+
+
 def test_monotonic_deadline_independent_of_offsets(monkeypatch):
     clock = SimpleNamespace(time=lambda: 960, monotonic=lambda: 5)
     monkeypatch.setattr(relay_link, "time", clock)

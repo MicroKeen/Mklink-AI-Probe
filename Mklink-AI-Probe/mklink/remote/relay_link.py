@@ -12,7 +12,7 @@ import socket
 import time
 
 from websockets.exceptions import ConnectionClosed
-from websockets.legacy.client import Connect
+from websockets.legacy.client import Connect, WebSocketClientProtocol
 
 from .relay_protocol import PairingKeys, RelayError, public_key, require
 from .relay_route import open_websocket
@@ -29,6 +29,21 @@ IDLE_SECONDS = 60
 # A debug-level frame trace would include the first authentication packet.
 _LOG = logging.Logger("mklink.relay", logging.WARNING)
 _LOG.addHandler(logging.NullHandler())
+
+
+class _RelaySocket(WebSocketClientProtocol):
+    """Use a single drain waiter per TLS connection, including automatic pongs."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._relay_drain = asyncio.Lock()
+
+    async def drain(self):
+        # legacy.protocol has only one flow-control waiter. The encrypted
+        # sender, receipt loop and keepalive can all hit pause_writing together.
+        # Frames are already written in order. Only serialize the drain wait.
+        async with self._relay_drain:
+            await super().drain()
 
 
 class _DirectConnect(Connect):
@@ -121,7 +136,8 @@ class RelayLink(LinkHealth):
 
     async def dial(self):
         return await open_websocket(
-            _DirectConnect, self._server, route=self.route, compression=None, max_size=20 * 1024,
+            _DirectConnect, self._server, route=self.route, create_protocol=_RelaySocket,
+            compression=None, max_size=20 * 1024,
             max_queue=16, close_timeout=1, open_timeout=6, ping_interval=None, logger=_LOG,
         )
 

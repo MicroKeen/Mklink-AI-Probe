@@ -25,9 +25,12 @@ ACK_EVERY = 4
 INITIAL_WINDOW = 16
 MAX_OUTSTANDING = 64
 MAX_WIRE_BYTES = 1024 * 1024
-# At 275 kHz / 4096 rows, 256 batches absorb ~3.7 s of network jitter.
-# This is a ceiling for this subscriber only. Send immediately when writable.
-JITTER_BATCHES = 256
+INITIAL_WIRE_BYTES = 128 * 1024
+# A measured slow uplink lasted ~12 s, then delivered over twice the source
+# rate. At 275 kHz / 4096 rows allow ~15 s to catch up. These are references
+# to immutable batches (normally <=64 KiB each), shared across subscribers.
+# No prefill or added local queueing. Sustained overload still reports gaps.
+JITTER_BATCHES = 1024
 
 
 def _layout(frame):
@@ -151,6 +154,8 @@ class WatchWindow:
         self._wait = self._rate = self._delay = self._latest = self._peak = 0.0
         self._waiting = None
         self.limit = INITIAL_WINDOW
+        self.byte_limit = INITIAL_WIRE_BYTES
+        self._base_delay = math.inf
         self.ready = asyncio.Event()
 
     @property
@@ -160,7 +165,7 @@ class WatchWindow:
     async def reserve(self, size=0, original=0):
         # Always allow one receipt group, including unusually large raw frames.
         while self.outstanding >= self.limit or (
-                self.outstanding >= ACK_EVERY and self._inflight + size > MAX_WIRE_BYTES):
+                self.outstanding >= ACK_EVERY and self._inflight + size > self.byte_limit):
             self.ready.clear()
             self._waiting = self._clock()
             try:
@@ -179,6 +184,7 @@ class WatchWindow:
             raise ValueError("Unexpected SuperWatch receipt")
         now = self._clock()
         full = self.outstanding >= self.limit
+        byte_pressure = self._inflight >= self.byte_limit // 2
         for _ in range(ACK_EVERY):
             sent, size = self._pending.popleft()
             self._inflight -= size
@@ -188,12 +194,20 @@ class WatchWindow:
         self._latest = delay
         self._delay = max(delay, self._delay * 0.90)
         self._peak = max(self._peak, delay)
+        self._base_delay = min(self._base_delay, delay)
         elapsed = now - self._stamp
         if elapsed >= 0.25:
             produced = self._sent + queued
             demand = max(0, produced - self._last_produced) / elapsed
             self._rate = (self._acked - self._last_acked) / elapsed
             self._stamp, self._last_acked, self._last_produced = now, self._acked, produced
+            # Distinguish propagation delay from a growing send backlog. On
+            # low-throughput routes, more outstanding bytes delay every RPC
+            # sharing the socket. Probe for capacity only with timely receipts.
+            if delay > min(0.75, max(0.5, 2 * self._base_delay)):
+                self.byte_limit = max(64 * 1024, min(self.byte_limit, int(self._rate * 0.5)))
+            elif queued and byte_pressure:
+                self.byte_limit = min(MAX_WIRE_BYTES, self.byte_limit * 2)
             target = ACK_EVERY + math.ceil(demand * self._delay * 1.25 / ACK_EVERY) * ACK_EVERY
             if full and queued:
                 target = max(target, self.limit + ACK_EVERY)
@@ -206,7 +220,8 @@ class WatchWindow:
         now = self._clock()
         waiting = self._waiting
         stall = self._wait + (now - waiting if waiting is not None else 0)
-        return dict(window=self.limit, outstanding=self.outstanding, inflight_bytes=self._inflight,
+        return dict(window=self.limit, byte_limit=self.byte_limit,
+                    outstanding=self.outstanding, inflight_bytes=self._inflight,
                     packed_bytes=self._wire, original_bytes=self._original, acked_bytes=self._acked,
                     acked_bytes_per_s=round(self._rate) if now - self._stamp < 1 else 0,
                     ack_delay_ms=round(self._latest * 1000, 2), peak_ack_ms=round(self._peak * 1000, 2),

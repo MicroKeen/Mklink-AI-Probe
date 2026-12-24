@@ -84,6 +84,7 @@ def test_window_grows_only_after_delivery_then_decays_and_limits_bytes():
                 await window.reserve()
             window.acknowledge()
         assert window.limit == wire.INITIAL_WINDOW
+        window.byte_limit = wire.MAX_WIRE_BYTES
         for _ in range(8):
             await window.reserve(128 * 1024)
         blocked = asyncio.create_task(window.reserve(512))
@@ -92,6 +93,28 @@ def test_window_grows_only_after_delivery_then_decays_and_limits_bytes():
         window.acknowledge()
         await asyncio.wait_for(blocked, 1)
         assert window.snapshot()['inflight_bytes'] == 512 + 4 * 128 * 1024
+    asyncio.run(run())
+
+
+def test_slow_upload_reduces_outstanding_bytes_without_starving_a_receipt():
+    async def run():
+        now = 0.0
+        window = wire.WatchWindow(lambda: now)
+        for _ in range(8):
+            await window.reserve(16000)
+        now = .9
+        window.acknowledge(queued=30)
+        assert window.snapshot()['byte_limit'] == 64 * 1024
+        send = asyncio.create_task(window.reserve(32000))
+        await asyncio.sleep(0)
+        assert not send.done()
+        window.acknowledge()
+        await asyncio.wait_for(send, 1)
+        for _ in range(3):
+            await asyncio.wait_for(window.reserve(32000), 1)
+        now += .3
+        window.acknowledge(queued=10)
+        assert window.byte_limit == wire.INITIAL_WIRE_BYTES
     asyncio.run(run())
 
 
@@ -116,6 +139,9 @@ def test_420ms_receipts_catch_up_at_full_single_channel_rate():
             else:
                 backlog += 1
             while backlog and window.outstanding < window.limit:
+                if (window.outstanding >= wire.ACK_EVERY and
+                        window.snapshot()['inflight_bytes'] + 15000 > window.byte_limit):
+                    break
                 await window.reserve(15000)
                 sent += 1
                 backlog -= 1
@@ -148,4 +174,33 @@ def test_control_preference_is_bounded_and_cancellation_does_not_stall():
         assert [i for i in sent if i > 0] == list(range(1, 7))
         assert 0 < sent.index(-1) <= 4 and len(sent) == 7
         await asyncio.wait_for(send(-3), 1)
+    asyncio.run(run())
+
+
+def test_twelve_second_upload_dip_then_catch_up_without_stalling_local():
+    from mklink.remote.stream_hub import StreamHub
+
+    async def run():
+        hub = StreamHub(64)
+        local = hub.subscribe()
+        wan = hub.subscribe(jitter_batches=wire.JITTER_BATCHES)
+        expected = 1
+        peak = 0
+        # 67 batches/s, first ~12 seconds at 10 batches/s, then 145/s.
+        for i in range(67 * 24):
+            hub.publish(b'wave', item_count=4096)
+            assert (await local.get()).sequence == i + 1
+            local.task_done()
+            rate = 10 if i < 67 * 12 else 145
+            for _ in range((i + 1) * rate // 67 - i * rate // 67):
+                if wan.empty():
+                    break
+                assert wan.get_nowait().sequence == expected
+                wan.task_done()
+                expected += 1
+            peak = max(peak, wan.qsize())
+        assert local.maxsize == 64 and 256 < peak < wan.maxsize
+        assert not hub.stats().dropped_items and wan.empty() and expected == 67 * 24 + 1
+        hub.unsubscribe(wan)
+        hub.unsubscribe(local)
     asyncio.run(run())
