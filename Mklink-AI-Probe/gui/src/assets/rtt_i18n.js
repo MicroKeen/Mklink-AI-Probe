@@ -4,7 +4,6 @@ function createViewerI18n(CONFIG, document) {
 // ============================================================
 var I18N = {
   zh: {
-    fastest: '极速采集', fastest_tip: '按下载器最高速度开始本次采集。应用间隔可切回定时采样。',
     sample_interval_max: '视窗最大间隔', sample_gaps: '视窗空隙',
     sample_timing_tip: '按与视窗相交的原始相邻采样时间戳统计，包含跨批次间隔。灰区表示缺少观测，不代表目标波形；空隙次数不等于漏边沿数。标记阈值为20 µs与设置间隔两倍中的较大值。没有逐点时间戳时不估算。',
     logs: '日志', export_sample_log: '导出采样日志', trigger_settings: '触发设置', close: '关闭',
@@ -78,7 +77,7 @@ var I18N = {
     ],
     help_sw_sampling_items: [
       '也可在<strong>芯片外设</strong>中勾选寄存器或字段。选好信号后点击<strong>开始</strong>采集，点击<strong>停止</strong>结束采集。',
-      '采样间隔以秒为单位，最小可设为 0.000001 秒（1 µs），输入后点击<strong>应用</strong>。Hz 按实际采样时间戳计算，实际速度取决于目标和下载器。',
+      '采样间隔以秒为单位，最小为 0.000001 秒（1 µs）。小于 5 µs 时自动以最高速度采集，达到 5 µs 时按设定间隔采集。运行中修改请点<strong>应用</strong>。Hz 按实际采样时间戳计算。',
       '已确认缺样的区间显示为灰色并断开连线。连续性未知时只断线，单凭两点时间间隔较长无法判定丢样。'
     ],
     help_sw_export_items: [
@@ -140,7 +139,6 @@ var I18N = {
     lang_label: '中/En'
   },
   en: {
-    fastest: 'Fastest', fastest_tip: 'Start this capture at maximum probe speed. Apply an interval to return to periodic sampling.',
     sample_interval_max: 'View max interval', sample_gaps: 'View gaps',
     sample_timing_tip: 'Original adjacent sample timestamps overlapping this view, including batch boundaries. Shading marks unobserved intervals, not target waveforms or a count of missed edges. Threshold: the greater of 20 µs and twice the configured interval. Unavailable without per-sample timestamps.',
     logs: 'Logs', export_sample_log: 'Export sample log', trigger_settings: 'Trigger settings', close: 'Close',
@@ -204,7 +202,7 @@ var I18N = {
     ],
     help_sw_sampling_items: [
       'You can also select registers and fields under <strong>Peripherals</strong>. Click <strong>Start</strong> to collect the selected signals and <strong>Stop</strong> to end acquisition.',
-      'Enter the interval in seconds and click <strong>Apply</strong>. The minimum is 0.000001 s (1 µs). Hz uses measured sample timestamps. The target and probe determine the actual rate.',
+      'Enter an interval of at least 0.000001 s (1 µs). Below 5 µs the probe samples as fast as possible. At 5 µs and above sampling is periodic. Click <strong>Apply</strong> to change it while running. Hz uses measured sample timestamps.',
       'Confirmed missing samples break the line and shade the gap. Unknown continuity breaks the line without shading. A long interval alone does not establish sample loss.'
     ],
     help_sw_export_items: [

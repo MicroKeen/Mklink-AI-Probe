@@ -1902,6 +1902,7 @@ class SystemViewStreamManager:
 # ---------------------------------------------------------------------------
 
 SUPERWATCH_MIN_INTERVAL = 0.000001
+SUPERWATCH_PERIODIC_MIN_INTERVAL = 0.000005
 
 
 def normalize_superwatch_interval(interval: float) -> float:
@@ -1964,7 +1965,6 @@ class SuperWatchStreamManager:
         self._collecting = threading.Event()
         self._stop_event = threading.Event()
         self._interval = 0.001  # 1ms default
-        self._fastest = False
         self._device = None
         self._runtime = None
         self._catalog_lock = threading.Lock()
@@ -2267,9 +2267,11 @@ class SuperWatchStreamManager:
 
     @property
     def fastest(self) -> bool:
-        return self._fastest
+        # Retain the requested interval for profiles and resumes. Only the
+        # negotiated MUX command uses the special zero-period encoding.
+        return self._interval < SUPERWATCH_PERIODIC_MIN_INTERVAL
 
-    def start(self, device, *, fastest=False) -> None:
+    def start(self, device) -> None:
         catalog = getattr(device, "symbol_catalog", None)
         if catalog is not None and catalog.is_stale():
             raise RuntimeError("AXF content changed; reparse symbols before collecting")
@@ -2312,7 +2314,6 @@ class SuperWatchStreamManager:
         self._running = True
         with self._read_lock:
             self._flush_binary_batch_locked()
-            self._fastest = fastest
             self._origin_us = None
             self._layout_boundary_pending = False
             self._write_event_seq = 0
@@ -2339,7 +2340,7 @@ class SuperWatchStreamManager:
                                 runtime = None
                             config_generation = self._config_generation
                             origin_us = self._origin_us
-                            fastest_mode, period = self._fastest, self._interval
+                            fastest_mode, period = self.fastest, self._interval
                         else:
                             runtime = None
                     if runtime is None:
@@ -3077,7 +3078,7 @@ class SuperWatchStreamManager:
                 self._metadata_version += 1
                 self._config_generation += 1
             payload = encode_superwatch_metadata(self._metadata_version, channels,
-                sample_period_ms=None if self._fastest else self._interval * 1000,
+                sample_period_ms=None if self.fastest else self._interval * 1000,
                 continues_from=self._metadata_version - 1 if changed and continuation else None)
             self._published_metadata_signature = signature
             self._metadata_cache = (
@@ -3241,7 +3242,7 @@ class SuperWatchStreamManager:
             self._pending_sample_count >= self._batch_samples
             or estimated_bytes >= self._batch_bytes
             or elapsed >= self._batch_max_latency
-            or (not self._fastest and self._interval >= self._batch_max_latency)
+            or (self._interval >= self._batch_max_latency and not self.fastest)
         )
 
     def _flush_binary_batch_if_due(self) -> bool:
@@ -3373,8 +3374,14 @@ class SuperWatchStreamManager:
     def set_interval(self, interval: float) -> float:
         normalized = normalize_superwatch_interval(interval)
         with self._read_lock:
-            self._fastest = False
+            # Editing the displayed interval within fastest mode does not
+            # change the device command. Keep the current stream continuous.
+            same_timing = self._interval == normalized or (
+                self.fastest and normalized < SUPERWATCH_PERIODIC_MIN_INTERVAL
+            )
             self._interval = normalized
+            if same_timing:
+                return normalized
             if self._running:
                 self._rebuild_metadata_cache_locked(publish=True)
             self._rate_timestamps.clear()
@@ -3392,13 +3399,14 @@ class SuperWatchStreamManager:
         with self._read_lock:
             _payload, snapshot_json, metadata_version = self._metadata_cache
             write_events = list(self._write_events)
+            interval, fastest = self._interval, self.fastest
         watch = self._active_mux_watch
         interrupted = state == "running" and watch is not None and watch.target_read_interrupted
         return {
             "state": state,
             "target_read_interrupted": interrupted,
-            "fastest": self._fastest and self._running,
-            "interval": self._interval,
+            "fastest": fastest and self._running,
+            "interval": interval,
             "error": self._error,
             "items": json.loads(snapshot_json),
             "metadata_version": metadata_version,

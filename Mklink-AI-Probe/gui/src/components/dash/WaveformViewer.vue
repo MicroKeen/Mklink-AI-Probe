@@ -787,7 +787,6 @@ function buildTemplate(mode: string): string {
 
 <div id="control-toolbar">
   <button id="btn-start" class="ctrl-btn active" data-i18n="start">Start</button>
-  ${mode === 'SuperWatch' ? '<button id="btn-fastest" class="ctrl-btn" data-i18n="fastest" data-i18n-title="fastest_tip">Fastest</button>' : ''}
   <button id="btn-pause" class="ctrl-btn" data-i18n="pause">Pause</button>
   <button id="btn-stop" class="ctrl-btn danger" data-i18n="stop">Stop</button>
   <span id="collection-status-badge" class="status-running" data-i18n="running">Running</span>

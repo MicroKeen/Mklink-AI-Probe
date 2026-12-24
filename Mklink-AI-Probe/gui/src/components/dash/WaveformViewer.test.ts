@@ -3442,18 +3442,21 @@ describe('VOFA viewer hot path source guard', () => {
     } finally { runtime.cleanup(); vi.unstubAllGlobals() }
   })
 
-  it('starts fastest sampling explicitly without sending a saved or zero interval', async () => {
+  it.each([0.000001, 0.000004, 0.000005, 0.00001])('starts with the typed SuperWatch interval (%s) and no mode button', async interval => {
     const requests = vi.fn(async (_url: any, _options?: RequestInit) => ({
       ok: true, json: async () => ({ state: 'stopped', interval: 0.001, items: [] }),
     }))
     const runtime = await loadRttViewerRuntime('SuperWatch', 4, requests as typeof fetch)
     try {
       await flushPromises()
-      document.getElementById('btn-fastest')!.click()
+      expect(document.getElementById('btn-fastest')).toBeNull()
+      const input = document.getElementById('interval-input') as HTMLInputElement
+      input.value = String(interval)
+      input.dispatchEvent(new Event('input'))
+      document.getElementById('btn-start')!.click()
       await flushPromises()
       const start = requests.mock.calls.find(([url]) => String(url).endsWith('/start'))!
-      expect(JSON.parse(String(start[1]!.body))).toEqual({ fastest: true })
-      expect((document.getElementById('interval-input') as HTMLInputElement).value).toBe('0.001')
+      expect(JSON.parse(String(start[1]!.body))).toEqual({ interval })
     } finally { runtime.cleanup() }
   })
 
