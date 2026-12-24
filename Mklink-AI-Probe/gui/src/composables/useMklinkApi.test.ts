@@ -39,6 +39,28 @@ describe('RTT API contracts', () => {
     } finally { vi.unstubAllGlobals() }
   })
 
+  it('refreshes the RTT address once per stable rebuild even if the RTT tab is closed', async () => {
+    const data = new Map<string, string>()
+    const storage = { getItem: (key: string) => data.get(key) ?? null, setItem: (k: string, v: string) => data.set(k, v) }
+    vi.stubGlobal('localStorage', storage)
+    const api = useMklinkApi()
+    const axf_path = 'D:/app/again.axf'
+    const refresh = async (sequence: number, rtt_addr: string | null) => {
+      const axf = { loaded: true, axf_path, source_change: { sequence, axf_path, rtt_addr } }
+      fetchMock.mockResolvedValueOnce({ ok: true, json: async () => ({ connected: true, axf }) })
+      await api.refreshStatus()
+    }
+    try {
+      await refresh(10, '0x20002000')
+      expect(loadDesktopSettings(storage).rttAddress).toBe('0x20002000')
+      saveDesktopSettings(storage, { ...loadDesktopSettings(storage), rttAddress: '0x20000ABC' })
+      await refresh(10, '0x20002000')
+      expect(loadDesktopSettings(storage).rttAddress).toBe('0x20000ABC')
+      await refresh(11, null)
+      expect(loadDesktopSettings(storage).rttAddress).toBe('')
+    } finally { vi.unstubAllGlobals() }
+  })
+
   it('uses separate probe and UART inventories', async () => {
     sharedRuntime.value = true
     await useMklinkApi().listPorts()

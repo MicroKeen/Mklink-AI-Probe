@@ -2705,6 +2705,8 @@ class SuperWatchStreamManager:
             return self._rebind_live_symbols(target_device, axf_path, elf_backend, prepared)
 
         def load_catalog():
+            if prepared is not None:
+                return target_device.activate_symbol_source(prepared, check_fresh=True)
             if elf_backend is None:
                 return target_device.reparse_axf_atomically(axf_path)
             return target_device.reparse_axf_atomically(

@@ -20,7 +20,7 @@
           <span>{{ searching ? tr('搜索中', 'Searching') : tr('自动搜索', 'Auto Search') }}</span>
         </button>
         <button v-if="sourcePending" data-testid="reload-sources" type="button" class="btn-search"
-          :disabled="reloadingSources" :title="tr('从文件核对 RTT 控制块地址，当前采集继续运行', 'Check the RTT address in the file while capture continues')"
+          :disabled="reloadingSources" :title="tr('核对下次启动的 RTT 地址，当前采集继续使用原地址', 'Check the next RTT start address. The active capture keeps its current address.')"
           @click="reloadSources">{{ tr('核对 RTT 地址', 'Check RTT address') }}</button>
         <div class="rtt-channel-options" :aria-label="tr('显示通道', 'Visible channels')">
           <label v-for="ch in availableChannels" :key="ch.channel" :title="ch.name || `RTT ${ch.channel}`">
@@ -46,6 +46,7 @@
 </template>
 
 <script setup lang="ts">
+import { applyRebuiltRtt } from '../../lib/activeSymbolSource'
 import { displayError, requestError } from '../../lib/requestError'
 import { frontendFetch as fetch } from '../../lib/frontendControl'
 
@@ -325,7 +326,9 @@ async function refreshStatus(): Promise<Record<string, any> | null> {
       if (changed && changed.sequence !== lastSourceChange) {
         lastSourceChange = changed.sequence
         if (changed.error) toast.error(changed.error)
-        if (!changed.pending && changed.state === 'applied') {
+        if (changed.automatic && changed.state === 'applied') {
+          applyRebuiltRtt(changed)
+        } else if (!changed.pending && changed.state === 'applied') {
           rttAddress.value = changed.rtt_addr && isRttAddress(changed.rtt_addr) ? changed.rtt_addr : ''
           persistSettings({ ...settings.value, rttAddress: rttAddress.value })
         }

@@ -2,7 +2,7 @@
   <aside class="symbol-panel" :class="{ 'standalone-variable-panel': standaloneVariables }">
     <template v-if="!peripheralCatalog">
       <div v-if="sourcePending" class="source-reload-banner" role="status">
-        <span>{{ tr('固件文件已更新', 'Firmware file updated') }}</span>
+        <span>{{ tr('符号文件已变化，手动重载前请核对板上程序', 'Symbols changed. Check the running firmware before reloading manually.') }}</span>
         <button type="button" class="btn btn-secondary" data-testid="reparse-symbols" :disabled="reloadingSources || catalog.reparsing.value" @click="reloadSources">
           <RefreshCw :size="16" />{{ tr('重新解析', 'Reparse') }}
         </button>

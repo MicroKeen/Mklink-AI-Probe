@@ -49,6 +49,8 @@ description: 使用 MKLink/MicroLink 调试目标 MCU，通过实板信号和事
   只有用户明确指定 `elf_backend=external` 才调用外部 readelf/addr2line。
   配置、RTT 和 SuperWatch 共用后台成功加载的符号。复用 GUI 时只指定目标探针，
   省略 `axf` 和 `project_root`，核对回执的 `axf.loaded`、`axf.axf_path`。
+  同路径重编译后等采集空闲，检查 `gui_call("symbol_status")` 的 `stale`、代次和指纹。
+  自动重载后可直接重新搜索，丢弃旧地址。实际访问目标前确认板上固件匹配并重新附着，禁止自动重放写入。
   切换文件后按[共享符号核对流程](references/shared-runtime.md#核对当前符号)重新获取地址和代次。
 - **未知 MCU / 共享算法**先用 `inspect_mcu` / `mcu-detect` 模糊搜索，禁止改 `custom` 绕过匹配。
   无精确型号时按[FLM 兼容性规则](references/firmware-download-priority.md#flm-兼容性)核对工程和 Pack。唯一兼容项显式指定，有歧义询问，均不兼容或缺文件即停。

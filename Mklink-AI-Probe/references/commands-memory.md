@@ -348,8 +348,8 @@ python -m mklink symbols --source path/to/firmware.axf --filter "counter|sensor"
 
 #### `python -m mklink reload-symbols --probe <设备ID或别名> --source <AXF/ELF>`
 
-同一路径重新编译后，`watch --source` 会拒绝使用已过期的符号。确认板上运行的是与新
-AXF/ELF 对应的固件后，在已连接的后台执行以下命令。相对路径按当前命令行目录解析。
+同路径重编译后等待共享后台空闲并自动重载。检查符号代次及指纹，确认板上程序匹配后再采样。
+若仍待重载，核对采集占用后可手动执行以下命令。相对路径按当前命令行目录解析。
 
 ```powershell
 python -m mklink reload-symbols --probe <设备ID或别名> --source ./build/Debug/app.elf

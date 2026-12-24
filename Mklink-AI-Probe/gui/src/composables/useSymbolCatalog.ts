@@ -237,7 +237,7 @@ async function ensureLoaded(force = false): Promise<void> {
 async function refreshStatus(): Promise<SymbolCatalogStatus> {
   const status = await request<SymbolCatalogStatus>('/api/symbols/status')
   const currentFingerprint = fingerprint.value
-  const identityChanged = generation.value > 0 && (
+  const identityChanged = status.generation > 0 && (
     status.generation !== generation.value
     || status.axf_path !== axfPath.value
     || currentFingerprint === null

@@ -10,18 +10,40 @@ beforeEach(() => { vi.useFakeTimers(); const values = new Map<string, string>();
 afterEach(() => { vi.clearAllTimers(); vi.useRealTimers(); vi.unstubAllGlobals() })
 
 describe('browser symbol tracking', () => {
-  async function setup(sourceKind?: 'local') {
+  async function setup(sourceKind?: 'local', automatic?: () => Promise<'ready' | 'synced' | 'wait'>) {
     const original = new File(['old'], 'app.axf', { lastModified: 1 })
     const rebuilt = new File(['new'], 'app.axf', { lastModified: 1 })
     const getFile = vi.fn().mockResolvedValue(rebuilt)
     handles.set(original, { getFile })
     const source = { source_kind: sourceKind, path: '/cache/old.axf', name: 'app.axf', size: 3, sha256: await fileContentStamp(original) }
     const upload = vi.fn().mockResolvedValue({ ...source, path: '/cache/new.axf', sha256: await fileContentStamp(rebuilt) })
-    const actions = { upload, reload: vi.fn().mockResolvedValue({ state: 'applied', rtt_addr: '0x20000040' }) }
+    const actions = { upload, automatic, reload: vi.fn().mockResolvedValue({ state: 'applied', rtt_addr: '0x20000040' }) }
     saveDesktopSettings(window.localStorage, { ...loadDesktopSettings(window.localStorage), symbolPath: source.path, rttAddress: '0x20000020' })
     trackSymbolSource(original, source, actions)
     return { actions, getFile }
   }
+
+  it('waits for idle, uploads the latest stable build once and updates RTT', async () => {
+    const automatic = vi.fn(async (): Promise<'ready' | 'wait'> => 'wait')
+    const { actions, getFile } = await setup(undefined, automatic)
+    await vi.advanceTimersByTimeAsync(1500)
+    expect(actions.upload).not.toHaveBeenCalled()
+    getFile.mockResolvedValue(new File(['third'], 'app.axf', { lastModified: 3 }))
+    automatic.mockResolvedValue('ready')
+    await vi.advanceTimersByTimeAsync(4200)
+    expect(actions.upload).toHaveBeenCalledOnce()
+    expect(await actions.upload.mock.calls[0]![0].text()).toBe('third')
+    expect(actions.reload).toHaveBeenCalledWith('/cache/new.axf', '/cache/old.axf', undefined, 'auto')
+    expect(trackedSymbolPending.value).toBe(0)
+    expect(loadDesktopSettings(window.localStorage)).toMatchObject({ symbolPath: '/cache/new.axf', rttAddress: '0x20000040' })
+  })
+
+  it('does not upload a rebuilt file the shared backend has already parsed', async () => {
+    const { actions } = await setup('local', async () => 'synced')
+    await vi.advanceTimersByTimeAsync(3100)
+    expect(actions.upload).not.toHaveBeenCalled()
+    expect(trackedSymbolPending.value).toBe(0)
+  })
 
   it('only prompts for stable changed bytes, and switches symbols and RTT only after explicit reload', async () => {
     const { actions } = await setup()

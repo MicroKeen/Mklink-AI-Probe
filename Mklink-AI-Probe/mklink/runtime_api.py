@@ -103,6 +103,8 @@ class Session:
     streams: set = field(default_factory=set)
     scope: str = 'target'
     last_capture_notice: dict | None = None
+    # New metadata can be browsed without granting a stale session hardware access.
+    preview_symbols: tuple | None = None
 
 
 class RuntimeControl:
@@ -395,7 +397,16 @@ class RuntimeControl:
             return None
         return (catalog.generation, catalog.fingerprint.sha256)
 
-    def validate_session(self, session_id, *, target=True, uses_symbols=True):
+    def note_rebuild(self, device, previous):
+        if device is not self.app.state.mklink_state.get('device') or previous is None:
+            return
+        old = (previous.axf_path, (previous.generation, previous.fingerprint.sha256))
+        for session in self.sessions.values():
+            if session.scope == 'target' and (old == (session.axf, session.symbol_version)
+                                              or old == session.preview_symbols):
+                session.preview_symbols = (device.axf_path, self.symbol_version())
+
+    def validate_session(self, session_id, *, target=True, uses_symbols=True, metadata=False):
         session = self.session(session_id)
         if target and session.scope != 'target':
             raise HTTPException(409, 'UART-only session cannot access the target; detach and attach a target session explicitly')
@@ -407,6 +418,8 @@ class RuntimeControl:
         # Admission needs the active source and catalog generation, not the
         # status page's filesystem/toolchain discovery on every memory call.
         active_axf = getattr(state.get('device'), 'axf_path', None)
+        if metadata and session.preview_symbols == (active_axf, self.symbol_version()):
+            return session
         if session.axf != active_axf or session.symbol_version != self.symbol_version():
             raise HTTPException(409, 'Symbols changed; reconnect explicitly before reading the new target layout')
         return session
@@ -572,7 +585,9 @@ class RuntimeControl:
         if capability == 'offline_preview':
             target = not is_host_package_preview(arguments)
         self.validate_session(session_id, target=target,
-                              uses_symbols=capability not in {'superwatch_values', 'rtt_read_channel'})
+                              uses_symbols=capability not in {'superwatch_values', 'rtt_read_channel'},
+                              metadata=capability in {'device_status', 'symbol_status', 'symbol_catalog',
+                                                      'symbol_typeinfo', 'symbol_search'})
         return session_id, capability, self.prepare_arguments(capability, arguments)
 
     def prepare_arguments(self, capability, arguments):
@@ -1026,6 +1041,7 @@ fetch('/_runtime/login', {method:'POST', headers:{'Content-Type':'application/js
         else:
             session = control.session(session_id)
             session.project_root, session.axf, session.symbol_version = state['project_root'], axf, symbol_version
+            session.preview_symbols = None
         capabilities = UART_CAPABILITIES if scope == 'uart' else CAPABILITIES
         from mklink.capture_clock import active_clock_interface, firmware_lines
         bridge = getattr(state.get('device'), '_bridge', None)

@@ -180,7 +180,7 @@ const rows = computed(() => visibleSymbolRows(tree.value, {
 }))
 
 async function loadCatalog(): Promise<void> {
-  if (!props.deviceConnected || !props.symbolLoaded) return
+  if (!props.symbolLoaded) return
   try {
     await catalog.ensureLoaded()
     await catalog.refreshStatus().catch(() => undefined)
@@ -244,7 +244,7 @@ let statusTimer: ReturnType<typeof setInterval> | undefined
 let statusBusy = false
 let disposed = false
 async function refreshSourceStatus(): Promise<void> {
-  if (disposed || statusBusy || !props.deviceConnected || !props.symbolLoaded) return
+  if (disposed || statusBusy || !props.symbolLoaded) return
   statusBusy = true
   try {
     const generation = catalog.generation.value
@@ -270,7 +270,7 @@ watch(() => props.deviceConnected, connected => {
   if (connected && props.symbolLoaded) void loadCatalog()
 })
 watch(() => props.symbolLoaded, loaded => {
-  if (loaded && props.deviceConnected) void loadCatalog()
+  if (loaded) void loadCatalog()
 })
 </script>
 

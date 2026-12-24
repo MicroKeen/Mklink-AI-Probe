@@ -580,6 +580,9 @@ def build_server():
         Use an exact path or a fragment, e.g. axes[1].loop or IqFdb. Pages contain up to
         500 fields. While has_more, repeat the same query with the latest next_cursor,
         even for an empty page. Restart after changing symbols or on cursor expiry.
+        After an automatic rebuild, discard cached addresses and cursors. Search and
+        symbol_status follow the new catalog. Confirm the running image matches and
+        reattach before hardware access. Never replay an old write.
         """
         return client().call('symbol_search', {'q': query, 'limit': limit, 'cursor': cursor})
 

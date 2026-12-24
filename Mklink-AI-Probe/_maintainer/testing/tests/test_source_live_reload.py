@@ -1,4 +1,4 @@
-"""Every stable build change awaits explicit reload; running captures stay untouched."""
+"""Explicit reload, fallback backends without staged parsing and active captures."""
 import asyncio
 from unittest.mock import Mock
 
