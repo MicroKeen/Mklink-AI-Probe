@@ -265,11 +265,13 @@ class _CustomFlmDelegate:
         next_delegate: Any = None,
         ram_region: Optional[Tuple[int, int]] = None,
         flash_regions: Tuple[Tuple[int, int], ...] = (),
+        workspaces: Tuple[Optional[Tuple[int, int]], ...] = (),
     ) -> None:
         self._payloads = payloads
         self._next_delegate = next_delegate
         self._ram_region = ram_region
         self._flash_regions = flash_regions
+        self._workspaces = workspaces
 
     def will_init_target(self, target: Any, init_sequence: Any) -> None:
         callback = getattr(self._next_delegate, "will_init_target", None)
@@ -284,6 +286,7 @@ class _CustomFlmDelegate:
                     self._payloads,
                     self._ram_region,
                     self._flash_regions,
+                    **({"workspaces": self._workspaces} if self._workspaces else {}),
                 ),
             ),
         )
@@ -411,11 +414,42 @@ def _install_security_flm_region(
     ))
 
 
+def _flm_workspace(target, region, algorithm, start, size, explicit):
+    """Preserve a Pack workspace only for the exact original algorithm and range."""
+    source = getattr(region, "flm", None)
+    if explicit is not None:
+        from .custom_flm import validate_workspace
+        ram, length = explicit
+        validate_workspace(ram, length, start, size)
+    else:
+        ram = getattr(region, "_RAMstart", None)
+        if (ram is None or source is None or not getattr(algorithm, "algo_data", None)
+                or getattr(source, "algo_data", None) != algorithm.algo_data
+                or getattr(source, "symbols", None) != algorithm.symbols):
+            return {}
+        length = getattr(region, "_RAMsize", None)
+    banks = [r for r in target.memory_map if getattr(r, "is_ram", False)]
+    writable = [r for r in banks if getattr(r, "is_writable", False)
+                and type(ram) is int and r.start <= ram < r.start + r.length]
+    if length is None and len(writable) == 1:
+        length = writable[0].start + writable[0].length - ram
+    if (type(ram) is not int or type(length) is not int or ram < 0 or length <= 0
+            or any(not getattr(r, "is_ram", False) and r.start < ram + length and ram < r.start + r.length
+                   for r in target.memory_map)
+            or ram + length > 0x100000000 or (ram < start + size and start < ram + length)
+            or ((banks or explicit is None) and
+                (len(writable) != 1 or ram + length > writable[0].start + writable[0].length))):
+        raise FlashError(FlashErrorCode.TARGET_NOT_SUPPORTED,
+                         f"{getattr(target, 'part_number', 'target')} FLM 0x{start:08X}: RAM workspace outside writable RAM")
+    return {"_RAMstart": ram, "_RAMsize": length}
+
+
 def _install_custom_flm_regions(
     target: Any,
     payloads: Tuple[bytes, ...],
     ram_region: Optional[Tuple[int, int]] = None,
     flash_regions: Tuple[Tuple[int, int], ...] = (),
+    *, workspaces: Tuple[Optional[Tuple[int, int]], ...] = (),
 ) -> None:
     FlashRegion = import_pyocd_attr("pyocd.core.memory_map", "FlashRegion")
     RamRegion = import_pyocd_attr("pyocd.core.memory_map", "RamRegion")
@@ -435,6 +469,8 @@ def _install_custom_flm_regions(
             length=ram_size,
         ))
     existing = [region for region in target.memory_map if bool(getattr(region, "is_flash", False))]
+    if workspaces and len(workspaces) != len(payloads):
+        raise FlashError(FlashErrorCode.PACK_INTEGRITY_ERROR, "FLM workspace count does not match algorithms")
     if flash_regions and len(flash_regions) != len(payloads):
         raise FlashError(
             FlashErrorCode.PACK_INTEGRITY_ERROR,
@@ -458,6 +494,10 @@ def _install_custom_flm_regions(
             start = int(algorithm.flash_start)
             size = int(algorithm.flash_size)
         end = start + size
+        matches = [r for r in existing if r.start == start and r.length == size]
+        original = matches[0] if len(matches) == 1 and ram_region is None else None
+        workspace = _flm_workspace(target, original, algorithm, start, size,
+                                   workspaces[index] if workspaces else None)
         for region in list(target.memory_map):
             region_start = int(region.start)
             region_end = region_start + int(region.length)
@@ -470,12 +510,11 @@ def _install_custom_flm_regions(
                 target.memory_map.remove_region(region)
                 if region in existing:
                     existing.remove(region)
-        region = FlashRegion(
-            name="mklink_custom_flm_{}".format(index),
-            start=start,
-            length=size,
-            flm=algorithm,
-        )
+        name = f"mklink_custom_flm_{index}"
+        if workspace and original is not None and not (workspaces and workspaces[index]):
+            region = original.clone_with_changes(name=name, flm=algorithm, algo=None, **workspace)
+        else:
+            region = FlashRegion(name=name, start=start, length=size, flm=algorithm, **workspace)
         target.memory_map.add_region(region)
         existing.append(region)
 
@@ -960,6 +999,7 @@ class PyOcdBackend:
         security_flm_digest: Optional[str] = None,
         security_flm_region: Optional[Tuple[int, int]] = None,
         allow_flash_prepare_reset: bool = False,
+        custom_flm_workspaces: Tuple[Optional[Tuple[int, int]], ...] = (),
     ) -> None:
         with self._lock:
             self.disconnect()
@@ -1001,6 +1041,8 @@ class PyOcdBackend:
                     FlashErrorCode.PACK_INTEGRITY_ERROR,
                     "custom FLM integrity metadata is invalid",
                 )
+            if custom_flm_workspaces and len(custom_flm_workspaces) != len(custom_flm_paths):
+                raise FlashError(FlashErrorCode.PACK_INTEGRITY_ERROR, "FLM workspace count does not match algorithms")
             if custom_flm_regions and len(custom_flm_regions) != len(custom_flm_paths):
                 raise FlashError(
                     FlashErrorCode.PACK_INTEGRITY_ERROR,
@@ -1028,6 +1070,17 @@ class PyOcdBackend:
                         "custom FLM region metadata is invalid",
                     )
                 resolved_regions.append((start, size))
+            if custom_flm_workspaces:
+                from .custom_flm import validate_workspace
+                if len(resolved_regions) != len(custom_flm_workspaces):
+                    raise FlashError(FlashErrorCode.PACK_INTEGRITY_ERROR, "Missing FLM Flash regions")
+                for workspace in custom_flm_workspaces:
+                    if workspace is None:
+                        continue
+                    if not isinstance(workspace, tuple) or len(workspace) != 2:
+                        raise FlashError(FlashErrorCode.PACK_INTEGRITY_ERROR, "Invalid FLM workspace metadata")
+                    for start, size in resolved_regions:
+                        validate_workspace(*workspace, start, size)
             resolved_pack_regions = []
             for raw_region in pack_flm_regions:
                 if not isinstance(raw_region, tuple) or len(raw_region) != 2:
@@ -1279,6 +1332,7 @@ class PyOcdBackend:
                         delegate,
                         ram_region,
                         tuple(resolved_regions),
+                        custom_flm_workspaces,
                     )
                 if security_payload is not None:
                     assert security_flm_region is not None
@@ -1372,6 +1426,7 @@ class PyOcdBackend:
                     "custom_flm_paths": custom_flm_paths,
                     "custom_flm_digests": custom_flm_digests,
                     "custom_flm_regions": custom_flm_regions,
+                    "custom_flm_workspaces": custom_flm_workspaces,
                     "pack_flm_regions": pack_flm_regions,
                     "custom_flm_ram_start": custom_flm_ram_start,
                     "custom_flm_ram_size": custom_flm_ram_size,
@@ -2477,7 +2532,7 @@ class PyOcdBackend:
             except Exception as exc:
                 raise self._mapped_error(exc, FlashErrorCode.ERASE_FAIL) from None
 
-    def erase_sectors(self, addresses: Any) -> None:
+    def erase_sectors(self, addresses: Any, *, expected_ranges: Tuple[Tuple[int, int], ...] = ()) -> None:
         with self._lock:
             session = self._require_session()
             self._erased_ranges = ()
@@ -2489,6 +2544,9 @@ class PyOcdBackend:
                         session.target, address, pname=pname).flash.get_sector_info(address).size)
                     for address in unique
                 )
+                if expected_ranges and ranges != expected_ranges:
+                    raise FlashError(FlashErrorCode.IMAGE_OUT_OF_RANGE,
+                                     "实际擦除扇区与镜像预检不符 / Live sector geometry differs from image inspection")
                 self._prepare_algorithm_execution(session.target, ranges)
                 factory, mode = self._eraser(erase_mode="SECTOR")
                 with self._flash_interrupt_guard(session.target):
@@ -3487,6 +3545,13 @@ class PyOcdBackend:
                 flash = getattr(region, "flash", None)
                 get_sector_info = getattr(flash, "get_sector_info", None)
                 if not callable(get_sector_info):
+                    if flash is None and getattr(region, "flm", None) is not None:
+                        raise FlashError(
+                            FlashErrorCode.TARGET_NOT_SUPPORTED,
+                            f"{getattr(target, 'part_number', 'target')} {getattr(region, 'name', 'FLM')} "
+                            f"0x{int(region.start):08X}: FLM 初始化失败，请核对算法 RAM 起始地址、容量和默认 RAM。"
+                            " Flash algorithm unavailable, check the FLM RAM workspace before erasing.",
+                        )
                     raise FlashError(
                         FlashErrorCode.TARGET_NOT_SUPPORTED,
                         "target does not expose reliable sector geometry",

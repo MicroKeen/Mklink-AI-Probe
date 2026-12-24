@@ -46,7 +46,14 @@ export interface PackStatus {
   target_count: number
 }
 
+export interface FlmWorkspace {
+  ram_start: string
+  ram_size: string
+}
+
 export interface CustomFlmRecord {
+  ram_start?: number
+  ram_size?: number
   algorithm_id: string
   target_part: string
   file_name: string

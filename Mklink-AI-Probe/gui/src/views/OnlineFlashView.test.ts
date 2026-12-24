@@ -1449,6 +1449,37 @@ describe('online flash task workspace behavior', () => {
     wrapper.unmount()
   })
 
+  it('selects generic Cortex-M explicitly and sends both private FLM workspace fields', async () => {
+    const generic = { ...installedTarget, part_number: 'cortex_m', source: 'builtin' }
+    const fetch = viewFetch([regularTarget, generic])
+    vi.stubGlobal('fetch', fetch)
+    const wrapper = mount(await onlineFlashView())
+    try {
+      await vi.waitFor(() => expect(wrapper.find('[data-testid="target-cortex_m"]').exists()).toBe(true))
+      const button = wrapper.get('[data-testid="generic-flm-target"]')
+      await vi.waitFor(() => expect(button.attributes('disabled')).toBeUndefined())
+      await button.trigger('click')
+      const start = wrapper.get('[data-testid="flm-ram-start"]')
+      await vi.waitFor(() => expect(start.attributes('disabled')).toBeUndefined())
+      await start.setValue('0x18000000')
+      await chooseCustomFlm(wrapper)
+      const uploads = () => fetch.mock.calls.filter(([url, opts]) => String(url).endsWith('/algorithms') && opts?.method === 'POST')
+      expect(uploads()).toHaveLength(0)
+      await wrapper.get('[data-testid="flm-ram-size"]').setValue('6144')
+      await chooseCustomFlm(wrapper)
+      await vi.waitFor(() => expect(uploads()).toHaveLength(1))
+      const data = uploads()[0]![1]!.body as FormData
+      expect(data.get('part_number')).toBe('cortex_m')
+      expect(data.get('ram_start')).toBe('0x18000000')
+      expect(data.get('ram_size')).toBe('6144')
+      await vi.waitFor(() => expect(wrapper.get<HTMLInputElement>('[data-testid="custom-flm-external-1"] input').element.checked).toBe(true))
+      await wrapper.get('[data-testid="target-DEVICE_A"]').trigger('click')
+      await vi.waitFor(() => expect((start.element as HTMLInputElement).value).toBe(''))
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
   it('adds and displays a target-scoped custom FLM', async () => {
     vi.stubGlobal('fetch', viewFetch([regularTarget]))
     const wrapper = mount(await onlineFlashView())

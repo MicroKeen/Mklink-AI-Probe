@@ -16,7 +16,7 @@ RAM = {'ram_start': 0x20000000, 'ram_size': 0x10000}
 
 def flm_fixture(*, rw_address=16, zi_address=24, thumb=True, reloc=False, version=0x101,
                 terminator=True, flash=0x08000000, page=128, size=4096,
-                geometry=((0, 512), (2048, 1024))):
+                geometry=((0, 512), (2048, 1024)), load_descriptor=False):
     """Assemble a small CMSIS-shaped ARM ELF with separate RW, ZI and geometry."""
     string_table = bytearray(b'\0')
 
@@ -47,6 +47,8 @@ def flm_fixture(*, rw_address=16, zi_address=24, thumb=True, reloc=False, versio
     headers = [bytes(40)]
     body = bytearray(bytes(52))
     for name, kind, flags, address, contents, length, align, link, info, entry_size in sections:
+        if name == 'DevDscr':
+            descriptor_offset = len(body)
         headers.append(struct.pack('<10I', name_offset(name), kind, flags, address, len(body),
                                    length, link, info, align, entry_size))
         body.extend(contents)
@@ -60,6 +62,11 @@ def flm_fixture(*, rw_address=16, zi_address=24, thumb=True, reloc=False, versio
     ident = b'\x7fELF\x01\x01\x01' + bytes(9)
     body[:52] = struct.pack('<16sHHIIIIIHHHHHH', ident, 2, 40, 1, 0, 0, len(body), 0x5000000,
                             52, 0, 0, 40, len(headers), strings_index)
+    if load_descriptor:
+        # pyOCD reads FlashDevice by physical address through a PT_LOAD segment.
+        struct.pack_into('<I', body, 28, len(body) + len(headers) * 40)
+        struct.pack_into('<HH', body, 42, 32, 1)
+        headers.append(struct.pack('<8I', 1, descriptor_offset, 32, 32, len(device), len(device), 4, 4))
     return bytes(body) + b''.join(headers)
 
 

@@ -2413,6 +2413,19 @@ def test_sector_geometry_read_failure_maps_to_erase_fail() -> None:
     backend.disconnect()
 
 
+def test_sector_erase_checks_last_sector_end_before_first_erase() -> None:
+    events = []
+    target = FakeTarget((FakeRegion(0x12000000, 0x12000, blocksize=0x800),))
+    backend, _ = connected_backend(target=target, eraser_factory=lambda *args: events.append(args))
+    addresses = tuple(range(0x12000000, 0x12009A18, 0x800))
+    ranges = tuple((a, a + 0x800) for a in addresses)
+    short = ranges[:-1] + ((addresses[-1], 0x12009A18),)
+    assert_error(FlashErrorCode.IMAGE_OUT_OF_RANGE,
+                 lambda: backend.erase_sectors(addresses, expected_ranges=short))
+    assert not events and not backend._erased_ranges
+    backend.disconnect()
+
+
 def test_sector_erase_uses_actual_variable_sector_geometry() -> None:
     events = []
 

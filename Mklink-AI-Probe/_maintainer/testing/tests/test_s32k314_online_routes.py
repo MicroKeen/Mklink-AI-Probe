@@ -128,7 +128,7 @@ def test_online_family_flash_program_verify_and_readback(routes, bank, model):
     assert started.status_code == 200, started.text
     job = manager.wait(started.json()["job_id"], timeout=5)
     assert job.state is JobState.SUCCEEDED, job.error
-    backend.erase_sectors.assert_called_once_with((start,))
+    backend.erase_sectors.assert_called_once_with((start,), expected_ranges=((start, start + SECTOR_SIZE),))
     backend.program.assert_called_once()
     backend.verify.assert_called_once()
 

@@ -27,7 +27,7 @@ import {
   type BrowserFirmwareFileHandle,
   type PickedFirmwareSource,
 } from '../lib/filePicker'
-import type { CustomFlmRecord, FlashAlgorithmRecord, ImageInspection, JobAction, JobEvent, JobState, JobStreamEvent, JobSubscription, PackStatus, ProbeRecord, SecurityCapability, TargetMemoryRegion, TargetRecord } from '../types/onlineFlash'
+import type { CustomFlmRecord, FlmWorkspace, FlashAlgorithmRecord, ImageInspection, JobAction, JobEvent, JobState, JobStreamEvent, JobSubscription, PackStatus, ProbeRecord, SecurityCapability, TargetMemoryRegion, TargetRecord } from '../types/onlineFlash'
 
 const STORAGE_KEY = 'mklink.onlineFlash.settings'
 const PROBE_DISCOVERY_ATTEMPTS = 6
@@ -697,14 +697,33 @@ function selectAlgorithms(ids: string[]): void {
   scheduleAutoInspection()
 }
 
-async function addCustomFlm(file: File): Promise<void> {
+async function selectGenericTarget(): Promise<void> {
+  if (IS_REMOTE || active.value || packBusy.value || customFlmBusy.value) return
+  try {
+    const target = await findExactTarget('cortex_m')
+    if (!target?.installed) throw new Error(tr('未找到通用 Cortex-M 目标', 'Generic Cortex-M target unavailable'))
+    if (disposed || active.value || packBusy.value || creatingJob.value || recoveryBlocked.value) return
+    targetQuery.value = target.part_number
+    await selectTarget(target)
+  } catch (error) {
+    customFlmError.value = message(error)
+  }
+}
+
+async function addCustomFlm(file: File, workspace?: FlmWorkspace): Promise<void> {
   const partNumber = selectedTarget.value?.installed ? selectedTarget.value.part_number : ''
   if (customFlmBusy.value || active.value) return
   customFlmBusy.value = true
   customFlmError.value = ''
   try {
-    await api.addCustomFlm(file, partNumber)
-    await Promise.all([loadCustomFlms(partNumber), loadFlashAlgorithms(partNumber), loadTargetMemoryMap(partNumber)])
+    const imported = await api.addCustomFlm(file, partNumber, workspace)
+    await Promise.all([loadCustomFlms(partNumber), loadFlashAlgorithms(partNumber)])
+    if (disposed || (selectedTarget.value?.part_number ?? '') !== partNumber) return
+    if (partNumber === 'cortex_m') {
+      selectAlgorithms([imported.algorithm_id])
+      return
+    }
+    await loadTargetMemoryMap(partNumber)
     resetInspection()
     scheduleAutoInspection()
   } catch (error) {
@@ -1249,7 +1268,7 @@ onBeforeUnmount(() => {
   <div class="online-flash-grid" :inert="confirmationMessage !== null">
     <aside class="workspace-zone settings-zone" data-zone="settings">
       <ProbeSettingsPanel :bus="clockBus" :clocks="frequencies" :capability-known="!!probeClocks?.[clockBus]" :probes="probes" :selected-id="probeId" :frequency="frequency" :connect-mode="connectMode" :reset-mode="resetMode" :reset-voltage-mv="resetVoltageMv" :busy="probeBusy || active || creatingJob || recoveryBusy" :error="probeError" @refresh="refreshProbes" @update:selected-id="probeId = $event" @update:frequency="frequency = $event" @update:connect-mode="connectMode = $event" @update:reset-mode="resetMode = $event" @update:reset-voltage-mv="resetVoltageMv = $event" />
-      <TargetPackPanel :targets="targets" :query="targetQuery" :selected-part="selectedTarget?.part_number || ''" :selected-installed="!!selectedTarget?.installed" :selected-algorithm-ids="selectedAlgorithmIds" :algorithm-plan="inspection?.algorithm_plan || []" :selected-algorithm-id="selectedAlgorithmId" :algorithm-choices="algorithmChoices" :selection-locked="active || creatingJob || recoveryBlocked" :status="packStatus" :busy="packBusy" :cancel-pending="packCancelPending" :progress="packProgress" :phase="packPhase" :error="packError" :algorithms="customFlms" :flash-algorithms="flashAlgorithms" :algorithm-busy="customFlmBusy" :algorithm-error="customFlmError" :can-manage-algorithms="!active && !hpmAlgorithmNotRequired" :algorithm-not-required="hpmAlgorithmNotRequired" @search="searchTargets" @update:query="updateTargetQuery" @select="selectTarget" @select-algorithms="selectAlgorithms" @select-algorithm="selectAlgorithm" @update-index="updatePackIndex" @import-pack="importPack" @cancel="cancelPack" @add-algorithm="addCustomFlm" @remove-algorithm="removeCustomFlm" />
+      <TargetPackPanel :targets="targets" :query="targetQuery" :selected-part="selectedTarget?.part_number || ''" :selected-installed="!!selectedTarget?.installed" :selected-algorithm-ids="selectedAlgorithmIds" :algorithm-plan="inspection?.algorithm_plan || []" :selected-algorithm-id="selectedAlgorithmId" :algorithm-choices="algorithmChoices" :selection-locked="active || creatingJob || recoveryBlocked" :status="packStatus" :busy="packBusy" :cancel-pending="packCancelPending" :progress="packProgress" :phase="packPhase" :error="packError" :algorithms="customFlms" :flash-algorithms="flashAlgorithms" :algorithm-busy="customFlmBusy" :algorithm-error="customFlmError" :can-manage-algorithms="!active && !hpmAlgorithmNotRequired" :algorithm-not-required="hpmAlgorithmNotRequired" @search="searchTargets" @update:query="updateTargetQuery" @select="selectTarget" @select-algorithms="selectAlgorithms" @select-algorithm="selectAlgorithm" @update-index="updatePackIndex" @import-pack="importPack" @cancel="cancelPack" @generic-target="selectGenericTarget" @add-algorithm="addCustomFlm" @remove-algorithm="removeCustomFlm" />
       <p v-if="needsVendorAlgorithm">{{ tr('读取内存和变量可直接使用。擦写前请导入与所选型号匹配的供应商 Pack 或 FLM。', 'Memory and variables are available. To program flash, import a vendor Pack or FLM for the selected device.') }}</p>
       <HpmFlashConfigPanel v-if="hpmMode" :model-value="hpmWords" :target-part="selectedTarget?.part_number || ''" :reference-board="hpmReferenceBoard" :storage-error="hpmStorageError" :disabled="active || creatingJob || recoveryBusy || memoryReadBusy" @update:model-value="setHpmWords" />
     </aside>

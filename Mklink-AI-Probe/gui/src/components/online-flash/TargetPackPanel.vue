@@ -1,12 +1,19 @@
 <script setup lang="ts">
 import { Download, FolderInput, FilePlus2, RotateCcw } from '@lucide/vue'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
-import type { CustomFlmRecord, FlashAlgorithmRecord, PackStatus, TargetRecord } from '../../types/onlineFlash'
+import type { CustomFlmRecord, FlmWorkspace, FlashAlgorithmRecord, PackStatus, TargetRecord } from '../../types/onlineFlash'
 import { tr } from '../../composables/useLanguage'
 import { IS_REMOTE } from '../../lib/runtimeEndpoint'
 
 const props = defineProps<{ targets: TargetRecord[]; query: string; selectedPart: string; selectedInstalled: boolean; selectedAlgorithmId?: string; selectedAlgorithmIds?: string[]; algorithmPlan?: Array<FlashAlgorithmRecord & { ranges: Array<{ start: number; end: number }> }>; algorithmChoices?: FlashAlgorithmRecord[]; status: PackStatus | null; busy: boolean; cancelPending: boolean; progress: number; phase: string; error: string; algorithms: CustomFlmRecord[]; flashAlgorithms?: FlashAlgorithmRecord[]; algorithmBusy: boolean; algorithmError: string; canManageAlgorithms: boolean; algorithmNotRequired: boolean; selectionLocked?: boolean }>()
-const emit = defineEmits<{ search: [value: string]; 'update:query': [value: string]; select: [target: TargetRecord]; selectAlgorithm: [algorithmId: string]; selectAlgorithms: [algorithmIds: string[]]; updateIndex: []; importPack: [file: File]; cancel: []; addAlgorithm: [file: File]; removeAlgorithm: [algorithmId: string] }>()
+const emit = defineEmits<{ search: [value: string]; 'update:query': [value: string]; select: [target: TargetRecord]; selectAlgorithm: [algorithmId: string]; selectAlgorithms: [algorithmIds: string[]]; updateIndex: []; importPack: [file: File]; cancel: []; genericTarget: []; addAlgorithm: [file: File, workspace?: FlmWorkspace]; removeAlgorithm: [algorithmId: string] }>()
+const generic = computed(() => props.selectedPart === 'cortex_m')
+const ramStart = ref('')
+const ramSize = ref('')
+const workspaceError = ref('')
+watch(() => props.selectedPart, () => {
+  ramStart.value = ramSize.value = workspaceError.value = ''
+})
 const query = ref(props.query)
 const searchBox = ref<HTMLElement | null>(null)
 const suggestionsOpen = ref(false)
@@ -36,7 +43,18 @@ function addAlgorithm(event: Event): void {
   const input = event.target as HTMLInputElement
   const file = input.files?.[0]
   input.value = ''
-  if (file) emit('addAlgorithm', file)
+  if (!file) return
+  workspaceError.value = ''
+  const start = ramStart.value.trim()
+  const size = ramSize.value.trim()
+  if (generic.value || start || size) {
+    const valid = (v: string) => /^(0x[0-9a-f]+|[1-9][0-9]*)$/i.test(v) && Number(v) > 0 && Number(v) % 4 === 0
+    if (!props.selectedInstalled || !valid(start) || !valid(size)) {
+      workspaceError.value = tr('请先选择目标，并填写 4 字节对齐的算法 RAM 起始地址和大小。', 'Select a target and supply a word-aligned RAM address and size.')
+      return
+    }
+    emit('addAlgorithm', file, { ram_start: start, ram_size: size })
+  } else emit('addAlgorithm', file)
 }
 function importPack(event: Event): void {
   const input = event.target as HTMLInputElement
@@ -101,6 +119,8 @@ const visibleAlgorithms = computed<FlashAlgorithmRecord[]>(() => props.flashAlgo
   flash_start: algorithm.flash_start,
   flash_size: algorithm.flash_size,
   default: false,
+  ram_start: algorithm.ram_start,
+  ram_size: algorithm.ram_size,
   source_kind: 'custom-flm',
   source_name: tr('用户 FLM', 'User FLM'),
 })))
@@ -149,6 +169,17 @@ const phaseLabel = computed(() => ({
       <button :title="tr('下载器件索引；选择未安装型号可下载 Pack', 'Download the device index; select an uninstalled target to download its Pack')" data-testid="pack-update-index" :disabled="busy || algorithmBusy || selectionLocked" @click="emit('updateIndex')"><Download :size="14"/>{{ tr('联网下载', 'Download Online') }}</button>
       <label v-if="!algorithmNotRequired" class="file-button" :class="{ disabled: !canManageAlgorithms || algorithmBusy }"><FilePlus2 :size="14"/>{{ tr('添加 FLM', 'Add FLM') }}<input data-testid="custom-flm-input" type="file" accept=".flm" :disabled="!canManageAlgorithms || algorithmBusy" @change="addAlgorithm"></label>
     </div>
+    <details v-if="!IS_REMOTE && !algorithmNotRequired" class="flm-workspace" :open="generic">
+      <summary>{{ tr('私有 FLM · 算法 RAM / 无 Pack', 'Private FLM · RAM / no pack') }}</summary>
+      <button v-if="!generic" type="button" data-testid="generic-flm-target" :disabled="selectionLocked || busy || algorithmBusy" @click="emit('genericTarget')">{{ tr('无 Pack，选用通用 Cortex-M', 'Use generic Cortex-M without a pack') }}</button>
+      <p>{{ generic ? tr('请先确认目标兼容通用 Cortex-M。添加 FLM 前须填写两项。', 'Confirm generic Cortex-M compatibility. Both fields are required before adding an FLM.') : tr('有 Pack 时可留空，沿用器件配置。', 'Leave blank to use the target configuration.') }}</p>
+      <div class="ram-fields">
+        <label>{{ tr('RAM 起始地址', 'RAM start') }}<input v-model="ramStart" data-testid="flm-ram-start" placeholder="0x…" :disabled="!selectedInstalled || algorithmBusy" @input="workspaceError = ''"></label>
+        <label>{{ tr('大小（字节）', 'Size (bytes)') }}<input v-model="ramSize" data-testid="flm-ram-size" :placeholder="tr('十进制或 0x…', 'Decimal or 0x…')" :disabled="!selectedInstalled || algorithmBusy" @input="workspaceError = ''"></label>
+      </div>
+      <p>{{ tr('按芯片手册或 Keil 配置填写后点「添加 FLM」。烧录会覆盖该工作区。重新添加同一文件可更新配置。', 'Check the datasheet or Keil settings, then select Add FLM. Flashing overwrites this RAM. Re-import to update it.') }}</p>
+      <p v-if="workspaceError" role="alert">{{ workspaceError }}</p>
+    </details>
     <div class="algorithm-heading"><strong>{{ tr('烧录算法', 'Flash Algorithms') }}</strong><button v-if="!algorithmNotRequired" :disabled="selectionLocked || !chosenIds.length" data-testid="algorithm-auto" @click="emit('selectAlgorithms', [])"><RotateCcw :size="13"/>{{ chosenIds.length ? tr('恢复自动', 'Use auto') : tr('自动匹配', 'Automatic') }}</button></div>
     <details class="algorithm-plan" data-testid="algorithm-plan">
       <summary>{{ tr('镜像算法映射', 'Image algorithm map') }}<span>{{ algorithmPlan?.length ? tr(`${algorithmPlan.length} 套`, `${algorithmPlan.length} algorithms`) : tr('待检查', 'Not inspected') }}</span></summary>
@@ -160,7 +191,7 @@ const phaseLabel = computed(() => ({
       <p class="algorithm-hint">{{ tr('同一地址选一套算法；内部与外部 Flash 可组合选择。', 'Choose one algorithm per address range; combine internal and external Flash.') }}</p>
       <div class="algorithm-list" data-testid="flash-algorithm-list">
         <div v-for="algorithm in visibleAlgorithms" :key="algorithm.algorithm_id" :data-testid="algorithm.source_kind === 'custom-flm' ? `custom-flm-${algorithm.algorithm_id}` : `flash-algorithm-${algorithm.algorithm_id}`" class="algorithm-row" :class="{ chosen: chosenIds.includes(algorithm.algorithm_id) }">
-          <label class="algorithm-pick"><input type="checkbox" :aria-label="algorithm.file_name + ' · ' + algorithmSource(algorithm)" :checked="chosenIds.includes(algorithm.algorithm_id)" :disabled="selectionLocked || algorithmBusy" @change="toggleAlgorithm(algorithm, ($event.target as HTMLInputElement).checked)"><span><strong>{{ algorithm.file_name }}<em v-if="algorithmPlan?.some(item => item.algorithm_id === algorithm.algorithm_id)">{{ tr('镜像使用', 'In image') }}</em></strong><small>{{ algorithmSource(algorithm) }}</small><code>{{ hex(algorithm.flash_start) }}–{{ hex(algorithm.flash_start + algorithm.flash_size) }}</code></span></label>
+          <label class="algorithm-pick"><input type="checkbox" :aria-label="algorithm.file_name + ' · ' + algorithmSource(algorithm)" :checked="chosenIds.includes(algorithm.algorithm_id)" :disabled="selectionLocked || algorithmBusy" @change="toggleAlgorithm(algorithm, ($event.target as HTMLInputElement).checked)"><span><strong>{{ algorithm.file_name }}<em v-if="algorithmPlan?.some(item => item.algorithm_id === algorithm.algorithm_id)">{{ tr('镜像使用', 'In image') }}</em></strong><small>{{ algorithmSource(algorithm) }}</small><code>{{ hex(algorithm.flash_start) }}–{{ hex(algorithm.flash_start + algorithm.flash_size) }}</code><small v-if="algorithm.ram_start && algorithm.ram_size">RAM {{ hex(algorithm.ram_start) }} · {{ algorithm.ram_size }} B</small></span></label>
           <button v-if="!IS_REMOTE && algorithm.source_kind === 'custom-flm'" :disabled="algorithmBusy || selectionLocked" @click="emit('removeAlgorithm', algorithm.algorithm_id)">{{ tr('移除', 'Remove') }}</button>
         </div>
       </div>
@@ -182,4 +213,11 @@ const phaseLabel = computed(() => ({
 .target-panel{padding:10px 12px}.pack-actions{justify-content:flex-start;flex-wrap:wrap;gap:6px}.pack-actions button,.file-button,.algorithm-heading button{display:inline-flex;align-items:center;justify-content:center;gap:5px;min-height:28px;padding:4px 7px;font-size:11px;cursor:pointer;white-space:nowrap}.pack-actions button:hover:not(:disabled),.file-button:hover:not(.disabled),.algorithm-heading button:hover:not(:disabled){border-color:var(--of-accent);color:var(--of-accent)}button:disabled,.file-button.disabled{opacity:.5;cursor:default}.algorithm-heading{margin-top:10px;padding-top:10px}.algorithm-plan{margin-top:8px;padding:8px;border:1px solid var(--of-border);border-radius:6px;font-size:11px;background:var(--of-input)}.algorithm-plan>strong{font-size:10px;color:var(--of-muted)}.algorithm-plan p,.algorithm-hint{font-size:10px;color:var(--of-muted);line-height:1.5;margin:5px 0}.plan-row{display:grid;gap:2px;margin-top:6px}.plan-row code{font-size:10px;color:var(--of-muted)}.algorithm-catalog{margin-top:10px}.algorithm-catalog summary{cursor:pointer;font-size:11px}.algorithm-list{max-height:260px;overflow:auto}.algorithm-row{display:flex;align-items:center;padding:6px;gap:6px;border-radius:5px}.algorithm-row.chosen{background:color-mix(in srgb,var(--of-accent) 12%,transparent)}.algorithm-pick{display:flex;align-items:flex-start;gap:7px;min-width:0;flex:1;cursor:pointer}.algorithm-pick input{width:14px;height:14px;margin:2px 0;flex-shrink:0;accent-color:var(--of-accent)}.algorithm-pick span{display:grid;gap:3px;min-width:0}.algorithm-pick strong{font-size:11px}.algorithm-pick small,.algorithm-pick code{font-size:10px;overflow-wrap:anywhere}.algorithm-row button{font-size:10px;flex-shrink:0}
 
 .algorithm-plan summary{display:flex;align-items:center;justify-content:space-between;gap:8px;cursor:pointer;font-size:11px}.algorithm-plan summary:before{content:'▸';color:var(--of-muted)}.algorithm-plan[open] summary:before{content:'▾'}.algorithm-plan summary span{margin-left:auto;color:var(--of-accent)}.algorithm-pick strong{display:flex;align-items:center;gap:6px}.algorithm-pick em{font-size:9px;font-style:normal;color:var(--of-ok);flex-shrink:0}.algorithm-catalog{margin-top:8px}
+.flm-workspace{margin:8px 0;font-size:12px}
+.flm-workspace summary{cursor:pointer}
+.flm-workspace p{margin:6px 0;line-height:1.5}
+.flm-workspace button{margin-top:6px}
+.flm-workspace [role=alert]{color:var(--danger, #e65b50)}
+.ram-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(110px,1fr));gap:8px}
+.ram-fields input{width:100%;box-sizing:border-box;margin-top:4px}
 </style>
