@@ -202,7 +202,10 @@ GUI 已在采集时，AI 使用以下能力：
 命令结果未知不自动回退或重放。AI 保持使用共享 API，不自行选择原始帧或串口。
 `write_variable` 只接受整数。采集期间需要修改变量时，
 使用已有的类型化 `superwatch(action="write")`：参数为 `path`、`value` 和
-从 `gui_call("symbol_status")` 取得的 `generation`，执行实时写入及校验。
+从 `gui_call("symbol_status")` 取得的 `generation`。ARM 的普通变量按当前 AXF/ELF
+可写段和运行地址判断，无需器件 Pack。标量必须完整落在可写范围内。外设区和系统区
+不能通过此入口写入。切换符号文件后要使用新的 `generation`。
+写应答 `acknowledged` 表示下载器确认执行。只有后续样本或独立回读才能核对变量当前值。
 RTT 输入限制为 1..256 字节；旧映射模式拒绝保留的停止命令，新多路复用模式支持二进制。
 
 MCP 的 `systemview_decode(hex_bytes=...)` 和 `systemview_analyze_events(events=...)`

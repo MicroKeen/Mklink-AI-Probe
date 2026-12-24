@@ -10,6 +10,7 @@ import pytest
 from mklink.dump_memory import DumpMemoryParser, DumpMemoryStreamSession, MAGIC
 from mklink.mux import MuxTargetError
 from mklink.remote.dashboards import SuperWatchStreamManager, SuperWatchTransactionError
+from mklink.remote.stream_hub import StreamHub
 from mklink.superwatch import SuperWatchRuntime, WatchItem
 from test_rtt_superwatch_streaming import _symbol_write_device, _dump_frame
 
@@ -56,6 +57,7 @@ class Peer:
             elif op == 0x12:
                 data = payload[12:]
                 if len(data) == 4: self.value = struct.unpack('<f', data)[0]
+                if len(data) == 1: self.value = data[0]
                 status = self.ack_status
             self.transport.feed(packet(op | 0x80, 17, seq, bytes([status]) + answer))
             return len(wire)
@@ -67,13 +69,118 @@ class Peer:
                 self.timestamp += 1000
                 self.sequence += 1
                 self.transport.feed(packet(0x41, 17, self.sequence,
-                    struct.pack('<BBIf', 0, 0, self.timestamp, self.value)))
+                    struct.pack('<BBIB' if getattr(self, 'byte_sample', False) else '<BBIf',
+                                0, 0, self.timestamp, self.value)))
             return original(op, channel, **kwargs)
         self.transport.drain = drain
 
     def supports_multiplex(self): return True
     def enable_multiplex(self): return self.transport
     def supports_dump_write(self): return self.live
+
+
+def byte_stream(tmp_path, address, *, bounds=(0x18000000, 0x18001800), width=1, writable=True, live=True):
+    from dataclasses import replace
+    device, operations = _symbol_write_device(tmp_path)
+    peer = Peer(live)
+    peer.byte_sample, peer.value = True, 0
+    device._bridge = peer
+    descriptor = replace(device.symbol_catalog.items[0], path='test_byte', address=address, size=width,
+                         scalar_kind='unsigned', type_name=f'uint{width * 8}_t', writable=writable)
+    device.symbol_catalog = replace(device.symbol_catalog, items=(descriptor,), _ram_ranges=(bounds,))
+    manager = SuperWatchStreamManager(stream_hub=StreamHub(8))
+    manager._runtime = SuperWatchRuntime(items=[WatchItem('test_byte', address, 'uint8_t', 1)],
+                                        symbol_catalog=device.symbol_catalog)
+    manager.start(device)
+    return manager, peer, operations
+
+
+@pytest.mark.parametrize('address,bounds', [
+    (0x18000000, (0x18000000, 0x18001800)), (0x1800052A, (0x18000000, 0x18001800)),
+    (0x180017FF, (0x18000000, 0x18001800)), (0x10001002, (0x10001000, 0x10001008)),
+    (0x60002004, (0x60002000, 0x60003000)), (0xC0000010, (0xC0000000, 0xC0002000)),
+])
+def test_symbol_write_ack_and_subsequent_byte_sample_without_model_or_pack(tmp_path, address, bounds):
+    manager, peer, operations = byte_stream(tmp_path, address, bounds=bounds)
+    try:
+        worker = manager._thread
+        result = manager.write_symbol('test_byte', generation=1, value=37)
+        assert result['acknowledged'] and not result['verified']
+        deadline = time.monotonic() + 1
+        while time.monotonic() < deadline:
+            sample = manager.get_latest_sample()['sample']
+            if sample and sample['values'] == [37]:
+                break
+            time.sleep(.002)
+        assert sample and sample['values'] == [37]
+        assert manager._stream_hub.stats().produced_items > 0
+        assert peer.value == 37 and manager._thread is worker and manager.running
+        written, = [wire for wire in peer.writes if wire[5] == 0x12]
+        assert struct.unpack_from('<I', written, 24)[0] == address
+        assert not operations
+    finally:
+        manager.stop()
+
+
+@pytest.mark.parametrize('address,options,change', [
+    (0x18001800, {}, ''), (0x180017FF, {'width': 2}, ''), (0x17FFFFFF, {}, ''),
+    (0x1800052A, {'bounds': (0x20000000, 0x20010000)}, ''),
+    (0x1800052A, {'writable': False}, ''), (0x1800052A, {'live': False}, ''),
+    (0x1800052A, {}, 'generation'), (0x1800052A, {}, 'ranges'), (0x1800052A, {}, 'axf'),
+    (0x40001000, {'bounds': (0x40001000, 0x40002000)}, ''),
+    (0xE000ED0C, {'bounds': (0xE000ED00, 0xE000EE00)}, ''),
+])
+def test_symbol_live_write_fails_closed_and_keeps_sampling(tmp_path, address, options, change):
+    from dataclasses import replace
+    from mklink.symbol_catalog import SymbolCatalogError
+    manager, peer, operations = byte_stream(tmp_path, address, **options)
+    try:
+        device = manager._device
+        if change == 'ranges':
+            device.symbol_catalog = replace(device.symbol_catalog, _ram_ranges=((0x18000000, 0x18000100),))
+        if change == 'axf':
+            (tmp_path / 'app.axf').write_bytes(b'changed')
+        with pytest.raises((RuntimeError, SymbolCatalogError)):
+            manager.write_symbol('test_byte', generation=2 if change == 'generation' else 1, value=37)
+        assert not operations and manager.running
+        assert not any(wire[5] == 0x12 for wire in peer.writes)
+    finally:
+        manager.stop()
+
+
+@pytest.mark.parametrize('address,allowed', [(0x10000020, True), (0x40000020, False), (0xE000ED0C, False)])
+def test_idle_symbol_writes_use_the_same_elf_bounds(tmp_path, address, allowed):
+    manager, _, operations = byte_stream(tmp_path, address, bounds=(address, address + 1))
+    manager.stop()
+    if allowed:
+        assert manager.write_symbol('test_byte', generation=1, value=37)['acknowledged']
+        assert operations == [('write', address, bytes([37]))]
+    else:
+        with pytest.raises(SuperWatchTransactionError, match='RAM'):
+            manager.write_symbol('test_byte', generation=1, value=37)
+        assert not operations
+
+
+def test_reparse_rebinds_write_permissions_even_when_monitored_address_stays_put(tmp_path):
+    from dataclasses import replace
+    from mklink.symbol_catalog import SymbolCatalogError
+    manager, peer, operations = byte_stream(tmp_path, 0x1800052A)
+    try:
+        device = manager._device
+        catalog = device.symbol_catalog
+        extra = replace(catalog.items[0], path='other', address=0x10000010)
+        new = replace(catalog, generation=2, items=catalog.items + (extra,),
+                      _ram_ranges=catalog._ram_ranges + ((extra.address, extra.address + 1),))
+        device.activate_symbol_source = lambda prepared: setattr(device, 'symbol_catalog', prepared[4])
+        manager.reparse_symbols(prepared=(None, None, None, new._info, new, None))
+        with pytest.raises(SymbolCatalogError):
+            manager.write_symbol('test_byte', generation=1, value=37)
+        assert manager.write_symbol('other', generation=2, value=41)['acknowledged']
+        written, = [wire for wire in peer.writes if wire[5] == 0x12]
+        assert struct.unpack_from('<I', written, 24)[0] == extra.address
+        assert manager.running and not operations
+    finally:
+        manager.stop()
 
 
 def manager_peer(tmp_path, live=True, write_error=None, hpm=False):

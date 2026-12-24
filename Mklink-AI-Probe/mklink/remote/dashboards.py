@@ -1946,6 +1946,10 @@ class SuperWatchTransactionError(RuntimeError):
         }
 
 
+def _hpm_watch_bridge(bridge):
+    return getattr(getattr(bridge, "_ctx", None), "idcode", None) == 0x1000563D
+
+
 class SuperWatchStreamManager:
     """Manages SuperWatch variable polling with SSE output.
 
@@ -2306,12 +2310,11 @@ class SuperWatchStreamManager:
                 self._running = False
                 self._collecting.clear()
                 raise
-        from mklink.dump_memory import ARM_WRITE_RANGES, HPM_WRITE_RANGES
+        from mklink.dump_memory import HPM_WRITE_RANGES, arm_symbol_write_ranges, live_write_in_ranges
         bridge = getattr(device, "_bridge", None)
-        is_hpm = getattr(getattr(bridge, "_ctx", None), "idcode", None) == 0x1000563D
+        is_hpm = _hpm_watch_bridge(bridge)
         capability = getattr(bridge, "supports_hpm_dump_write" if is_hpm else "supports_dump_write", None)
         self._live_write_supported = bool(capability()) if callable(capability) else False
-        self._live_write_ranges = ARM_WRITE_RANGES
         if is_hpm:
             ram = device._target_writable_ram_ranges()
             self._live_write_ranges = tuple(
@@ -2319,6 +2322,8 @@ class SuperWatchStreamManager:
                 for c, d in ram if max(a, c) < min(b, d)
             )
             self._live_write_supported = self._live_write_supported and bool(self._live_write_ranges)
+        else:
+            self._live_write_ranges = arm_symbol_write_ranges(catalog)
         stop_event = threading.Event()
         generation = object()
         self._stop_event = stop_event
@@ -2416,8 +2421,10 @@ class SuperWatchStreamManager:
                                 if request is not None:
                                     address, payload, future = request
                                     if future.set_running_or_notify_cancel():
-                                        if self._live_write_supported and any(a <= address and address + len(payload) <= b for a, b in self._live_write_ranges):
+                                        if self._live_write_supported and live_write_in_ranges(address, payload, self._live_write_ranges):
                                             try:
+                                                # A live AXF rebind can change RAM spans without changing the sample layout.
+                                                session.write_ranges = self._live_write_ranges
                                                 session.request_write(address, payload, future)
                                             except Exception as exc:
                                                 if not future.done():
@@ -2603,10 +2610,14 @@ class SuperWatchStreamManager:
         from mklink.firmware_compatibility import FirmwareUpgradeRequired
         if not self._live_write_supported:
             return FirmwareUpgradeRequired('SuperWatch 采集中写入 / live writes', 'MUX target commands (0x12)')
-        return RuntimeError('该地址不在采集中可写 RAM 范围内；采集保持运行，请先手动停止采集。 '
-                            'Address is outside live-write RAM ranges; stop acquisition explicitly before writing.')
+        if len(payload) not in (1, 2, 4, 8):
+            return RuntimeError('采集中只支持 1、2、4、8 字节变量 / Unsupported live-write width')
+        return RuntimeError(f'0x{address:08X} ({len(payload)} B) 不在当前器件采集中可写 RAM 范围内，'
+                            '请核对当前 AXF 的可写段、变量地址和宽度。采集保持运行。 '
+                            'Outside live-write RAM ranges. Check writable ELF sections and variable size.')
 
     def write_symbol(self, path: str, *, generation: int, value: object) -> dict:
+        from mklink.dump_memory import arm_symbol_write_ranges, live_write_in_ranges
         from mklink.symbol_catalog import decode_descriptor, encode_descriptor
 
         with self._operation_lock:
@@ -2624,10 +2635,11 @@ class SuperWatchStreamManager:
             if not was_running and self._thread is not None and self._thread.is_alive():
                 raise RuntimeError("SuperWatch stream is stopping")
 
+            valid_symbol = _hpm_watch_bridge(getattr(device, '_bridge', None)) or live_write_in_ranges(
+                descriptor.address, payload, arm_symbol_write_ranges(catalog))
             if was_running:
-                if not self._live_write_supported or not any(
-                    a <= descriptor.address and descriptor.address + len(payload) <= b
-                    for a, b in self._live_write_ranges
+                if not self._live_write_supported or not valid_symbol or not live_write_in_ranges(
+                    descriptor.address, payload, self._live_write_ranges
                 ):
                     raise SuperWatchTransactionError('write', self._live_write_error(descriptor.address, payload))
                 from concurrent.futures import Future, TimeoutError as WriteTimeout
@@ -2662,6 +2674,9 @@ class SuperWatchStreamManager:
                 self._bridge.put({"event": "write", **result})
                 return result
 
+            if not valid_symbol:
+                raise SuperWatchTransactionError('write', RuntimeError(
+                    f'0x{descriptor.address:08X} ({len(payload)} B) 不在 AXF 可写变量范围内 / Outside writable symbol RAM'))
             try:
                 device.write_memory(descriptor.address, payload)
             except Exception as exc:
@@ -2747,6 +2762,9 @@ class SuperWatchStreamManager:
                 self._array_snapshot = snapshot
                 generation = self._config_generation
                 self._rebuild_metadata_cache_locked(publish=True, continuation=True)
+                if not _hpm_watch_bridge(getattr(device, '_bridge', None)):
+                    from mklink.dump_memory import arm_symbol_write_ranges
+                    self._live_write_ranges = arm_symbol_write_ranges(catalog)
                 if generation == self._config_generation and previous_layout != self._sampling_layout_locked()[1:]:
                     self._config_generation += 1
                 if self._config_generation != generation:
