@@ -47,6 +47,9 @@ description: 使用 MKLink/MicroLink 调试目标 MCU，通过实板信号和事
   不循环 stop、`reboot_probe` 或 `reboot()`。
 - **AXF/ELF**：默认使用内置 pyelftools；`readelf_available:false` 不阻塞操作。
   只有用户明确指定 `elf_backend=external` 才调用外部 readelf/addr2line。
+  配置、RTT 和 SuperWatch 共用后台成功加载的符号。复用 GUI 时只指定目标探针，
+  省略 `axf` 和 `project_root`，核对回执的 `axf.loaded`、`axf.axf_path`。
+  切换文件后按[共享符号核对流程](references/shared-runtime.md#核对当前符号)重新获取地址和代次。
 - **未知 MCU / 共享算法**先用 `inspect_mcu` / `mcu-detect` 模糊搜索，禁止改 `custom` 绕过匹配。
   无精确型号时按[FLM 兼容性规则](references/firmware-download-priority.md#flm-兼容性)核对工程和 Pack。唯一兼容项显式指定，有歧义询问，均不兼容或缺文件即停。
 - **HPM**先读[HPM 指南](references/hpm.md)。V4/ROM API 禁用 FLM。按固件声明选 JTAG 档，默认 10 MHz，不套用 SWD 频率或 Cortex-M 命令。

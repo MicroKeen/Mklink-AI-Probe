@@ -603,7 +603,7 @@ describe('RttViewTab binary migration', () => {
     await flushPromises()
     expect(toolbar.props('state')).toBe('running')
     expect(wrapper.get('[data-testid=channel-pause]').text()).toContain(paused ? '继续' : '暂停')
-    expect(toolbar.text()).toContain('其他窗口或应用也在使用本次采集')
+    expect(wrapper.get('.rtt-error').text()).toContain('其他窗口或应用也在使用本次采集')
     expect(toolbar.text()).not.toContain('重试')
     expect(mocks.terminalBinary.stop).toHaveBeenCalledTimes(before)
     mocks.dash.stop.mockResolvedValueOnce(true)
@@ -818,6 +818,15 @@ describe('RttViewTab binary migration', () => {
       rttAddress: '',
     })
     expect(wrapper.text()).not.toContain('binary:old.axf')
+    wrapper.unmount()
+  })
+
+  it('ignores a previous image reload notification after selecting another file', async () => {
+    saveDesktopSettings(localStorage, desktopSettings({ symbolPath: 'D:/after.axf', rttAddress: '0x20001100' }))
+    Object.assign(mocks.status, { file_source_change: { state: 'applied', sequence: 99, axf_path: 'D:/before.axf', rtt_addr: '0x20002200' } })
+    const wrapper = mount(RttViewTab, { props: { deviceConnected: true } })
+    await flushPromises()
+    expect(wrapper.get<HTMLInputElement>('[data-testid=rtt-address]').element.value).toBe('0x20001100')
     wrapper.unmount()
   })
 
@@ -1123,8 +1132,30 @@ describe('RttViewTab binary migration', () => {
     expect(mocks.binary.stop).toHaveBeenCalled()
     const toolbar = wrapper.findComponent({ name: 'ControlToolbar' })
     expect(toolbar.props('state')).toBe('error')
-    expect(toolbar.props('error')).toBe('RTT device entered ERROR state')
+    expect(wrapper.get('.rtt-error').text()).toContain('RTT device entered ERROR state')
     expect(wrapper.findComponent({ name: 'RttTransmitBar' }).props('enabled')).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('keeps one alert outside the toolbar after failed discovery and start, then clears it on retry', async () => {
+    const message = '没有找到可用的 RTT 通道。请确认板上程序已启用 RTT，并核对控制块地址和通道号。'
+    const wrapper = mount(RttViewTab, { props: { deviceConnected: true } })
+    await wrapper.get('[data-testid=rtt-address]').setValue('0x20000414')
+    mocks.api.findRtt.mockRejectedValueOnce(new Error(message))
+    await wrapper.get('[data-testid=rtt-search]').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('.rtt-error').text()).toContain(message)
+    Object.assign(mocks.status, { running: false, error: message })
+    await wrapper.get('.control-toolbar .btn-primary').trigger('click')
+    await flushPromises()
+    expect(wrapper.findAll('[role=alert]')).toHaveLength(1)
+    expect(wrapper.get('.rtt-error').text()).toContain(message)
+    expect(wrapper.get('.rtt-config-row').text()).not.toContain(message)
+    expect(wrapper.get('.control-toolbar').text()).toContain('重试')
+    Object.assign(mocks.status, { session: 'ok', running: true, control_block_addr: '0x20000414', error: null })
+    await wrapper.get('.control-toolbar .btn-primary').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('.rtt-error').exists()).toBe(false)
     wrapper.unmount()
   })
 

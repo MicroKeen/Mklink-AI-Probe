@@ -21,6 +21,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   (event: 'update:symbolPath', value: string): void
+  (event: 'select-symbol', value: string): void
   (event: 'browse-symbol'): void
   (event: 'parse'): void
 }>()
@@ -95,6 +96,7 @@ const parserBackend = computed(() => {
           :display-path="symbolDisplayPath"
           :disabled="browsing || parsing"
           @update:path="emit('update:symbolPath', $event)"
+          @select="emit('select-symbol', $event)"
         />
         <button
           class="btn icon-command"
@@ -122,7 +124,7 @@ const parserBackend = computed(() => {
     <div v-if="symbolStatus.error" class="alert alert-error">{{ displayError(symbolStatus.error) }}</div>
 
     <footer class="panel-actions">
-      <span class="action-state" data-testid="files-auto-save">{{ tr('路径修改后自动保存', 'Path is saved automatically') }}</span>
+      <span class="action-state" data-testid="files-auto-save">{{ tr('解析成功后自动保存。手动输入路径后按回车或点击解析符号。', 'Saved after loading. For a typed path, press Enter or click Parse Symbols.') }}</span>
       <button
         class="btn btn-primary"
         type="button"

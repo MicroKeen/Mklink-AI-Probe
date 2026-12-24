@@ -28,7 +28,8 @@ import type {
   UploadedFileSource,
 } from '../types/mklink'
 import { toHexPayload } from '../lib/rttTransmit'
-import type { RttEncoding } from '../lib/desktopSettings'
+import { isSameFileSourcePath, type RttEncoding } from '../lib/desktopSettings'
+import { publishActiveSymbols } from '../lib/activeSymbolSource'
 import { API_BASE, IS_REMOTE } from '../lib/runtimeEndpoint'
 import { sharedRuntime } from './useBackendHealth'
 import { restoreSymbolSource, trackSymbolSource, trackedSymbolPath } from '../lib/trackedSymbolSource'
@@ -322,8 +323,18 @@ export function useMklinkApi(context?: SemanticExecutionContext) {
       const s = await api<DeviceStatus>(waitForProbe ? '/api/device/status?wait_probe=true' : '/api/device/status')
       if (request === statusRequest) {
         recordStatusRestored()
-        if (s.device_generation !== deviceStatus.value.device_generation) resetDeviceSymbolCatalog()
+        const previous = deviceStatus.value
+        const source = s.axf
+        const changed = source?.loaded && source.axf_path && (!previous.axf?.loaded
+          || previous.axf.axf_path !== source.axf_path || previous.axf.display_name !== source.display_name)
+        if (s.device_generation !== previous.device_generation || changed) resetDeviceSymbolCatalog()
         deviceStatus.value = s
+        // Also follow an existing backend on startup and changes made by another
+        // client on this backend. Never adopt a pending or failed parse.
+        if (changed && source.axf_path) {
+          try { publishActiveSymbols(source.axf_path, source.display_name) }
+          catch { /* A storage error must not mark a healthy probe disconnected. */ }
+        }
       }
       return s
     } catch (error) {
@@ -354,8 +365,14 @@ export function useMklinkApi(context?: SemanticExecutionContext) {
         ...(preserveCapture ? { preserve_capture: true } : {}),
       }),
     })
-    await refreshStatus()
+    const status = await refreshStatus()
     await useWatchProfile().load()
+    // A second client can finish a switch while this window refreshes its views.
+    // Do not let the older parse receipt publish its path over a newer selection.
+    const active = deviceStatus.value.axf?.loaded ? deviceStatus.value.axf : status.axf
+    if (axf && active?.loaded && active.axf_path && !isSameFileSourcePath(active.axf_path, axf)) {
+      throw new Error(tr('当前符号文件已切换', 'Active symbols changed') + ' · ' + active.axf_path)
+    }
     return result
   }
 

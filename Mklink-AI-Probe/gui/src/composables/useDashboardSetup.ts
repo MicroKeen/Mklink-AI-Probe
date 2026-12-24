@@ -10,8 +10,8 @@ import {
   isSameFileSourcePath,
   isSymbolFilePath,
   loadDesktopSettings,
-  saveDesktopSettings,
 } from '../lib/desktopSettings'
+import { publishActiveSymbols } from '../lib/activeSymbolSource'
 import { rememberSymbolPath } from '../lib/symbolPathHistory'
 import { pickSymbolFile } from '../lib/filePicker'
 import { onConnectionSymbolsReady, refreshRttAddressForSymbol } from '../lib/rttSymbolAddress'
@@ -107,22 +107,33 @@ export function useDashboardSetup() {
     connectionError.value = ''
   }
 
-  async function parseSymbolPath(path: string, context?: SemanticExecutionContext, onLoaded?: () => void, displayName?: string): Promise<boolean> {
+  async function parseSymbolPath(path: string, context?: SemanticExecutionContext, onLoaded?: () => void, displayName?: string, current = () => true): Promise<boolean> {
     if (!isSymbolFilePath(path)) return false
     loadingSymbols.value = true
     try {
       const result = await (context ? useMklinkApi(context) : api).parseAxf(path, undefined, true, displayName) as AxlStatus
+      if (!current()) return false
       if (!result.loaded) throw new Error(displayError(result.error) || tr('AXF / ELF 解析失败', 'AXF / ELF parsing failed'))
       if (!isSameFileSourcePath(path, result.axf_path)) {
-        throw new Error(tr('后端未切换到所选符号文件', 'The backend did not switch to the selected symbol file'))
+        throw new Error(tr('后端未切换到所选符号文件', 'The backend did not switch to the selected symbol file') + ' · ' + (result.axf_path || '—'))
       }
+      publishActiveSymbols(path, displayName)
+      rememberSymbolPath(window.localStorage, path, displayName)
+      syncSettings()
       onLoaded?.()
       if (api.deviceStatus.value.connected) await refreshRttForSymbols(path)
-      await catalog.ensureLoaded(true)
+      if (!current()) return false
+      try {
+        await catalog.ensureLoaded(true)
+      } catch (error) {
+        toast.error(tr('符号目录刷新失败: ', 'Failed to refresh symbol catalog: ') + displayError(error))
+        return false
+      }
+      if (!current()) return false
       toast.success(tr(`已加载 ${result.variable_count || 0} 个可读变量`, `Loaded ${result.variable_count || 0} readable variables`))
       return true
     } catch (cause) {
-      toast.error(tr('符号加载失败：', 'Failed to load symbols: ') + (cause instanceof Error ? cause.message : String(cause)))
+      if (current()) toast.error(tr('符号加载失败：', 'Failed to load symbols: ') + (cause instanceof Error ? cause.message : String(cause)))
       return false
     } finally {
       loadingSymbols.value = false
@@ -130,7 +141,12 @@ export function useDashboardSetup() {
   }
 
   function parseSelectedSymbols(context?: SemanticExecutionContext): Promise<boolean> {
-    return parseSymbolPath(symbolPath.value.trim(), context, undefined, symbolDisplayPath.value)
+    return activateSymbolPath(symbolPath.value, symbolDisplayPath.value, context)
+  }
+
+  function activateSymbolPath(path: string, displayName?: string, context?: SemanticExecutionContext, current?: () => boolean): Promise<boolean> {
+    if (loadingSymbols.value) return Promise.resolve(false)
+    return parseSymbolPath(path.trim(), context, undefined, displayName, current)
   }
 
   async function loadSymbolFile(): Promise<boolean> {
@@ -150,18 +166,7 @@ export function useDashboardSetup() {
         displayPath = uploaded.source_kind === 'local' ? path : uploaded.name || selected.name
         track = () => api.trackUploadedSymbol(selected, uploaded)
       }
-      return await parseSymbolPath(path, undefined, () => {
-        const settings = loadDesktopSettings(window.localStorage)
-        saveDesktopSettings(window.localStorage, {
-          ...settings,
-          symbolPath: path,
-          symbolDisplayPath: displayPath === path ? '' : displayPath,
-          rttAddress: isSameFileSourcePath(settings.symbolPath, path) ? settings.rttAddress : '',
-        })
-        rememberSymbolPath(window.localStorage, path, displayPath)
-        track?.()
-        syncSettings()
-      }, displayPath)
+      return await parseSymbolPath(path, undefined, track, displayPath)
     } catch (cause) {
       toast.error(tr('选择 AXF / ELF 失败：', 'Failed to select AXF / ELF: ') + (cause instanceof Error ? cause.message : String(cause)))
       return false
@@ -183,6 +188,7 @@ export function useDashboardSetup() {
     quickDisconnect,
     clearConnectionError,
     loadSymbolFile,
+    activateSymbolPath,
     parseSelectedSymbols,
   }
 }

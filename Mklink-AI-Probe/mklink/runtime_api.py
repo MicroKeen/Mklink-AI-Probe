@@ -1088,7 +1088,9 @@ fetch('/_runtime/login', {method:'POST', headers:{'Content-Type':'application/js
                     raise HTTPException(409, "Runtime already owns a different probe")
                 axf = (getattr(dev, "axf_status", {}) or {}).get("axf_path")
                 if body.get("axf") and (not axf or not same_path(body["axf"], axf)):
-                    raise HTTPException(409, "Runtime already has different symbols; change them explicitly in the GUI")
+                    raise HTTPException(409, "Runtime already has different symbols. To use the current GUI selection, "
+                                             "connect to this probe without axf and verify axf.axf_path. "
+                                             "If a specific file is required, select it in the GUI first.")
                 if body.get("mcu") or body.get("elf_backend"):
                     from mklink.remote.api import check_live_attach_profile
                     matching_profile = check_live_attach_profile(dev, body.get("mcu"))

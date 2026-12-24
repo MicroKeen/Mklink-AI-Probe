@@ -303,6 +303,9 @@ MCP 使用 `gui_call` 的 `vofa_start/stop/pause/resume/status/history` 能力�
 
 ### AXF/DWARF 调试增强
 
+与 GUI 联调时先[核对当前符号](shared-runtime.md#核对当前符号)。配置、RTT 和 SuperWatch
+共用一次成功的加载结果。切换后丢弃旧变量地址、目录代次和搜索游标，再读新目录。
+
 #### `python -m mklink typeinfo --source <firmware.axf> [--var 名称 | --struct 名称 | --enum 名称 | --list-structs | --list-enums]`
 默认使用随 MKLink 内置的 `pyelftools` 解析 DWARF 类型信息，不依赖用户工具链。
 

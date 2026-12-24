@@ -7,7 +7,10 @@ import { tr } from '../../composables/useLanguage'
 import { SYMBOL_PATH_HISTORY_KEY, loadSymbolPathHistory, rememberSymbolPath, removeSymbolPath } from '../../lib/symbolPathHistory'
 
 const props = defineProps<{ path: string; displayPath?: string; disabled?: boolean }>()
-const emit = defineEmits<{ (event: 'update:path', path: string): void }>()
+const emit = defineEmits<{
+  (event: 'update:path', path: string): void
+  (event: 'select', path: string): void
+}>()
 const root = ref<HTMLElement>()
 const input = ref<HTMLInputElement>()
 const open = ref(false)
@@ -37,10 +40,9 @@ function commit(event: Event) {
   history.value = rememberSymbolPath(window.localStorage, (event.target as HTMLInputElement).value)
 }
 function select(path: string) {
-  emit('update:path', path)
-  history.value = rememberSymbolPath(window.localStorage, path)
   input.value?.focus()
   open.value = false
+  emit('select', path)
 }
 function remove(path: string) {
   history.value = removeSymbolPath(window.localStorage, path)
@@ -71,7 +73,8 @@ function dismiss() {
       :value="displayPath?.trim() || path" :disabled="disabled" autocomplete="off"
       :placeholder="tr('.axf 或 .elf 文件路径', '.axf or .elf file path')"
       :aria-expanded="expanded" :aria-controls="guiId('symbol-path-history')"
-      @focus="showHistory" @click="showHistory" @input="edit" @change="commit" />
+      @focus="showHistory" @click="showHistory" @input="edit" @change="commit"
+      @keydown.enter.prevent="select(path)" />
     <div v-if="expanded" :id="guiId('symbol-path-history')" class="history-menu" role="group"
       :aria-label="tr('最近使用的文件', 'Recent files')">
       <div class="history-heading"><Clock3 :size="13" aria-hidden="true" />{{ tr('最近使用的文件', 'Recent files') }}</div>

@@ -224,6 +224,7 @@ def test_session_rejects_same_path_symbol_revision_until_explicit_reattach(runti
     assert calls == [] and not control.jobs.jobs
     response = client.post('/_runtime/attach', json={'session_id': session})
     assert response.status_code == 200 and response.json()['session_id'] == session
+    assert response.json()['axf']['axf_path'] == app.state.mklink_state['device'].axf_path
     assert call(client, session, 'read_memory', {'address': '0x20000000', 'size': 4}).status_code == 200
 
 

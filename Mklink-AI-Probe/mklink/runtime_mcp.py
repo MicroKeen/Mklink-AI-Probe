@@ -398,6 +398,10 @@ def build_server():
         Explicit probe selection switches the existing backend after draining work.
         Other target sessions are retired and must explicitly reconnect; GUI pages follow.
         Conflicting project/symbol settings still require explicit reconfiguration.
+        For a running GUI, omit axf and project_root to use its active symbols. Verify the
+        returned axf.loaded and axf.axf_path (display_name is only a label). After a GUI
+        symbol change, reattach to the same probe and refresh symbol_status and addresses.
+        Never silently substitute another file for a required one or replay a write.
         Native SWD identifies supported S32K3 devices by hardware. An axf supplies symbols.
         To require a specific model, select a key or alias from list_target_profiles, e.g.
         mcu="s32k314". No GUI is required. Check target_attach.profile and mem_ap

@@ -355,7 +355,7 @@ import SymbolWriteEditor from './SymbolWriteEditor.vue'
 import SymbolRowActions from './SymbolRowActions.vue'
 import { useWatchWorkspace } from '../../composables/useWatchWorkspace'
 import { API_BASE } from '../../lib/runtimeEndpoint'
-import { DESKTOP_SETTINGS_STORAGE_KEY, isSymbolFilePath, isSameFileSourcePath, loadDesktopSettings, saveDesktopSettings } from '../../lib/desktopSettings'
+import { DESKTOP_SETTINGS_STORAGE_KEY, isSymbolFilePath } from '../../lib/desktopSettings'
 import { useWatchSectionSizes } from '../../composables/useWatchSectionSizes'
 import { domainAction, pathArg, pathsArg, boolArg, requireDomain, type DomainArgs } from '../../lib/domainActions'
 import { workbenchCaptureKey } from '../../lib/workbenchCapture'
@@ -418,6 +418,7 @@ const {
   hasSymbolSource,
   quickConnect,
   loadSymbolFile,
+  activateSymbolPath,
   parseSelectedSymbols,
 } = useDashboardSetup()
 // Local layout preferences must not alter shared sampling or waveform groups.
@@ -1133,10 +1134,11 @@ async function execute(action: string, args: DomainArgs = {}, context?: Semantic
     requireDomain(!loadingSymbols.value, 'Symbol loading is busy')
     if (action === 'symbols.source.load') {
       requireDomain(isSymbolFilePath(args.path), 'Provide an AXF or ELF path accessible to the backend')
-      const settings = loadDesktopSettings(window.localStorage)
-      saveDesktopSettings(window.localStorage, { ...settings, symbolPath: args.path, symbolDisplayPath: '', rttAddress: isSameFileSourcePath(settings.symbolPath, args.path) ? settings.rttAddress : '' })
     }
-    requireDomain(await parseSelectedSymbols(context), 'Symbol loading failed; inspect symbol status')
+    const loaded = action === 'symbols.source.load'
+      ? await activateSymbolPath(args.path, undefined, context)
+      : await parseSelectedSymbols(context)
+    requireDomain(loaded, 'Symbol loading failed; inspect symbol status')
   }
   else if (action === 'symbols.reparse') { requireDomain(!catalog.reparsing.value, 'Symbol parse is busy'); await reparseSymbols(true, context) }
   else if (action === 'symbols.c-layout.apply') {

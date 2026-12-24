@@ -1121,6 +1121,17 @@ def create_app(
                 _state.pop('restoring_symbols', None)
                 result = await _reparse_active_symbols(axf, elf_backend, error_status=error_status, prepared=staged['prepared'] if staged else None)
                 path = result.get("axf_path")
+                if path and result.get("loaded"):
+                    # Reconnect must follow the committed source, including a
+                    # browser snapshot. Preserve the probe and explicit MCU hint.
+                    previous = _state.get("last_device_connection")
+                    if previous and active is _state.get("device") and getattr(active, "connected", False):
+                        _state["last_device_connection"] = {
+                            **previous, "axf": path,
+                            "elf_backend": result.get("elf_backend") or previous.get("elf_backend"),
+                        }
+                    if not same_source:
+                        _state["file_source_change"] = None
                 if display_name and path:
                     name = display_name.replace("\\", "/").rsplit("/", 1)[-1]
                     symbol_display_source = (path, name)
@@ -1287,9 +1298,13 @@ def create_app(
         result = await _load_symbol_file(source_path, display_name=name, expected_axf=expected_axf, same_source=True,
                                          staged=request.scope.get("mklink_prepared_symbols"))
         active_path = result.get('axf_path')
+        active_catalog = getattr(device, 'symbol_catalog', None)
         from mklink.rtt_addr import diagnose_rtt_addr
         rtt_addr = (await run_in_threadpool(diagnose_rtt_addr, active_path)).addr if active_path else None
         # A second link can finish while we parse or look up the RTT address.
+        if (device is not (_state.get("device") or _state.get("symbol_device"))
+                or active_catalog is not getattr(device, 'symbol_catalog', None)):
+            raise HTTPException(409, 'The active symbol source changed during RTT lookup')
         source_monitor.acknowledge(device, pending)
         event = {'sequence': time.time_ns(), 'state': 'applied', 'pending': False,
                  'symbols_reloaded': True, 'axf_path': active_path, 'rtt_addr': rtt_addr,
