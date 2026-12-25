@@ -285,12 +285,13 @@ class MuxTransport:
     WATCH_QUEUE_BYTES = 262144
 
     def __init__(self, write, command_lock=None, *, diagnostic_context=None, command_timeout=3.0,
-                 background_heartbeats=False, prepare_watch=None):
+                 background_heartbeats=False, prepare_watch=None, clock_context=None):
         if (isinstance(command_timeout, bool) or not isinstance(command_timeout, (int, float))
                 or not math.isfinite(command_timeout) or command_timeout <= 0):
             raise ValueError('MUX command timeout must be finite and positive')
         self._diagnostic_context = diagnostic_context or {}
         self.command_timeout = command_timeout
+        self._clock_context = clock_context
         self.background_heartbeats = background_heartbeats
         self._heartbeats = {}
         self._closing = False
@@ -762,6 +763,22 @@ class MuxTransport:
                 self._sizes.pop(key, None)
             return frames
 
+    def _read_window(self, limit):
+        """Bound one USB transaction, independently of the overall caller deadline."""
+        ctx = self._clock_context
+        if ctx is None or self.sleep_access or getattr(ctx, 'clock_interface', None) == 'JTAG':
+            return limit, False
+        # Use only an applied capture clock. A requested clock, in particular
+        # the online programmer's DAP clock, need not be the active SWD clock.
+        hz = getattr(ctx, 'applied_clock_hz', 0)
+        known = (getattr(ctx, 'clock_apply_state', None) == 'applied'
+                 and type(hz) is int and hz > 0)
+        # Allow 64 clocks/word and leave room for setup, WAITs and USB.
+        # If unknown, time the first *requested* bytes at the 1 kHz floor.
+        budget = min(1.0, self.command_timeout / 3)
+        words = max(1, math.ceil((hz if known else 1000) * budget / 64))
+        return min(limit, 4 * words), not known
+
     def read_memory(self, address, size, *, deadline=None):
         if self.sleep_access and self.supports_atomic_sleep:
             return self.read_atomic_memory(address, size, deadline=deadline)
@@ -769,17 +786,29 @@ class MuxTransport:
             raise ValueError('Invalid memory range')
         result = bytearray()
         block_read = bool(self.capabilities & self.BLOCK_READ_CAPABILITY)
-        chunk_size = 32 if self.sleep_access else (4096 if block_read else self.transfer_quantum)
+        limit = 32 if self.sleep_access else (4096 if block_read else self.transfer_quantum)
+        chunk_size, measure = self._read_window(limit)
         command = self.BLOCK_READ_COMMAND if block_read else 0x11
-        for offset in range(0, size, chunk_size):
+        while len(result) < size:
+            offset = len(result)
             n = min(chunk_size, size-offset)
+            if chunk_size < limit and n < size-offset and n >= 4:
+                n -= (address + offset + n) % 4
             payload = struct.pack('<IH', address+offset, n)
+            if measure:
+                started = time.monotonic()
             data = (self.request(command, payload) if deadline is None
                     else self.request(command, payload, deadline=deadline))
             if len(data) != n:
                 self.fail('Incomplete memory response')
                 raise self._error
             result.extend(data)
+            if measure and len(result) < size:
+                # Adapt within this read only. Never probe a peripheral twice
+                # or carry timing across clock changes, sessions or targets.
+                elapsed = max(time.monotonic() - started, 0.001)
+                budget = min(1.0, self.command_timeout / 3)
+                chunk_size = min(limit, 4 * max(1, int(n * budget / (4 * elapsed))))
         return bytes(result)
 
     def write_memory(self, address, data):

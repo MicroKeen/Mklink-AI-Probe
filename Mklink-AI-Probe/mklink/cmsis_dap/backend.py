@@ -2798,6 +2798,7 @@ class PyOcdBackend:
     def _prepare_profile_flash(self, target: Any, *, destructive=False) -> None:
         """Confirm the live profile core without changing debug grants or MPU/cache settings."""
         from .flash_thread import acquire_flash_thread
+        from .profile_reset import system_reset_handler
 
         allow_resume = self._profile_started_running
         self._profile_started_running = False
@@ -2815,12 +2816,23 @@ class PyOcdBackend:
             details = exc.details or {}
             if details.get("reason") == "flash_thread_context" and destructive:
                 ipsr = details["ipsr"]
-                valid_context = (ipsr in (0, 11, 14, 15) or 16 <= ipsr <= 255) and (
+                # A partial image can boot straight into HardFault. Never resume
+                # that handler or launch an FLM in it. Only the selected S32K3
+                # reset catch can establish a fresh, verified Thread context.
+                hardfault = ipsr == 3 and system_reset_handler(
+                    profile.online_system_reset, profile.name, ap) is not None
+                can_reset = (hardfault or ipsr in (0, 11, 14, 15) or 16 <= ipsr <= 255) and (
                     details["xpsr"] & (1 << 24) and not details["control"] & ~7)
-                if valid_context and self._flash_prepare_reset_allowed and not self._algorithm_reset_done:
+                if can_reset and self._flash_prepare_reset_allowed and not self._algorithm_reset_done:
                     self._catch_profile_flash_reset({**evidence, **details})
                     return
-                if valid_context:
+                if hardfault and can_reset:
+                    hint = ("本次作业已开始，未自动复位或重试。请先核对烧录记录。"
+                            if self._algorithm_reset_done else
+                            "请确认目标允许复位，在在线作业中勾选擦除和复位，选择软件复位或已接线的硬件复位。")
+                    raise FlashError(exc.code, f"{profile.name}: HardFault (IPSR=3)。{hint}",
+                                     {**evidence, **details}) from exc
+                if can_reset:
                     raise FlashError(exc.code, f"{profile.name}: IPSR={ipsr}, CONTROL=0x{details['control']:X}. "
                                      "请在在线作业中勾选复位，选择软件或硬件复位，或将目标停在特权 Thread/MSP 后重试。",
                                      {**evidence, **details}) from exc
@@ -2882,7 +2894,8 @@ class PyOcdBackend:
     def _check_profile_workspace(self, target, flash):
         key = id(flash)
         if key not in self._profile_flash_hooks:
-            uninstall, has_sync = install_flash_launch_checks(target, self._profile_core, flash)
+            uninstall, has_sync = install_flash_launch_checks(
+                target, self._profile_core, flash, profile=self._flash_profile.name)
             if uninstall is not None:
                 self._profile_flash_hooks[key] = uninstall, has_sync
         _, has_sync = self._profile_flash_hooks.get(key, (None, False))
