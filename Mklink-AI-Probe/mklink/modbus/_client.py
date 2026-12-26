@@ -28,8 +28,14 @@ class ModbusSlaveError(ModbusError):
         super().__init__(f"从站 {slave} 返回异常 (FC={fc:#04x}): {response}")
 
 
+class _ResponseDeadline(Exception):
+    """Private receive-loop exit. TimeoutError is also an OSError."""
+
+
 class _ExplicitSerialClient(ModbusSerialClient):
     """pymodbus requests may check connectivity, but must never reopen a COM port."""
+
+    _READ_FUNCTIONS = (1, 2, 3, 4, 7)
 
     def __init__(self, **kwargs):
         # pymodbus hands the trace the accumulated, undecoded RTU bytes.
@@ -60,26 +66,51 @@ class _ExplicitSerialClient(ModbusSerialClient):
     def connect(self) -> bool:
         return bool(self.socket and self.socket.is_open)
 
+    def execute(self, no_response_expected, request):
+        # A silent RTU slave says nothing about the shared UART. Do not let
+        # consecutive misses exhaust pymodbus's network disconnect counter.
+        tx = self.transaction
+        if tx.count_until_disconnect < 0:
+            tx.count_until_disconnect = tx.max_until_disconnect
+        if request.function_code in self._READ_FUNCTIONS:
+            return super().execute(no_response_expected, request)
+
+        # The transaction layer can also time out independently of recv()
+        # (e.g. while discarding noise). Never replay a possible write.
+        retries = tx.retries
+        tx.retries = 0
+        try:
+            return super().execute(no_response_expected, request)
+        except ModbusIOException as exc:
+            if self._response_deadline is not None and monotonic() >= self._response_deadline:
+                raise ModbusError("Modbus write response timed out; result unknown, do not retry") from exc
+            raise ModbusError(f"{exc}; write result unknown, do not retry") from exc
+        finally:
+            tx.retries = retries
+
     def send(self, request: bytes, addr: tuple | None = None) -> int:
         # Each attempt has one receive budget. Non-RTU UART data must not
         # restart the timeout on every fragment. The client is single-owner.
         self._response_deadline = None
-        self._read_only = len(request) >= 2 and request[1] in (1, 2, 3, 4, 7)
+        self._read_only = len(request) >= 2 and request[1] in self._READ_FUNCTIONS
         sent = super().send(request, addr=addr)
         self._response_deadline = monotonic() + self.comm_params.timeout_connect
         return sent
+
+    def recv(self, size: int | None) -> bytes:
+        try:
+            return super().recv(size)
+        except _ResponseDeadline:
+            # pymodbus 3.16 catches OSError inside recv() and closes the
+            # serial port. Return its normal "no data" signal outside it.
+            return b""
 
     def _in_waiting(self):
         # pymodbus polls this during receive and before sending a retry.
         if self.stop_requested.is_set():
             raise ModbusError("Modbus disconnected during request; result unknown")
         if self._response_deadline is not None and monotonic() >= self._response_deadline:
-            if not self._read_only:
-                # A write may have run. Never turn a new receive deadline into
-                # a library retransmission, even if read retries are enabled.
-                raise ModbusError("Modbus write response timed out; result unknown, do not retry")
-            # Use the same timeout path as a silent line in sync_get_response.
-            raise TimeoutError
+            raise _ResponseDeadline
         return super()._in_waiting()
 
 
