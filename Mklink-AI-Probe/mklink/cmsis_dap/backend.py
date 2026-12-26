@@ -2797,7 +2797,7 @@ class PyOcdBackend:
 
     def _prepare_profile_flash(self, target: Any, *, destructive=False) -> None:
         """Confirm the live profile core without changing debug grants or MPU/cache settings."""
-        from .flash_thread import acquire_flash_thread
+        from .flash_thread import acquire_flash_thread, confirm_invalid_state_fault
         from .profile_reset import system_reset_handler
 
         allow_resume = self._profile_started_running
@@ -2821,12 +2821,21 @@ class PyOcdBackend:
                 # reset catch can establish a fresh, verified Thread context.
                 hardfault = ipsr == 3 and system_reset_handler(
                     profile.online_system_reset, profile.name, ap) is not None
-                can_reset = (hardfault or ipsr in (0, 11, 14, 15) or 16 <= ipsr <= 255) and (
-                    details["xpsr"] & (1 << 24) and not details["control"] & ~7)
-                if can_reset and self._flash_prepare_reset_allowed and not self._algorithm_reset_done:
+                authorized = self._flash_prepare_reset_allowed and not self._algorithm_reset_done
+                thumb = bool(details["xpsr"] & (1 << 24))
+                valid_control = not (details["control"] & ~7)
+                can_reset = (hardfault or ipsr in (0, 11, 14, 15) or 16 <= ipsr <= 255) and thumb and valid_control
+                if hardfault and not thumb and valid_control and authorized:
+                    # T is required for execution, not for an independently verified
+                    # system reset. Never edit xPSR or run the fault handler.
+                    can_reset = confirm_invalid_state_fault(core, details)
+                    if not can_reset:
+                        raise FlashError(exc.code, f"{profile.name}: T=0，未确认 HardFault 与 INVSTATE，"
+                                         "未复位或擦写。", {**evidence, **details}) from exc
+                if can_reset and authorized:
                     self._catch_profile_flash_reset({**evidence, **details})
                     return
-                if hardfault and can_reset:
+                if hardfault and valid_control:
                     hint = ("本次作业已开始，未自动复位或重试。请先核对烧录记录。"
                             if self._algorithm_reset_done else
                             "请确认目标允许复位，在在线作业中勾选擦除和复位，选择软件复位或已接线的硬件复位。")

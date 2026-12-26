@@ -20,6 +20,11 @@ from mklink.s32k3 import permits_flash_prepare_reset
     "software", "hardware", "default", "no_reset", "read_only", "after_erase",
     "wrong_ap", "wrong_mdm", "lost_ack", "target_changed", "still_fault",
     "bad_thumb", "bad_control", "nmi", "other_fault", "lockup", "no_strategy",
+    "invstate", "invstate_default", "invstate_after", "invstate_no_grant",
+    "invstate_no_forced", "invstate_mismatch", "invstate_ack_error", "invstate_wrong_ap",
+    "invstate_control", "invstate_post_thumb", "invstate_post_handler", "invstate_post_psp",
+    "invstate_post_lockup", "invstate_no_strategy", "invstate_other_fault", "invstate_read_only",
+    "invstate_no_cause", "invstate_invalid_read", "invstate_bad_dfsr",
 ])
 def test_hardfault_only_recovers_by_one_verified_preflight_reset(monkeypatch, case):
     backend = PyOcdBackend()
@@ -27,15 +32,30 @@ def test_hardfault_only_recovers_by_one_verified_preflight_reset(monkeypatch, ca
     target = session.target
     target.memory_map = ()
     core = target.selected_core
-    core.ap.address.apsel = 0 if case == "wrong_ap" else 4
+    core.ap.address.apsel = 0 if case in ("wrong_ap", "invstate_wrong_ap") else 4
     core.debug_sequence_delegate = None
     core.get_state.return_value = Target.State.LOCKUP if case == "lockup" else Target.State.HALTED
     thumb = 1 << 24
     initial = {"bad_thumb": 3, "nmi": thumb | 2, "other_fault": thumb | 5}.get(case, thumb | 3)
+    if case.startswith("invstate"):
+        initial = 0x80000005 if case == "invstate_other_fault" else 0x80000003
+    post = {"invstate_post_thumb": 0, "invstate_post_handler": thumb | 3,
+            "still_fault": thumb | 3}.get(case, thumb)
     core.read_core_registers_raw.side_effect = [
-        (initial, 8 if case == "bad_control" else 0), (thumb | (3 if case == "still_fault" else 0), 0)]
+        (initial, 8 if case in ("bad_control", "invstate_control") else 0),
+        (post, 2 if case == "invstate_post_psp" else 0)]
     registers = {CM.DEMCR: 0, CM.DFSR: CM.DFSR_VCATCH, CM.DHCSR: CM.S_HALT}
+    if case.startswith("invstate"):
+        registers[CM.ICSR] = 0x803 if case != "invstate_mismatch" else 0x800
+        registers[0xE000ED2C] = 0x40000000 if case != "invstate_no_forced" else 0
+        registers[0xE000ED28] = 0x28200
+        if case == "invstate_no_cause":
+            registers[0xE000ED28] = 0x8200
+        if case == "invstate_invalid_read":
+            registers[0xE000ED28] = 0xffffffff
     core.read32.side_effect = registers.__getitem__
+    if case == "invstate_ack_error":
+        core.read32.side_effect = OSError("No ACK")
 
     def write(addr, value):
         registers[addr] = registers[addr] & ~value if addr == CM.DFSR else value
@@ -49,6 +69,10 @@ def test_hardfault_only_recovers_by_one_verified_preflight_reset(monkeypatch, ca
         if case == "lost_ack":
             raise OSError("No ACK")
         registers.update({CM.DFSR: CM.DFSR_VCATCH, CM.DHCSR: CM.S_HALT | CM.S_RESET_ST})
+        if case == "invstate_post_lockup":
+            registers[CM.DHCSR] |= CM.S_LOCKUP
+        if case == "invstate_bad_dfsr":
+            registers[CM.DFSR] = 0xffffffff
 
     session.probe.reset.side_effect = reset
     dp = target.dp
@@ -59,23 +83,24 @@ def test_hardfault_only_recovers_by_one_verified_preflight_reset(monkeypatch, ca
     monkeypatch.setattr(ProfileAttachDelegate, "rebind_after_reset", rebind)
     backend._session = session
     backend._flash_profile = resolve_attach_profile("S32K358")
-    if case == "no_strategy":
+    if case in ("no_strategy", "invstate_no_strategy"):
         backend._flash_profile = replace(backend._flash_profile, online_system_reset="default")
     backend._profile_core = core
     backend._algorithm_reset_required = True
-    backend._algorithm_reset_done = case == "after_erase"
-    backend._reset_mode = case if case in ("hardware", "default") else "software"
-    backend._flash_prepare_reset_allowed = case != "no_reset"
+    backend._algorithm_reset_done = case in ("after_erase", "invstate_after")
+    backend._reset_mode = {"hardware": "hardware", "default": "default",
+                           "invstate_default": "default"}.get(case, "software")
+    backend._flash_prepare_reset_allowed = case not in ("no_reset", "invstate_no_grant")
     backend._profile_flash_algorithms = Mock(return_value=[object()])
     backend._check_profile_workspace = Mock()
 
     def run():
-        if case == "read_only":
+        if case in ("read_only", "invstate_read_only"):
             backend._prepare_profile_flash(target)
         else:
             backend._prepare_algorithm_execution(target, ((0x400000, 0x402000),))
 
-    if case in ("software", "hardware", "default"):
+    if case in ("software", "hardware", "default", "invstate", "invstate_default"):
         run()
         assert backend._algorithm_reset_done and not backend._flash_prepare_reset_allowed
         assert registers[CM.DEMCR] == 0
@@ -98,7 +123,16 @@ def test_hardfault_only_recovers_by_one_verified_preflight_reset(monkeypatch, ca
         if case == "no_reset":
             assert "HardFault" in str(caught.value)
     assert len(pulses) == int(case in ("software", "hardware", "default", "lost_ack",
-                                       "target_changed", "still_fault"))
+                                       "target_changed", "still_fault", "invstate", "invstate_default",
+                                       "invstate_bad_dfsr")
+                              or case.startswith("invstate_post_"))
+    if case.startswith("invstate") and not pulses:
+        core.write32.assert_not_called()
+        dp.write_ap.assert_not_called()
+        session.probe.reset.assert_not_called()
+    if case in ("invstate_no_grant", "invstate_after", "invstate_read_only", "invstate_control",
+                "invstate_wrong_ap", "invstate_no_strategy", "invstate_other_fault"):
+        core.read32.assert_not_called()
     core.resume.assert_not_called()
     target.reset_and_halt.assert_not_called()
     core.write_core_registers_raw.assert_not_called()
