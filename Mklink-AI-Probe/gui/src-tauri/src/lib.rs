@@ -4,6 +4,9 @@ use desktop_install::{begin_desktop_install, end_desktop_install, prepare_deskto
 mod sidecar_diagnostics;
 mod startup_timing;
 mod version_update;
+#[cfg(target_os = "windows")]
+#[path = "../update-engine/src/inventory.rs"]
+mod update_inventory;
 use startup_timing::record_startup_timing;
 mod site_agent_config;
 mod site_agent_network;
@@ -1068,6 +1071,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             begin_desktop_install,
+            version_update::desktop_update_base,
             prepare_desktop_overwrite,
             end_desktop_install,
             record_startup_timing,

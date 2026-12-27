@@ -1,4 +1,4 @@
-import { isTauri } from '@tauri-apps/api/core'
+import { invoke, isTauri } from '@tauri-apps/api/core'
 import { relaunch } from '@tauri-apps/plugin-process'
 import { check, type Update } from '@tauri-apps/plugin-updater'
 import { ref } from 'vue'
@@ -9,6 +9,24 @@ export type AppUpdateState = 'idle' | 'checking' | 'available' | 'downloading' |
 
 function message(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
+}
+
+const deltaPrefix = 'windows-x86_64-delta-'
+
+// Let the same Tauri updater verify both installers. Never execute an
+// arbitrary URL from the feed or try a patch for a different installation.
+async function deltaFor(full: Update): Promise<Update | null> {
+  const platforms = full.rawJson?.platforms as Record<string, { size?: number }> | undefined
+  if (!platforms || !Object.keys(platforms).some(key => key.startsWith(deltaPrefix))) return null
+  const id = await invoke<string | null>('desktop_update_base')
+  if (!id || !/^[a-f0-9]{64}$/.test(id)) return null
+  const target = deltaPrefix + id
+  const size = platforms[target]?.size
+  if (!size || size >= (platforms['windows-x86_64']?.size ?? 0)) return null
+  const delta = await check({ target, timeout: 8000 })
+  if (delta && delta.version === full.version && delta.currentVersion === full.currentVersion) return delta
+  await delta?.close()
+  return null
 }
 
 export function useAppUpdater(canInstall: () => boolean = () => true) {
@@ -68,7 +86,7 @@ export function useAppUpdater(canInstall: () => boolean = () => true) {
         state.value = 'downloading'
         let contentLength = 0
         let downloaded = 0
-        await availableUpdate.download(event => {
+        const download = (update: Update) => update.download(event => {
           if (event.event === 'Started') {
             contentLength = event.data.contentLength ?? 0
             progress.value = contentLength > 0 ? 0 : null
@@ -79,6 +97,21 @@ export function useAppUpdater(canInstall: () => boolean = () => true) {
             progress.value = 1
           }
         })
+        const full = availableUpdate
+        const delta = await deltaFor(full).catch(() => null)
+        if (delta) {
+          try {
+            await download(delta)
+            availableUpdate = delta
+            await full.close().catch(() => {})
+          } catch {
+            await delta.close().catch(() => {})
+            progress.value = null
+            await download(full)
+          }
+        } else {
+          await download(full)
+        }
         state.value = 'ready'
       } catch (value) {
         error.value = message(value)

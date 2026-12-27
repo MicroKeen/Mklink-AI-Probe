@@ -74,7 +74,11 @@ Var OldMainBinaryName
 
 Name "${PRODUCTNAME}"
 BrandingText "${COPYRIGHT}"
-OutFile "${OUTFILE}"
+!ifdef MKLINK_DELTA_DIR
+  OutFile "${MKLINK_DELTA_OUTPUT}"
+!else
+  OutFile "${OUTFILE}"
+!endif
 
 ; We don't actually use this value as default install path,
 ; it's just for nsis to append the product name folder in the directory selector
@@ -493,6 +497,12 @@ Function .onInit
   ${IfNot} ${Errors}
     StrCpy $UpdateMode 1
   ${EndIf}
+  !ifdef MKLINK_DELTA_DIR
+    ${If} $UpdateMode != 1
+      SetErrorLevel 4
+      Abort "This package requires the MKLink automatic updater."
+    ${EndIf}
+  !endif
 
   !if "${DISPLAYLANGUAGESELECTOR}" == "true"
     !insertmacro MUI_LANGDLL_DISPLAY
@@ -648,11 +658,24 @@ Section Install
 
   !insertmacro CheckIfAppIsRunning "${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
 
-  !insertmacro MKLINK_REPLACE_MAIN "${MAINBINARYSRCPATH}" "${MAINBINARYNAME}.exe"
-
-  ; Copy resources
+  ; Keep the old installation untouched until the helper has validated and
+  ; staged every changed file. Both installers have the same uninstaller.
+  InitPluginsDir
+  SetOutPath "$PLUGINSDIR"
+  File "${MKLINK_UPDATE_TOOLS}\mklink-update.exe"
+  File "${MKLINK_UPDATE_TOOLS}\legacy-gui.sha256"
+  ClearErrors
+  WriteUninstaller "$PLUGINSDIR\new-uninstall.exe"
+  IfErrors update_failed
+  SetOutPath "$PLUGINSDIR\payload"
+  !ifdef MKLINK_DELTA_DIR
+    File /r "${MKLINK_DELTA_DIR}\*"
+    !define MKLINK_PACKAGE_MODE "delta"
+  !else
+  !define MKLINK_PACKAGE_MODE "full"
+  File "/oname=${MAINBINARYNAME}.exe" "${MAINBINARYSRCPATH}"
   {{#each resources_dirs}}
-    CreateDirectory "$INSTDIR\\{{this}}"
+    CreateDirectory "$PLUGINSDIR\payload\\{{this}}"
   {{/each}}
   {{#each resources}}
     File /a "/oname={{this.[1]}}" "{{no-escape @key}}"
@@ -662,6 +685,21 @@ Section Install
   {{#each binaries}}
     File /a "/oname={{this}}" "{{no-escape @key}}"
   {{/each}}
+  !endif
+  SetOutPath "$INSTDIR"
+  DetailPrint "MKLink: verifying and applying ${MKLINK_PACKAGE_MODE} update"
+  nsExec::ExecToStack '"$PLUGINSDIR\mklink-update.exe" ${MKLINK_PACKAGE_MODE} "$INSTDIR" "$PLUGINSDIR\payload"'
+  Pop $0
+  Pop $1
+  ${If} $0 != 0
+    DetailPrint "$1"
+    update_failed:
+    Call MklinkReleaseInstallLock
+    SetErrorLevel 4
+    IfSilent +2
+    MessageBox MB_OK|MB_ICONSTOP "更新未完成，请使用完整安装包重试。 / Update not completed. Retry with full setup.$\r$\n$1"
+    Abort "MKLink update failed: $1"
+  ${EndIf}
 
   ; Create file associations
   {{#each file_associations as |association| ~}}
@@ -677,9 +715,6 @@ Section Install
     WriteRegStr SHCTX "Software\Classes\\{{protocol}}\DefaultIcon" "" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\",0"
     WriteRegStr SHCTX "Software\Classes\\{{protocol}}\shell\open\command" "" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\" $\"%1$\""
   {{/each}}
-
-  ; Create uninstaller
-  WriteUninstaller "$INSTDIR\uninstall.exe"
 
   ; Save $INSTDIR in registry for future installations
   WriteRegStr SHCTX "${MANUPRODUCTKEY}" "" $INSTDIR
@@ -815,6 +850,7 @@ Section Uninstall
 
 
   ; Delete uninstaller
+  Delete "$INSTDIR\.mklink-installed.json"
   Delete "$INSTDIR\uninstall.exe"
 
   {{#each resources_ancestors}}
