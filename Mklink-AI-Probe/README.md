@@ -20,9 +20,9 @@ AI 助手需要本地文件和程序执行能力。普通网页聊天需连接�
 
 ## 下载与安装
 
-0.6.0 开发版支持用本机工程和 AI [远程调试与烧录](references/relay.md)，现场确认后即可连接。本版还改进了 SuperWatch 采样和符号同步，支持 ELF、AXF 烧录和 Windows 增量更新。
+0.6.0 支持用本机工程和 AI [远程调试与烧录](references/relay.md)，现场确认后即可连接。本版还改进了 SuperWatch 采样和符号同步，支持 ELF、AXF 烧录和 Windows 增量更新。
 
-[0.6.0 开发版更新说明](references/release-notes-v0.6.0.md) · [0.5.7 正式版更新说明](references/release-notes-v0.5.7.md) · [0.5.6 正式版更新说明](references/release-notes-v0.5.6.md) · [0.5.5 正式版更新说明](references/release-notes-v0.5.5.md)
+[0.6.0 正式版更新说明](references/release-notes-v0.6.0.md) · [0.5.7 正式版更新说明](references/release-notes-v0.5.7.md) · [0.5.6 正式版更新说明](references/release-notes-v0.5.6.md) · [0.5.5 正式版更新说明](references/release-notes-v0.5.5.md)
 
 在[下载中心](https://download.microkeenai.com/)选择所需资源，也可以查看历史下载。最新正式版本与更新说明以下载中心和 [GitHub Releases](https://github.com/MicroKeen/Mklink-AI-Probe/releases/latest) 为准。
 

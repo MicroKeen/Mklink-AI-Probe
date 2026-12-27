@@ -9,9 +9,9 @@ export interface ReleaseHistoryEntry {
 
 export const releaseHistory: ReleaseHistoryEntry[] = [
   {
-    version: '0.6.0', date: '2026-12-27',
-    summary: '远程调试与烧录、SuperWatch 提速、符号同步和增量更新（开发版）',
-    summaryEn: 'Remote debugging and flashing, faster SuperWatch, shared symbols and delta updates (preview)',
+    version: '0.6.0', date: '2026-12-28',
+    summary: '远程调试与烧录、SuperWatch 提速、符号同步和增量更新',
+    summaryEn: 'Remote debugging and flashing, faster SuperWatch, shared symbols and delta updates',
     changes: [
       '用本机工程和 AI 调试现场下载器，无需发送源码。',
       '凭邮箱和一次性注册码注册并登录。本地调试免注册。',
@@ -33,7 +33,9 @@ export const releaseHistory: ReleaseHistoryEntry[] = [
       '在线和脱机烧录支持 ELF、AXF。拖入的固件没变时，重复烧录无需重选。',
       '没有完整 Pack 也能加载私有 FLM，可手动指定算法使用的 RAM。',
       '完善软复位、硬件复位和断电复位，改进 S32K3 异常停机后的烧录检查。',
+      'RP2350 双核调试和烧录后可整片复位。采集中重启需配合 8.5 及以上固件。',
       'Modbus 超时不再关闭串口，未确认的写入不会自动重发。',
+      '修复 Windows 窗口加载较慢时，本地服务可能提前退出的问题。',
       'Windows 增量更新可跳过未变的 FLM 和 Pack，减少下载量。',
       '覆盖安装清理已确认的旧文件，替换失败可回滚。',
     ],
@@ -58,7 +60,9 @@ export const releaseHistory: ReleaseHistoryEntry[] = [
       'Flash ELF and AXF files online or offline. Reuse an unchanged dropped file for the next job.',
       'Load a private FLM without a full Pack and specify RAM for the algorithm.',
       'Improve software, hardware and power-cycle resets and check faulted S32K3 targets before flashing.',
+      'Reset both cores of an RP2350 during debugging or after programming. Reset during capture requires firmware 8.5 or later.',
       'Keep the serial port open after a Modbus timeout and never retry unconfirmed writes automatically.',
+      'Keep the local service available while a Windows desktop window is still loading.',
       'Windows delta updates reuse unchanged FLM and Pack files to reduce downloads.',
       'Setup removes known obsolete files and rolls back failed replacements.',
     ],
