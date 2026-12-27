@@ -52,6 +52,7 @@ class _ExplicitSerialClient(ModbusSerialClient):
         kwargs['trace_packet'] = bounded_trace
         self._response_deadline: float | None = None
         self._read_only = False
+        self._empty_reply = False
         super().__init__(**kwargs)
         self.stop_requested = Event()
 
@@ -79,10 +80,13 @@ class _ExplicitSerialClient(ModbusSerialClient):
         # (e.g. while discarding noise). Never replay a possible write.
         retries = tx.retries
         tx.retries = 0
+        self._empty_reply = False
         try:
             return super().execute(no_response_expected, request)
         except ModbusIOException as exc:
-            if self._response_deadline is not None and monotonic() >= self._response_deadline:
+            if self._empty_reply or (
+                self._response_deadline is not None and monotonic() >= self._response_deadline
+            ):
                 raise ModbusError("Modbus write response timed out; result unknown, do not retry") from exc
             raise ModbusError(f"{exc}; write result unknown, do not retry") from exc
         finally:
@@ -99,11 +103,15 @@ class _ExplicitSerialClient(ModbusSerialClient):
 
     def recv(self, size: int | None) -> bytes:
         try:
-            return super().recv(size)
+            data = super().recv(size)
         except _ResponseDeadline:
             # pymodbus 3.16 catches OSError inside recv() and closes the
             # serial port. Return its normal "no data" signal outside it.
-            return b""
+            data = b""
+        # An empty receive ends pymodbus's wait even when the serial
+        # timeout fires just before our independent monotonic deadline.
+        self._empty_reply = not data
+        return data
 
     def _in_waiting(self):
         # pymodbus polls this during receive and before sending a retry.

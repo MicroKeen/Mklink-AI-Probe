@@ -511,6 +511,23 @@ def test_unrelated_uart_traffic_cannot_extend_rtu_response_deadline(monkeypatch,
         client.close()
 
 
+def test_write_empty_receive_before_local_deadline_is_not_replayed(monkeypatch):
+    from pymodbus.client import ModbusSerialClient
+    from mklink.modbus._client import ModbusClient, ModbusError
+
+    client = ModbusClient('TEST', timeout=5, retries=1)
+    raw = client.raw_client
+    sent = []
+    monkeypatch.setattr(raw, 'connect', lambda: True)
+    monkeypatch.setattr(ModbusSerialClient, 'send',
+                        lambda self, data, addr=None: sent.append(bytes(data)) or len(data))
+    monkeypatch.setattr(ModbusSerialClient, 'recv', lambda self, size: b'')
+    with pytest.raises(ModbusError, match='write response timed out; result unknown, do not retry'):
+        client.write_register(0, 42, 1)
+    assert len(sent) == 1
+    assert raw.transaction.retries == 1
+
+
 def test_shared_rtu_silence_keeps_port_but_unplug_is_not_a_missed_reply(monkeypatch, tmp_path):
     from pymodbus.exceptions import ConnectionException, ModbusIOException
     from mklink.remote.dashboards import ModbusStreamManager
