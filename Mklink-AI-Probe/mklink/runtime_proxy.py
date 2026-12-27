@@ -57,6 +57,37 @@ def _remote_management_allowed(path, method, query=""):
 
 
 
+def _health_failure(info, exc):
+    """Expose only status and system codes, never exception text or credentials."""
+    from mklink.connection_diagnostics import event
+    from mklink.runtime_registry import endpoint_owner_dead
+
+    if isinstance(exc, httpx.HTTPStatusError):
+        reason = f"HTTP {exc.response.status_code}"
+    else:
+        reason = type(exc).__name__
+        # httpcore can suppress chaining with 'raise ... from None'. The
+        # socket error is then in __context__, underneath both ConnectErrors.
+        cause = exc
+        for _ in range(8):
+            winerror = getattr(cause, 'winerror', None)
+            code = winerror if winerror is not None else getattr(cause, 'errno', None)
+            if isinstance(code, int):
+                reason += f" ({'WinError' if winerror is not None else 'errno'} {code})"
+                break
+            cause = cause.__cause__ or cause.__context__
+            if cause is None:
+                break
+        if isinstance(exc, httpx.ConnectError) and endpoint_owner_dead(info):
+            reason = f"共享后台进程已退出，请点击「重启服务」。{reason}"
+        elif isinstance(exc, httpx.TimeoutException):
+            reason = f"本机后台响应超时。{reason}"
+        elif isinstance(exc, httpx.ConnectError):
+            reason = f"无法连接本机端口，请检查本机回环连接权限。{reason}"
+    event('desktop.health_failed', port=info['port'], reason=reason)
+    return f"桌面代理访问共享后台 127.0.0.1:{info['port']} 的健康接口失败：{reason}"
+
+
 def create_proxy(info, *, port, instance_id, transport=None):
     base = f"http://127.0.0.1:{info['port']}"
     # One native window owns one presence record, independent of page reloads.
@@ -190,20 +221,13 @@ def create_proxy(info, *, port, instance_id, transport=None):
 
     @app.get("/api/health")
     async def health():
+        destination = info.copy()
         try:
-            response = await app.state.client.get(f"http://127.0.0.1:{info['port']}/api/health", headers={"X-Auth-Token": info["token"]}, timeout=3)
+            response = await app.state.client.get(f"http://127.0.0.1:{destination['port']}/api/health", headers={"X-Auth-Token": destination["token"]}, timeout=3)
             response.raise_for_status()
             return {**response.json(), "backend_port": port, "desktop_instance_id": instance_id}
         except httpx.HTTPError as exc:
-            from mklink.runtime import _os_error_label
-            if isinstance(exc, httpx.HTTPStatusError):
-                reason = f"HTTP {exc.response.status_code}"
-            else:
-                cause = exc
-                while cause.__cause__ is not None:
-                    cause = cause.__cause__
-                reason = f"{type(exc).__name__} ({_os_error_label(cause)})"
-            return JSONResponse({"detail": f"桌面代理访问共享后台 127.0.0.1:{info['port']} 的健康接口失败：{reason}"}, status_code=503)
+            return JSONResponse({"detail": _health_failure(destination, exc)}, status_code=503)
 
     @app.api_route("/{path:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD"])
     async def forward(request: Request, path: str):

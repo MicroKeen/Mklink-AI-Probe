@@ -20,6 +20,14 @@ def test_no_clients_exits_once_after_grace():
     assert c.stopping and c.app.state.stopped
     assert not check_idle(c,now=120)
 
+def test_new_window_grace_is_bounded_even_when_unclaimed():
+    c = control()
+    c.window_start_deadline = 60
+    assert not check_idle(c, now=8)
+    assert not check_idle(c, now=59.9)
+    assert check_idle(c, now=60)
+    assert not check_idle(c, now=61)
+
 @pytest.mark.parametrize('kind',['gui','session','http','operation','attach','uart','job','remote_window','remote_socket'])
 def test_each_owner_protects_backend_and_restarts_grace(kind):
     c=control()
@@ -61,6 +69,7 @@ def test_no_shutdown_hook_and_failed_activity_check_never_stop():
 def test_gate_distinguishes_discovery_work_and_unauthorized_requests(path, authorized, active):
     from mklink.runtime_api import RuntimeGate
     c=control();c.info={'port':8765,'instance_id':'test','token':'secret'}
+    c.window_start_deadline = 60
     seen=[]
     async def app(scope, receive, send):
         seen.append(c.inflight_requests)
@@ -71,6 +80,10 @@ def test_gate_distinguishes_discovery_work_and_unauthorized_requests(path, autho
     asyncio.run(RuntimeGate(app,control=c)({'type':'http','path':path,'method':'GET','headers':headers},receive,send))
     assert c.inflight_requests==0
     assert (c.last_activity>0)==active
+    assert c.window_start_deadline == (0 if active else 60)
+    if active:
+        c.last_activity = 8
+        assert check_idle(c, now=13)
     assert seen==([int(active)] if authorized else [])
 
 

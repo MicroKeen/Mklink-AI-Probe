@@ -327,6 +327,11 @@ def ensure_runtime(*, project_root: str = ".", port: int = 8765, probe=None, dev
                 else:
                     kwargs["start_new_session"] = True
                 environment = dict(os.environ)
+                # A new GUI needs time to bind its proxy or load the WebView.
+                # Bind the one-off handoff to this child, never to a device.
+                environment.pop("MKLINK_PENDING_WINDOW", None)
+                if new_window and probe_id == 'lobby':
+                    environment["MKLINK_PENDING_WINDOW"] = runtime_id
                 if getattr(sys, "frozen", False):
                     environment["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
                     # The detached runtime must not hold the launching onefile
@@ -848,6 +853,7 @@ def serve_runtime(*, project_root=".", port=8765, probe_id="lobby", runtime_id=N
 
 
 def _serve_runtime(*, project_root, port, probe_id, runtime_id):
+    pending_window = os.environ.pop("MKLINK_PENDING_WINDOW", None)
     from mklink.startup_timing import mark
     mark("runtime_enter")
     from mklink.probes import bind_runtime
@@ -892,6 +898,8 @@ def _serve_runtime(*, project_root, port, probe_id, runtime_id):
                                              auth_token=info["token"], private_correlation=info["instance_id"])
                 control.shutdown = lambda: setattr(server, "should_exit", True)
                 control.binding = binding
+                if probe_id == 'lobby' and pending_window == runtime_id:
+                    control.window_start_deadline = time.monotonic() + STARTUP_TIMEOUT_SECONDS
                 commit()
             server.run(sockets=[listener])
         finally:

@@ -126,6 +126,7 @@ class RuntimeControl:
         self.uart_operations: dict[asyncio.Task, str] = {}
         self.started = time.monotonic()
         self.last_activity = self.started
+        self.window_start_deadline = 0.0
         self.inflight_requests = 0
         self.jobs = None
         self._heartbeat_probe_check = None
@@ -713,6 +714,10 @@ class RuntimeGate:
         # Discovery alone must not keep an abandoned backend alive. Authenticated
         # HTTP/WS work is protected until its response/connection completes.
         if path != "/_runtime/status":
+            # The first admitted request ends startup protection. Discovery,
+            # including repeated status polling, cannot extend the deadline.
+            if not public:
+                c.window_start_deadline = 0.0
             scope["mklink_idle_admitted"] = True
             c.inflight_requests += 1
             c.last_activity = time.monotonic()

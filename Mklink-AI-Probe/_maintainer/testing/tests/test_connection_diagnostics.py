@@ -100,6 +100,50 @@ def test_diagnostics_failure_cannot_break_transport(tmp_path, monkeypatch):
     assert str(transport._error) == 'original error'
 
 
+def test_proxy_identifies_dead_owner_and_suppressed_windows_socket_error(tmp_path, monkeypatch):
+    from mklink import runtime_registry
+    from mklink.runtime_proxy import create_proxy
+    monkeypatch.setattr(runtime_registry, 'endpoint_owner_dead', lambda info: True)
+
+    def refused(request):
+        try:
+            cause = ConnectionRefusedError('PRIVATE_TOKEN')
+            cause.winerror = 1225
+            raise cause
+        except ConnectionRefusedError:
+            try:
+                raise httpx.ConnectError('PRIVATE_TOKEN') from None
+            except httpx.ConnectError as nested:
+                raise httpx.ConnectError('PRIVATE_TOKEN') from nested
+
+    app = create_proxy({'port': 8766, 'token': 'PRIVATE_TOKEN'}, port=8765,
+                       instance_id='fixture', transport=httpx.MockTransport(refused))
+    with connection_log(tmp_path), TestClient(app, base_url='http://127.0.0.1:8765') as client:
+        response = client.get('/api/health')
+        assert response.status_code == 503
+        detail = response.json()['detail']
+        assert '后台进程已退出' in detail and 'WinError 1225' in detail
+        assert detail.count('ConnectError') == 1
+    log = rows(tmp_path)
+    assert any(e['event'] == 'desktop.health_failed' and e['port'] == 8766 for e in log)
+    assert 'PRIVATE_TOKEN' not in detail + json.dumps(log)
+
+
+def test_proxy_never_infers_exit_from_a_timeout_or_failed_connect(monkeypatch):
+    from mklink import runtime_registry
+    from mklink.runtime_proxy import _health_failure
+    monkeypatch.setattr(runtime_registry, 'endpoint_owner_dead', lambda info: False)
+    info = {'port': 8766}
+    assert '超时' in _health_failure(info, httpx.ReadTimeout('timeout'))
+    exc = httpx.ConnectError('PRIVATE_TOKEN')
+    exc.__context__ = exc
+    reason = _health_failure(info, exc)
+    assert '已退出' not in reason and 'PRIVATE_TOKEN' not in reason
+    assert reason.count('ConnectError') == 1
+    http_error = httpx.HTTPStatusError('PRIVATE_TOKEN', request=None, response=httpx.Response(401))
+    assert _health_failure(info, http_error).endswith('HTTP 401')
+
+
 def test_diagnostics_open_failure_does_not_prevent_backend_start(tmp_path, monkeypatch):
     from mklink import connection_diagnostics as diagnostics
     def denied(*args, **kwargs):
