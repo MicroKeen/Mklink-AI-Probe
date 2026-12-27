@@ -340,6 +340,45 @@ def test_github_existing_assets_must_match_digest(publisher, tmp_path):
         )
 
 
+def test_delta_preflight_and_feed_match_the_hashed_asset_set(publisher, monkeypatch, tmp_path):
+    repo, directory, installer, signature = release_fixture(publisher, tmp_path)
+
+    def local_git(_repo, *args):
+        return {"branch": "main", "status": "", "ls-remote": "a" * 40 + "\trefs/heads/main"}.get(args[0], "a" * 40)
+
+    monkeypatch.setattr(publisher, "git_output", local_git)
+    key = "windows-x86_64-delta-" + "a" * 64
+    name = key + ".exe"
+    path = directory / "release-manifest.json"
+    manifest = json.loads(path.read_text())
+    manifest["windows_deltas"] = {key: name}
+    for filename in [name, name + ".sig"]:
+        asset = directory / filename
+        asset.write_bytes(b"fixture")
+        manifest["assets"].append(dict(name=filename, size=7, sha256=publisher.sha256(asset)))
+    path.write_text(json.dumps(manifest))
+    entries = sorted(manifest["assets"], key=lambda item: item["name"].casefold())
+    (directory / "SHA256SUMS.txt").write_text("".join(
+        f'{item["sha256"]}  {item["name"]}\n' for item in entries))
+    args = dict(repository=repo, release_dir=directory, version="0.1.0",
+                updater_installer=installer, updater_signature=signature)
+    assert len(publisher.validate_release_preflight(**args)) == 9
+    for operation in ("push_version_tag", "publish_github_release", "verify_public_asset", "publish_updates_branch"):
+        monkeypatch.setattr(publisher, operation, lambda **kwargs: None)
+    doc = publisher.publish_update_release(**args, notes="", published_at="",
+        github_repo="MicroKeen/Mklink-AI-Probe", gitee_repo="", gitee_token="")
+    assert doc["platforms"][key]["signature"] == "fixture"
+    assert doc["platforms"][key]["url"].endswith("/" + name)
+    assert doc["platforms"][key]["sha256"] == publisher.sha256(directory / name)
+    (directory / name).write_bytes(b"changed")
+    with pytest.raises(RuntimeError, match="hash or size"):
+        publisher.validate_release_preflight(**args)
+    manifest["windows_deltas"][key] = "../x.exe"
+    path.write_text(json.dumps(manifest))
+    with pytest.raises(RuntimeError, match="delta target"):
+        publisher.validate_release_preflight(**args)
+
+
 def test_native_preflight_requires_complete_hashed_assets_and_signatures(publisher, monkeypatch, tmp_path):
     repository, directory, installer, signature = release_fixture(publisher, tmp_path)
     def git(_repository, *args):
