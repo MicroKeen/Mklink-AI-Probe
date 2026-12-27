@@ -12,8 +12,11 @@ from tempfile import TemporaryDirectory
 
 
 def sha(path):
+    digest = hashlib.sha256()
     with path.open("rb") as stream:
-        return hashlib.file_digest(stream, "sha256").hexdigest()
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
 
 
 def extract(setup: Path, dest: Path) -> Path:
@@ -58,18 +61,20 @@ def installer_tools(tauri, target):
         shutil.copyfile(target / "release/mklink-update.exe", engine)
         with TemporaryDirectory(dir=work, prefix="updates-") as scratch:
             bases = []
-            catalog = set()
+            # Pre-inventory releases. No filenames or digests are inferred
+            # from a customer's installation.
+            catalog = set((tauri / "legacy-web.sha256").read_text(encoding="utf-8").splitlines())
             for i, source in enumerate(sources):
                 setup = Path(source["path"]).resolve(strict=True)
                 if sha(setup) != source["sha256"].lower():
                     raise ValueError("Base setup digest mismatch")
                 base = extract(setup, Path(scratch) / str(i))
                 assets = base / "_internal/gui/dist/assets/mime-v1"
-                catalog.update(f"{sha(p)} {p.name}\n" for p in assets.iterdir()
+                catalog.update(f"{sha(p)} {p.name}" for p in assets.iterdir()
                                if p.is_file() and p.suffix in (".js", ".css"))
                 if not source.get("history_only", False):
                     bases.append(base)
-            history.write_text("".join(sorted(catalog)), encoding="utf-8", newline="\n")
+            history.write_bytes(("\n".join(sorted(catalog)) + "\n").encode("utf-8"))
             yield engine, bases, Path(scratch)
     finally:
         history.unlink(missing_ok=True)
@@ -103,8 +108,10 @@ def build_deltas(tools, target, setup, gui, env, signed):
             dest.unlink()
             continue
         if signed:
-            subprocess.run(["npx", "tauri", "signer", "sign", str(dest)],
-                           cwd=gui, env=env, shell=True, check=True, stdout=subprocess.DEVNULL)
-            if not Path(str(dest) + ".sig").is_file():
+            subprocess.run(["node", str(gui / "node_modules/@tauri-apps/cli/tauri.js"),
+                            "signer", "sign", str(dest)],
+                           cwd=gui, env=env, check=True, stdout=subprocess.DEVNULL)
+            sig = dest.with_name(dest.name + ".sig")
+            if not sig.is_file() or not sig.read_text(encoding="ascii").strip():
                 raise RuntimeError("Delta installer signing failed")
         print(f"[OK] {dest.name}: {dest.stat().st_size} bytes")

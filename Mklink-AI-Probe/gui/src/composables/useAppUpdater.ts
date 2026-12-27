@@ -22,7 +22,8 @@ async function deltaFor(full: Update): Promise<Update | null> {
   if (!id || !/^[a-f0-9]{64}$/.test(id)) return null
   const target = deltaPrefix + id
   const size = platforms[target]?.size
-  if (!size || size >= (platforms['windows-x86_64']?.size ?? 0)) return null
+  const fullSize = platforms['windows-x86_64']?.size
+  if (!size || !fullSize || !Number.isSafeInteger(size) || !Number.isSafeInteger(fullSize) || size < 1 || size >= fullSize) return null
   const delta = await check({ target, timeout: 8000 })
   if (delta && delta.version === full.version && delta.currentVersion === full.currentVersion) return delta
   await delta?.close()
@@ -88,6 +89,7 @@ export function useAppUpdater(canInstall: () => boolean = () => true) {
         let downloaded = 0
         const download = (update: Update) => update.download(event => {
           if (event.event === 'Started') {
+            downloaded = 0
             contentLength = event.data.contentLength ?? 0
             progress.value = contentLength > 0 ? 0 : null
           } else if (event.event === 'Progress') {
@@ -103,9 +105,9 @@ export function useAppUpdater(canInstall: () => boolean = () => true) {
           try {
             await download(delta)
             availableUpdate = delta
-            await full.close().catch(() => {})
+            try { await full.close() } catch { /* Already downloaded. */ }
           } catch {
-            await delta.close().catch(() => {})
+            try { await delta.close() } catch { /* Continue with the full package. */ }
             progress.value = null
             await download(full)
           }

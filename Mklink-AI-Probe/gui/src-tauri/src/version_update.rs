@@ -1,11 +1,16 @@
 /// Only hash the installed tree when the user chooses to download a release
 /// offering a delta. Missing, interrupted or modified installs use full setup.
 #[tauri::command]
-pub(crate) async fn desktop_update_base() -> Option<String> {
+pub(crate) async fn desktop_update_base(app: tauri::AppHandle) -> Option<String> {
     #[cfg(target_os = "windows")]
     {
+        use tauri::Manager;
         use crate::update_inventory::*;
-        tauri::async_runtime::spawn_blocking(|| {
+        let fallback = app.path().home_dir().ok()?.join(".mklink/full-update-required");
+        tauri::async_runtime::spawn_blocking(move || {
+            if fallback.try_exists().ok()? {
+                return None;
+            }
             let exe = std::env::current_exe().ok()?;
             let root = exe.parent()?;
             check_root(root).ok()?;
@@ -18,7 +23,10 @@ pub(crate) async fn desktop_update_base() -> Option<String> {
         }).await.ok().flatten()
     }
     #[cfg(not(target_os = "windows"))]
-    None
+    {
+        let _ = app;
+        None
+    }
 }
 
 // A repackaged release can carry different SemVer build metadata at the same version.

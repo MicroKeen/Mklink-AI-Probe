@@ -98,6 +98,26 @@ def test_prepare_release_copies_named_assets_and_hashes_them(release_module, tmp
     assert json.loads(manifest_text) == result
 
 
+def test_windows_patch_requires_own_signature_and_is_hashed(release_module, tmp_path):
+    nsis, signature, skill, portable, portable_manifest = release_inputs(tmp_path)
+    delta = tmp_path / ("windows-x86_64-delta-" + "a" * 64 + ".exe")
+    delta.write_bytes(b"x")
+    sig = delta.with_suffix(".exe.sig")
+    args = dict(version="0.1.0", source_commit="a" * 40, output_dir=tmp_path / "out",
+                nsis=nsis, updater_signature=signature, skill_archive=skill,
+                site_agent_archive=portable, site_agent_manifest=portable_manifest,
+                delta_installers=[delta])
+    with pytest.raises(ValueError, match="signature"):
+        release_module.prepare_release(**args)
+    sig.write_bytes(b"test-signature")
+    manifest = release_module.prepare_release(**args)
+    assert manifest["windows_deltas"] == {delta.stem: delta.name}
+    assert {sig.name, delta.name} <= {asset["name"] for asset in manifest["assets"]}
+    delta.write_bytes(nsis.read_bytes())
+    with pytest.raises(ValueError, match="delta"):
+        release_module.prepare_release(**args)
+
+
 def test_prepare_release_rejects_missing_inputs(release_module, tmp_path):
     _nsis, signature, skill, portable, portable_manifest = release_inputs(tmp_path)
     with pytest.raises(FileNotFoundError, match="release input does not exist"):

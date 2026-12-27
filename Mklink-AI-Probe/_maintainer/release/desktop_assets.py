@@ -3,7 +3,20 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from pathlib import Path
+
+
+DELTA_KEY = re.compile(r"windows-x86_64-delta-[0-9a-f]{64}")
+
+
+def check_delta(path: Path, full: Path) -> Path:
+    signature = path.with_name(path.name + ".sig")
+    if (not DELTA_KEY.fullmatch(path.stem) or path.suffix != ".exe"
+            or not path.is_file() or not 0 < path.stat().st_size < full.stat().st_size
+            or not signature.is_file() or not signature.read_text(encoding="ascii").strip()):
+        raise ValueError(f"Invalid Windows delta installer or signature: {path.name}")
+    return signature
 
 
 TARGETS = {

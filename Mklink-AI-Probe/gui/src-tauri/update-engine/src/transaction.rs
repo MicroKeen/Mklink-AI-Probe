@@ -157,7 +157,25 @@ fn obsolete(root: &Path, old: &Files, target: &Files, history: &[u8]) -> io::Res
             for p in fs::read_dir(d.path())? {
                 let p = p?;
                 let file = format!("_internal/{name}/{}", p.file_name().to_string_lossy());
-                if !target.contains_key(&file) {
+                // Even in a legacy metadata folder, never infer ownership
+                // of arbitrary files from the parent directory's name.
+                if !target.contains_key(&file)
+                    && matches!(
+                        file.rsplit('/').next().unwrap(),
+                        "METADATA"
+                            | "WHEEL"
+                            | "RECORD"
+                            | "INSTALLER"
+                            | "REQUESTED"
+                            | "direct_url.json"
+                            | "top_level.txt"
+                            | "entry_points.txt"
+                            | "dependency_links.txt"
+                            | "requires.txt"
+                            | "SOURCES.txt"
+                            | "PKG-INFO"
+                    )
+                {
                     candidates.insert(file.clone(), hash(&checked(root, &file)?)?);
                 }
             }
@@ -294,8 +312,13 @@ pub fn apply(
         }
     };
     let pending = tx.join("pending.json");
-    save(&tx.join("journal.tmp"), &serde_json::to_vec(&plan)?)?;
-    fs::rename(tx.join("journal.tmp"), &pending)?;
+    let journal = tx.join("journal.tmp");
+    if let Err(e) =
+        save(&journal, &serde_json::to_vec(&plan)?).and_then(|_| fs::rename(&journal, &pending))
+    {
+        cleanup(&tx)?;
+        return Err(e);
+    }
     let result = replace(root, &tx, &plan)
         .and_then(|_| health(root))
         .and_then(|_| fs::rename(&pending, tx.join("committed.json")));
@@ -313,3 +336,6 @@ pub fn apply(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests;

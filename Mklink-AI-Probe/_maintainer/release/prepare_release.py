@@ -16,9 +16,9 @@ from tempfile import TemporaryDirectory
 from typing import Sequence
 
 try:
-    from _maintainer.release.desktop_assets import collect_desktop_assets
+    from _maintainer.release.desktop_assets import check_delta, collect_desktop_assets
 except ModuleNotFoundError:  # Direct script invocation.
-    from desktop_assets import collect_desktop_assets
+    from desktop_assets import check_delta, collect_desktop_assets
 
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -295,6 +295,7 @@ def prepare_release(
     site_agent_manifest: Path | str,
     skill_archive: Path | str | None = None,
     desktop_manifests: Sequence[Path | str] = (),
+    delta_installers: Sequence[Path | str] = (),
 ) -> dict[str, object]:
     if not version or any(separator in version for separator in ("/", "\\")):
         raise ValueError("release version must be a path-safe value")
@@ -342,6 +343,12 @@ def prepare_release(
         ),
     ]
 
+    deltas = {}
+    for value in delta_installers:
+        delta = _require_file(value)
+        signature = check_delta(delta, sources[0][0])
+        deltas[delta.stem] = delta.name
+        sources.extend(((delta, delta.name), (signature, signature.name)))
     desktop_updates = {}
     if desktop_manifests:
         desktop_sources, desktop_updates = collect_desktop_assets(desktop_manifests, version, source_commit)
@@ -377,6 +384,8 @@ def prepare_release(
     }
     if desktop_updates:
         manifest["desktop_updates"] = desktop_updates
+    if deltas:
+        manifest["windows_deltas"] = deltas
     (output / "release-manifest.json").write_text(
         json.dumps(manifest, indent=2, ensure_ascii=True) + "\n",
         encoding="utf-8",
@@ -405,6 +414,8 @@ def _parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--site-agent-archive", required=True, type=Path)
     parser.add_argument("--site-agent-manifest", required=True, type=Path)
+    parser.add_argument("--windows-delta", action="append", default=[], type=Path,
+                        help="Optional signed delta EXE with adjacent .sig, once per baseline")
     parser.add_argument("--desktop-manifest", action="append", default=[], type=Path,
                         help="Native build manifest; supply all three platforms with signed updater payloads")
     return parser
@@ -422,6 +433,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         site_agent_archive=args.site_agent_archive,
         site_agent_manifest=args.site_agent_manifest,
         desktop_manifests=args.desktop_manifest,
+        delta_installers=args.windows_delta,
     )
     print(json.dumps({
         "release_version": manifest["release_version"],

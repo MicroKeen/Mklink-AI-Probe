@@ -60,6 +60,20 @@ def test_build_latest_document_matches_tauri_v2_schema(publisher):
     }
 
 
+def test_additional_target_never_replaces_the_full_package(publisher):
+    key = "windows-x86_64-delta-" + "a" * 64
+    entry = dict(signature="signed", url="https://example.com/patch", sha256="f" * 64, size=5)
+    args = dict(version="0.6.1", notes="", published_at="", signature="full",
+                updater_url="https://example.com/full", updater_size=20, updater_sha256="b"*64,
+                skill_url="https://example.com/skill", skill_size=10, skill_sha256="c"*64,
+                source_commit="a"*40)
+    doc = publisher.build_latest_document(**args, windows_deltas={key: entry})
+    assert doc["platforms"][key] == entry
+    assert doc["platforms"]["windows-x86_64"]["signature"] == "full"
+    with pytest.raises(ValueError):
+        publisher.build_latest_document(**args, windows_deltas={"windows-x86_64": entry})
+
+
 def test_publisher_defaults_to_official_repositories(publisher, tmp_path):
     args = publisher._parser().parse_args([
         "--version", "0.1.6",

@@ -660,10 +660,13 @@ Section Install
 
   ; Keep the old installation untouched until the helper has validated and
   ; staged every changed file. Both installers have the same uninstaller.
+  AllowSkipFiles off
+  ClearErrors
   InitPluginsDir
   SetOutPath "$PLUGINSDIR"
   File "${MKLINK_UPDATE_TOOLS}\mklink-update.exe"
   File "${MKLINK_UPDATE_TOOLS}\legacy-gui.sha256"
+  IfErrors update_failed
   ClearErrors
   WriteUninstaller "$PLUGINSDIR\new-uninstall.exe"
   IfErrors update_failed
@@ -686,6 +689,7 @@ Section Install
     File /a "/oname={{this}}" "{{no-escape @key}}"
   {{/each}}
   !endif
+  IfErrors update_failed
   SetOutPath "$INSTDIR"
   DetailPrint "MKLink: verifying and applying ${MKLINK_PACKAGE_MODE} update"
   nsExec::ExecToStack '"$PLUGINSDIR\mklink-update.exe" ${MKLINK_PACKAGE_MODE} "$INSTDIR" "$PLUGINSDIR\payload"'
@@ -694,12 +698,17 @@ Section Install
   ${If} $0 != 0
     DetailPrint "$1"
     update_failed:
+    !ifdef MKLINK_DELTA_DIR
+      CreateDirectory "${MKLINK_INSTALL_LOCK_DIR}\full-update-required"
+    !endif
     Call MklinkReleaseInstallLock
     SetErrorLevel 4
     IfSilent +2
     MessageBox MB_OK|MB_ICONSTOP "更新未完成，请使用完整安装包重试。 / Update not completed. Retry with full setup.$\r$\n$1"
     Abort "MKLink update failed: $1"
   ${EndIf}
+  RMDir "${MKLINK_INSTALL_LOCK_DIR}\full-update-required"
+  ClearErrors
 
   ; Create file associations
   {{#each file_associations as |association| ~}}
@@ -725,12 +734,9 @@ Section Install
     WriteRegStr SHCTX "${UNINSTKEY}" $MultiUser.InstallMode 1
   !endif
 
-  ; Remove old main binary if it doesn't match new main binary name
+  ; The saved name is only for retargeting old shortcuts. Never delete a
+  ; file based solely on a string from an older registry entry.
   ReadRegStr $OldMainBinaryName SHCTX "${UNINSTKEY}" "MainBinaryName"
-  ${If} $OldMainBinaryName != ""
-  ${AndIf} $OldMainBinaryName != "${MAINBINARYNAME}.exe"
-    Delete "$INSTDIR\$OldMainBinaryName"
-  ${EndIf}
 
   ; Save current MAINBINARYNAME for future updates
   WriteRegStr SHCTX "${UNINSTKEY}" "MainBinaryName" "${MAINBINARYNAME}.exe"
