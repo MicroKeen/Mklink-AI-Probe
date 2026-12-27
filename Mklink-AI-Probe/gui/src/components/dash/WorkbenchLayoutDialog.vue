@@ -2,6 +2,7 @@
 import { onMounted, ref } from 'vue';
 import WorkbenchSettingsDialog from '../WorkbenchSettingsDialog.vue';
 import { tr } from '../../composables/useLanguage';
+import { IS_REMOTE } from '../../lib/runtimeEndpoint';
 
 export interface SavedLayout { name: string; revision: number; updated_at: number; panel_count: number; builtin?: boolean; unavailable?: boolean }
 type Scope = 'project' | 'global';
@@ -40,7 +41,7 @@ onMounted(search);
 <template>
   <WorkbenchSettingsDialog :title="mode === 'save' ? tr('另存布局', 'Save named layout') : tr('加载布局', 'Load layout')" @close="!busy && emit('close')">
     <div class="layout-library" :aria-busy="busy">
-      <label>{{ tr('保存位置', 'Storage location') }}<select v-model="scope" :disabled="busy" @change="changeScope"><option value="project">{{ tr('当前工程（默认）', 'Current project (default)') }}</option><option value="global">{{ tr('全局模板', 'Global templates') }}</option></select></label>
+      <label v-if="!IS_REMOTE">{{ tr('保存位置', 'Storage location') }}<select v-model="scope" :disabled="busy" @change="changeScope"><option value="project">{{ tr('当前工程（默认）', 'Current project (default)') }}</option><option value="global">{{ tr('全局模板', 'Global templates') }}</option></select></label>
       <p class="layout-location">{{ location }}</p>
       <p v-if="scope === 'global'">{{ tr('全局模板可跨工程使用。变量名和操作绑定会保留，加载到其他工程后请核对。预置模板只读，可用新名称另存。', 'Templates are shared across projects. Verify retained signal names and bindings in the destination project. Built-in templates are read-only; save a copy with a new name.') }}</p>
       <form class="layout-search" @submit.prevent="search">

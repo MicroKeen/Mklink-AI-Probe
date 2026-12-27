@@ -54,7 +54,7 @@ interface FirmwareRow {
   original_name?: string
   source_stamp: string
   file_name: string
-  format: 'bin' | 'hex'
+  format: 'bin' | 'hex' | 'elf' | 'axf'
   base_address: string
   algorithm_id: string
   matchedIds?: string[]
@@ -67,6 +67,7 @@ defineOptions({ name: 'OfflineFlashView' })
 
 const OFFLINE_STORAGE_KEY = 'mklink.offlineFlash.settings'
 function savedSettings(): { model?: ProbeModel; scriptName?: string; packageDirectory?: string; idcodeTimeout?: number; swdClock?: number; jtagClock?: number; ispBaudRate?: number; verifyAfterDownload?: boolean } {
+  if (IS_REMOTE) return {}
   try { return JSON.parse(localStorage.getItem(OFFLINE_STORAGE_KEY) || '{}') } catch { return {} }
 }
 const saved = savedSettings()
@@ -191,7 +192,7 @@ const effectiveModel = computed(() => model.value)
 const packageFilename = computed(() => {
   const first = firmwares.value[0]
   const name = first?.original_name || first?.file_name
-  return name ? name.replace(/\.(bin|hex)$/i, '.MKP') : 'MKLINK.MKP'
+  return name ? name.replace(/\.(bin|hex|elf|axf)$/i, '.MKP') : 'MKLINK.MKP'
 })
 const folderOverride = ref(saved.packageDirectory ?? saved.scriptName?.replace(/\.py$/i, ''))
 const packageDirectory = computed({
@@ -350,7 +351,7 @@ const folderError = computed(() => {
   const filename = packageFilename.value
   if (!/^[A-Za-z0-9_., %&()=[\]{}-]+\.MKP$/.test(filename) || /^[. ]/.test(filename)
       || /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9]) *(?:\.|$)/i.test(filename)) {
-    return tr('请重命名第一个 BIN 或 HEX 文件，使用下载器屏幕可显示的英文文件名。', 'Rename the first BIN or HEX file using a screen-compatible ASCII filename.')
+    return tr('请重命名第一个固件文件，使用下载器屏幕可显示的英文文件名。', 'Rename the first firmware file using a screen-compatible ASCII filename.')
   }
   const names = nativeHpmJob.value ? [packageFilename.value, ...firmwares.value.map(f =>
     useCounter.value ? 'I' + '0'.repeat(24) + '.' + f.format : f.file_name)] : [packageFilename.value]
@@ -448,7 +449,7 @@ const canBuild = computed(() => (
     ? (ispMode.value ? effectiveModel.value === 'V4' && validIspBaud(ispConfig.value.baud_rate)
         && firmwares.value.length <= 8 && firmwares.value.every(item => item.format === 'bin')
         && (ispConfig.value.completion.reset !== 'power_cycle' || !!ispConfig.value.completion.restore_voltage_mv)
-      : !!hpmFlashCfg.value) && firmwares.value.every(item => (item.file || item.source_path) && (item.format === 'hex' || !!item.base_address))
+      : !!hpmFlashCfg.value) && firmwares.value.every(item => (item.file || item.source_path) && (item.format !== 'bin' || !!item.base_address))
     : selectedAlgorithms.value.length > 0
       && unavailableSelectedAlgorithms.value.length === 0
       && firmwares.value.every(item => (item.file || item.source_path) && (item.format !== 'bin' || !!item.base_address)
@@ -483,6 +484,7 @@ watch(finiteQuota, enabled => {
 })
 watch([model, scriptName, packageDirectory, idcodeTimeout, swdClock, jtagClock, verifyAfterDownload, () => ispConfig.value.baud_rate], () => {
   if (validIspBaud(ispConfig.value.baud_rate)) savedIspBaud = ispConfig.value.baud_rate
+  if (IS_REMOTE) return
   localStorage.setItem(OFFLINE_STORAGE_KEY, JSON.stringify({
     model: model.value || undefined,
     scriptName: scriptName.value,
@@ -534,7 +536,7 @@ function setError(value: unknown): void {
   }
   if (/missing firmware source|firmware source is unavailable/i.test(raw)) {
     errorTitle.value = tr('固件文件不可用', 'Firmware source unavailable')
-    errorDetail.value = tr('请重新选择或拖入对应的 BIN / HEX 文件。', 'Choose or drop the corresponding BIN / HEX file again.')
+    errorDetail.value = tr('请重新选择或拖入对应的 BIN / HEX / ELF / AXF 文件。', 'Choose or drop the corresponding BIN / HEX / ELF / AXF file again.')
     return
   }
   if (/local FLM source|missing uploaded FLM source|FLM source does not exist/i.test(raw)) {
@@ -922,11 +924,11 @@ async function matchFirmware(row: FirmwareRow) {
     local.source_kind === 'upload' && Number(local.flash_base) === Number(item.flash_base) && local.flash_size === item.flash_size))
   row.algorithm_id = ''
   row.matchedIds = []
-  if (row.format === 'hex' && automaticAlgorithms.value.length === 1 && automaticAlgorithms.value[0].source_kind === 'upload') {
+  if (row.format !== 'bin' && automaticAlgorithms.value.length === 1 && automaticAlgorithms.value[0].source_kind === 'upload') {
     row.algorithm_id = automaticAlgorithms.value[0].id
     return
   }
-  if (row.format === 'hex' && !part && known.length > 1) {
+  if (row.format !== 'bin' && !part && known.length > 1) {
     row.matchedIds = known.map(item => item.id)
     row.algorithm_id = '@address'
     return
@@ -946,11 +948,11 @@ async function matchFirmware(row: FirmwareRow) {
       start < end && start >= Number(item.flash_base) && end <= Number(item.flash_base) + item.flash_size!))
     const touched = known.filter(item => segments.some(({ start, end }) =>
       start < Number(item.flash_base) + item.flash_size! && end > Number(item.flash_base)))
-    if (row.format === 'hex' && touched.length > 1) {
+    if (row.format !== 'bin' && touched.length > 1) {
       row.matchedIds = touched.map(item => item.id)
       row.algorithm_id = '@address'
     } else if (matching.length === 1 && automaticAlgorithms.value.includes(matching[0])) row.algorithm_id = matching[0].id
-    else if (row.format === 'hex' && known.length) {
+    else if (row.format !== 'bin' && known.length) {
       row.matchedIds = (touched.length ? touched : known).map(item => item.id)
       row.algorithm_id = '@address'
     }
@@ -1085,8 +1087,8 @@ function addFirmwareSources(sources: Array<string | File>): void {
     const file = source instanceof File ? source : null
     const name = file?.name || path.split(/[\\/]/).pop() || ''
     const suffix = name.split('.').pop()?.toLowerCase()
-    if (suffix !== 'bin' && suffix !== 'hex') {
-      setError(new Error(tr('固件只支持 BIN 或 HEX', 'Only BIN or HEX firmware is supported')))
+    if (suffix !== 'bin' && suffix !== 'hex' && suffix !== 'elf' && suffix !== 'axf') {
+      setError(new Error(tr('固件支持 BIN、HEX、ELF 和 AXF', 'Select BIN, HEX, ELF or AXF firmware')))
       continue
     }
     if (ispMode.value && (suffix !== 'bin' || firmwares.value.length >= 8)) {
@@ -1395,6 +1397,22 @@ function deploymentNotice(result: OfflineDeployResult) {
     : tr('部署成功', 'Deployment succeeded')
 }
 
+let receiptTimer: ReturnType<typeof setTimeout> | undefined
+let receiptClosed = false
+function reconcileDeployment() {
+  clearTimeout(receiptTimer)
+  if (!IS_REMOTE || receiptClosed || !deploymentUncertain.value || !deploymentRequestId.value) return
+  const id = deploymentRequestId.value
+  const check = async (left: number) => {
+    if (receiptClosed || !deploymentUncertain.value || deploymentRequestId.value !== id) return
+    if (!operationBusy.value) await queryDeployment()
+    if (!receiptClosed && deploymentUncertain.value && deploymentRequestId.value === id && left > 0) {
+      receiptTimer = setTimeout(() => void check(left - 1), 2000)
+    }
+  }
+  void check(10)
+}
+
 async function queryDeployment(deploymentError?: unknown): Promise<void> {
   operationBusy.value = true
   deploymentUncertain.value = true
@@ -1536,6 +1554,7 @@ function refreshPacks(): void {
   void searchTargets(false)
 }
 onMounted(async () => {
+  if (IS_REMOTE) window.addEventListener('mklink:relay-restored', reconcileDeployment)
   window.addEventListener(TARGET_SELECTION_CHANGED, syncTarget)
   window.addEventListener(PACKS_CHANGED, refreshPacks)
   startDiskPolling()
@@ -1557,6 +1576,9 @@ onDeactivated(() => {
 onBeforeUnmount(() => {
   stopDiskPolling()
   invalidateOtp()
+  receiptClosed = true
+  clearTimeout(receiptTimer)
+  window.removeEventListener('mklink:relay-restored', reconcileDeployment)
   window.removeEventListener(TARGET_SELECTION_CHANGED, syncTarget)
   window.removeEventListener(PACKS_CHANGED, refreshPacks)
   targetSearchRevision++
@@ -1729,7 +1751,7 @@ onBeforeUnmount(() => {
           <div class="image-actions">
             <button v-if="!hpmMode" class="btn btn-sm" type="button" data-testid="offline-add-flm" :disabled="operationBusy" @click="browseManualFlm">{{ tr('添加本地 FLM', 'Add Local FLM') }}</button>
             <button class="btn btn-sm" type="button" :disabled="operationBusy" @click="browseFirmware">{{ tr('添加固件', 'Add Firmware') }}</button>
-          </div><input class="visually-hidden" data-testid="offline-firmware-input" type="file" multiple accept=".bin,.hex" @change="addFirmware"></div>
+          </div><input class="visually-hidden" data-testid="offline-firmware-input" type="file" multiple accept=".bin,.hex,.elf,.axf" @change="addFirmware"></div>
         <p v-if="hpmMode && !ispMode" class="empty-state">{{ tr('HPM HEX 需要 V4 支持按文件内的绝对地址烧录。BIN 需填写基地址。HEX 未覆盖的完整扇区保留，覆盖扇区内的空隙会擦除。', 'HPM HEX requires V4 support for programming absolute file addresses. BIN requires a base address. Untouched sectors are preserved. Gaps within touched sectors are erased.') }}</p>
         <div class="firmware-list">
           <div v-for="(item, index) in firmwares" :key="item.id" class="firmware-row" data-testid="offline-firmware-row">
@@ -1738,7 +1760,7 @@ onBeforeUnmount(() => {
               <small v-if="item.original_name && item.original_name !== item.file_name" class="file-name">{{ tr('源文件', 'Source file') }} · {{ item.original_name }}</small>
               <input v-model="item.file_name" class="compact-input mono file-name">
               <select v-if="!hpmMode" v-model="item.algorithm_id" @change="selectFirmwareAlgorithm(item)" class="compact-input" :aria-label="tr('固件使用的 FLM', 'FLM for this image')">
-                <option v-if="item.format === 'hex' && automaticAlgorithms.length > 1 || item.algorithm_id === '@address'" value="@address">{{ tr('按地址匹配 FLM', 'Match FLMs by address') }}</option>
+                <option v-if="item.format !== 'bin' && automaticAlgorithms.length > 1 || item.algorithm_id === '@address'" value="@address">{{ tr('按地址匹配 FLM', 'Match FLMs by address') }}</option>
                 <option value="" disabled>{{ tr('选择 FLM', 'Select FLM') }}</option>
                 <option v-for="option in algorithmOptions" :key="option.id" :value="option.id">{{ option.label }}</option>
               </select>
@@ -1753,7 +1775,7 @@ onBeforeUnmount(() => {
               <button class="icon-command" :title="tr('移除固件', 'Remove firmware')" @click="firmwares.splice(index, 1)">×</button>
             </div>
           </div>
-          <p v-if="!firmwares.length" class="empty-state">{{ ispMode ? tr('添加 1–8 个 BIN 文件，并逐个填写写入地址。', 'Add 1–8 BIN files and enter their write addresses.') : tr('拖拽 BIN / HEX 到此工作区，或点击“添加固件”。仅配置选项字节时无需添加固件。', 'Drop BIN / HEX here, or click Add Firmware. Option-only configuration needs no firmware file.') }}</p>
+          <p v-if="!firmwares.length" class="empty-state">{{ ispMode ? tr('添加 1–8 个 BIN 文件，并逐个填写写入地址。', 'Add 1–8 BIN files and enter their write addresses.') : tr('拖拽 BIN / HEX / ELF / AXF 到此工作区，或点击“添加固件”。仅配置选项字节时无需添加固件。', 'Drop BIN / HEX / ELF / AXF here, or click Add Firmware. Option-only configuration needs no firmware file.') }}</p>
         </div>
       </section>
 

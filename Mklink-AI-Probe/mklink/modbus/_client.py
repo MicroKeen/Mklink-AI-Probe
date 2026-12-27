@@ -4,8 +4,10 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from threading import Event
+from time import monotonic
 
 from pymodbus.client import ModbusSerialClient
+from pymodbus.exceptions import ModbusIOException
 from pymodbus import FramerType, ModbusException
 
 from mklink.local_resources import _PortLock
@@ -26,15 +28,37 @@ class ModbusSlaveError(ModbusError):
         super().__init__(f"从站 {slave} 返回异常 (FC={fc:#04x}): {response}")
 
 
+class _ResponseDeadline(Exception):
+    """Private receive-loop exit. TimeoutError is also an OSError."""
+
+
 class _ExplicitSerialClient(ModbusSerialClient):
     """pymodbus requests may check connectivity, but must never reopen a COM port."""
 
+    _READ_FUNCTIONS = (1, 2, 3, 4, 7)
+
     def __init__(self, **kwargs):
+        # pymodbus hands the trace the accumulated, undecoded RTU bytes.
+        # Reject oversized garbage before it reaches the GUI or CRC search.
+        trace = kwargs.get('trace_packet')
+
+        def bounded_trace(sending: bool, data: bytes) -> bytes:
+            if not sending and len(data) > 256:
+                if not self._read_only:
+                    raise ModbusError("No valid Modbus RTU response; write result unknown, do not retry")
+                raise ModbusIOException("No valid Modbus RTU response within 256 bytes")
+            return trace(sending, data) if trace else data
+
+        kwargs['trace_packet'] = bounded_trace
+        self._response_deadline: float | None = None
+        self._read_only = False
+        self._empty_reply = False
         super().__init__(**kwargs)
         self.stop_requested = Event()
 
     def open_port(self) -> bool:
         self.stop_requested.clear()
+        self._response_deadline = None
         if not super().connect():
             return False
         self.socket.write_timeout = self.comm_params.timeout_connect
@@ -43,10 +67,58 @@ class _ExplicitSerialClient(ModbusSerialClient):
     def connect(self) -> bool:
         return bool(self.socket and self.socket.is_open)
 
+    def execute(self, no_response_expected, request):
+        # A silent RTU slave says nothing about the shared UART. Do not let
+        # consecutive misses exhaust pymodbus's network disconnect counter.
+        tx = self.transaction
+        if tx.count_until_disconnect < 0:
+            tx.count_until_disconnect = tx.max_until_disconnect
+        if request.function_code in self._READ_FUNCTIONS:
+            return super().execute(no_response_expected, request)
+
+        # The transaction layer can also time out independently of recv()
+        # (e.g. while discarding noise). Never replay a possible write.
+        retries = tx.retries
+        tx.retries = 0
+        self._empty_reply = False
+        try:
+            return super().execute(no_response_expected, request)
+        except ModbusIOException as exc:
+            if self._empty_reply or (
+                self._response_deadline is not None and monotonic() >= self._response_deadline
+            ):
+                raise ModbusError("Modbus write response timed out; result unknown, do not retry") from exc
+            raise ModbusError(f"{exc}; write result unknown, do not retry") from exc
+        finally:
+            tx.retries = retries
+
+    def send(self, request: bytes, addr: tuple | None = None) -> int:
+        # Each attempt has one receive budget. Non-RTU UART data must not
+        # restart the timeout on every fragment. The client is single-owner.
+        self._response_deadline = None
+        self._read_only = len(request) >= 2 and request[1] in self._READ_FUNCTIONS
+        sent = super().send(request, addr=addr)
+        self._response_deadline = monotonic() + self.comm_params.timeout_connect
+        return sent
+
+    def recv(self, size: int | None) -> bytes:
+        try:
+            data = super().recv(size)
+        except _ResponseDeadline:
+            # pymodbus 3.16 catches OSError inside recv() and closes the
+            # serial port. Return its normal "no data" signal outside it.
+            data = b""
+        # An empty receive ends pymodbus's wait even when the serial
+        # timeout fires just before our independent monotonic deadline.
+        self._empty_reply = not data
+        return data
+
     def _in_waiting(self):
         # pymodbus polls this during receive and before sending a retry.
         if self.stop_requested.is_set():
             raise ModbusError("Modbus disconnected during request; result unknown")
+        if self._response_deadline is not None and monotonic() >= self._response_deadline:
+            raise _ResponseDeadline
         return super()._in_waiting()
 
 
@@ -267,7 +339,6 @@ class ModbusClient:
 
     def probe_slave(self, slave: int, register: int = 0) -> dict:
         """One read-only probe; the caller must serialize access to this client."""
-        from pymodbus.exceptions import ModbusIOException
         from mklink.modbus._session import validate_slave, validate_transaction
         validate_slave(slave)
         validate_transaction(3, register, quantity=1)

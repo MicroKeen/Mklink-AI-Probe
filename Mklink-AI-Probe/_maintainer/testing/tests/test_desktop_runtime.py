@@ -126,6 +126,28 @@ def _stop_process(process: subprocess.Popen) -> None:
         process.wait(timeout=5)
 
 
+def test_cold_window_can_register_after_normal_idle_timeout(tmp_path, monkeypatch):
+    from mklink.runtime import ensure_runtime
+    from mklink.runtime_idle import IDLE_SECONDS
+    from mklink.runtime_proxy import create_proxy
+    from mklink.runtime_registry import endpoint_owner_dead
+
+    monkeypatch.setenv("MKLINK_RUNTIME_DIR", str(tmp_path / "isolated"))
+    info = ensure_runtime(project_root=str(tmp_path), port=0, allow_lobby=True, new_window=True)
+    assert info["probe_id"] == "lobby"
+    # No view lease yet. The old runtime exited while the native proxy loaded.
+    time.sleep(IDLE_SECONDS + 1.5)
+    proxy = create_proxy(info, port=8765, instance_id="slow")
+    with TestClient(proxy, base_url="http://127.0.0.1:8765") as client:
+        response = client.get("/api/health")
+        assert response.status_code == 200
+        assert response.json()["desktop_instance_id"] == "slow"
+    deadline = time.monotonic() + IDLE_SECONDS + 6
+    while not endpoint_owner_dead(info) and time.monotonic() < deadline:
+        time.sleep(.1)
+    assert endpoint_owner_dead(info)
+
+
 def test_two_desktop_sidecars_get_independent_endpoints(tmp_path, monkeypatch):
     monkeypatch.setenv("MKLINK_RUNTIME_DIR", str(tmp_path / "shared-runtimes"))
     probe, preferred_port = _blocking_listener()

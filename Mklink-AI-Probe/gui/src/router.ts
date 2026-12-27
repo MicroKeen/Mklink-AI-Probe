@@ -1,5 +1,6 @@
 import { createRouter, createWebHashHistory } from 'vue-router'
 import { IS_REMOTE } from './lib/runtimeEndpoint'
+import { remoteTabs } from './lib/remoteTabs'
 
 const router = createRouter({
   history: createWebHashHistory(),
@@ -12,7 +13,7 @@ const router = createRouter({
     {
       path: '/config',
       name: 'config',
-      component: () => import('./views/ConfigView.vue'),
+      component: IS_REMOTE ? () => import('./views/RemoteConfigView.vue') : () => import('./views/ConfigView.vue'),
     },
     {
       path: '/dashboard',
@@ -37,6 +38,6 @@ const router = createRouter({
   ],
 })
 
-router.beforeEach(to => IS_REMOTE && to.name !== 'dashboard' ? { name: 'dashboard' } : true)
+router.beforeEach(to => IS_REMOTE && !remoteTabs.has(String(to.name)) ? { name: 'dashboard' } : true)
 
 export default router

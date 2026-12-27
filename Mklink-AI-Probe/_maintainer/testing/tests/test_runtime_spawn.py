@@ -26,6 +26,7 @@ def test_cold_runtime_can_publish_after_old_45_second_budget(tmp_path, monkeypat
 
 @pytest.mark.parametrize("frozen", [False, True])
 def test_runtime_spawn_does_not_depend_on_launchers_temporary_directory(tmp_path, monkeypatch, frozen):
+    monkeypatch.setenv("MKLINK_PENDING_WINDOW", "stale")
     monkeypatch.setenv("MKLINK_RUNTIME_DIR", str(tmp_path / "runtime"))
     monkeypatch.setenv("TEMP", str(tmp_path / "launcher-temp"))
     monkeypatch.setattr(runtime.sys, "frozen", frozen, raising=False)
@@ -41,6 +42,7 @@ def test_runtime_spawn_does_not_depend_on_launchers_temporary_directory(tmp_path
     monkeypatch.setattr(runtime.subprocess, "Popen", spawn)
     assert runtime.ensure_runtime(project_root=str(tmp_path), allow_lobby=True) == info
     command, options = spawned[0]
+    assert "MKLINK_PENDING_WINDOW" not in options["env"]
     root = runtime._private_dir(command[command.index("--runtime-id") + 1])
     assert Path(options["env"]["TEMP"]) == root / "tmp"
     assert Path(options["env"]["TMP"]) == root / "tmp"
@@ -60,9 +62,11 @@ def test_new_unbound_window_does_not_enumerate_usb(tmp_path, monkeypatch):
     info = {'probe_id': 'lobby', 'port': 8765}
     spawned = []
     monkeypatch.setattr(runtime, 'discover', lambda _, **kw: info if spawned else None)
-    monkeypatch.setattr(runtime.subprocess, 'Popen', lambda command, **kw: spawned.append(command))
+    monkeypatch.setattr(runtime.subprocess, 'Popen', lambda command, **kw: spawned.append((command, kw)))
     assert runtime.ensure_runtime(new_window=True, allow_lobby=True) == info
-    assert spawned[0][spawned[0].index('--probe-id') + 1] == 'lobby'
+    command, options = spawned[0]
+    assert command[command.index('--probe-id') + 1] == 'lobby'
+    assert options['env']['MKLINK_PENDING_WINDOW'] == command[command.index('--runtime-id') + 1]
 
 
 def test_explicit_new_window_selector_still_checks_identity(monkeypatch):

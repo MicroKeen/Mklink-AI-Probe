@@ -26,6 +26,7 @@ from .flash_bounds import (
 from .flash_launch import install_flash_launch_checks
 from .flash_interrupts import mask_flash_interrupts
 from .flash_workspace import check_flash_workspace
+from .elf_image import ELF_FORMATS, decode_elf
 from .images import ImageInspector
 from .models import ImageInspection, ImageSegment, MemoryRegion
 from .pyocd_runtime import import_pyocd_attr
@@ -265,11 +266,13 @@ class _CustomFlmDelegate:
         next_delegate: Any = None,
         ram_region: Optional[Tuple[int, int]] = None,
         flash_regions: Tuple[Tuple[int, int], ...] = (),
+        workspaces: Tuple[Optional[Tuple[int, int]], ...] = (),
     ) -> None:
         self._payloads = payloads
         self._next_delegate = next_delegate
         self._ram_region = ram_region
         self._flash_regions = flash_regions
+        self._workspaces = workspaces
 
     def will_init_target(self, target: Any, init_sequence: Any) -> None:
         callback = getattr(self._next_delegate, "will_init_target", None)
@@ -284,6 +287,7 @@ class _CustomFlmDelegate:
                     self._payloads,
                     self._ram_region,
                     self._flash_regions,
+                    **({"workspaces": self._workspaces} if self._workspaces else {}),
                 ),
             ),
         )
@@ -411,11 +415,42 @@ def _install_security_flm_region(
     ))
 
 
+def _flm_workspace(target, region, algorithm, start, size, explicit):
+    """Preserve a Pack workspace only for the exact original algorithm and range."""
+    source = getattr(region, "flm", None)
+    if explicit is not None:
+        from .custom_flm import validate_workspace
+        ram, length = explicit
+        validate_workspace(ram, length, start, size)
+    else:
+        ram = getattr(region, "_RAMstart", None)
+        if (ram is None or source is None or not getattr(algorithm, "algo_data", None)
+                or getattr(source, "algo_data", None) != algorithm.algo_data
+                or getattr(source, "symbols", None) != algorithm.symbols):
+            return {}
+        length = getattr(region, "_RAMsize", None)
+    banks = [r for r in target.memory_map if getattr(r, "is_ram", False)]
+    writable = [r for r in banks if getattr(r, "is_writable", False)
+                and type(ram) is int and r.start <= ram < r.start + r.length]
+    if length is None and len(writable) == 1:
+        length = writable[0].start + writable[0].length - ram
+    if (type(ram) is not int or type(length) is not int or ram < 0 or length <= 0
+            or any(not getattr(r, "is_ram", False) and r.start < ram + length and ram < r.start + r.length
+                   for r in target.memory_map)
+            or ram + length > 0x100000000 or (ram < start + size and start < ram + length)
+            or ((banks or explicit is None) and
+                (len(writable) != 1 or ram + length > writable[0].start + writable[0].length))):
+        raise FlashError(FlashErrorCode.TARGET_NOT_SUPPORTED,
+                         f"{getattr(target, 'part_number', 'target')} FLM 0x{start:08X}: RAM workspace outside writable RAM")
+    return {"_RAMstart": ram, "_RAMsize": length}
+
+
 def _install_custom_flm_regions(
     target: Any,
     payloads: Tuple[bytes, ...],
     ram_region: Optional[Tuple[int, int]] = None,
     flash_regions: Tuple[Tuple[int, int], ...] = (),
+    *, workspaces: Tuple[Optional[Tuple[int, int]], ...] = (),
 ) -> None:
     FlashRegion = import_pyocd_attr("pyocd.core.memory_map", "FlashRegion")
     RamRegion = import_pyocd_attr("pyocd.core.memory_map", "RamRegion")
@@ -435,6 +470,8 @@ def _install_custom_flm_regions(
             length=ram_size,
         ))
     existing = [region for region in target.memory_map if bool(getattr(region, "is_flash", False))]
+    if workspaces and len(workspaces) != len(payloads):
+        raise FlashError(FlashErrorCode.PACK_INTEGRITY_ERROR, "FLM workspace count does not match algorithms")
     if flash_regions and len(flash_regions) != len(payloads):
         raise FlashError(
             FlashErrorCode.PACK_INTEGRITY_ERROR,
@@ -458,6 +495,10 @@ def _install_custom_flm_regions(
             start = int(algorithm.flash_start)
             size = int(algorithm.flash_size)
         end = start + size
+        matches = [r for r in existing if r.start == start and r.length == size]
+        original = matches[0] if len(matches) == 1 and ram_region is None else None
+        workspace = _flm_workspace(target, original, algorithm, start, size,
+                                   workspaces[index] if workspaces else None)
         for region in list(target.memory_map):
             region_start = int(region.start)
             region_end = region_start + int(region.length)
@@ -470,12 +511,11 @@ def _install_custom_flm_regions(
                 target.memory_map.remove_region(region)
                 if region in existing:
                     existing.remove(region)
-        region = FlashRegion(
-            name="mklink_custom_flm_{}".format(index),
-            start=start,
-            length=size,
-            flm=algorithm,
-        )
+        name = f"mklink_custom_flm_{index}"
+        if workspace and original is not None and not (workspaces and workspaces[index]):
+            region = original.clone_with_changes(name=name, flm=algorithm, algo=None, **workspace)
+        else:
+            region = FlashRegion(name=name, start=start, length=size, flm=algorithm, **workspace)
         target.memory_map.add_region(region)
         existing.append(region)
 
@@ -708,10 +748,14 @@ class HpmRomBackend:
                     flash_options["progress_callback"] = (
                         lambda percent: progress_callback(float(percent) / 100.0)
                     )
-                result = device.flash(
-                    str(path),
-                    **flash_options,
-                )
+                if image.format.casefold() in ELF_FORMATS:
+                    from tempfile import TemporaryDirectory
+                    from mklink.offline_hex import stage_elf
+                    with TemporaryDirectory(prefix="mklink-hpm-elf-") as folder:
+                        staged = stage_elf(path, Path(folder) / "image.hex", hpm=True)
+                        result = device.flash(str(staged), **flash_options)
+                else:
+                    result = device.flash(str(path), **flash_options)
                 if not isinstance(result, Mapping) or result.get("success") is not True:
                     raise FlashError(FlashErrorCode.PROGRAM_FAIL, "HPM ROM programming failed")
                 self._program_result = dict(result)
@@ -742,9 +786,12 @@ class HpmRomBackend:
                 with path.open("rb") as stream:
                     offset = 0
                     total = path.stat().st_size
-                    if image.format.casefold() == "hex":
+                    if image.format.casefold() != "bin":
                         from mklink.hpm_image import decode_hpm_hex
-                        _segments, chunks = decode_hpm_hex(path)
+                        if image.format.casefold() in ELF_FORMATS:
+                            _segments, chunks = decode_elf(path, hpm=True, max_decoded_size=32 << 20)
+                        else:
+                            _segments, chunks = decode_hpm_hex(path)
                         total = sum(len(payload) for _, payload in chunks)
                         blocks = (
                             (segment.start + start, payload[start:start + self._verify_chunk_size])
@@ -842,17 +889,22 @@ class HpmRomBackend:
         return self._device
 
     def _validated_image(self, image: ImageInspection) -> Tuple[Path, int | None]:
-        if image.format.casefold() not in ("bin", "hex"):
-            raise FlashError(FlashErrorCode.FILE_FORMAT_ERROR, "HPM ROM API supports BIN and HEX firmware")
+        if image.format.casefold() not in ("bin", "hex", *ELF_FORMATS):
+            raise FlashError(FlashErrorCode.FILE_FORMAT_ERROR, "HPM ROM API supports BIN, HEX and ELF firmware")
         path = Path(image.file_path)
         if not path.is_file():
             raise FlashError(FlashErrorCode.FILE_NOT_FOUND, "firmware snapshot file was not found")
         from mklink.hpm_config import hpm_flash_region
         from mklink.hpm_image import file_erase_ranges
         region = hpm_flash_region(self._target, self._board)
-        if image.format.casefold() == "hex":
+        if image.format.casefold() != "bin":
             try:
-                file_erase_ranges(region, path, "hex", None)
+                if image.format.casefold() in ELF_FORMATS:
+                    from mklink.hpm_image import checked_erase_ranges
+                    segments, _ = decode_elf(path, hpm=True, max_decoded_size=32 << 20)
+                    checked_erase_ranges(region, segments)
+                else:
+                    file_erase_ranges(region, path, "hex", None)
             except ValueError as error:
                 raise FlashError(FlashErrorCode.IMAGE_OUT_OF_RANGE, str(error)) from error
             return path, None
@@ -960,6 +1012,7 @@ class PyOcdBackend:
         security_flm_digest: Optional[str] = None,
         security_flm_region: Optional[Tuple[int, int]] = None,
         allow_flash_prepare_reset: bool = False,
+        custom_flm_workspaces: Tuple[Optional[Tuple[int, int]], ...] = (),
     ) -> None:
         with self._lock:
             self.disconnect()
@@ -1001,6 +1054,8 @@ class PyOcdBackend:
                     FlashErrorCode.PACK_INTEGRITY_ERROR,
                     "custom FLM integrity metadata is invalid",
                 )
+            if custom_flm_workspaces and len(custom_flm_workspaces) != len(custom_flm_paths):
+                raise FlashError(FlashErrorCode.PACK_INTEGRITY_ERROR, "FLM workspace count does not match algorithms")
             if custom_flm_regions and len(custom_flm_regions) != len(custom_flm_paths):
                 raise FlashError(
                     FlashErrorCode.PACK_INTEGRITY_ERROR,
@@ -1028,6 +1083,17 @@ class PyOcdBackend:
                         "custom FLM region metadata is invalid",
                     )
                 resolved_regions.append((start, size))
+            if custom_flm_workspaces:
+                from .custom_flm import validate_workspace
+                if len(resolved_regions) != len(custom_flm_workspaces):
+                    raise FlashError(FlashErrorCode.PACK_INTEGRITY_ERROR, "Missing FLM Flash regions")
+                for workspace in custom_flm_workspaces:
+                    if workspace is None:
+                        continue
+                    if not isinstance(workspace, tuple) or len(workspace) != 2:
+                        raise FlashError(FlashErrorCode.PACK_INTEGRITY_ERROR, "Invalid FLM workspace metadata")
+                    for start, size in resolved_regions:
+                        validate_workspace(*workspace, start, size)
             resolved_pack_regions = []
             for raw_region in pack_flm_regions:
                 if not isinstance(raw_region, tuple) or len(raw_region) != 2:
@@ -1279,6 +1345,7 @@ class PyOcdBackend:
                         delegate,
                         ram_region,
                         tuple(resolved_regions),
+                        custom_flm_workspaces,
                     )
                 if security_payload is not None:
                     assert security_flm_region is not None
@@ -1372,6 +1439,7 @@ class PyOcdBackend:
                     "custom_flm_paths": custom_flm_paths,
                     "custom_flm_digests": custom_flm_digests,
                     "custom_flm_regions": custom_flm_regions,
+                    "custom_flm_workspaces": custom_flm_workspaces,
                     "pack_flm_regions": pack_flm_regions,
                     "custom_flm_ram_start": custom_flm_ram_start,
                     "custom_flm_ram_size": custom_flm_ram_size,
@@ -2477,7 +2545,7 @@ class PyOcdBackend:
             except Exception as exc:
                 raise self._mapped_error(exc, FlashErrorCode.ERASE_FAIL) from None
 
-    def erase_sectors(self, addresses: Any) -> None:
+    def erase_sectors(self, addresses: Any, *, expected_ranges: Tuple[Tuple[int, int], ...] = ()) -> None:
         with self._lock:
             session = self._require_session()
             self._erased_ranges = ()
@@ -2489,6 +2557,9 @@ class PyOcdBackend:
                         session.target, address, pname=pname).flash.get_sector_info(address).size)
                     for address in unique
                 )
+                if expected_ranges and ranges != expected_ranges:
+                    raise FlashError(FlashErrorCode.IMAGE_OUT_OF_RANGE,
+                                     "实际擦除扇区与镜像预检不符 / Live sector geometry differs from image inspection")
                 self._prepare_algorithm_execution(session.target, ranges)
                 factory, mode = self._eraser(erase_mode="SECTOR")
                 with self._flash_interrupt_guard(session.target):
@@ -2545,8 +2616,8 @@ class PyOcdBackend:
                     )
                 binary = None
                 if self._flash_profile is not None:
-                    if image.format.lower() not in {"bin", "hex"}:
-                        raise FlashError(FlashErrorCode.FILE_FORMAT_ERROR, "Flash profile requires a BIN or HEX image")
+                    if image.format.lower() not in {"bin", "hex", *ELF_FORMATS}:
+                        raise FlashError(FlashErrorCode.FILE_FORMAT_ERROR, "Flash profile requires a BIN, HEX or ELF image")
                     if image.format.lower() == "bin":
                         if type(image.base_address) is not int or image.base_address < 0:
                             raise FlashError(FlashErrorCode.BIN_ADDRESS_MISSING, "BIN requires an explicit base address")
@@ -2559,7 +2630,7 @@ class PyOcdBackend:
                             raise FlashError(FlashErrorCode.FILE_FORMAT_ERROR, "BIN snapshot differs from its inspection")
                 hex_data = (
                     self._decode_hex_image(image)
-                    if image.format.lower() == "hex" else None
+                    if image.format.lower() in ("hex", *ELF_FORMATS) else None
                 )
                 factory = self._programmer_factory
                 if factory is None:
@@ -2693,7 +2764,15 @@ class PyOcdBackend:
             return
         if self._algorithm_reset_done:
             return
-        dual_h7 = uses_cm7_flash((self._connection_arguments or {}).get("target", ""))
+        from mklink import rp2350
+        part = (self._connection_arguments or {}).get("target", "")
+        if rp2350.requested(part):
+            try:
+                rp2350.read_pyocd_identity(target)
+            except Exception as exc:
+                raise FlashError(FlashErrorCode.CONNECT_FAIL,
+                                 f"RP2350 identity check failed before Flash preparation: {exc}") from exc
+        dual_h7 = uses_cm7_flash(part)
         if dual_h7:
             bind_cm7(target)
             secondary_core(target)
@@ -2726,7 +2805,8 @@ class PyOcdBackend:
 
     def _prepare_profile_flash(self, target: Any, *, destructive=False) -> None:
         """Confirm the live profile core without changing debug grants or MPU/cache settings."""
-        from .flash_thread import acquire_flash_thread
+        from .flash_thread import acquire_flash_thread, confirm_invalid_state_fault
+        from .profile_reset import system_reset_handler
 
         allow_resume = self._profile_started_running
         self._profile_started_running = False
@@ -2744,12 +2824,32 @@ class PyOcdBackend:
             details = exc.details or {}
             if details.get("reason") == "flash_thread_context" and destructive:
                 ipsr = details["ipsr"]
-                valid_context = (ipsr in (0, 11, 14, 15) or 16 <= ipsr <= 255) and (
-                    details["xpsr"] & (1 << 24) and not details["control"] & ~7)
-                if valid_context and self._flash_prepare_reset_allowed and not self._algorithm_reset_done:
+                # A partial image can boot straight into HardFault. Never resume
+                # that handler or launch an FLM in it. Only the selected S32K3
+                # reset catch can establish a fresh, verified Thread context.
+                hardfault = ipsr == 3 and system_reset_handler(
+                    profile.online_system_reset, profile.name, ap) is not None
+                authorized = self._flash_prepare_reset_allowed and not self._algorithm_reset_done
+                thumb = bool(details["xpsr"] & (1 << 24))
+                valid_control = not (details["control"] & ~7)
+                can_reset = (hardfault or ipsr in (0, 11, 14, 15) or 16 <= ipsr <= 255) and thumb and valid_control
+                if hardfault and not thumb and valid_control and authorized:
+                    # T is required for execution, not for an independently verified
+                    # system reset. Never edit xPSR or run the fault handler.
+                    can_reset = confirm_invalid_state_fault(core, details)
+                    if not can_reset:
+                        raise FlashError(exc.code, f"{profile.name}: T=0，未确认 HardFault 与 INVSTATE，"
+                                         "未复位或擦写。", {**evidence, **details}) from exc
+                if can_reset and authorized:
                     self._catch_profile_flash_reset({**evidence, **details})
                     return
-                if valid_context:
+                if hardfault and valid_control:
+                    hint = ("本次作业已开始，未自动复位或重试。请先核对烧录记录。"
+                            if self._algorithm_reset_done else
+                            "请确认目标允许复位，在在线作业中勾选擦除和复位，选择软件复位或已接线的硬件复位。")
+                    raise FlashError(exc.code, f"{profile.name}: HardFault (IPSR=3)。{hint}",
+                                     {**evidence, **details}) from exc
+                if can_reset:
                     raise FlashError(exc.code, f"{profile.name}: IPSR={ipsr}, CONTROL=0x{details['control']:X}. "
                                      "请在在线作业中勾选复位，选择软件或硬件复位，或将目标停在特权 Thread/MSP 后重试。",
                                      {**evidence, **details}) from exc
@@ -2811,7 +2911,8 @@ class PyOcdBackend:
     def _check_profile_workspace(self, target, flash):
         key = id(flash)
         if key not in self._profile_flash_hooks:
-            uninstall, has_sync = install_flash_launch_checks(target, self._profile_core, flash)
+            uninstall, has_sync = install_flash_launch_checks(
+                target, self._profile_core, flash, profile=self._flash_profile.name)
             if uninstall is not None:
                 self._profile_flash_hooks[key] = uninstall, has_sync
         _, has_sync = self._profile_flash_hooks.get(key, (None, False))
@@ -3123,7 +3224,14 @@ class PyOcdBackend:
                                 )
                         self._py32f030_unlock_transition_pending = False
                     return
-                if dual_h7 and mode in {"default", "software", "system"}:
+                from mklink import rp2350
+                if (rp2350.requested((self._connection_arguments or {}).get("target"))
+                        and mode in {"default", "software", "system"}):
+                    # A second reset or a resume on error can restart a stale
+                    # core or a RAM algorithm. Only inspect state after the pulse.
+                    session.options["resume_on_disconnect"] = False
+                    rp2350.reset_pyocd(session.target)
+                elif dual_h7 and mode in {"default", "software", "system"}:
                     Target = import_pyocd_attr("pyocd.core.target", "Target")
                     session.target.reset(Target.ResetType.SYSTEM)
                 elif mode == "default":
@@ -3132,7 +3240,9 @@ class PyOcdBackend:
                     Target = import_pyocd_attr("pyocd.core.target", "Target")
                     reset_types = {
                         "hardware": Target.ResetType.HARDWARE,
-                        "software": Target.ResetType.DEFAULT,
+                        # A Pack's default sequence can drive nRESET. Explicit
+                        # software reset must stay on the SWD AIRCR path.
+                        "software": Target.ResetType.SYSRESETREQ,
                         "core": Target.ResetType.CORE,
                         "system": Target.ResetType.SYSTEM,
                     }
@@ -3410,7 +3520,10 @@ class PyOcdBackend:
     def _decode_hex_image(
         image: ImageInspection,
     ) -> Tuple[Tuple[ImageSegment, bytes], ...]:
-        segments, data = ImageInspector.decode_hex(Path(image.file_path))
+        if image.format.lower() in ELF_FORMATS:
+            segments, data = decode_elf(image.file_path, hpm=False)
+        else:
+            segments, data = ImageInspector.decode_hex(Path(image.file_path))
         if (
             segments != image.segments
             or segments[0].start != image.start
@@ -3418,7 +3531,7 @@ class PyOcdBackend:
         ):
             raise FlashError(
                 FlashErrorCode.FILE_FORMAT_ERROR,
-                "HEX image data does not match its inspection",
+                "Addressed image data does not match its inspection",
             )
         return data
 
@@ -3487,6 +3600,13 @@ class PyOcdBackend:
                 flash = getattr(region, "flash", None)
                 get_sector_info = getattr(flash, "get_sector_info", None)
                 if not callable(get_sector_info):
+                    if flash is None and getattr(region, "flm", None) is not None:
+                        raise FlashError(
+                            FlashErrorCode.TARGET_NOT_SUPPORTED,
+                            f"{getattr(target, 'part_number', 'target')} {getattr(region, 'name', 'FLM')} "
+                            f"0x{int(region.start):08X}: FLM 初始化失败，请核对算法 RAM 起始地址、容量和默认 RAM。"
+                            " Flash algorithm unavailable, check the FLM RAM workspace before erasing.",
+                        )
                     raise FlashError(
                         FlashErrorCode.TARGET_NOT_SUPPORTED,
                         "target does not expose reliable sector geometry",

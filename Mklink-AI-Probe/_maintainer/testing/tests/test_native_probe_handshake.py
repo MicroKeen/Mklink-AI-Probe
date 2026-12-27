@@ -130,6 +130,8 @@ class ProbeSerial:
                        0x26: getattr(self, 'led_reply', b'\0\x64'),
                        0x1c: getattr(self, 'job_result', b'\0' + struct.pack('<III', 0xffffffff, 0, 0)),
                        0x10: self.target_status, 0x13: b'\0', 0x15: getattr(self, 'reset_reply', b'\0'),
+                       0x16: getattr(self, 'mem_reply', b'\x05'),
+                       0x1D: getattr(self, 'system_reply', b'\x01'),
                        0x19: self.dp_identity}[op]
             reply = packet(op | 0x80, self.epoch, rid, payload)
             if op == self.silent_op:
@@ -560,6 +562,34 @@ def test_sdk_single_hello_promotes_to_claim_and_verifies_first_clock(cold_probe,
         assert link.writes.count(b'cmd.set_swd_clock(10000000)\n') == 1
     finally:
         device.close()
+
+
+@pytest.mark.parametrize('major', [3, 4])
+def test_rp2350_implicit_chip_match_on_the_original_usb_connection(cold_probe, monkeypatch, major):
+    from mklink.device import Device
+    from mklink.rp2350 import RESET_PROFILE
+    bridge, link = cold_probe
+    link.hello = struct.pack('<IHH', 0x7ffff, 256, 1)
+    link.info = b'\0' + struct.pack('<8BI3B', 1, major - 2, major, 8, 5, 2, 1, 0, 0x1083ff, 0, 0, 0)
+    link.dp_identity = b'\0' + struct.pack('<II', 0x4c013477, 0)
+    link.target_status = b'\0' + struct.pack('<I', 0x4c013477) + bytes(11) + b'\x01'
+    link.mem_reply = b'\0' + struct.pack('<I', 0x20004927)
+    link.system_reply = b'\0' + struct.pack('<II', 0x20004927, 0x80000)
+    device = Device(port='TEST_NATIVE_USB', initialize_target_now=False)
+    monkeypatch.setattr('mklink.project_config.load_config', lambda _: {})
+    monkeypatch.setattr('mklink.transport_factory.create_bridge', lambda _: bridge)
+    monkeypatch.setattr(device, '_hold_hil_lock', lambda *_: None)
+    try:
+        device._connect(apply_configured_clock=False)
+        assert bridge.live_connection_token
+        assert bridge._swd_reset_identity == (bridge.live_connection_token, 0x4c013477)
+        device.reset()
+        assert [op for op, _, _ in link.frames if op in (0x19, 0x16, 0x15, 0x1D)] == [0x19, 0x16, 0x1D]
+        assert link.frames[-1][2] == bridge._mux.nonce + RESET_PROFILE
+        assert not any(b'reset_target' in cmd for cmd in link.writes)
+    finally:
+        device.close()
+    assert bridge._swd_reset_identity is None
 
 
 @pytest.mark.parametrize('delivery', ['delayed', 'coalesced'])

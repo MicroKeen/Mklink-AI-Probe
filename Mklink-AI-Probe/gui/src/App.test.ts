@@ -95,9 +95,9 @@ describe('App version footer', () => {
     const wrapper = mountApp()
 
     expect(wrapper.get('.app-title').text()).toBe('MKLink')
-    expect(wrapper.findAll('.nav-tab').map(tab => tab.text())).toEqual(['配置', '仪表盘', '在线烧录', '脱机烧录', '远程服务'])
+    expect(wrapper.findAll('.nav-tab').map(tab => tab.text())).toEqual(['配置', '仪表盘', '在线烧录', '脱机烧录', '远程协助'])
     await wrapper.get('[data-testid="global-language-toggle"]').trigger('click')
-    expect(wrapper.findAll('.nav-tab').map(tab => tab.text())).toEqual(['Config', 'Dashboard', 'Online Flash', 'Offline Flash', 'Remote Service'])
+    expect(wrapper.findAll('.nav-tab').map(tab => tab.text())).toEqual(['Config', 'Dashboard', 'Online Flash', 'Offline Flash', 'Remote Assistance'])
     expect(wrapper.get('[data-testid="global-language-toggle"]').text()).toContain('中文')
     wrapper.unmount()
   })
@@ -125,7 +125,7 @@ describe('App version footer', () => {
     nativeRuntime.value = false
     const wrapper = mountApp()
 
-    expect(wrapper.findAll('.nav-tab').map(tab => tab.text())).toContain('远程服务')
+    expect(wrapper.findAll('.nav-tab').map(tab => tab.text())).toContain('远程协助')
     wrapper.unmount()
   })
 

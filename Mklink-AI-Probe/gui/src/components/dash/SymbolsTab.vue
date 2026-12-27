@@ -45,14 +45,17 @@
         </button>
       </div>
 
+      <SymbolSearchPager :search="search" />
       <div class="sym-summary">
         <span>{{ tr(`第 ${catalog.generation.value} 代`, `Generation ${catalog.generation.value}`) }}</span>
         <span>{{ rows.length }} {{ tr('个节点', 'nodes') }}</span>
         <span v-if="catalog.stale.value" class="stale-label">{{ tr('AXF 已变化', 'AXF changed') }}</span>
       </div>
       <div v-if="catalog.loading.value" class="sym-empty">{{ tr('正在加载符号表...', 'Loading symbols...') }}</div>
-      <div v-else-if="rows.length" class="sym-results">
-        <template v-for="row in rows" :key="row.node.key">
+      <SymbolBrowseWindow v-else-if="rows.length" v-slot="{ visible, offset }"
+        :rows="rows" :generation="catalog.generation.value" :query="query">
+      <div :key="offset" class="sym-results">
+        <template v-for="row in visible" :key="row.node.key">
           <button
             v-if="row.node.kind === 'branch' || row.node.kind === 'range'"
             class="sym-item sym-branch"
@@ -95,6 +98,10 @@
           </div>
         </template>
       </div>
+      </SymbolBrowseWindow>
+      <div v-else-if="search.busy.value || search.hasNext.value" class="sym-empty">
+        {{ search.busy.value ? tr('正在搜索…', 'Searching…') : tr('本页无匹配，请继续下一页', 'No matches on this page. Continue to the next page.') }}
+      </div>
       <div v-else class="sym-empty">
         {{ query ? tr('无匹配变量', 'No matching variables') : tr('当前 AXF 中没有可运行时读取的变量', 'The current AXF has no runtime-readable variables') }}
       </div>
@@ -124,12 +131,15 @@ import { IS_REMOTE } from '../../lib/runtimeEndpoint'
 import { computed, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
 import { ChevronDown, ChevronRight, LoaderCircle } from '@lucide/vue'
 import { useSymbolsApi } from '../../composables/useDashboard'
+import SymbolSearchPager from './SymbolSearchPager.vue'
+import SymbolBrowseWindow from './SymbolBrowseWindow.vue'
+import { useSymbolSearch } from '../../composables/useSymbolSearch'
 import { useSymbolCatalog } from '../../composables/useSymbolCatalog'
 import { useToast } from '../../composables/useToast'
 import { useDashboardSetup } from '../../composables/useDashboardSetup'
 import { buildBrowseTree, buildSymbolTree, visibleSymbolRows } from '../../lib/symbolTree'
 import type { SymbolTreeNode } from '../../lib/symbolTree'
-import type { SymbolDescriptor, SymbolTypeInfo } from '../../types/mklink'
+import type { SymbolTypeInfo } from '../../types/mklink'
 import { tr } from '../../composables/useLanguage'
 import SetupHint from './SetupHint.vue'
 
@@ -156,8 +166,8 @@ const {
 const query = ref('')
 const selectedType = ref<SymbolTypeInfo | null>(null)
 const expanded = shallowRef(new Set<string>())
-const searchItems = shallowRef<SymbolDescriptor[]>([])
-let searchRequest = 0
+const search = useSymbolSearch(query, catalog, message => toast.error(message))
+const searchItems = search.items
 
 const tree = computed(() => query.value.trim()
   ? buildSymbolTree(searchItems.value, catalog.containers.value)
@@ -170,7 +180,7 @@ const rows = computed(() => visibleSymbolRows(tree.value, {
 }))
 
 async function loadCatalog(): Promise<void> {
-  if (!props.deviceConnected || !props.symbolLoaded) return
+  if (!props.symbolLoaded) return
   try {
     await catalog.ensureLoaded()
     await catalog.refreshStatus().catch(() => undefined)
@@ -234,7 +244,7 @@ let statusTimer: ReturnType<typeof setInterval> | undefined
 let statusBusy = false
 let disposed = false
 async function refreshSourceStatus(): Promise<void> {
-  if (disposed || statusBusy || !props.deviceConnected || !props.symbolLoaded) return
+  if (disposed || statusBusy || !props.symbolLoaded) return
   statusBusy = true
   try {
     const generation = catalog.generation.value
@@ -242,13 +252,6 @@ async function refreshSourceStatus(): Promise<void> {
     if (disposed || generation === catalog.generation.value) return
     selectedType.value = null
     expanded.value = new Set()
-    const requestId = ++searchRequest
-    const key = query.value.trim()
-    searchItems.value = []
-    if (key) {
-      const items = await catalog.searchSymbols(key)
-      if (!disposed && requestId === searchRequest) searchItems.value = items
-    }
   } catch {
     // Connection/parse failures are surfaced by the dashboard and catalog.
   } finally {
@@ -261,28 +264,13 @@ onMounted(() => {
 })
 onUnmounted(() => {
   disposed = true
-  searchRequest += 1
   clearInterval(statusTimer)
 })
 watch(() => props.deviceConnected, connected => {
   if (connected && props.symbolLoaded) void loadCatalog()
 })
 watch(() => props.symbolLoaded, loaded => {
-  if (loaded && props.deviceConnected) void loadCatalog()
-})
-watch([query, catalog.generation], ([value]) => {
-  const key = value.trim()
-  if (!key) {
-    searchItems.value = []
-    searchRequest += 1
-    return
-  }
-  const requestId = ++searchRequest
-  void catalog.searchSymbols(key).then(items => {
-    if (requestId === searchRequest) searchItems.value = items
-  }).catch(cause => {
-    if (requestId === searchRequest) toast.error(cause instanceof Error ? cause.message : String(cause))
-  })
+  if (loaded) void loadCatalog()
 })
 </script>
 

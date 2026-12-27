@@ -6,13 +6,16 @@ import { sharedRuntime } from '../../composables/useBackendHealth'
 
 export type ConfigSection = 'local' | 'files' | 'firmware' | 'runtime'
 
-defineProps<{ modelValue: ConfigSection }>()
+const props = defineProps<{ modelValue: ConfigSection; remote?: boolean }>()
 
 const emit = defineEmits<{
   (event: 'update:modelValue', value: ConfigSection): void
 }>()
 
-const sections = computed(() => [
+const sections = computed(() => props.remote ? [
+  { id: 'local' as const, label: tr('连接配置', 'Connection'), icon: Cable },
+  { id: 'runtime' as const, label: tr('后台设置', 'Backend settings'), icon: Server },
+] : [
   { id: 'local' as const, label: tr('本地设备', 'Local Device'), icon: Cable },
   { id: 'files' as const, label: tr('文件来源', 'File Sources'), icon: FileCode },
   { id: 'firmware' as const, label: tr('固件升级', 'Firmware Update'), icon: Upload },

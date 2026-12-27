@@ -1,4 +1,4 @@
-"""Safe inspection and preview of BIN and Intel HEX firmware images."""
+"""Safe inspection and preview of BIN, Intel HEX and ELF firmware images."""
 
 from __future__ import annotations
 
@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import BinaryIO, Callable, Dict, Iterable, Iterator, Optional, Set, Tuple, Union
 
+from .elf_image import ELF_FORMATS, decode_elf
 from .errors import FlashError, FlashErrorCode
 from .models import ImageInspection, ImageSegment, MemoryRegion
 
@@ -108,10 +109,10 @@ class ImageInspector:
         file_path: Union[Path, str],
         memory_regions: Iterable[MemoryRegion],
         base_address: Optional[int] = None,
-        *, require_flash_coverage: bool = True,
+        *, require_flash_coverage: bool = True, hpm: Optional[bool] = None,
     ) -> ImageInspection:
         with self._operation():
-            return self._inspect(file_path, memory_regions, base_address, require_flash_coverage)
+            return self._inspect(file_path, memory_regions, base_address, require_flash_coverage, hpm)
 
     def _inspect(
         self,
@@ -119,6 +120,7 @@ class ImageInspector:
         memory_regions: Iterable[MemoryRegion],
         base_address: Optional[int],
         require_flash_coverage: bool,
+        hpm: Optional[bool],
     ) -> ImageInspection:
         source_path = self._validated_source_path(file_path)
         try:
@@ -154,6 +156,12 @@ class ImageInspector:
                         "BIN firmware address range overflows",
                     )
                 segments = (ImageSegment(base_address, end),)
+            elif image_format in ELF_FORMATS:
+                segments, hex_segments = decode_elf(
+                    snapshot_path, hpm=hpm, max_decoded_size=self._max_hex_decoded_size,
+                    max_segments=self._max_hex_segments,
+                )
+                base_address = None
             else:
                 segments, hex_segments = self._parse_hex(snapshot_path)
                 base_address = None
@@ -367,10 +375,10 @@ class ImageInspector:
         if not isinstance(file_path, (Path, str)):
             raise TypeError("file_path must be a path or string")
         path = Path(file_path).expanduser().resolve()
-        if path.suffix.lower() not in (".bin", ".hex"):
+        if path.suffix.lower() not in (".bin", ".hex", ".elf", ".axf"):
             raise FlashError(
                 FlashErrorCode.FILE_FORMAT_ERROR,
-                "firmware file must use a .bin or .hex extension",
+                "firmware file must use a .bin, .hex, .elf or .axf extension",
             )
         return path
 

@@ -30,11 +30,22 @@ MCP_ALIASES = {
     'superwatch': ' '.join('superwatch_' + action for action in ('status items values snapshot snapshot_select snapshot_clear add remove sampling start stop pause resume interval write recording_start recording_stop recording_status recording_export profile profile_save workspace workspace_save pins pins_save').split()),
     'systemview': ' '.join('systemview_' + action for action in 'status history start stop pause resume'.split()),
 }
-# These wrappers use the authenticated settings API directly. A custom panel
+# These wrappers use authenticated runtime APIs directly. A custom panel
 # can only call its own registry, so report the actual route for each wrapper.
 MCP_HTTP_ROUTES = {
     'probe_led_brightness': 'POST /api/runtime/control/led-brightness/{action}',
     'probe_startup_config': 'POST /api/runtime/control/startup-config/{action}',
+    'remote_relay_connect': 'GET /_runtime/relay/endpoint/{session_id}',
+}
+# Control calls revalidate that same session before using its Site Agent socket.
+MCP_RELAY_RPC = {
+    'remote_status': 'agent.status',
+    'remote_connect': 'agent.connect',
+    'remote_capabilities': 'system.handshake',
+    'remote_call': 'operation_schema',
+    'remote_upload': 'transfer.open/chunk/finalize/abort',
+    'remote_flash': 'transfer.upload + flash.program',
+    'remote_write_memory': 'memory.write',
 }
 CLI_ALIASES = {
     'target-profiles': 'target_profile_catalog',
@@ -131,7 +142,10 @@ def inventory(project):
     collect(app)
     mcp = {}
     for name in sorted(mcp_schemas):
-        if name in MCP_HTTP_ROUTES:
+        if name in MCP_RELAY_RPC:
+            assert 'site' in mcp_schemas[name]['properties']
+            mcp[name] = {'mode': 'relay-rpc', 'target': MCP_RELAY_RPC[name]}
+        elif name in MCP_HTTP_ROUTES:
             route = MCP_HTTP_ROUTES[name]
             assert route in http, (name, route)
             mcp[name] = {'mode': 'runtime-http', 'target': route}
@@ -140,6 +154,7 @@ def inventory(project):
             assert set(target.split()) <= names, (name, target)
             mcp[name] = target
     assert MCP_HTTP_ROUTES.keys() <= mcp_schemas.keys()
+    assert MCP_RELAY_RPC.keys() <= mcp_schemas.keys()
     return {'shared_count': len(CAPABILITIES), 'catalog': catalog, 'mcp': mcp, 'mcp_schemas': mcp_schemas, 'cli': cli, 'http': http}
 
 
@@ -150,7 +165,8 @@ def markdown(data):
              '生成的 `inventory.json` 同时保留 MCP 参数 schema 和 CLI 参数/choices，便于检查同一命令下的动作分支。命名布局的 HTTP 存储端点归为 protocol，对应的页面操作为 layout.save、layout.search、layout.load。映射列是业务能力对应关系，包装工具的参数必须按原入口转换，不能原样互换。', '',
              f"共享调用 {data['shared_count']}；灵活面板直接操作 {len(data['catalog'])}；MCP 工具 {len(data['mcp'])}；CLI 命令节点（含分组、别名及 remote 子命令）{len(data['cli'])}；HTTP 操作 {len(data['http'])}。", '',
              '`panel`：能力面板选择后执行，原校验/确认/任务边界不变。`agent-cli`：灵活面板 Agent 请求交给当前会话，使用原 CLI 并回复结果，尚不是可绑定的直接按钮。',
-             '`runtime-http` 表示 MCP 通过共享后台设置接口执行，具体动作及参数见对应的 MCP schema。',
+             '`runtime-http` 表示 MCP 直接调用共享后台的认证接口。远程协助由现场确认后，通过工程师窗口的会话 ID 接入。',
+             '`relay-rpc` 表示经工程师本机已授权的指定中继会话调用现场 Site Agent。高风险操作仍需明确确认。',
              '`original-ui`：文件上传、下载、流及兼容业务入口仍在原页面，通过 gui_control 导航/原控件使用；未宣称均已成为独立子面板。`protocol`：认证、会话、代理、静态资源和控制协议，不作为任意 URL 代理开放。', '',
              '## 灵活面板直接操作', '', '| 名称 | 方法与原入口 | 验证层级 |', '| --- | --- | --- |']
     for item in sorted(data['catalog'], key=lambda item: item['name']):

@@ -45,7 +45,7 @@ vi.mock('../../composables/useSymbolCatalog', () => ({
     refreshStatus: mocks.refreshStatus,
     reparse: mocks.reparse,
     loadBrowseChildren: mocks.loadBrowseChildren,
-    searchSymbols: mocks.searchSymbols,
+    searchSymbols: async (q: string) => ({ items: await mocks.searchSymbols(q), nextCursor: null }),
   }),
 }))
 
@@ -103,6 +103,27 @@ describe('SymbolsTab', () => {
     })
   })
 
+  it('bounds large browse lists, reaches the last node and resets the page for new symbols', async () => {
+    const sample = mocks.browseRoots.value[1]
+    mocks.browseRoots.value = Array.from({ length: 1030 }, (_, i) => {
+      const key = 'gain' + i
+      return { ...sample, key, path: key, label: key, descriptor: { ...sample.descriptor, path: key } }
+    })
+    const wrapper = mount(SymbolsTab, { props: { deviceConnected: true, symbolLoaded: true } })
+    await flushPromises()
+    expect(wrapper.findAll('[data-symbol]')).toHaveLength(256)
+    const controls = wrapper.findAll('.browse-pages button')
+    await controls[2]!.trigger('click')
+    expect(wrapper.find('[data-symbol="gain256"]').exists()).toBe(true)
+    await controls[3]!.trigger('click')
+    expect(wrapper.find('[data-symbol="gain1029"]').exists()).toBe(true)
+    expect(wrapper.findAll('[data-symbol]')).toHaveLength(6)
+    mocks.generation.value++
+    await flushPromises()
+    expect(wrapper.find('[data-symbol="gain0"]').exists()).toBe(true)
+    wrapper.unmount()
+  })
+
   it('does not duplicate a missing symbol hint after translating the backend error', async () => {
     mocks.ensureLoaded.mockRejectedValueOnce(Object.assign(new Error('尚未加载变量信息。'), { detail: 'No DWARF info loaded (need AXF/ELF)' }))
     const wrapper = mount(SymbolsTab, { props: { deviceConnected: true } })
@@ -155,6 +176,7 @@ describe('SymbolsTab', () => {
   it('filters the loaded catalog locally', async () => {
     const wrapper = mount(SymbolsTab, { props: { deviceConnected: true } })
     await wrapper.get('[data-testid="symbol-search"]').setValue('target')
+    await flushPromises()
 
     expect(wrapper.get('[data-symbol="controller.target"]').exists()).toBe(true)
     expect(wrapper.text()).not.toContain('gain')

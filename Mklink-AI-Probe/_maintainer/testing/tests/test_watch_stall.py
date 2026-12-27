@@ -186,14 +186,14 @@ def test_required_failure_or_disconnect_propagates(monkeypatch, native_reads, at
     assert not state.pending and not state.events
 
 
-@pytest.mark.parametrize('op', [0x32, 0x33, 0x36, 0x31, 0x34, 0x20, 2])
+@pytest.mark.parametrize('op', [0x32, 0x33, 0x36, 0x37, 0x31, 0x34, 0x20, 2])
 def test_only_watch_start_prepares_before_delivery(op):
     t, calls = peer()
     t.handshake()
     calls.clear()
     t._prepare_watch = lambda: calls.append('prepare')
     t.request(op, bytes(16))
-    if op in (0x32, 0x33, 0x36):
+    if op in (0x32, 0x33, 0x36, 0x37):
         assert calls.pop(0) == 'prepare'
     assert len(calls) == 1 and calls[0][0] == op
 

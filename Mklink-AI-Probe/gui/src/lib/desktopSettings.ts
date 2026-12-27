@@ -20,6 +20,7 @@ export interface DesktopSettings {
   symbolPath: string
   symbolDisplayPath?: string
   rttAddress: string
+  rttRevision?: string
   rttEncoding: RttEncoding
   rttHiddenChannels?: number[]
   systemviewChannel?: number
@@ -115,6 +116,7 @@ function normalize(value: unknown): DesktopSettings {
     symbolPath: typeof value.symbolPath === 'string' ? value.symbolPath : '',
     symbolDisplayPath: typeof value.symbolDisplayPath === 'string' ? value.symbolDisplayPath : '',
     rttAddress: isRttAddress(value.rttAddress) ? value.rttAddress : '',
+    ...(typeof value.rttRevision === 'string' ? { rttRevision: value.rttRevision } : {}),
     rttEncoding: isRttEncoding(value.rttEncoding) ? value.rttEncoding : 'utf-8',
     ...(typeof value.systemviewChannel === 'number' && Number.isInteger(value.systemviewChannel)
       && value.systemviewChannel >= 0 && value.systemviewChannel < 8

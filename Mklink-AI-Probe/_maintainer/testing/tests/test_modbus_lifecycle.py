@@ -393,7 +393,7 @@ def test_incomplete_poll_response_is_an_error(client_factory, monkeypatch):
 
 
 def test_modbus_explicit_open_uses_finite_write_timeout_and_real_rtu_codec(monkeypatch, tmp_path):
-    from mklink.modbus._client import ModbusClient
+    from mklink.modbus._client import ModbusClient, ModbusError
     from mklink.modbus._session import modbus_crc16
     monkeypatch.setenv('MKLINK_LOCK_DIR', str(tmp_path))
     monkeypatch.setattr('serial.tools.list_ports.comports', lambda: [])
@@ -425,9 +425,175 @@ def test_modbus_explicit_open_uses_finite_write_timeout_and_real_rtu_codec(monke
         assert client.read_holding_registers(0, 1, 1) == [42]
         assert len(wire.writes) == 1
         assert wire.writes[0][:6] == bytes.fromhex('01 03 00 00 00 01')
+        # The transaction layer may time out after receiving a partial frame,
+        # without calling recv() again. A write still gets just one attempt.
+        tx = client.raw_client.transaction
+        tx.retries = 1
+        with monkeypatch.context() as patch:
+            def expire(*args):
+                raise TimeoutError
+            patch.setattr(tx, 'sync_get_response', expire)
+            with pytest.raises(ModbusError, match='result unknown, do not retry'):
+                client.write_register(0, 42, 1)
+        assert tx.retries == 1
+        assert client.read_holding_registers(0, 1, 1) == [42]
+        assert [frame[1] for frame in wire.writes] == [3, 6, 3]
     finally:
         client.close()
     assert not wire.is_open
+
+
+@pytest.mark.parametrize("retries", [0, 1])
+@pytest.mark.parametrize("traffic", ["noise", "silence", "echo"])
+def test_unrelated_uart_traffic_cannot_extend_rtu_response_deadline(monkeypatch, tmp_path, retries, traffic):
+    from pymodbus.exceptions import ModbusIOException
+    from mklink.modbus._client import ModbusClient, ModbusError
+    from mklink.modbus._session import modbus_crc16
+
+    monkeypatch.setenv('MKLINK_LOCK_DIR', str(tmp_path))
+    monkeypatch.setattr('serial.tools.list_ports.comports', lambda: [])
+
+    class BusyWire:
+        is_open = True
+        writes = 0
+        reply = False
+        pending = b''
+
+        @property
+        def in_waiting(self):
+            return len(self.pending)
+
+        def write(self, data):
+            self.writes += 1
+            self.start = time.monotonic()
+            self.pending = bytes(data) if traffic == "echo" else b""
+            if self.reply:
+                payload = bytes.fromhex('01 03 02 00 2A')
+                self.pending += payload + modbus_crc16(payload).to_bytes(2, 'little')
+            elif traffic == "noise":
+                self.pending = b'x'
+            return len(data)
+
+        def read(self, count):
+            if not self.reply:
+                assert time.monotonic() - self.start < 1, 'serial noise kept the request alive'
+            data = self.pending[:count]
+            if self.reply or traffic != "noise":
+                self.pending = self.pending[count:]
+            return data
+
+        def close(self):
+            self.is_open = False
+
+    wire = BusyWire()
+    monkeypatch.setattr('serial.serial_for_url', lambda *a, **k: wire)
+    client = ModbusClient('TEST', timeout=.05, retries=retries, baudrate=115200,
+                          handle_local_echo=traffic == "echo")
+    assert client.open()
+    try:
+        with pytest.raises(ModbusIOException, match='No response received'):
+            client.read_holding_registers(0, 1, 1)
+        assert wire.writes == retries + 1
+        assert wire.is_open and client.raw_client.socket is wire
+        wire.reply = True
+        assert client.read_holding_registers(0, 1, 1) == [42]
+        assert wire.writes == retries + 2
+        wire.reply = False
+        with pytest.raises(ModbusError, match='write response timed out; result unknown'):
+            client.write_register(0, 42, 1)
+        assert wire.writes == retries + 3
+        assert client.raw_client.transaction.retries == retries
+        assert wire.is_open and client.raw_client.socket is wire
+        wire.reply = True
+        assert client.read_holding_registers(0, 1, 1) == [42]
+        assert wire.writes == retries + 4
+    finally:
+        client.close()
+
+
+def test_write_empty_receive_before_local_deadline_is_not_replayed(monkeypatch):
+    from pymodbus.client import ModbusSerialClient
+    from mklink.modbus._client import ModbusClient, ModbusError
+
+    client = ModbusClient('TEST', timeout=5, retries=1)
+    raw = client.raw_client
+    sent = []
+    monkeypatch.setattr(raw, 'connect', lambda: True)
+    monkeypatch.setattr(ModbusSerialClient, 'send',
+                        lambda self, data, addr=None: sent.append(bytes(data)) or len(data))
+    monkeypatch.setattr(ModbusSerialClient, 'recv', lambda self, size: b'')
+    with pytest.raises(ModbusError, match='write response timed out; result unknown, do not retry'):
+        client.write_register(0, 42, 1)
+    assert len(sent) == 1
+    assert raw.transaction.retries == 1
+
+
+def test_shared_rtu_silence_keeps_port_but_unplug_is_not_a_missed_reply(monkeypatch, tmp_path):
+    from pymodbus.exceptions import ConnectionException, ModbusIOException
+    from mklink.remote.dashboards import ModbusStreamManager
+
+    monkeypatch.setenv('MKLINK_LOCK_DIR', str(tmp_path))
+    monkeypatch.setattr('serial.tools.list_ports.comports', lambda: [])
+
+    class Wire:
+        is_open = True
+        unplug = False
+        writes = 0
+        pending = b''
+
+        @property
+        def in_waiting(self):
+            if self.unplug and self.pending:
+                raise OSError("UART unplugged")
+            return len(self.pending)
+
+        def write(self, data):
+            self.writes += 1
+            self.pending = bytes(data)
+            return len(data)
+
+        def read(self, count):
+            data, self.pending = self.pending[:count], self.pending[count:]
+            return data
+
+        def close(self):
+            self.is_open = False
+
+    wire = Wire()
+    monkeypatch.setattr('serial.serial_for_url', lambda *a, **k: wire)
+    manager = ModbusStreamManager()
+    manager.start(dict(port='TEST', baudrate=115200, timeout=.05, retries=0,
+                       local_echo=True), slave=1, registers=[], interval=60)
+    try:
+        # Outlast the library's disconnect budget, including echo-only reads.
+        for _ in range(6):
+            with pytest.raises(ModbusIOException, match='No response received') as exc:
+                manager.transaction(3, 0, quantity=1)
+            assert 'CLOSING' not in str(exc.value)
+            assert manager.running and wire.is_open
+        wire.unplug = True
+        with pytest.raises((OSError, ConnectionException), match='unplugged|Connection'):
+            manager.transaction(3, 0, quantity=1)
+        assert wire.writes == 7
+    finally:
+        manager.stop()
+    assert not wire.is_open and not manager.worker_alive
+
+
+def test_rtu_caps_accumulated_noise_before_crc_search_and_trace():
+    from pymodbus.exceptions import ModbusIOException
+    from mklink.modbus._client import ModbusClient, ModbusError
+
+    seen = []
+    raw = ModbusClient('TEST', trace_packet=lambda tx, data: seen.append(data) or data).raw_client
+    trace = raw.transaction.trace_packet
+    assert trace(False, b'x' * 256) == b'x' * 256
+    with pytest.raises(ModbusError, match='No valid Modbus RTU response'):
+        trace(False, b'x' * 257)
+    raw._read_only = True
+    with pytest.raises(ModbusIOException, match='No valid Modbus RTU response'):
+        trace(False, b'x' * 257)
+    assert len(seen) == 1
 
 
 def test_disconnect_interrupts_silent_rtu_before_retry_and_releases_port(monkeypatch, tmp_path):

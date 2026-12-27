@@ -14,6 +14,11 @@ from pathlib import Path
 from typing import Any, Callable, Mapping
 
 
+# The metered transport serializes complete RPCs at 48 KiB/s. Keep each
+# base64 upload RPC below half a second so other channels can make progress.
+RELAY_UPLOAD_CHUNK_BYTES = 16 * 1024
+
+
 _SHA256_RE = re.compile(r"^[0-9a-fA-F]{64}$")
 _SAFE_NAME_RE = re.compile(r"^[^/\\\x00-\x1f]{1,255}$")
 _MANAGED_PART_RE = re.compile(r"^\.[0-9a-f]{32}\.part$")

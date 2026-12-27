@@ -119,8 +119,8 @@ describe('file picker', () => {
       multiple: false,
       excludeAcceptAllOption: true,
       types: [{
-        description: 'BIN / HEX',
-        accept: { 'application/octet-stream': ['.bin', '.hex'] },
+        description: 'BIN / HEX / ELF / AXF',
+        accept: { 'application/octet-stream': ['.bin', '.hex', '.elf', '.axf'] },
       }],
     })
   })

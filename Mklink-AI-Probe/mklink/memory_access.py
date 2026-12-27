@@ -35,6 +35,33 @@ def validate_memory_regions(regions):
     return pairs
 
 
+def prepare_memory_regions(regions):
+    """Translate SDK pairs to the bounded shared memory request."""
+    if not isinstance(regions, list) or any(not isinstance(pair, (tuple, list)) or len(pair) != 2 for pair in regions):
+        raise ValueError('regions must be a list of (address, size) pairs')
+    request = [{'address': address, 'size': size} for address, size in regions]
+    return request, validate_memory_regions(request)
+
+
+def decode_memory_regions(result, pairs):
+    """Check the full ordered response before returning any region to an SDK caller."""
+    entries = result['regions']
+    if (not isinstance(entries, list) or len(entries) != len(pairs)
+            or type(result['region_count']) is not int or result['region_count'] != len(pairs)
+            or type(result['total_bytes']) is not int or result['total_bytes'] != sum(size for _, size in pairs)):
+        raise ValueError('Invalid batch size')
+    payloads = []
+    for entry, (address, size) in zip(entries, pairs):
+        if (entry['address'] != f'0x{address:08X}' or type(entry['size']) is not int or entry['size'] != size
+                or not isinstance(entry['hex'], str) or len(entry['hex']) != size * 2):
+            raise ValueError('Invalid batch region')
+        data = bytes.fromhex(entry['hex'])
+        if len(data) != size:
+            raise ValueError('Incomplete batch region')
+        payloads.append(data)
+    return payloads
+
+
 def read_memory_regions(device, regions):
     """Use Device's existing range merging; reject incomplete results without replay.
 

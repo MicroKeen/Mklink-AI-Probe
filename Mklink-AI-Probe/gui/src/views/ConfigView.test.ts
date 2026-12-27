@@ -31,6 +31,7 @@ const mocks = vi.hoisted(() => {
       parseAxf: vi.fn(),
       findRtt: vi.fn(),
       uploadFileSource: vi.fn(),
+      trackUploadedSymbol: vi.fn(),
       probeFirmwareCheck: vi.fn(),
       upgradeProbeFirmware: vi.fn(),
       openExistingProbe: vi.fn(),
@@ -464,6 +465,7 @@ describe('ConfigView', () => {
   beforeEach(() => {
     sharedRuntime.value = false
     vi.clearAllMocks()
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, json: async () => ({}) })))
     mocks.api.parseAxf.mockReset()
     mocks.api.findRtt.mockReset()
     Object.assign(mocks.deviceStatus, {
@@ -513,7 +515,11 @@ describe('ConfigView', () => {
       lineEnding: '',
       sendHistory: [],
     })
-    mocks.saveDesktopSettings.mockImplementation((_storage: Storage, next: any) => ({ ...next }))
+    mocks.saveDesktopSettings.mockImplementation((_storage: Storage, next: any) => {
+      mocks.loadDesktopSettings.mockReturnValue({ ...next })
+      window.dispatchEvent(new CustomEvent('mklink:desktop-settings-changed'))
+      return { ...next }
+    })
     mocks.pickSymbolFile.mockResolvedValue(null)
     vi.spyOn(window, 'open').mockImplementation(() => null)
     vi.stubGlobal('confirm', vi.fn().mockReturnValue(true))
@@ -818,6 +824,7 @@ describe('ConfigView', () => {
     expect(wrapper.find('[data-testid="map-path"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="browse-map"]').exists()).toBe(false)
 
+    mocks.api.parseAxf.mockResolvedValueOnce({ loaded: true, axf_path: 'D:\\build\\next.elf' })
     mocks.pickSymbolFile.mockResolvedValueOnce('D:\\build\\next.elf')
     await wrapper.get('[data-testid="browse-symbol"]').trigger('click')
     await flushPromises()
@@ -845,8 +852,8 @@ describe('ConfigView', () => {
     await wrapper.get('[data-testid="parse-symbols"]').trigger('click')
     await flushPromises()
 
-    expect(mocks.api.parseAxf).toHaveBeenCalledWith('C:\\saved\\app.axf', undefined, false, undefined)
-    expect(mocks.refreshSymbolCatalog).toHaveBeenCalledWith(true)
+    expect(mocks.api.parseAxf).toHaveBeenCalledWith('C:\\saved\\app.axf', undefined, true, undefined)
+    expect(mocks.refreshSymbolCatalog).toHaveBeenCalledWith()
     expect(mocks.toastSuccess).toHaveBeenCalledWith(expect.stringContaining('3'))
   })
 
@@ -924,14 +931,6 @@ describe('ConfigView', () => {
     const wrapper = await mountView()
     await wrapper.get('[data-testid="config-section-files"]').trigger('click')
 
-    await wrapper.get('[data-testid="browse-symbol"]').trigger('click')
-    await flushPromises()
-
-    expect(mocks.api.uploadFileSource).toHaveBeenCalledWith('symbol', selected)
-    expect(wrapper.get<HTMLInputElement>('[data-testid="symbol-path"]').element.value)
-      .toBe('browser.axf')
-    expect(wrapper.get('[data-testid="symbol-path-validation"]').text()).toContain('文件快照')
-
     mocks.api.parseAxf.mockResolvedValueOnce({
       loaded: true,
       axf_path: 'C:\\Users\\test\\.mklink\\uploads\\file-sources\\uploaded.axf',
@@ -939,12 +938,59 @@ describe('ConfigView', () => {
       elf_backend: 'builtin',
       builtin_elf_version: '0.32',
     })
-    await wrapper.get('[data-testid="parse-symbols"]').trigger('click')
+    await wrapper.get('[data-testid="browse-symbol"]').trigger('click')
     await flushPromises()
+
+    expect(mocks.api.uploadFileSource).toHaveBeenCalledWith('symbol', selected, false)
+    expect(wrapper.get<HTMLInputElement>('[data-testid="symbol-path"]').element.value)
+      .toBe('browser.axf')
+    expect(wrapper.get('[data-testid="symbol-path-validation"]').text()).toContain('文件快照')
+
+    expect(mocks.api.trackUploadedSymbol).toHaveBeenCalledOnce()
+    expect(mocks.api.parseAxf).toHaveBeenCalledOnce()
     expect(mocks.api.parseAxf).toHaveBeenCalledWith(
       'C:\\Users\\test\\.mklink\\uploads\\file-sources\\uploaded.axf',
-      undefined, false, 'browser.axf',
+      undefined, true, 'browser.axf',
     )
+  })
+
+  it('follows a dashboard selection while mounted and reconnects using the same real path', async () => {
+    const wrapper = await mountView({ section: 'files' })
+    const path = 'D:/rebuild/customer.elf'
+    mocks.loadDesktopSettings.mockReturnValue({ symbolPath: path, symbolDisplayPath: 'new.elf', rttAddress: '' })
+    window.dispatchEvent(new CustomEvent('mklink:desktop-settings-changed'))
+    await nextTick()
+    expect(wrapper.get<HTMLInputElement>('[data-testid=symbol-path]').element.value).toBe('new.elf')
+    await wrapper.get('[data-testid=config-section-local]').trigger('click')
+    await wrapper.get('[data-testid=connect-local]').trigger('click')
+    expect(mocks.api.connectDevice).toHaveBeenCalledWith(expect.objectContaining({ axf: path }))
+    wrapper.unmount()
+  })
+
+  it('publishes only successfully loaded selections, including history and Enter', async () => {
+    const storage = new Map<string, string>()
+    vi.stubGlobal('localStorage', { getItem: (key: string) => storage.get(key) ?? null, setItem: (key: string, value: string) => storage.set(key, value) })
+    const wrapper = await mountView({ section: 'files' })
+    const path = 'E:/project/app.axf'
+    const input = wrapper.get<HTMLInputElement>('[data-testid=symbol-path]')
+    mocks.pickSymbolFile.mockResolvedValueOnce('E:/broken.axf')
+    mocks.api.parseAxf.mockRejectedValueOnce(new Error('busy'))
+    await wrapper.get('[data-testid=browse-symbol]').trigger('click')
+    await flushPromises()
+    expect(input.element.value).toBe('C:\\saved\\app.axf')
+    expect(mocks.saveDesktopSettings).not.toHaveBeenCalled()
+    await input.setValue(path)
+    expect(mocks.saveDesktopSettings).not.toHaveBeenCalled()
+    mocks.api.parseAxf.mockResolvedValueOnce({ loaded: true, axf_path: path })
+    await input.trigger('keydown', { key: 'Enter' })
+    await flushPromises()
+    expect(mocks.saveDesktopSettings).toHaveBeenCalledWith(window.localStorage, expect.objectContaining({ symbolPath: path }))
+    await input.trigger('click')
+    await wrapper.get('[data-history-path]').trigger('click')
+    await flushPromises()
+    expect(mocks.api.parseAxf).toHaveBeenCalledTimes(3)
+    wrapper.unmount()
+    vi.unstubAllGlobals()
   })
 
   it('shows the active builtin symbol parser', async () => {
@@ -970,8 +1016,8 @@ describe('ConfigView', () => {
     await wrapper.get('[data-testid="parse-symbols"]').trigger('click')
     await flushPromises()
 
-    expect(mocks.api.parseAxf).toHaveBeenCalledWith('C:\\saved\\app.axf', undefined, false, undefined)
-    expect(mocks.toastError).toHaveBeenCalledWith('符号目录刷新失败: catalog unavailable')
+    expect(mocks.api.parseAxf).toHaveBeenCalledWith('C:\\saved\\app.axf', undefined, true, undefined)
+    expect(mocks.toastError).toHaveBeenCalledWith(expect.stringMatching(/符号目录刷新失败.*catalog unavailable/))
     expect(mocks.toastError).not.toHaveBeenCalledWith(expect.stringContaining('AXF 解析失败'))
   })
 

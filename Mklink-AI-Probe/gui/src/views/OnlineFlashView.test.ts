@@ -128,7 +128,7 @@ describe('online flash navigation and workspace', () => {
 
     try {
       const labels = wrapper.findAll('.nav-tab').map(tab => tab.text())
-      expect(labels).toEqual(['配置', '仪表盘', '在线烧录', '脱机烧录', '远程服务'])
+      expect(labels).toEqual(['配置', '仪表盘', '在线烧录', '脱机烧录', '远程协助'])
 
       await wrapper.findAll('.nav-tab')[3].trigger('click')
       await vi.dynamicImportSettled()
@@ -1449,6 +1449,37 @@ describe('online flash task workspace behavior', () => {
     wrapper.unmount()
   })
 
+  it('selects generic Cortex-M explicitly and sends both private FLM workspace fields', async () => {
+    const generic = { ...installedTarget, part_number: 'cortex_m', source: 'builtin' }
+    const fetch = viewFetch([regularTarget, generic])
+    vi.stubGlobal('fetch', fetch)
+    const wrapper = mount(await onlineFlashView())
+    try {
+      await vi.waitFor(() => expect(wrapper.find('[data-testid="target-cortex_m"]').exists()).toBe(true))
+      const button = wrapper.get('[data-testid="generic-flm-target"]')
+      await vi.waitFor(() => expect(button.attributes('disabled')).toBeUndefined())
+      await button.trigger('click')
+      const start = wrapper.get('[data-testid="flm-ram-start"]')
+      await vi.waitFor(() => expect(start.attributes('disabled')).toBeUndefined())
+      await start.setValue('0x18000000')
+      await chooseCustomFlm(wrapper)
+      const uploads = () => fetch.mock.calls.filter(([url, opts]) => String(url).endsWith('/algorithms') && opts?.method === 'POST')
+      expect(uploads()).toHaveLength(0)
+      await wrapper.get('[data-testid="flm-ram-size"]').setValue('6144')
+      await chooseCustomFlm(wrapper)
+      await vi.waitFor(() => expect(uploads()).toHaveLength(1))
+      const data = uploads()[0]![1]!.body as FormData
+      expect(data.get('part_number')).toBe('cortex_m')
+      expect(data.get('ram_start')).toBe('0x18000000')
+      expect(data.get('ram_size')).toBe('6144')
+      await vi.waitFor(() => expect(wrapper.get<HTMLInputElement>('[data-testid="custom-flm-external-1"] input').element.checked).toBe(true))
+      await wrapper.get('[data-testid="target-DEVICE_A"]').trigger('click')
+      await vi.waitFor(() => expect((start.element as HTMLInputElement).value).toBe(''))
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
   it('adds and displays a target-scoped custom FLM', async () => {
     vi.stubGlobal('fetch', viewFetch([regularTarget]))
     const wrapper = mount(await onlineFlashView())
@@ -1977,12 +2008,29 @@ describe('online flash task workspace behavior', () => {
     wrapper.unmount()
   })
 
-  it('leaves the target untouched if the upload is cancelled or a different filename is selected', async () => {
+  it('reuses an unchanged browser file without a new picker and inspects it before starting', async () => {
     const fetchMock = viewFetch()
     vi.stubGlobal('fetch', fetchMock)
     const wrapper = mount(await onlineFlashView())
     await readyToStart(wrapper)
     const picker = vi.mocked(filePicker.repickFirmwareCopy)
+    picker.mockClear()
+    const inspected = () => fetchMock.mock.calls.filter(([url]) => String(url).includes('/images/inspect')).length
+    const before = inspected()
+    await wrapper.get('[data-testid="start-job"]').trigger('click')
+    await vi.waitFor(() => expect(fetchMock.mock.calls.some(([url, opts]) => String(url).endsWith('/jobs') && opts?.method === 'POST')).toBe(true))
+    expect(picker).not.toHaveBeenCalled()
+    expect(inspected()).toBeGreaterThan(before)
+    wrapper.unmount()
+  })
+
+  it('leaves the target untouched if an unreadable upload is cancelled or a different filename is selected', async () => {
+    const fetchMock = viewFetch()
+    vi.stubGlobal('fetch', fetchMock)
+    const wrapper = mount(await onlineFlashView())
+    await readyToStart(wrapper)
+    const picker = vi.mocked(filePicker.repickFirmwareCopy)
+    vi.spyOn(File.prototype, 'slice').mockImplementation(() => { throw new Error('unreadable') })
     picker.mockResolvedValueOnce(null).mockResolvedValueOnce(new File(['B'], 'other.bin'))
     const start = wrapper.get('[data-testid="start-job"]')
     await start.trigger('click')
@@ -2086,6 +2134,28 @@ describe('online flash task workspace behavior', () => {
     await wrapper.get('[data-testid="target-HPM5300"]').trigger('click')
 
     expect(wrapper.get<HTMLInputElement>('[data-testid="bin-base"]').element.value).toBe('0x80000400')
+    wrapper.unmount()
+  })
+
+  it.each(['elf', 'axf'])('keeps a dropped %s handle and reads it again at start', async suffix => {
+    vi.stubGlobal('isTauri', false)
+    const fetchMock = viewFetch()
+    vi.stubGlobal('fetch', fetchMock)
+    const wrapper = mount(await onlineFlashView())
+    await vi.waitFor(() => expect(wrapper.find('[data-testid="target-DEVICE_A"]').exists()).toBe(true))
+    await wrapper.get('[data-testid="target-DEVICE_A"]').trigger('click')
+    const file = new File(['firmware'], `app.${suffix}`)
+    const getFile = vi.fn(async () => file)
+    const item = { getAsFileSystemHandle: async () => ({ kind: 'file', name: file.name, getFile }) }
+    await wrapper.get('[data-testid="firmware-drop-zone"]').trigger('drop', {
+      dataTransfer: { files: [file], items: [item] },
+    })
+    expect(wrapper.find('[data-testid="bin-address-dialog"]').exists()).toBe(false)
+    await vi.waitFor(() => expect(wrapper.get('[data-testid="start-job"]').attributes('disabled')).toBeUndefined())
+    getFile.mockClear()
+    await wrapper.get('[data-testid="start-job"]').trigger('click')
+    await vi.waitFor(() => expect(getFile).toHaveBeenCalled())
+    await vi.waitFor(() => expect(fetchMock.mock.calls.some(([url, opts]) => String(url).endsWith('/jobs') && opts?.method === 'POST')).toBe(true))
     wrapper.unmount()
   })
 

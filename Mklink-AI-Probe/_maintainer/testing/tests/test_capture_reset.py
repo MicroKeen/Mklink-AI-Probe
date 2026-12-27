@@ -112,6 +112,42 @@ def test_reset_still_excludes_flash_and_other_control_jobs(capturing):
     assert_captures_kept(state, transport, managers)
 
 
+@pytest.mark.parametrize('status,outcome', [(0, 'succeeded'), (1, 'failed'), (2, 'failed'),
+                                            (5, 'unknown'), (6, 'failed'), (7, 'failed')])
+def test_system_reset_job_preserves_capture_and_distinguishes_refusal(capturing, tmp_path, status, outcome):
+    from test_rp2350_reset import mux_fixture
+
+    client, state, _, _, managers = capturing
+    device, transport, calls = mux_fixture(tmp_path, status=status)
+    state['device'] = device
+    before = struct.pack('<BBI', 0, 0, 1) + b'before reset\n'
+    after = struct.pack('<BBI', 0, 0, 2) + b'after reset\n'
+    transport.feed(packet(0x40, 17, 1, before))
+    accepted = request_reset(client)
+    assert accepted.status_code == 202, accepted.text
+    job_id = accepted.json()['job_id']
+    result = terminal(client, job_id)
+    assert result['state'] == outcome, result
+    assert request_reset(client).json()['job_id'] == job_id
+    transport.feed(packet(0x40, 17, 2, after))
+    assert transport.drain(0x40, 0) == [before, after]
+    assert [op for op, _ in calls] == [0x16, 0x1D]
+    assert_captures_kept(state, transport, managers)
+
+
+def test_rp2350_old_firmware_does_not_use_in_stream_core_reset(capturing, tmp_path):
+    from test_rp2350_reset import mux_fixture
+
+    client, state, _, _, managers = capturing
+    device, transport, calls = mux_fixture(tmp_path)
+    state['device'] = device
+    transport.capabilities = device._bridge._mux_capabilities = 0x3FFFF
+    result = request_reset(client)
+    assert result.status_code == 409 and '0x40000' in result.text
+    assert not calls
+    assert_captures_kept(state, transport, managers)
+
+
 @pytest.mark.parametrize('status', [0, 5, 6])
 def test_reset_wire_keeps_events_and_never_falls_back(status):
     from mklink.mux import MuxTargetError

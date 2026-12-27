@@ -2,7 +2,7 @@
   <aside class="symbol-panel" :class="{ 'standalone-variable-panel': standaloneVariables }">
     <template v-if="!peripheralCatalog">
       <div v-if="sourcePending" class="source-reload-banner" role="status">
-        <span>{{ tr('固件文件已更新', 'Firmware file updated') }}</span>
+        <span>{{ tr('符号文件已变化，手动重载前请核对板上程序', 'Symbols changed. Check the running firmware before reloading manually.') }}</span>
         <button type="button" class="btn btn-secondary" data-testid="reparse-symbols" :disabled="reloadingSources || catalog.reparsing.value" @click="reloadSources">
           <RefreshCw :size="16" />{{ tr('重新解析', 'Reparse') }}
         </button>
@@ -103,9 +103,12 @@
           :title="tr('一键查看所有变量名称末尾', 'Show the end of all variable names')">{{ tr('右对齐', 'Align right') }}</button>
       </span>
     </WatchCatalogFilters>
-      <div class="variable-section-rows" tabindex="0" :aria-label="tr('搜索变量', 'Find variables')">
+    <SymbolSearchPager v-if="!favoritesOnly" :search="search" />
+    <SymbolBrowseWindow v-slot="{ visible, offset }" :rows="rows" :generation="catalog.generation.value"
+      :query="query" :selected-only="selectedOnly" :favorites-only="favoritesOnly">
+      <div :key="offset" class="variable-section-rows" tabindex="0" :aria-label="tr('搜索变量', 'Find variables')">
       <template v-if="symbolLoaded && !symbolError && !catalog.error.value && !catalog.loading.value">
-      <template v-for="row in rows" :key="row.node.key">
+      <template v-for="row in visible" :key="row.node.key">
         <div v-if="favoritesOnly && !row.node.descriptor" class="missing-pin" :data-testid="`missing-pin-${row.node.key}`">
           <WatchFavoriteStar :active="pinnedPaths.has(row.node.key)" :disabled="pinsBusy || !pinsReady" :data-testid="`pin-${row.node.key}`"
               :label="(pinnedPaths.has(row.node.key) ? tr('移出常用变量 ', 'Remove from favorites: ') : tr('加入常用变量 ', 'Add to favorites: ')) + row.node.key"
@@ -236,9 +239,10 @@
           </div>
         </div>
       </template>
-      <div v-if="rows.length === 0" class="empty-state">{{ tr('无匹配变量', 'No matching variables') }}</div>
+      <div v-if="rows.length === 0 && !search.busy.value && !search.hasNext.value" class="empty-state">{{ tr('无匹配变量', 'No matching variables') }}</div>
       </template>
       </div>
+    </SymbolBrowseWindow>
       </div>
       </section>
     </div>
@@ -335,6 +339,9 @@ import { computed, inject, nextTick, onMounted, onUnmounted, reactive, ref, shal
 import { trackedSymbolPending, reloadTrackedSymbolSource } from '../../lib/trackedSymbolSource'
 import { flushWatchProfile, useWatchProfile } from '../../composables/useWatchProfile'
 import { Activity, ChevronDown, ChevronRight, Code2, Eye, EyeOff, LoaderCircle, RefreshCw, X } from '@lucide/vue'
+import SymbolSearchPager from './SymbolSearchPager.vue'
+import SymbolBrowseWindow from './SymbolBrowseWindow.vue'
+import { useSymbolSearch } from '../../composables/useSymbolSearch'
 import { useSymbolCatalog } from '../../composables/useSymbolCatalog'
 import { useToast } from '../../composables/useToast'
 import { useDashboardSetup } from '../../composables/useDashboardSetup'
@@ -352,7 +359,7 @@ import SymbolWriteEditor from './SymbolWriteEditor.vue'
 import SymbolRowActions from './SymbolRowActions.vue'
 import { useWatchWorkspace } from '../../composables/useWatchWorkspace'
 import { API_BASE } from '../../lib/runtimeEndpoint'
-import { DESKTOP_SETTINGS_STORAGE_KEY, isSymbolFilePath, isSameFileSourcePath, loadDesktopSettings, saveDesktopSettings } from '../../lib/desktopSettings'
+import { DESKTOP_SETTINGS_STORAGE_KEY, isSymbolFilePath } from '../../lib/desktopSettings'
 import { useWatchSectionSizes } from '../../composables/useWatchSectionSizes'
 import { domainAction, pathArg, pathsArg, boolArg, requireDomain, type DomainArgs } from '../../lib/domainActions'
 import { workbenchCaptureKey } from '../../lib/workbenchCapture'
@@ -415,6 +422,7 @@ const {
   hasSymbolSource,
   quickConnect,
   loadSymbolFile,
+  activateSymbolPath,
   parseSelectedSymbols,
 } = useDashboardSetup()
 // Local layout preferences must not alter shared sampling or waveform groups.
@@ -469,7 +477,8 @@ let selectionRevision = 0
 const writeSuccess = reactive<Record<string, number | boolean | undefined>>({})
 const expanded = shallowRef(new Set<string>())
 const filteredCollapsed = shallowRef(new Set<string>())
-const searchItems = shallowRef<SymbolDescriptor[]>([])
+const search = useSymbolSearch(query, catalog, message => toast.error(message))
+const searchItems = search.items
 const selectedDescriptors = shallowRef(new Map<string, SymbolDescriptor>())
 const pins = ref<string[]>([])
 const pinnedDescriptors = shallowRef(new Map<string, SymbolDescriptor>())
@@ -485,7 +494,6 @@ const snapshotDialogNode = ref<SymbolTreeNode | null>(null)
 const snapshotStartIndex = ref('0')
 const snapshotCount = ref('128')
 let searchExpansionSnapshot: Set<string> | null = null
-let searchRequest = 0
 
 const browseNodes = computed(() => [
   ...catalog.browseRoots.value,
@@ -1019,18 +1027,7 @@ watch([query, catalog.generation], ([next], [previous]) => {
   if (!next.trim() && previous.trim() && searchExpansionSnapshot) {
     expanded.value = searchExpansionSnapshot
     searchExpansionSnapshot = null
-    searchItems.value = []
-    searchRequest += 1
-    return
   }
-  const value = next.trim()
-  if (!value) return
-  const requestId = ++searchRequest
-  void catalog.searchSymbols(value).then(items => {
-    if (requestId === searchRequest) searchItems.value = items
-  }).catch(cause => {
-    if (requestId === searchRequest) toast.error(cause instanceof Error ? cause.message : String(cause))
-  })
 })
 watch(selectedOnly, () => { filteredCollapsed.value = new Set() })
 watch(tree, roots => {
@@ -1044,6 +1041,7 @@ watch(tree, roots => {
 function semanticCatalog() {
   return [
     domainAction('symbols.search', 'Search symbols and show matching tree rows', { query: { type: 'string', maxLength: 512 }, selectedOnly: boolArg, favoritesOnly: boolArg }, ['query']),
+    ...(search.hasNext.value ? [domainAction('symbols.searchNext', 'Next matching symbol page', {})] : []),
     domainAction('symbols.inspect', 'Read a page of selection, pins and current symbol rows on demand', { offset: { type: 'integer', minimum: 0 }, limit: { type: 'integer', minimum: 1, maximum: 200 } }),
     domainAction('symbols.expand', 'Expand or collapse a symbol tree branch', { path: pathArg, expanded: boolArg }, ['path', 'expanded']),
     domainAction('symbols.describe', 'Resolve a symbol type, address and write permissions', { path: pathArg }, ['path']),
@@ -1072,6 +1070,7 @@ function read() {
   return {
     view: { viewPaths, hidden: standaloneVariables.value ? [...localHidden.value] : undefined, alignment: pathAlignment.value.edge, sections: { ...collapsed }, sectionSizes: { ...sectionSizes.preferred } },
     generation: catalog.generation.value, stale: catalog.stale.value, loading: catalog.loading.value,
+    ...(search.hasNext.value || search.number.value > 1 ? { searchPage: search.number.value, searchHasMore: search.hasNext.value } : {}),
     query: query.value, selectedOnly: selectedOnly.value, favoritesOnly: favoritesOnly.value, selectedCount: selected.value.size, selected: [...selected.value].slice(0, 64),
     visibleSelectedCount: selectedPaths.value.filter(path => !standaloneVariables.value || !localHidden.value.has(path)).length, visibleSelected: selectedPaths.value.filter(path => !standaloneVariables.value || !localHidden.value.has(path)).slice(0, 64), hidden: [...hiddenChannels.value].slice(0, 64),
     pinCount: pins.value.length, pins: pins.value.slice(0, 64), snapshotPath: props.snapshotPath, sourcePending: sourcePending.value,
@@ -1089,14 +1088,17 @@ async function execute(action: string, args: DomainArgs = {}, context?: Semantic
   if (action.startsWith('signals.')) { requireDomain(selectedSignals.value, 'Selected signal view is unavailable'); return selectedSignals.value.execute(action, args) }
   if (action === 'symbols.inspect') {
     const start = args.offset || 0, end = start + (args.limit || 100)
-    return { selectedCount: selected.value.size, pinCount: pins.value.length, selected: [...selected.value].slice(start, end), pins: pins.value.slice(start, end), expanded: [...expanded.value].slice(start, end), rowCount: rows.value.length, rows: rows.value.slice(start, end).map(row => ({ path: row.node.key, kind: row.node.kind, label: row.node.label, expanded: row.expanded, type: row.node.descriptor?.type_name, address: row.node.descriptor?.address, writable: row.node.descriptor?.writable })) }
+    return { searchPage: search.number.value, searchHasMore: search.hasNext.value, selectedCount: selected.value.size, pinCount: pins.value.length, selected: [...selected.value].slice(start, end), pins: pins.value.slice(start, end), expanded: [...expanded.value].slice(start, end), rowCount: rows.value.length, rows: rows.value.slice(start, end).map(row => ({ path: row.node.key, kind: row.node.kind, label: row.node.label, expanded: row.expanded, type: row.node.descriptor?.type_name, address: row.node.descriptor?.address, writable: row.node.descriptor?.writable })) }
   }
   if (action === 'symbols.search') {
     query.value = args.query
     if (args.selectedOnly !== undefined) selectedOnly.value = args.selectedOnly
     if (args.favoritesOnly !== undefined) favoritesOnly.value = args.favoritesOnly
     await nextTick()
-    if (query.value.trim()) searchItems.value = await catalog.searchSymbols(query.value.trim())
+    await search.ready()
+  } else if (action === 'symbols.searchNext') {
+    requireDomain(search.hasNext.value, 'No further symbol search page')
+    await search.next()
   } else if (action === 'symbols.expand') {
     const node = findNode(args.path)
     requireDomain(node && node.kind !== 'leaf', 'Unknown branch; expand its parent first')
@@ -1136,10 +1138,11 @@ async function execute(action: string, args: DomainArgs = {}, context?: Semantic
     requireDomain(!loadingSymbols.value, 'Symbol loading is busy')
     if (action === 'symbols.source.load') {
       requireDomain(isSymbolFilePath(args.path), 'Provide an AXF or ELF path accessible to the backend')
-      const settings = loadDesktopSettings(window.localStorage)
-      saveDesktopSettings(window.localStorage, { ...settings, symbolPath: args.path, symbolDisplayPath: '', rttAddress: isSameFileSourcePath(settings.symbolPath, args.path) ? settings.rttAddress : '' })
     }
-    requireDomain(await parseSelectedSymbols(context), 'Symbol loading failed; inspect symbol status')
+    const loaded = action === 'symbols.source.load'
+      ? await activateSymbolPath(args.path, undefined, context)
+      : await parseSelectedSymbols(context)
+    requireDomain(loaded, 'Symbol loading failed; inspect symbol status')
   }
   else if (action === 'symbols.reparse') { requireDomain(!catalog.reparsing.value, 'Symbol parse is busy'); await reparseSymbols(true, context) }
   else if (action === 'symbols.c-layout.apply') {

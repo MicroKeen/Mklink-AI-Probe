@@ -1316,9 +1316,18 @@ function startCollection(context) {
     });
   }
   // The backend applies this only inside its shared start transaction.
-  if (IS_SUPERWATCH_MODE && restoredInterval !== null) {
+  var startInterval = restoredInterval;
+  if (IS_SUPERWATCH_MODE && intervalDirty && !CONFIG.workbenchCapture) {
+    startInterval = intervalInput.valueAsNumber;
+    if (!Number.isFinite(startInterval) || startInterval < SUPERWATCH_MIN_INTERVAL || startInterval > 60) {
+      setIntervalError(true);
+      intervalInput.focus();
+      return Promise.reject(new Error('Invalid collection interval'));
+    }
+  }
+  if (IS_SUPERWATCH_MODE && startInterval !== null) {
     opts.headers = {'Content-Type': 'application/json'};
-    opts.body = JSON.stringify(withWatchProfile({interval: restoredInterval}));
+    opts.body = JSON.stringify(withWatchProfile({interval: startInterval}));
   }
   return (context && context.fetch || fetch)(API_CTRL + 'start', opts)
     .then(function(r){
@@ -1328,7 +1337,7 @@ function startCollection(context) {
       });
     })
     .then(function(d){
-      if (IS_SUPERWATCH_MODE && restoredInterval !== null) {
+      if (IS_SUPERWATCH_MODE && startInterval !== null) {
         restoredInterval = null;
         intervalDirty = false;
         if (Number(d.interval) > 0) syncIntervalFromServer(d.interval);

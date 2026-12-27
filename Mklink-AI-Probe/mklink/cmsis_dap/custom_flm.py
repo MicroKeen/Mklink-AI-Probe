@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import asdict, dataclass
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -27,6 +28,19 @@ class CustomFlmRecord:
     flash_size: int
     page_size: int
     sector_sizes: Tuple[Tuple[int, int], ...]
+    ram_start: int = 0
+    ram_size: int = 0
+
+
+def validate_workspace(start: int, size: int, flash_start: int, flash_size: int) -> None:
+    """An explicit algorithm scratch area is not an application RAM permission."""
+    if (type(start) is not int or type(size) is not int or start <= 0 or size <= 0
+            or start % 4 or size % 4 or start + size > 0xE0000000
+            or start < flash_start + flash_size and flash_start < start + size
+            or start < 0x60000000 and start + size > 0x40000000
+            or start < 0x24000000 and start + size > 0x22000000):
+        raise FlashError(FlashErrorCode.TARGET_NOT_SUPPORTED,
+                         "Invalid FLM RAM workspace: specify a word-aligned RAM start and byte size outside Flash and peripheral regions")
 
 
 def _parse_flm(path: Path) -> object:
@@ -34,7 +48,8 @@ def _parse_flm(path: Path) -> object:
         "pyocd.target.pack.flash_algo", "PackFlashAlgo"
     )
 
-    return PackFlashAlgo(str(path))
+    # pyelftools can keep the ELF stream alive until a later GC cycle on Windows.
+    return PackFlashAlgo(io.BytesIO(path.read_bytes()))
 
 
 class CustomFlmCatalog:
@@ -68,7 +83,7 @@ class CustomFlmCatalog:
         file_name: str,
         part_number: str,
         existing_regions: Sequence[MemoryRegion],
-        *, allow_alternatives: bool = False,
+        *, allow_alternatives: bool = False, ram_start: int = 0, ram_size: int = 0,
     ) -> CustomFlmRecord:
         source_path = Path(source)
         if not source_path.is_file():
@@ -82,7 +97,8 @@ class CustomFlmCatalog:
         from .flash_bounds import check_flm_model
         check_flm_model(target_part, digest)
         try:
-            parsed = self._metadata(self._parser(source_path))
+            algorithm = self._parser(source_path)
+            parsed = self._metadata(algorithm)
         except FlashError:
             raise
         except Exception:
@@ -90,6 +106,20 @@ class CustomFlmCatalog:
                 FlashErrorCode.FILE_FORMAT_ERROR,
                 "FLM file could not be parsed",
             ) from None
+        if ram_start or ram_size:
+            validate_workspace(ram_start, ram_size, parsed[0], parsed[1])
+            # This computes the code/stack/buffer placement offline, without running FLM code.
+            ram_region = import_pyocd_attr("pyocd.core.memory_map", "RamRegion")
+            try:
+                layout = algorithm.get_pyocd_flash_algo(parsed[2], ram_region(start=ram_start, length=ram_size))
+                if not layout:
+                    raise ValueError
+            except Exception as exc:
+                raise FlashError(FlashErrorCode.TARGET_NOT_SUPPORTED,
+                                 "算法 RAM 工作区不足或无法布局 / FLM does not fit the RAM workspace") from exc
+        if target_part.casefold() == "cortex_m" and not ram_size:
+            raise FlashError(FlashErrorCode.TARGET_NOT_SUPPORTED,
+                             "通用 Cortex-M 需要填写算法 RAM 起始地址和大小 / Specify the FLM RAM workspace")
         destination = self._directory / (digest + ".flm")
         candidate = CustomFlmRecord(
             algorithm_id=digest,
@@ -100,6 +130,8 @@ class CustomFlmCatalog:
             flash_size=parsed[1],
             page_size=parsed[2],
             sector_sizes=parsed[3],
+            ram_start=ram_start,
+            ram_size=ram_size,
         )
         self._reject_overlap(candidate, existing_regions)
 
@@ -110,6 +142,10 @@ class CustomFlmCatalog:
                     record.target_part.casefold() == target_part.casefold()
                     and record.algorithm_id == digest
                 ):
+                    if ram_size and (record.ram_start, record.ram_size) != (ram_start, ram_size):
+                        updated = [candidate if old == record else old for old in records]
+                        self._write_records(updated)
+                        return candidate
                     return record
             if not allow_alternatives:
                 self._reject_overlap(candidate, self._regions_for_records(
@@ -250,6 +286,8 @@ class CustomFlmCatalog:
                 values = dict(item)
                 values["sector_sizes"] = tuple(tuple(pair) for pair in values["sector_sizes"])
                 record = CustomFlmRecord(**values)
+                if record.ram_start or record.ram_size:
+                    validate_workspace(record.ram_start, record.ram_size, record.flash_start, record.flash_size)
                 expected = str((self._directory / (record.algorithm_id + ".flm")).resolve())
                 if (
                     record.file_path != expected

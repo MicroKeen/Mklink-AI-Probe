@@ -1294,6 +1294,7 @@ function clearAll() {
 }
 
 async function refreshLogList() {
+  if (IS_REMOTE) return
   try {
     const res = await fetch(`${API_BASE}/api/dash/systemview/logs`)
     if (!res.ok) return

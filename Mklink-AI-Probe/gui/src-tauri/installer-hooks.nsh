@@ -1,4 +1,6 @@
 !include "${__FILEDIR__}\installer-file-check.nsh"
+!define MKLINK_TRANSACTIONAL_INSTALL
+!define MKLINK_UPDATE_TOOLS "${__FILEDIR__}\binaries"
 !include "${__FILEDIR__}\installer-metadata.nsh"
 !include "${__FILEDIR__}\installer-location.nsh"
 
@@ -41,8 +43,8 @@ Var MklinkShortcutName
   ; Tauri owns uninstall/reinstall. In /UPDATE mode it deliberately overwrites
   ; in place and preserves shortcuts. Launching another uninstaller here races
   ; file extraction and deletes shortcuts which /UPDATE will not recreate.
-  ; Keep other legacy files/registration; only our distribution metadata is
-  ; removed above, before the new payload restores its current metadata.
+  ; Metadata cleanup above is preflight-only for the transactional installer.
+  ; Removal and recovery are owned by the same transaction as the new files.
   StrCpy $MklinkLegacyInstallDir $MklinkPreviousUserDir
 !macroend
 

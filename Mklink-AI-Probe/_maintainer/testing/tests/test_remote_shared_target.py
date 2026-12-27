@@ -164,6 +164,8 @@ def test_actual_agent_sockets_share_target_and_disconnect_independently(target):
     ('symbols.memory_map', {}, 'memory_map', {}, {'ram': []}, {'ram': []}),
     ('symbols.list', {}, 'symbol_catalog', {'q': '', 'writable': False, 'offset': 0, 'limit': 200}, {'items': []}, {'items': []}),
     ('symbols.search', {'query': 'tick', 'limit': 2}, 'symbol_catalog', {'q': 'tick', 'writable': False, 'offset': 0, 'limit': 2}, {'items': []}, {'items': []}),
+    ('symbols.search', {'query': 'axis', 'cursor': 'page2'}, 'symbol_catalog',
+     {'q': 'axis', 'cursor': 'page2', 'writable': False, 'offset': 0, 'limit': 200}, {'items': []}, {'items': []}),
     ('hardfault.check', {}, 'hardfault_check', {}, {'cfsr': 1}, {'cfsr': 1}),
     ('hardfault.decode', {'fault_regs': {'cfsr': 1}}, 'hardfault_decode', {'fault_regs': {'cfsr': 1}}, {'fault': True, 'cfsr': 1}, {'cfsr': 1}),
     ('hardfault.decode', {}, 'hardfault_decode', {}, {'fault': None}, None),

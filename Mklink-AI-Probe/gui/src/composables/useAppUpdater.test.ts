@@ -3,13 +3,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 const updaterMocks = vi.hoisted(() => ({
   check: vi.fn(),
   isTauri: vi.fn(),
+  invoke: vi.fn(),
   relaunch: vi.fn(),
   reserve: vi.fn(),
   release: vi.fn(),
   prepare: vi.fn(),
 }))
 
-vi.mock('@tauri-apps/api/core', () => ({ isTauri: updaterMocks.isTauri }))
+vi.mock('@tauri-apps/api/core', () => ({ isTauri: updaterMocks.isTauri, invoke: updaterMocks.invoke }))
 vi.mock('@tauri-apps/plugin-updater', () => ({ check: updaterMocks.check }))
 vi.mock('@tauri-apps/plugin-process', () => ({ relaunch: updaterMocks.relaunch }))
 vi.mock('../lib/updateCoordination', () => ({ reserveHostUpdate: updaterMocks.reserve, prepareDesktopOverwrite: updaterMocks.prepare }))
@@ -36,9 +37,37 @@ describe('useAppUpdater', () => {
     updaterMocks.prepare.mockReset().mockResolvedValue(undefined)
     updaterMocks.check.mockReset()
     updaterMocks.isTauri.mockReset()
+    updaterMocks.invoke.mockReset()
     updaterMocks.relaunch.mockReset()
     updaterMocks.reserve.mockReset().mockResolvedValue(updaterMocks.release)
     updaterMocks.release.mockReset().mockResolvedValue(undefined)
+  })
+
+  it.each(['match', 'damaged', 'other', 'oversized', 'signature', 'different release', 'offline'])('chooses a verified installer for %s', async scenario => {
+    const id = 'b'.repeat(64)
+    const target = 'windows-x86_64-delta-' + id
+    const full = { ...update(), rawJson: { platforms: {
+      'windows-x86_64': { size: 300 },
+      [target]: { size: scenario === 'oversized' ? 300 : 10 },
+    } } }
+    const delta = update(scenario === 'different release' ? '0.3.0' : full.version)
+    updaterMocks.isTauri.mockReturnValue(true)
+    updaterMocks.invoke.mockResolvedValue(scenario === 'damaged' ? null : scenario === 'other' ? 'c'.repeat(64) : id)
+    updaterMocks.check.mockResolvedValueOnce(full)
+    if (scenario === 'offline') updaterMocks.check.mockRejectedValueOnce(new Error('offline'))
+    else updaterMocks.check.mockResolvedValueOnce(delta)
+    if (scenario === 'signature') delta.download.mockRejectedValueOnce(new Error('signature verification failed'))
+    const updater = useAppUpdater()
+    await updater.checkForUpdates()
+    expect(updaterMocks.invoke).not.toHaveBeenCalled()
+    await updater.installAndRelaunch()
+    expect(updaterMocks.invoke).toHaveBeenCalledWith('desktop_update_base')
+    expect(updaterMocks.check).toHaveBeenCalledTimes(['damaged', 'other', 'oversized'].includes(scenario) ? 1 : 2)
+    if (scenario === 'match') expect(updaterMocks.check).toHaveBeenLastCalledWith({ target, timeout: 8000 })
+    expect(delta.install).toHaveBeenCalledTimes(scenario === 'match' ? 1 : 0)
+    expect(full.download).toHaveBeenCalledTimes(scenario === 'match' ? 0 : 1)
+    expect(full.install).toHaveBeenCalledTimes(scenario === 'match' ? 0 : 1)
+    expect(updaterMocks.release).toHaveBeenCalledOnce()
   })
 
   it('does nothing outside the Tauri desktop runtime', async () => {

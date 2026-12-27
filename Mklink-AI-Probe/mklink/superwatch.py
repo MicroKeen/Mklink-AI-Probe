@@ -8,7 +8,10 @@ and compatibility APIs; they are never a SuperWatch sampling fallback.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from itertools import chain
+from operator import itemgetter
 import json
+import math
 import os
 import re
 import struct
@@ -122,6 +125,42 @@ class CompiledFrameDecoder:
                     self._word_unpack = struct.Struct("<" + "".join(formats)).unpack_from
         self._packed_complete = {f.channel_index for _, f in self._packed_fields} == set(range(len(channel_names)))
 
+    def batch_decoder(self):
+        """Decode whole validated MUX events. Keep channel order independent of wire order."""
+        if not self._packed_complete or not self.channel_names or self._packed_size > 64:
+            return None
+        # WATCH includes a uint32 timestamp before each concatenated set of regions.
+        layout = ["<I"]
+        cursor = 0
+        order = [0] * len(self.channel_names)
+        floating = False
+        for index, (pos, field) in enumerate(sorted(self._packed_fields, key=lambda pair: pair[0]), 1):
+            fmt = field.unpacker.format
+            if (pos < cursor or field.bit_mask is not None or field.size != field.unpacker.size
+                    or fmt not in ("<b", "<B", "<h", "<H", "<i", "<I", "<q", "<Q", "<f", "<d")):
+                return None
+            if pos > cursor:
+                layout.append(f"{pos - cursor}x")
+            layout.append(fmt[1])
+            order[field.channel_index] = index
+            floating |= fmt in ("<f", "<d")
+            cursor = pos + field.size
+        if cursor < self._packed_size:
+            layout.append(f"{self._packed_size - cursor}x")
+        unpacker = struct.Struct("".join(layout))
+        reorder = None if order == list(range(1, len(order)+1)) else itemgetter(0, *order)
+
+        def decode_batch(data, stride):
+            if stride != unpacker.size:
+                raise ValueError("WATCH event layout changed")
+            raw = unpacker.iter_unpack(data)
+            rows = tuple(map(reorder, raw)) if reorder else tuple(raw)
+            # Unusual values go through the existing individual rejection path.
+            if floating and not all(map(math.isfinite, chain.from_iterable(rows))):
+                return None
+            return rows
+        return decode_batch
+
     def decode(self, frame: dict | PackedWatchSample) -> list[float] | None:
         if isinstance(frame, PackedWatchSample):
             if (not self._packed_complete or not self._packed_size or frame.offset < 0
@@ -210,8 +249,8 @@ def _exact_access(item):
             or meta.get("exact_width") or meta.get("side_effects"))
 
 
-def _word_constraints(items):
-    """Protect neighbours of exact accesses and partial subword groups."""
+def _word_constraints(items, *, allow_partial_words=False):
+    """Never absorb a protected access or an overlapping subword."""
     protected, records = set(), set()
     coverage = {}
     scalars = 0
@@ -220,6 +259,8 @@ def _word_constraints(items):
         if _exact_access(item):
             protected.update((base, (item.address + item.size - 1) & ~3))
         elif item.metadata.get("bit_width") is not None:
+            if allow_partial_words:
+                protected.add(base)
             parent, dot, _ = item.name.rpartition(".")
             if dot:
                 records.add((base, parent))
@@ -230,11 +271,11 @@ def _word_constraints(items):
             if previous & mask:
                 protected.add(base)
             coverage[base] = previous | mask
-    # Retain the established single-scalar alignment path. Partial groups
-    # including the first/last word of an unaligned run keep their widths.
+    # Only a live, qualified ordinary RAM section permits unused lanes.
+    # Crossing scalars and holes inside the selected lanes stay exact.
     if scalars > 1:
         for base, mask in coverage.items():
-            if mask != 15:
+            if mask != 15 and not (allow_partial_words and mask in (1, 2, 3, 4, 6, 7, 8, 12, 14)):
                 protected.add(base)
             if mask > 15:
                 protected.add(base + 4)
@@ -244,12 +285,13 @@ def _word_constraints(items):
 def build_read_blocks(
     items: list[WatchItem], *, max_gap: int = 16,
     ram_ranges: tuple[tuple[int, int], ...] = (),
+    allow_partial_words: bool = False,
 ) -> list[ReadBlock]:
     if not items:
         return []
     sorted_items = sorted(items, key=lambda i: (i.source != "ram", i.address, i.size if i.source == "peripheral" else 0))
     from mklink.watch_layout import internal_ram_window
-    protected, records = _word_constraints(items)
+    protected, records = _word_constraints(items, allow_partial_words=allow_partial_words)
     blocks: list[ReadBlock] = []
     current_items: list[WatchItem] = []
     current_start = 0
@@ -309,6 +351,46 @@ def build_read_blocks(
         current_source = item.source
     flush()
     return blocks
+
+
+def group_mixed_watch_blocks(blocks, ram_ranges, bridge):
+    """Reduce SWD size changes in a repeating dashboard scan, never in raw reads.
+
+    Only disjoint, natural scalars in one explicit RAM section may move. Grouping
+    is stable within each width. The decoder maps wire offsets to UI channels.
+    """
+    if not 4 <= len(blocks) <= 15:
+        return blocks
+    from mklink.capture_clock import active_clock_interface
+    from mklink.mux_watch import MIXED_BATCH_CAPABILITY
+    from mklink.watch_layout import internal_ram_window
+    caps = getattr(bridge, "_mux_capabilities", None)
+    if not isinstance(caps, int) or not caps & MIXED_BATCH_CAPABILITY or active_clock_interface(bridge) != "SWD":
+        return blocks
+    start = blocks[0].address
+    end = blocks[-1].address + blocks[-1].size
+    if not any(internal_ram_window(lo, hi) and lo <= start < end <= hi for lo, hi in ram_ranges):
+        return blocks
+    groups = {}
+    previous_end = start
+    previous_width = blocks[-1].size  # Account for the final-to-first transfer too.
+    switches = 0
+    for block in blocks:
+        width = block.size
+        if (width not in (1, 2, 4) or block.address % width or block.address < previous_end
+                or len(block.items) != 1):
+            return blocks
+        item = block.items[0]
+        if (item.size != width or item.address != block.address or _exact_access(item)
+                or item.metadata.get("bit_width") is not None or item.metadata.get("volatile")):
+            return blocks
+        groups.setdefault(width, []).append(block)
+        switches += width != previous_width
+        previous_width = width
+        previous_end = block.address + width
+    if switches <= len(groups):
+        return blocks
+    return tuple(block for group in groups.values() for block in group)
 
 
 def compile_frame_decoder(

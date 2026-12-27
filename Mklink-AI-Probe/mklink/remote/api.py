@@ -562,6 +562,9 @@ async def start_dashboard_manager(
         result = await _start_dashboard_manager_transaction(
             state, dashboard, manager, start_call,
         )
+        if dashboard in ('serial', 'modbus') and result[0] == 'started':
+            from mklink.remote.gui_uart import owner
+            manager._remote_uart_owner = owner.get()
         if shared and result[0] == 'started':
             shared[0].acquisition_started(dashboard, shared[1])
         return result
@@ -709,6 +712,11 @@ async def stop_dashboard_manager_transaction(
         from mklink.runtime_api import active_operation
         shared = active_operation.get()
         local_stop = False
+        if dashboard in ('serial', 'modbus'):
+            from mklink.remote.gui_uart import cleanup
+            expected = cleanup.get()
+            if expected and expected != getattr(manager, '_remote_uart_owner', None):
+                return
         if operator_request is not None and dashboard == 'superwatch' and shared:
             local_stop = shared[0].check_superwatch_stop(shared[1], operator_request, manager)
         elif shared:
@@ -1003,11 +1011,11 @@ def create_app(
     watch_profile = WatchProfile()
     app.state.watch_profile = watch_profile
 
-    async def activate_watch_profile(device):
+    async def activate_watch_profile(device, *, inherit_snapshot=False):
         from mklink.device import Device
         path = (device.axf_path if isinstance(device, Device) else
                 (getattr(device, 'axf_status', {}) or {}).get('axf_path') or getattr(device, '_axf', None))
-        await run_in_threadpool(watch_profile.activate, path, get_managers()['superwatch'])
+        await run_in_threadpool(watch_profile.activate, path, get_managers()['superwatch'], inherit_snapshot=inherit_snapshot)
         if path and watch_profile.path:
             from mklink.symbol_sources import remember_source
             try:
@@ -1021,6 +1029,7 @@ def create_app(
         *,
         error_status: int = 500,
         prepared=None,
+        inherit_snapshot=False,
     ) -> dict:
         device = _state.get("device") or _state.get("symbol_device")
         if device is None:
@@ -1039,6 +1048,10 @@ def create_app(
                 )
                 result = dict(device.axf_status)
                 result["rebind"] = summary
+            elif prepared is not None:
+                await run_in_threadpool(device.activate_symbol_source, prepared, check_fresh=True)
+                await run_in_threadpool(manager.prepare, device)
+                result = dict(device.axf_status)
             else:
                 result = await run_in_threadpool(
                     device.parse_axf, axf, elf_backend=elf_backend
@@ -1063,7 +1076,7 @@ def create_app(
                     "active_axf": active_axf,
                 },
             )
-        await activate_watch_profile(device)
+        await activate_watch_profile(device, inherit_snapshot=inherit_snapshot)
         return result
 
     # Browser snapshots are stored by content hash. Keep their user-facing name
@@ -1076,6 +1089,10 @@ def create_app(
         if restore and restore['device'] is device and not status.get('loaded'):
             status = {**status, 'loading': True}
         path, name = symbol_display_source
+        change = _state.get("file_source_change")
+        if change and change.get('automatic') and _same_file_source_path(change.get('axf_path'), status.get('axf_path')):
+            status = {**status, 'source_change': {key: change[key] for key in
+                      ('sequence', 'generation', 'rtt_addr', 'sha256', 'axf_path')}}
         if name and status.get("loaded") and _same_file_source_path(path, status.get("axf_path")):
             return {**status, "display_name": name}
         return status
@@ -1091,17 +1108,18 @@ def create_app(
             async with _async_target_lock():
                 active = _state.get("device") or _state.get("symbol_device")
                 if staged and (active is not staged['device'] or active.symbol_catalog is not staged['original_catalog']
-                               or get_managers()['superwatch']._generation is not staged['generation']
-                               or not get_managers()['superwatch'].running):
+                               or (not staged.get('idle') and (
+                                   get_managers()['superwatch']._generation is not staged['generation']
+                                   or not get_managers()['superwatch'].running))):
                     raise HTTPException(409, 'Capture or symbol source changed during parsing; retry with the current selection')
                 if expected_axf and not _same_file_source_path(expected_axf, getattr(active, '_axf', None)):
                     raise HTTPException(409, 'The active symbol source changed; select it again before reloading')
                 from mklink.remote.dashboards import BRIDGE_DASHBOARD_TYPES
                 managers = get_managers()
                 if preserve_capture:
-                    active = [name for name in BRIDGE_DASHBOARD_TYPES if _dashboard_worker_alive(managers[name])]
-                    if active:
-                        raise HTTPException(409, '正在采集 ' + ', '.join(sorted(active))
+                    streams = [name for name in BRIDGE_DASHBOARD_TYPES if _dashboard_worker_alive(managers[name]) or managers[name].running]
+                    if streams:
+                        raise HTTPException(409, '正在采集 ' + ', '.join(sorted(streams))
                                             + '。请先停止对应采集，再打开 AXF / ELF。'
                                             ' Stop the listed captures before opening another symbol file.')
                 for name in (() if same_source else BRIDGE_DASHBOARD_TYPES):
@@ -1111,8 +1129,26 @@ def create_app(
                         if _dashboard_worker_alive(manager):
                             raise DashboardStopPending(name)
                 _state.pop('restoring_symbols', None)
-                result = await _reparse_active_symbols(axf, elf_backend, error_status=error_status, prepared=staged['prepared'] if staged else None)
+                result = await _reparse_active_symbols(
+                    axf, elf_backend, error_status=error_status,
+                    prepared=staged['prepared'] if staged else None,
+                    inherit_snapshot=bool(same_source and preserve_capture and axf and expected_axf
+                                          and not _same_file_source_path(axf, expected_axf)
+                                          and Path(axf).resolve().parent ==
+                                          (Path(_state['project_root']) / '.mklink' / 'uploads' / 'file-sources').resolve()),
+                )
                 path = result.get("axf_path")
+                if path and result.get("loaded"):
+                    # Reconnect must follow the committed source, including a
+                    # browser snapshot. Preserve the probe and explicit MCU hint.
+                    previous = _state.get("last_device_connection")
+                    if previous and active is _state.get("device") and getattr(active, "connected", False):
+                        _state["last_device_connection"] = {
+                            **previous, "axf": path,
+                            "elf_backend": result.get("elf_backend") or previous.get("elf_backend"),
+                        }
+                    if not same_source:
+                        _state["file_source_change"] = None
                 if display_name and path:
                     name = display_name.replace("\\", "/").rsplit("/", 1)[-1]
                     symbol_display_source = (path, name)
@@ -1206,6 +1242,56 @@ def create_app(
     announced_sources = {}
     _state["file_source_change"] = None
 
+    def reload_busy():
+        from mklink.remote.dashboards import BRIDGE_DASHBOARD_TYPES
+        runtime = getattr(app.state, 'shared_runtime', None)
+        if runtime and (runtime.stopping or runtime.lifecycle_pending or runtime.job_busy()
+                        or runtime.operation_lock.locked() or runtime.attach_lock.locked()
+                        or getattr(getattr(runtime, 'recovery', None), 'pending', False)):
+            return True
+        managers = get_managers()
+        return any(managers[key].running or _dashboard_worker_alive(managers[key])
+                   for key in BRIDGE_DASHBOARD_TYPES)
+
+    def publish_reload(device, result, address, *, automatic, previous_catalog):
+        catalog = getattr(device, 'symbol_catalog', None)
+        event = {'sequence': time.time_ns(), 'state': 'applied', 'pending': False,
+                 'symbols_reloaded': True, 'axf_path': result.get('axf_path'), 'rtt_addr': address,
+                 'rebind': result.get('rebind', {}), 'rtt_restarted': False}
+        if automatic and catalog is not None:
+            event.update(automatic=True, generation=catalog.generation, sha256=catalog.fingerprint.sha256)
+            runtime = getattr(app.state, 'shared_runtime', None)
+            if runtime is not None:
+                runtime.note_rebuild(device, previous_catalog)
+        _state['file_source_change'] = event
+        return event
+
+    async def auto_reload(device, catalog, path, snapshot):
+        # Parse outside of shared admission. A concurrent open, start, flash or
+        # newer build cancels the commit, never the other user's operation.
+        from mklink.rtt_addr import diagnose_rtt_addr
+        async with live_parse_lock:
+            prepared = await run_in_threadpool(device.prepare_symbol_source, path)
+            if prepared[4].fingerprint.to_dict() != snapshot[path]:
+                return
+            address = (await run_in_threadpool(diagnose_rtt_addr, path)).addr
+        if reload_busy() or device.symbol_catalog is not catalog:
+            return
+
+        async def commit():
+            staged = dict(device=device, original_catalog=catalog, prepared=prepared, idle=True)
+            result = await _load_symbol_file(path, expected_axf=path, same_source=True,
+                                             preserve_capture=True, staged=staged)
+            if device.symbol_catalog is prepared[4]:
+                source_monitor.acknowledge(device, snapshot)
+                publish_reload(device, result, address, automatic=True, previous_catalog=catalog)
+
+        runtime = getattr(app.state, 'shared_runtime', None)
+        if runtime:
+            await runtime.run_operation('/api/symbols/reload-sources', commit, configuration=True)
+        else:
+            await commit()
+
     async def check_file_sources(*, background=False):
         device = _state.get("device") or _state.get("symbol_device")
         if device is None:
@@ -1221,15 +1307,39 @@ def create_app(
         if background and not source_monitor.settled(pending):
             return source_monitor.RECHECK if None not in pending.values() else None
         previous = _state["file_source_change"] or {}
-        if pending == announced_sources and previous.get("pending"):
+        catalog = getattr(device, 'symbol_catalog', None)
+        path = getattr(device, '_axf', None)
+        if catalog is not None and path in pending and pending[path] == catalog.fingerprint.to_dict():
+            # A manual parse or a linker rollback may already have restored these bytes.
+            source_monitor.acknowledge(device, {path: pending[path]})
+            if not pending:
+                if previous.get('pending'):
+                    _state['file_source_change'] = None
+                return
+        if pending != announced_sources or not previous.get("pending"):
+            announced_sources.clear()
+            announced_sources.update(pending)
+            _state["file_source_change"] = {
+                "sequence": time.time_ns(), "state": "awaiting-reload", "pending": True,
+                "files": [Path(name).name for name in pending],
+            }
+        elif previous.get('state') == 'failed':
+            return  # One attempt per stable build. Manual retry remains available.
+        if (not background or not path or not pending.get(path) or catalog is None
+                or not _same_file_source_path(path, catalog.axf_path)
+                or not callable(getattr(device, 'prepare_symbol_source', None))
+                or live_parse_lock.locked() or reload_busy()):
             return
-        # A build is not a download. Only the explicit reload route switches layouts.
-        announced_sources.clear()
-        announced_sources.update(pending)
-        _state["file_source_change"] = {
-            "sequence": time.time_ns(), "state": "awaiting-reload", "pending": True,
-            "files": [Path(path).name for path in pending],
-        }
+        event = _state["file_source_change"]
+        try:
+            await auto_reload(device, catalog, path, dict(pending))
+        except Exception as exc:
+            if isinstance(exc, HTTPException) and exc.status_code == 409 and isinstance(exc.detail, str):
+                return  # Admission race. Recheck after the active operation.
+            if (_state['file_source_change'] is event and device.symbol_catalog is catalog
+                    and device is (_state.get('device') or _state.get('symbol_device'))):
+                _state['file_source_change'] = dict(event, sequence=time.time_ns(), state='failed',
+                                                   error=str(exc)[:512])
 
     app.state.check_file_sources = check_file_sources
     live_parse_lock = asyncio.Lock()
@@ -1272,22 +1382,25 @@ def create_app(
             current = get_managers()['rtt'].get_status().get('control_block_addr')
             return {'state': 'applied', 'symbols_reloaded': False, 'rtt_restarted': False,
                     'rtt_addr': address, 'address_changed': bool(current and int(str(current), 0) != int(address, 0))}
-        if scope != 'symbols':
+        if scope not in {'symbols', 'auto'}:
             raise HTTPException(422, 'Unknown symbol reload scope')
+        if scope == 'auto' and not (source_path and expected_axf):
+            raise HTTPException(422, 'Automatic reload requires a tracked file')
         name = active_symbol_status(device).get("display_name") if source_path and device else None
         pending = dict(source_monitor.pending)
+        previous_catalog = getattr(device, 'symbol_catalog', None)
         result = await _load_symbol_file(source_path, display_name=name, expected_axf=expected_axf, same_source=True,
-                                         staged=request.scope.get("mklink_prepared_symbols"))
+                                         preserve_capture=scope == 'auto', staged=request.scope.get("mklink_prepared_symbols"))
         active_path = result.get('axf_path')
+        active_catalog = getattr(device, 'symbol_catalog', None)
         from mklink.rtt_addr import diagnose_rtt_addr
         rtt_addr = (await run_in_threadpool(diagnose_rtt_addr, active_path)).addr if active_path else None
         # A second link can finish while we parse or look up the RTT address.
+        if (device is not (_state.get("device") or _state.get("symbol_device"))
+                or active_catalog is not getattr(device, 'symbol_catalog', None)):
+            raise HTTPException(409, 'The active symbol source changed during RTT lookup')
         source_monitor.acknowledge(device, pending)
-        event = {'sequence': time.time_ns(), 'state': 'applied', 'pending': False,
-                 'symbols_reloaded': True, 'axf_path': active_path, 'rtt_addr': rtt_addr,
-                 'rebind': result.get('rebind', {}), 'rtt_restarted': False}
-        _state['file_source_change'] = event
-        return event
+        return publish_reload(device, result, rtt_addr, automatic=scope == 'auto', previous_catalog=previous_catalog)
 
     async def monitor_file_sources():
         delay = 1
@@ -2112,6 +2225,16 @@ def create_app(
             for name in BRIDGE_DASHBOARD_TYPES:
                 runtime.created_streams.pop(name, None)
 
+    async def validate_rtt_address(device, addr, search_size, mode):
+        from mklink.rp2350 import rtt_candidate
+        if rtt_candidate(device):
+            await run_in_threadpool(device.validate_live_rtt_stream_request, addr,
+                                    search_size=search_size, mode=mode)
+        else:
+            validate = getattr(device, "validate_rtt_stream_request", None)
+            if callable(validate):
+                validate(addr, search_size=search_size, mode=mode)
+
     async def verify_profile_target(device):
         if isinstance(getattr(device, '_hardware_target', None), dict):
             try:
@@ -2641,7 +2764,21 @@ def create_app(
                 })
             operation = 'capture-reset' if active else 'reset'
             async with async_target_debug_lease(_state, operation):
-                await run_in_threadpool(device.reset)
+                from mklink.firmware_compatibility import FirmwareUpgradeRequired
+                from mklink.mux import MuxTargetError, PROFILE_RESET_COMMAND
+                from mklink.rp2350 import ResetNotSent
+                try:
+                    await run_in_threadpool(device.reset)
+                except FirmwareUpgradeRequired as error:
+                    raise HTTPException(409, error.to_detail()) from error
+                except ResetNotSent as error:
+                    raise HTTPException(409, str(error)) from error
+                except MuxTargetError as error:
+                    # Only explicit non-execution is a rejection. A missing
+                    # receipt or status 5 must leave the job outcome unknown.
+                    if error.op == PROFILE_RESET_COMMAND and error.status in (1, 2, 6, 7):
+                        raise HTTPException(409, str(error)) from error
+                    raise
         return {"status": "ok", "stopped": []}
 
     @app.post("/api/device/sleep-debug")
@@ -3013,11 +3150,7 @@ def create_app(
             validate_channels = getattr(_state["device"], "validate_rtt_channels", None)
             if callable(validate_channels):
                 await asyncio.to_thread(validate_channels, channel, channels)
-            validate_request = getattr(
-                _state["device"], "validate_rtt_stream_request", None,
-            )
-            if callable(validate_request):
-                validate_request(addr, search_size=search_size, mode=mode)
+            await validate_rtt_address(_state["device"], addr, search_size, mode)
         except (ValueError, DeviceError) as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         managers = get_managers()
@@ -3207,11 +3340,7 @@ def create_app(
                 _state["project_root"],
                 source_path=getattr(_state["device"], "_axf", None),
             )
-            validate_request = getattr(
-                _state["device"], "validate_rtt_stream_request", None,
-            )
-            if callable(validate_request):
-                validate_request(addr, search_size=search_size, mode=mode)
+            await validate_rtt_address(_state["device"], addr, search_size, mode)
         except (ValueError, DeviceError) as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         managers = get_managers()
@@ -4641,7 +4770,9 @@ def create_app(
             "total": len(catalog.items),
             "container_count": len(catalog.containers),
             "truncated_roots": list(catalog.truncated_roots),
+            "deferred_roots": list(catalog.deferred_roots),
             "file_source_change": _state.get('file_source_change'),
+            "auto_reload_ready": not reload_busy(),
         }
 
     @app.get("/api/symbols/catalog")
@@ -4650,15 +4781,16 @@ def create_app(
         writable: bool = False,
         offset: int = 0,
         limit: int = 200,
+        cursor: str = "",
     ):
+        from mklink.symbol_catalog import InvalidSearchCursor
         catalog = _require_symbol_catalog()
-        # to_page already serializes each descriptor to JSON primitives.
-        return JSONResponse(catalog.to_page(
-            query=q,
-            writable=writable,
-            offset=offset,
-            limit=limit,
-        ))
+        try:
+            return await run_in_threadpool(lambda: JSONResponse(catalog.to_page(
+                query=q, writable=writable, offset=offset, limit=limit, cursor=cursor,
+            )))
+        except InvalidSearchCursor as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
 
     @app.get("/api/symbols/browse")
     async def symbols_browse(
@@ -4719,22 +4851,27 @@ def create_app(
         }
 
     @app.get("/api/symbols/search")
-    async def symbols_search(q: str = ""):
+    async def symbols_search(q: str = "", limit: int = 50, cursor: str = ""):
+        from mklink.symbol_catalog import InvalidSearchCursor
+        catalog = _require_symbol_catalog()
         try:
-            catalog = _require_symbol_catalog()
-            results = [
-                {
-                    "name": item.path,
-                    "address": item.address,
-                    "type": item.type_name,
-                    "size": item.size,
-                    "descriptor": item.to_dict(),
-                }
-                for item in await run_in_threadpool(catalog.search, q, limit=50)
-            ]
-            return {"results": results}
-        except Exception as e:
-            raise HTTPException(status_code=500, detail=str(e))
+            rows, next_cursor = await run_in_threadpool(
+                catalog.search_page, q, limit=limit, cursor=cursor,
+            )
+        except InvalidSearchCursor as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        if _require_symbol_catalog() is not catalog:
+            raise HTTPException(status_code=409, detail="Symbol catalog changed. Restart the search.")
+        return {
+            "generation": catalog.generation,
+            "next_cursor": next_cursor,
+            "has_more": next_cursor is not None,
+            "results": [
+                {"name": item.path, "address": item.address, "type": item.type_name,
+                 "size": item.size, "descriptor": item.to_dict()}
+                for item in rows
+            ],
+        }
 
     @app.get("/api/symbols/resolve")
     async def symbols_resolve(path: str = ""):

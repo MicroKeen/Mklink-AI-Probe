@@ -38,7 +38,10 @@ def build_server():
             try:
                 # Transport cancellation must not interrupt detaching this session.
                 with anyio.CancelScope(shield=True):
-                    await asyncio.to_thread(close)
+                    try:
+                        await asyncio.to_thread(close_relays)
+                    finally:
+                        await asyncio.to_thread(close)
             except Exception:
                 logging.getLogger(__name__).warning('Shared MCP detach failed; session will expire', exc_info=True)
 
@@ -49,6 +52,8 @@ def build_server():
     register_configuration_offline_tools(server)
     from mklink.mcp_peripheral import register_peripheral_offline_tools
     register_peripheral_offline_tools(server)
+    from mklink.remote.mcp import register_relay_tool
+    close_relays = register_relay_tool(server)
 
     def client():
         with lock:
@@ -393,6 +398,10 @@ def build_server():
         Explicit probe selection switches the existing backend after draining work.
         Other target sessions are retired and must explicitly reconnect; GUI pages follow.
         Conflicting project/symbol settings still require explicit reconfiguration.
+        For a running GUI, omit axf and project_root to use its active symbols. Verify the
+        returned axf.loaded and axf.axf_path (display_name is only a label). After a GUI
+        symbol change, reattach to the same probe and refresh symbol_status and addresses.
+        Never silently substitute another file for a required one or replay a write.
         Native SWD identifies supported S32K3 devices by hardware. An axf supplies symbols.
         To require a specific model, select a key or alias from list_target_profiles, e.g.
         mcu="s32k314". No GUI is required. Check target_attach.profile and mem_ap
@@ -565,9 +574,17 @@ def build_server():
         return client().call('read_register', {'name': name})
 
     @server.tool()
-    def search_symbols(query: str) -> dict:
-        """Search the backend's loaded symbols without reading hardware."""
-        return client().call('symbol_search', {'q': query})
+    def search_symbols(query: str, limit: int = 50, cursor: str = "") -> dict:
+        """Search all RAM fields without hardware I/O, including nested arrays beyond the preview.
+
+        Use an exact path or a fragment, e.g. axes[1].loop or IqFdb. Pages contain up to
+        500 fields. While has_more, repeat the same query with the latest next_cursor,
+        even for an empty page. Restart after changing symbols or on cursor expiry.
+        After an automatic rebuild, discard cached addresses and cursors. Search and
+        symbol_status follow the new catalog. Confirm the running image matches and
+        reattach before hardware access. Never replay an old write.
+        """
+        return client().call('symbol_search', {'q': query, 'limit': limit, 'cursor': cursor})
 
     def runtime_selector(probe):
         # Rediscover by stable identity, never reuse a cached HTTP endpoint.

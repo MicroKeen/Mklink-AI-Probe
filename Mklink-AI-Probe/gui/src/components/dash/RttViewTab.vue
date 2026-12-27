@@ -20,9 +20,8 @@
           <span>{{ searching ? tr('搜索中', 'Searching') : tr('自动搜索', 'Auto Search') }}</span>
         </button>
         <button v-if="sourcePending" data-testid="reload-sources" type="button" class="btn-search"
-          :disabled="reloadingSources" :title="tr('从文件核对 RTT 控制块地址，当前采集继续运行', 'Check the RTT address in the file while capture continues')"
+          :disabled="reloadingSources" :title="tr('核对下次启动的 RTT 地址，当前采集继续使用原地址', 'Check the next RTT start address. The active capture keeps its current address.')"
           @click="reloadSources">{{ tr('核对 RTT 地址', 'Check RTT address') }}</button>
-        <span v-if="addressError" class="address-error" role="alert">{{ addressError }}</span>
         <div class="rtt-channel-options" :aria-label="tr('显示通道', 'Visible channels')">
           <label v-for="ch in availableChannels" :key="ch.channel" :title="ch.name || `RTT ${ch.channel}`">
             <input type="checkbox" :data-testid="`rtt-channel-${ch.channel}`"
@@ -31,11 +30,12 @@
           </label>
         </div>
         <ControlToolbar
-          :state="toolbarState" :error="runtimeError || actionError || dash.error.value"
-          :device-connected="deviceConnected && !searching"
+          :state="toolbarState"
+          :device-connected="deviceConnected && !searching && !loadingSymbols"
           @start="onStart" @stop="onStop" :hide-pause="true"
         />
       </div>
+      <div v-if="visibleError" class="rtt-error" role="alert">{{ displayError(visibleError) }}</div>
       <div ref="channelGrid" class="rtt-channel-grid" :class="{ 'auto-fit': autoFit, multiple: activeChannels.filter(ch => !hiddenChannels.has(ch)).length > 1 }">
         <RttChannelPanel v-for="ch in activeChannels" :key="ch" :ref="el => setChannelSurface(ch, el)" :channel="ch" :panel-id="panelId ? `${panelId}-rtt-${ch}` : undefined"
           v-show="!hiddenChannels.has(ch)"
@@ -46,7 +46,8 @@
 </template>
 
 <script setup lang="ts">
-import { requestError } from '../../lib/requestError'
+import { applyRebuiltRtt } from '../../lib/activeSymbolSource'
+import { displayError, requestError } from '../../lib/requestError'
 import { frontendFetch as fetch } from '../../lib/frontendControl'
 
 import type { SemanticExecutionContext } from '../../lib/frontendControl'
@@ -163,6 +164,9 @@ const RTT_SEARCH_SIZE = 0
 const effectiveRunning = computed(() => (
   statusKnown.value ? statusRunning.value : dash.state.value === 'running'
 ))
+// Discovery and start can report the same failure. Keep one message outside the
+// row so the error can wrap without narrowing the address or moving the controls.
+const visibleError = computed(() => actionError.value || addressError.value || runtimeError.value || dash.error.value)
 const toolbarState = computed(() => (
   runtimeError.value ? 'error' :
     starting.value ? 'starting' :
@@ -172,6 +176,7 @@ const toolbarState = computed(() => (
 let statusTimer: ReturnType<typeof setTimeout> | null = null
 let disposed = false
 let searchGeneration = 0
+let statusEpoch = 0
 function persistSettings(next: DesktopSettings): void {
   settings.value = saveDesktopSettings(desktopStorage, next)
 }
@@ -181,6 +186,9 @@ function syncRttAddressFromSettings(): void {
   const sourceChanged = !sameRttSearchSource(settings.value.symbolPath, latest.symbolPath)
   const addressChanged = latest.rttAddress !== rttAddress.value
   if (sourceChanged || addressChanged) {
+    addressError.value = ''
+    addressSource.value = ''
+    statusEpoch++
     inspectedChannels.value = null
     searchGeneration++
     searching.value = false
@@ -189,8 +197,6 @@ function syncRttAddressFromSettings(): void {
   hiddenChannels.value = new Set(latest.rttHiddenChannels || [])
   if (addressChanged) {
     rttAddress.value = latest.rttAddress
-    addressError.value = ''
-    addressSource.value = ''
   }
 }
 
@@ -283,6 +289,7 @@ async function searchRttAddress(): Promise<void> {
 let lastSourceChange = 0
 async function reloadSources(): Promise<void> {
   reloadingSources.value = true
+  const generation = searchGeneration
   try {
     const key = pendingKey.value
     let result = await reloadTrackedSymbolSource(undefined, 'rtt')
@@ -292,6 +299,7 @@ async function reloadSources(): Promise<void> {
       if (!response.ok) throw new Error(requestError(body.detail, response.status, 'RTT'))
       result = body
     }
+    if (disposed || generation !== searchGeneration) return
     if (!result || !result.rtt_addr || !isRttAddress(result.rtt_addr)) throw new Error(tr('文件中未找到 RTT 控制块', 'No RTT control block found in file'))
     rttAddress.value = result.rtt_addr
     persistSettings({ ...settings.value, rttAddress: result.rtt_addr })
@@ -304,17 +312,23 @@ async function reloadSources(): Promise<void> {
   }
 }
 async function refreshStatus(): Promise<Record<string, any> | null> {
+  const epoch = statusEpoch
   try {
     const response = await fetch(`${API_BASE}/api/dash/rtt/status`)
     if (response.ok) {
       const status = await response.json()
-      const changed = status.file_source_change
+      if (disposed || epoch !== statusEpoch) return null
+      const event = status.file_source_change
+      const changed = event?.axf_path && !sameRttSearchSource(event.axf_path, settings.value.symbolPath)
+        ? null : event
       sourceSequence.value = changed?.sequence ?? 0
       backendSourcePending.value = changed?.state === 'awaiting-reload' || changed?.state === 'failed'
       if (changed && changed.sequence !== lastSourceChange) {
         lastSourceChange = changed.sequence
         if (changed.error) toast.error(changed.error)
-        if (!changed.pending && changed.state === 'applied') {
+        if (changed.automatic && changed.state === 'applied') {
+          applyRebuiltRtt(changed)
+        } else if (!changed.pending && changed.state === 'applied') {
           rttAddress.value = changed.rtt_addr && isRttAddress(changed.rtt_addr) ? changed.rtt_addr : ''
           persistSettings({ ...settings.value, rttAddress: rttAddress.value })
         }
@@ -329,7 +343,10 @@ async function refreshStatus(): Promise<Record<string, any> | null> {
       upBuffers.value = preview ? preview.up_buffers : Array.isArray(status.up_buffers) ? status.up_buffers : []
       downBuffers.value = Array.isArray(status.down_buffers) ? status.down_buffers : []
       if (typeof status.error === 'string' && status.error) runtimeError.value = status.error
-      else if (newSession) runtimeError.value = null
+      else if (newSession) {
+        runtimeError.value = null
+        addressError.value = ''
+      }
       return status
     }
   } catch { /* low-rate status retries below */ }
@@ -374,7 +391,9 @@ async function stopTimedOutRtt(maxAttempts = 3): Promise<boolean> {
 }
 
 async function onStart(): Promise<void> {
-  if (searching.value || starting.value) return
+  if (searching.value || starting.value || loadingSymbols.value) return
+  addressError.value = ''
+  actionError.value = null
   if (!props.deviceConnected) {
     runtimeError.value = tr('请先连接 MKLink 设备', 'Connect the MKLink device first')
     return
@@ -386,10 +405,10 @@ async function onStart(): Promise<void> {
   }
   persistSettings({ ...settings.value, rttAddress: address })
   starting.value = true
+  statusEpoch++
   try {
     stopping.value = false
     runtimeError.value = null
-    actionError.value = null
     const started = await dash.start({
       all_channels: true,
       addr: address,
@@ -411,6 +430,8 @@ async function onStop(): Promise<void> {
   try {
     const stopped = await dash.stop()
     if (stopped) {
+      statusEpoch++
+      addressError.value = ''
       statusRunning.value = false
       downBuffers.value = []
       runtimeError.value = null
@@ -445,14 +466,14 @@ onUnmounted(() => {
 @media (max-width: 1000px) { .rtt-channel-grid.auto-fit.multiple { grid-template-columns: minmax(0, 1fr); } }
 @media (max-width: 1000px) { .rtt-channel-grid.multiple > :deep(.rtt-channel-panel) { width: 100%; } }
 .rtt-view-tab { display: flex; flex-direction: column; height: 100%; min-height: 0; overflow: hidden; }
-.rtt-config-row { display: flex; align-items: center; gap: 10px; min-height: 38px; flex-shrink: 0; padding: 2px 0 7px; border-bottom: 1px solid var(--border-subtle); overflow-x: auto; }
+.rtt-config-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; min-height: 38px; flex-shrink: 0; padding: 2px 0 7px; border-bottom: 1px solid var(--border-subtle); overflow-x: auto; }
 .rtt-config-row label { font-size: 12px; color: var(--muted); white-space: nowrap; }
 .rtt-address { width: 136px; min-width: 110px; height: 30px; padding: 0 8px; border: 1px solid var(--border); border-radius: 4px; background: var(--surface); color: inherit; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; }
-.rtt-channel-options { display: flex; align-items: center; gap: 10px; }
+.rtt-channel-options { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
 .rtt-channel-options label { display: inline-flex; align-items: center; gap: 4px; cursor: pointer; }
 .rtt-channel-options input { accent-color: var(--accent); }
 .rtt-config-row :deep(.control-toolbar) { padding: 0; flex-shrink: 0; margin-left: auto; }
 .btn-search { height: 30px; display: inline-flex; align-items: center; gap: 5px; padding: 0 9px; border: 1px solid var(--border); border-radius: 4px; background: var(--surface); color: inherit; cursor: pointer; }
-.address-error { min-width: 0; color: var(--danger, #dc2626); font-size: 12px; overflow-wrap: anywhere; }
+.rtt-error { flex: none; min-width: 0; max-height: 6em; overflow: auto; margin-top: 6px; padding: 4px 8px; border-left: 3px solid var(--danger, #dc2626); color: var(--danger, #dc2626); font-size: 12px; line-height: 1.5; white-space: normal; overflow-wrap: anywhere; }
 .btn-search { flex-shrink: 0; }
 </style>

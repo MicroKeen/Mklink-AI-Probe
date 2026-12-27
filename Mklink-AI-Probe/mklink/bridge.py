@@ -93,6 +93,7 @@ class MKLinkSerialBridge:
         self._sleep_debug_previous_clock: int | None = None
         self._sleep_debug_atomic = False
         self._mux_capabilities = None
+        self._swd_reset_identity = None
         self._reader_thread: threading.Thread | None = None
         self._running = False
         self._response_buffer: list[str | bytes] = []
@@ -238,6 +239,7 @@ class MKLinkSerialBridge:
         self.last_connect_error = 'Command port did not return a prompt; check the probe firmware/USB connection and retry'
         self._mux_supported = None  # Re-negotiate after reconnect/firmware changes.
         self._mux_capabilities = None
+        self._swd_reset_identity = None
         self._firmware_capabilities = None
         self._firmware_version_response = None
         self._native_probe_info_verified = False
@@ -396,6 +398,7 @@ class MKLinkSerialBridge:
         if recover_stream and self._mux_marker.exists():
             from mklink.mux import MuxTransport
             transport = self._mux = MuxTransport(self._serial.write, self._cmd_lock,
+                                               clock_context=self._ctx if self.transport_kind == 'usb-serial' else None,
                                                prepare_watch=getattr(self._serial, 'prepare_watch', None),
                                                diagnostic_context={'connection': self._diagnostic_id, 'port': self._port})
             try:
@@ -888,6 +891,7 @@ class MKLinkSerialBridge:
         self._version_reply = None
         self._firmware_capabilities = None
         self._mux_capabilities = None
+        self._swd_reset_identity = None
         self._mux_supported = None
         # 重置上下文
         self._ctx = DeviceContext()
@@ -998,6 +1002,7 @@ class MKLinkSerialBridge:
         if self._mux is not None and not self._native_unclaimed:
             raise RuntimeError('Hardware discovery requires a fresh command connection')
         required = HARDWARE_ID_CAPABILITY | PROFILE_ATTACH_CAPABILITY
+        self._swd_reset_identity = None
         profile = None
         from mklink.capture_clock import uses_native_target_identity
         native_identity = uses_native_target_identity(self)
@@ -1020,6 +1025,7 @@ class MKLinkSerialBridge:
                 if len(data) != 8:
                     raise MuxError('Invalid SWD identity reply')
                 dpidr, target_id = struct.unpack('<II', data)
+                self._swd_reset_identity = (self.live_connection_token, dpidr)
                 if native_identity:
                     if dpidr & 1 and dpidr != 0xffffffff:
                         self._ctx.idcode = dpidr
@@ -1165,6 +1171,7 @@ class MKLinkSerialBridge:
         from mklink.mux import MuxTransport
 
         transport = MuxTransport(self._serial.write, self._cmd_lock,
+                                 clock_context=self._ctx if self.transport_kind == 'usb-serial' else None,
                                  prepare_watch=getattr(self._serial, 'prepare_watch', None),
                                  command_timeout=getattr(self, 'mux_timeout', 3.0),
                                  background_heartbeats=getattr(self, 'mux_background_heartbeats', False),
@@ -1226,6 +1233,7 @@ class MKLinkSerialBridge:
                 status = transport.request(0x10)
                 if len(status) != 16 or status[15] not in (1, 2):
                     raise RuntimeError('Multiplex target has no supported debug interface')
+                transport.target_port = status[15]
                 if self.attach_profile is not None:
                     if status[15] != 1:
                         raise RuntimeError('The selected target profile requires a SWD debug interface')

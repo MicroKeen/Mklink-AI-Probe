@@ -5,7 +5,7 @@ import { requestError } from '../lib/requestError'
 import { ref, readonly } from 'vue'
 import { useToast } from './useToast'
 import { tr } from './useLanguage'
-import { flushWatchProfile, useWatchProfile } from './useWatchProfile'
+import { switchWatchProfile } from './useWatchProfile'
 import { recordStatusFailure, recordStatusRestored } from '../lib/connectionDiagnostics'
 import type {
   PortInfo,
@@ -28,7 +28,8 @@ import type {
   UploadedFileSource,
 } from '../types/mklink'
 import { toHexPayload } from '../lib/rttTransmit'
-import type { RttEncoding } from '../lib/desktopSettings'
+import { isSameFileSourcePath, type RttEncoding } from '../lib/desktopSettings'
+import { applyRebuiltRtt, publishActiveSymbols } from '../lib/activeSymbolSource'
 import { API_BASE, IS_REMOTE } from '../lib/runtimeEndpoint'
 import { sharedRuntime } from './useBackendHealth'
 import { restoreSymbolSource, trackSymbolSource, trackedSymbolPath } from '../lib/trackedSymbolSource'
@@ -135,11 +136,15 @@ export function useMklinkApi(context?: SemanticExecutionContext) {
       data.append('file', next)
       return apiRequest<UploadedFileSource>('/api/files/symbol', { method: 'POST', body: data }, operation)
     },
+    async automatic(path, sha256) {
+      const state = await apiRequest<{ axf_path: string; stale: boolean; auto_reload_ready: boolean; fingerprint: { sha256: string } }>('/api/symbols/status')
+      if (!isSameFileSourcePath(path, state.axf_path) || state.stale) return 'wait'
+      if (state.fingerprint.sha256 === sha256) return 'synced'
+      return state.auto_reload_ready ? 'ready' : 'wait'
+    },
     reload: async (path, expectedPath, operation, scope = 'symbols') => {
-      if (scope === 'symbols') await flushWatchProfile()
-      const result = await apiRequest<{ state?: string; rtt_addr?: string }>(`/api/symbols/reload-sources?${new URLSearchParams({ source_path: path, expected_axf: expectedPath, scope })}`, { method: 'POST' }, operation)
-      if (scope === 'symbols') await useWatchProfile().load()
-      return result
+      const reload = () => apiRequest<{ state?: string; rtt_addr?: string }>(`/api/symbols/reload-sources?${new URLSearchParams({ source_path: path, expected_axf: expectedPath, scope })}`, { method: 'POST' }, operation)
+      return scope === 'rtt' ? reload() : switchWatchProfile(reload)
     },
   }
 
@@ -322,8 +327,21 @@ export function useMklinkApi(context?: SemanticExecutionContext) {
       const s = await api<DeviceStatus>(waitForProbe ? '/api/device/status?wait_probe=true' : '/api/device/status')
       if (request === statusRequest) {
         recordStatusRestored()
-        if (s.device_generation !== deviceStatus.value.device_generation) resetDeviceSymbolCatalog()
+        const previous = deviceStatus.value
+        const source = s.axf
+        const changed = source?.loaded && source.axf_path && (!previous.axf?.loaded
+          || previous.axf.axf_path !== source.axf_path || previous.axf.display_name !== source.display_name)
+        const rebuilt = source?.loaded && source.source_change && source.source_change.sequence !== previous.axf?.source_change?.sequence
+        if (s.device_generation !== previous.device_generation || changed) resetDeviceSymbolCatalog()
         deviceStatus.value = s
+        // Also follow an existing backend on startup and changes made by another
+        // client on this backend. Never adopt a pending or failed parse.
+        if ((changed || rebuilt) && source.axf_path) {
+          try {
+            publishActiveSymbols(source.axf_path, source.display_name)
+            if (source.source_change) applyRebuiltRtt(source.source_change)
+          } catch { /* A storage error must not mark a healthy probe disconnected. */ }
+        }
       }
       return s
     } catch (error) {
@@ -344,7 +362,6 @@ export function useMklinkApi(context?: SemanticExecutionContext) {
   }
 
   async function parseAxf(axf?: string, elfBackend?: 'builtin' | 'external', preserveCapture = false, displayName?: string) {
-    await flushWatchProfile()
     const result = await api('/api/device/parse-axf', {
       method: 'POST',
       body: JSON.stringify({
@@ -354,8 +371,13 @@ export function useMklinkApi(context?: SemanticExecutionContext) {
         ...(preserveCapture ? { preserve_capture: true } : {}),
       }),
     })
-    await refreshStatus()
-    await useWatchProfile().load()
+    const status = await refreshStatus()
+    // A second client can finish a switch while this window refreshes its views.
+    // Do not let the older parse receipt publish its path over a newer selection.
+    const active = deviceStatus.value.axf?.loaded ? deviceStatus.value.axf : status.axf
+    if (axf && active?.loaded && active.axf_path && !isSameFileSourcePath(active.axf_path, axf)) {
+      throw new Error(tr('当前符号文件已切换', 'Active symbols changed') + ' · ' + active.axf_path)
+    }
     return result
   }
 

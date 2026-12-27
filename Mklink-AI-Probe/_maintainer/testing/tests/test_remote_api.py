@@ -1345,10 +1345,16 @@ def test_device_parse_axf_rebinds_prepared_superwatch_runtime(tmp_path):
         manager, "reparse_symbols", return_value=summary
     ) as reparse, TestClient(app) as client:
         assert client.post("/api/device/connect", json={}).status_code == 200
+        state = app.state.mklink_state
+        state["last_device_connection"].update(axf=str(_axf), mcu="explicit-chip")
+        state["file_source_change"] = {"axf_path": str(_axf), "state": "applied"}
         response = client.post(
             "/api/device/parse-axf",
             json={"axf": str(next_axf), "display_name": "customer.elf"},
         )
+        assert state["last_device_connection"]["axf"] == str(next_axf)
+        assert state["last_device_connection"]["mcu"] == "explicit-chip"
+        assert state["file_source_change"] is None
         assert client.get("/api/device/status").json()["axf"]["display_name"] == "customer.elf"
 
     assert response.status_code == 200
@@ -1434,6 +1440,7 @@ def test_device_parse_axf_rejects_a_false_success_with_the_old_source(tmp_path):
         )
 
     assert response.status_code == 409
+    assert app.state.mklink_state["last_device_connection"]["axf"] == str(current_axf)
     assert response.json()["detail"] == {
         "code": "symbol_source_mismatch",
         "message": "Symbol parsing completed without activating the requested AXF",

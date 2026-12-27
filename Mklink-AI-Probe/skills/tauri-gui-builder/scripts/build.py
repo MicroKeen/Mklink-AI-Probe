@@ -545,7 +545,15 @@ def build_tauri(bundle=False, signing_key=None, *, local_bundle=False):
         env["TAURI_SIGNING_PRIVATE_KEY_PASSWORD"] = os.environ.get(
             "MKLINK_TAURI_UPDATER_KEY_PASSWORD", ""
         )
-    run(cmd, cwd=str(GUI_DIR), env=env)
+    if bundle and IS_WINDOWS and (TAURI_DIR / "update-engine/Cargo.toml").is_file():
+        from windows_delta import installer_tools, build_deltas
+        target = cargo_target_dir()
+        with installer_tools(TAURI_DIR, target) as tools:
+            run(cmd, cwd=str(GUI_DIR), env=env)
+            setup = collect_signed_bundle_outputs(target / "release/bundle", signed=not local_bundle)["setup"]
+            build_deltas(tools, target, setup, GUI_DIR, env, not local_bundle)
+    else:
+        run(cmd, cwd=str(GUI_DIR), env=env)
 
     exe = cargo_target_dir() / "release" / "mklink-ai-probe.exe"
     if exe.exists():

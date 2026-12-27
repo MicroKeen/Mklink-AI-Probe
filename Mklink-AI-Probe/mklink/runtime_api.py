@@ -29,6 +29,8 @@ RESOURCE_RELEASE_PATHS = frozenset({'/api/resources/release-all', '/api/resource
 PROBE_MAINTENANCE_PATHS = frozenset({'/api/probe/firmware-upgrade', '/api/probe/factory-reset/submit',
                                      '/api/probe/work-volume/submit'})
 UART_EXCLUSIVE_PATHS = RESOURCE_RELEASE_PATHS | PROBE_MAINTENANCE_PATHS
+_PROBE_CAPABILITY = '/api/offline-download/package-capability'
+_SNAPSHOT_READS = frozenset({'/api/device/read-memory', '/api/device/read-memory-regions'})
 SYMBOL_FILE_PATHS = frozenset({'/api/device/parse-axf', '/api/symbols/reparse', '/api/symbols/reload-sources'})
 # These POSTs parse host files and cache immutable image snapshots. They neither
 # access the probe nor change the active job. In particular, a replacement
@@ -101,6 +103,8 @@ class Session:
     streams: set = field(default_factory=set)
     scope: str = 'target'
     last_capture_notice: dict | None = None
+    # New metadata can be browsed without granting a stale session hardware access.
+    preview_symbols: tuple | None = None
 
 
 class RuntimeControl:
@@ -122,6 +126,7 @@ class RuntimeControl:
         self.uart_operations: dict[asyncio.Task, str] = {}
         self.started = time.monotonic()
         self.last_activity = self.started
+        self.window_start_deadline = 0.0
         self.inflight_requests = 0
         self.jobs = None
         self._heartbeat_probe_check = None
@@ -393,7 +398,16 @@ class RuntimeControl:
             return None
         return (catalog.generation, catalog.fingerprint.sha256)
 
-    def validate_session(self, session_id, *, target=True, uses_symbols=True):
+    def note_rebuild(self, device, previous):
+        if device is not self.app.state.mklink_state.get('device') or previous is None:
+            return
+        old = (previous.axf_path, (previous.generation, previous.fingerprint.sha256))
+        for session in self.sessions.values():
+            if session.scope == 'target' and (old == (session.axf, session.symbol_version)
+                                              or old == session.preview_symbols):
+                session.preview_symbols = (device.axf_path, self.symbol_version())
+
+    def validate_session(self, session_id, *, target=True, uses_symbols=True, metadata=False):
         session = self.session(session_id)
         if target and session.scope != 'target':
             raise HTTPException(409, 'UART-only session cannot access the target; detach and attach a target session explicitly')
@@ -405,6 +419,8 @@ class RuntimeControl:
         # Admission needs the active source and catalog generation, not the
         # status page's filesystem/toolchain discovery on every memory call.
         active_axf = getattr(state.get('device'), 'axf_path', None)
+        if metadata and session.preview_symbols == (active_axf, self.symbol_version()):
+            return session
         if session.axf != active_axf or session.symbol_version != self.symbol_version():
             raise HTTPException(409, 'Symbols changed; reconnect explicitly before reading the new target layout')
         return session
@@ -417,10 +433,12 @@ class RuntimeControl:
         if active:
             raise HTTPException(409, {'busy': active, 'hint': 'Stop acquisition explicitly before changing symbols'})
 
-    async def wait_for_shared_slot(self):
+    async def wait_for_shared_slot(self, *, blockers=None):
         """Let a short GUI operation finish before a non-destructive request."""
         deadline = time.monotonic() + 2
         while self.operation_lock.locked() and not (self.stopping or self.lifecycle_pending or self.job_busy()):
+            if blockers is not None and (self.current_operation or {}).get('path') not in blockers:
+                break
             if time.monotonic() >= deadline:
                 break
             await asyncio.sleep(.025)
@@ -464,6 +482,14 @@ class RuntimeControl:
                 return await settle(task)
             finally:
                 self.uart_operations.pop(task, None)
+        # Opening the offline page briefly queries the same probe as a live
+        # memory snapshot. Serialize those reads before dispatch in either
+        # order. Never queue a write or replay an operation that already ran.
+        if self.operation_lock.locked() and (name == _PROBE_CAPABILITY or name in _SNAPSHOT_READS):
+            blockers = _SNAPSHOT_READS if name == _PROBE_CAPABILITY else {_PROBE_CAPABILITY}
+            await self.wait_for_shared_slot(blockers=blockers)
+            if self.stopping:
+                raise HTTPException(503, 'Runtime is stopping')
         if name in WATCH_SETTINGS_PATHS:
             # A desktop poll may hold admission when a user clicks Apply. Wait
             # before dispatch, keeping session, revision and lifecycle checks.
@@ -560,7 +586,9 @@ class RuntimeControl:
         if capability == 'offline_preview':
             target = not is_host_package_preview(arguments)
         self.validate_session(session_id, target=target,
-                              uses_symbols=capability not in {'superwatch_values', 'rtt_read_channel'})
+                              uses_symbols=capability not in {'superwatch_values', 'rtt_read_channel'},
+                              metadata=capability in {'device_status', 'symbol_status', 'symbol_catalog',
+                                                      'symbol_typeinfo', 'symbol_search'})
         return session_id, capability, self.prepare_arguments(capability, arguments)
 
     def prepare_arguments(self, capability, arguments):
@@ -575,13 +603,16 @@ class RuntimeControl:
             raise HTTPException(422, f'Arguments must be an object of at most {argument_limit // 1024} KiB')
         return validate_arguments(capability, arguments)
 
-    async def invoke(self, method, path, arguments=None, *, session_id=None, sleep_notice=None, frontend_session=None, request_id=None):
+    async def invoke(self, method, path, arguments=None, *, session_id=None, sleep_notice=None, frontend_session=None,
+                     request_id=None, bound_device=None):
         if (method == 'POST' and path == '/api/device/read-memory' and session_id
                 and callable(getattr(self.app.state, 'shared_memory_read', None))):
             from mklink.runtime_memory import MemoryCall
             return await MemoryCall(self, arguments, session_id, sleep_notice).run()
         import httpx
         headers = {"X-Auth-Token": self.info["token"]}
+        if bound_device:
+            headers['X-MKLink-Probe'], headers['X-MKLink-Device-Generation'] = bound_device
         if frontend_session:
             headers['X-MKLink-Frontend-Session'] = frontend_session
         if request_id:
@@ -683,6 +714,10 @@ class RuntimeGate:
         # Discovery alone must not keep an abandoned backend alive. Authenticated
         # HTTP/WS work is protected until its response/connection completes.
         if path != "/_runtime/status":
+            # The first admitted request ends startup protection. Discovery,
+            # including repeated status polling, cannot extend the deadline.
+            if not public:
+                c.window_start_deadline = 0.0
             scope["mklink_idle_admitted"] = True
             c.inflight_requests += 1
             c.last_activity = time.monotonic()
@@ -715,7 +750,7 @@ class RuntimeGate:
         expected_generation = headers.get(b'x-mklink-device-generation', b'').decode()
         def check_connection():
             check_frontend_target()
-            if not is_uart_path(path) and (
+            if (not is_uart_path(path) or expected_generation) and (
                     (expected_probe and expected_probe != c.info.get('probe_id'))
                     or (expected_generation and expected_generation != str(c.app.state.mklink_state.get('device_generation', 0)))):
                 raise HTTPException(409, 'Device connection changed; reconnect explicitly before accessing the target')
@@ -752,6 +787,9 @@ class RuntimeGate:
                 return await reject(exc.status_code, exc.detail)
         if is_uart_path(path):
             async def uart_operation():
+                from mklink.remote import gui_uart
+                gui_uart.owner.set(headers.get(b'x-mklink-uart-owner'))
+                gui_uart.cleanup.set(headers.get(b'x-mklink-uart-cleanup'))
                 check_connection()
                 return await self.app(scope, receive, send)
             try:
@@ -922,7 +960,9 @@ def install_runtime(app, info):
         api.include_router(create_remote_service_router(site_agent, info))
 
     from mklink.remote.gui_sessions import install_remote_windows
-    install_remote_windows(app, api)
+    from mklink.remote.relay_api import install_relay
+    relay = install_relay(app, api, info, state)
+    install_remote_windows(app, api, relay_route=relay.dashboard_route)
     from mklink.runtime_memory import install_memory_channel
     install_memory_channel(api, control)
 
@@ -982,7 +1022,14 @@ fetch('/_runtime/login', {method:'POST', headers:{'Content-Type':'application/js
                 "probe_id": info.get("probe_id"), "clients": len(control.sessions), "busy": control.operation_lock.locked(),
                 "capabilities": sorted(CAPABILITIES)}
 
+    def require_live_attachment(body):
+        if 'require_generation' in body and (
+                body['require_generation'] != state.get('device_generation', 0)
+                or control._connection_identity_key() is None):
+            raise HTTPException(409, 'Shared connection changed; request a new session')
+
     def attached(body, scope, device_status):
+        require_live_attachment(body)
         if body.get('probe_id') is not None and body['probe_id'] != info.get('probe_id'):
             raise HTTPException(409, 'Backend probe changed; rediscover the requested probe before attaching')
         session_id = body.get('session_id')
@@ -999,6 +1046,7 @@ fetch('/_runtime/login', {method:'POST', headers:{'Content-Type':'application/js
         else:
             session = control.session(session_id)
             session.project_root, session.axf, session.symbol_version = state['project_root'], axf, symbol_version
+            session.preview_symbols = None
         capabilities = UART_CAPABILITIES if scope == 'uart' else CAPABILITIES
         from mklink.capture_clock import active_clock_interface, firmware_lines
         bridge = getattr(state.get('device'), '_bridge', None)
@@ -1016,6 +1064,7 @@ fetch('/_runtime/login', {method:'POST', headers:{'Content-Type':'application/js
 
     @api.post("/attach")
     async def attach(body: dict):
+        require_live_attachment(body)
         if body.get('probe_id') is not None and body['probe_id'] != info.get('probe_id'):
             raise HTTPException(409, 'Backend probe changed; rediscover the requested probe before attaching')
         scope = body.get('scope', 'target')
@@ -1047,19 +1096,22 @@ fetch('/_runtime/login', {method:'POST', headers:{'Content-Type':'application/js
                 await control.wait_for_shared_slot()
             if control.stopping or control.lifecycle_pending or control.operation_lock.locked() or control.job_busy():
                 raise HTTPException(409, 'Wait for the active operation before attaching a client')
-            presence = await control.require_identity_async(reconnect=True)
+            presence = await control.require_identity_async(reconnect='require_generation' not in body)
             if getattr(state.get("device"), "connected", False):
                 await control.wait_for_shared_slot()
             if control.stopping or control.lifecycle_pending or control.operation_lock.locked() or control.job_busy():
                 raise HTTPException(409, 'Wait for the active operation before attaching a client')
             dev = state.get("device")
+            require_live_attachment(body)
             port_changed = presence and presence['status'] == 'port_changed'
             if dev and dev.connected and not port_changed:
                 if body.get("port") and body["port"].casefold() != dev.port.casefold():
                     raise HTTPException(409, "Runtime already owns a different probe")
                 axf = (getattr(dev, "axf_status", {}) or {}).get("axf_path")
                 if body.get("axf") and (not axf or not same_path(body["axf"], axf)):
-                    raise HTTPException(409, "Runtime already has different symbols; change them explicitly in the GUI")
+                    raise HTTPException(409, "Runtime already has different symbols. To use the current GUI selection, "
+                                             "connect to this probe without axf and verify axf.axf_path. "
+                                             "If a specific file is required, select it in the GUI first.")
                 if body.get("mcu") or body.get("elf_backend"):
                     from mklink.remote.api import check_live_attach_profile
                     matching_profile = check_live_attach_profile(dev, body.get("mcu"))

@@ -62,28 +62,13 @@ class SharedDevice:
 
     def read_memory_regions(self, regions: list[tuple[int, int]]) -> list[bytes]:
         """Read up to 16 ranges / 4096 bytes in order; no atomicity or replay."""
-        from mklink.memory_access import validate_memory_regions
-        if not isinstance(regions, list) or any(not isinstance(pair, (tuple, list)) or len(pair) != 2 for pair in regions):
-            raise ValueError('regions must be a list of (address, size) pairs')
-        request_regions = [{'address': address, 'size': size} for address, size in regions]
-        pairs = validate_memory_regions(request_regions)
+        from mklink.memory_access import decode_memory_regions, prepare_memory_regions
+        request_regions, pairs = prepare_memory_regions(regions)
         result = self.call('read_memory_regions', {'regions': request_regions})
         try:
-            entries = result['regions']
-            if (result['region_count'] != len(pairs) or len(entries) != len(pairs)
-                    or result['total_bytes'] != sum(size for _, size in pairs)):
-                raise ValueError('Invalid batch size')
-            payloads = []
-            for entry, (address, size) in zip(entries, pairs):
-                if entry['address'] != f'0x{address:08X}' or entry['size'] != size:
-                    raise ValueError('Invalid batch region')
-                data = bytes.fromhex(entry['hex'])
-                if len(data) != size:
-                    raise ValueError('Incomplete batch region')
-                payloads.append(data)
+            return decode_memory_regions(result, pairs)
         except (KeyError, ValueError, TypeError) as exc:
             raise RuntimeErrorResponse('Invalid shared batch response; command was not retried') from exc
-        return payloads
 
     def watch(self, names: list[str]) -> list[dict]:
         """Read 1..16 scalar paths using the backend's current symbol catalog."""

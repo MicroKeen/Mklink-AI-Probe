@@ -25,18 +25,67 @@ REMOTE_SERVICE_METHODS = {
     '/_runtime/remote-service/addresses': {'GET'},
     '/_runtime/remote-service/token': {'POST'},
     '/_runtime/remote-service/stop': {'POST'},
+    # Only the native panel's operations. MCP reads authenticated snapshots
+    # directly from the shared backend, never through this desktop proxy.
+    '/_runtime/relay/state': {'GET'},
+    '/_runtime/relay/usage': {'GET'},
+    '/_runtime/relay/code': {'POST'},
+    '/_runtime/relay/register': {'POST'},
+    '/_runtime/relay/login': {'POST'},
+    '/_runtime/relay/logout': {'POST'},
+    '/_runtime/relay/share': {'POST'},
+    '/_runtime/relay/join': {'POST'},
+    '/_runtime/relay/approve': {'POST'},
+    '/_runtime/relay/reject': {'POST'},
+    '/_runtime/relay/stop': {'POST'},
+    '/_runtime/relay/endpoint': {'POST'},
 }
 
 
-def _remote_management_allowed(path, method):
+def _remote_management_allowed(path, method, query=""):
     if method in REMOTE_SERVICE_METHODS.get(path, set()):
         return True
     if re.fullmatch(r'/_runtime/remote-windows/[A-Za-z0-9_-]{32}/api/.*', path):
         from mklink.remote.gui_bridge import allowed
-        return allowed('/api/' + path.split('/api/', 1)[1], method)
+        from mklink.remote import gui_flash
+        route = '/api/' + path.split('/api/', 1)[1]
+        if query:
+            route += '?' + query
+        return allowed(route, method) or gui_flash.allowed(route, method)
     match = re.fullmatch(r'/_runtime/remote-windows/[A-Za-z0-9_-]{32}(/close|/open)?', path)
     return bool(match and method == ('POST' if match.group(1) else 'GET'))
 
+
+
+def _health_failure(info, exc):
+    """Expose only status and system codes, never exception text or credentials."""
+    from mklink.connection_diagnostics import event
+    from mklink.runtime_registry import endpoint_owner_dead
+
+    if isinstance(exc, httpx.HTTPStatusError):
+        reason = f"HTTP {exc.response.status_code}"
+    else:
+        reason = type(exc).__name__
+        # httpcore can suppress chaining with 'raise ... from None'. The
+        # socket error is then in __context__, underneath both ConnectErrors.
+        cause = exc
+        for _ in range(8):
+            winerror = getattr(cause, 'winerror', None)
+            code = winerror if winerror is not None else getattr(cause, 'errno', None)
+            if isinstance(code, int):
+                reason += f" ({'WinError' if winerror is not None else 'errno'} {code})"
+                break
+            cause = cause.__cause__ or cause.__context__
+            if cause is None:
+                break
+        if isinstance(exc, httpx.ConnectError) and endpoint_owner_dead(info):
+            reason = f"共享后台进程已退出，请点击「重启服务」。{reason}"
+        elif isinstance(exc, httpx.TimeoutException):
+            reason = f"本机后台响应超时。{reason}"
+        elif isinstance(exc, httpx.ConnectError):
+            reason = f"无法连接本机端口，请检查本机回环连接权限。{reason}"
+    event('desktop.health_failed', port=info['port'], reason=reason)
+    return f"桌面代理访问共享后台 127.0.0.1:{info['port']} 的健康接口失败：{reason}"
 
 
 def create_proxy(info, *, port, instance_id, transport=None):
@@ -123,7 +172,7 @@ def create_proxy(info, *, port, instance_id, transport=None):
             return JSONResponse({"detail": "Local desktop origin required"}, status_code=403)
         if request.url.path.startswith("/_runtime/"):
             method = request.headers.get('access-control-request-method', '') if request.method == 'OPTIONS' else request.method
-            if _remote_management_allowed(request.url.path, method):
+            if _remote_management_allowed(request.url.path, method, request.url.query):
                 return await call_next(request)
             return JSONResponse({"detail": "Use mklink runtime to manage the shared backend"}, status_code=403)
         return await call_next(request)
@@ -172,20 +221,13 @@ def create_proxy(info, *, port, instance_id, transport=None):
 
     @app.get("/api/health")
     async def health():
+        destination = info.copy()
         try:
-            response = await app.state.client.get(f"http://127.0.0.1:{info['port']}/api/health", headers={"X-Auth-Token": info["token"]}, timeout=3)
+            response = await app.state.client.get(f"http://127.0.0.1:{destination['port']}/api/health", headers={"X-Auth-Token": destination["token"]}, timeout=3)
             response.raise_for_status()
             return {**response.json(), "backend_port": port, "desktop_instance_id": instance_id}
         except httpx.HTTPError as exc:
-            from mklink.runtime import _os_error_label
-            if isinstance(exc, httpx.HTTPStatusError):
-                reason = f"HTTP {exc.response.status_code}"
-            else:
-                cause = exc
-                while cause.__cause__ is not None:
-                    cause = cause.__cause__
-                reason = f"{type(exc).__name__} ({_os_error_label(cause)})"
-            return JSONResponse({"detail": f"桌面代理访问共享后台 127.0.0.1:{info['port']} 的健康接口失败：{reason}"}, status_code=503)
+            return JSONResponse({"detail": _health_failure(destination, exc)}, status_code=503)
 
     @app.api_route("/{path:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD"])
     async def forward(request: Request, path: str):

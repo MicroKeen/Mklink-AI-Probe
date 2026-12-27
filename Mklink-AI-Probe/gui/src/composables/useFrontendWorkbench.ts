@@ -203,6 +203,8 @@ export function useFrontendWorkbench(tab: Ref<string>, superwatch: Ref<SemanticS
     },
   }
   onMounted(() => {
+    // A remote dashboard cannot expose the site's frontend agent or its pages.
+    if (IS_REMOTE) return
     stop = connectFrontend({ adapter,
       ready: (value, binding) => { runtime.value = value; target.value = binding; connected.value = true; activity.bind(`${value.identity.session_id}:${binding.probe_id}:${binding.device_generation}`) },
       feedback: presentFeedback,

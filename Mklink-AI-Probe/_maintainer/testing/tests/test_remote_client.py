@@ -16,7 +16,7 @@ from mklink.remote.client import (
     RemoteProtocolError,
     connect_remote,
 )
-from mklink.remote.protocol import PROTOCOL_VERSION
+from mklink.remote.protocol import Capability, PROTOCOL_VERSION
 
 
 class _AgentServer:
@@ -231,7 +231,7 @@ def test_flash_program_receive_failure_marks_completion_unknown(
     assert client.connected is False
 
 
-def test_flash_program_send_failure_is_cancelled_before_start(monkeypatch):
+def test_flash_program_send_failure_does_not_prove_nothing_was_submitted(monkeypatch):
     client, websocket = _connect_fake(
         monkeypatch,
         {
@@ -243,10 +243,131 @@ def test_flash_program_send_failure_is_cancelled_before_start(monkeypatch):
 
     result = client.call("flash.program", firmware="fixture.bin")
 
-    assert result == {"state": "cancelled-before-start", "result": None}
+    assert result == {"state": "completion-unknown", "result": None}
+    # A pre-journal agent cannot be asked to retain a new parameter.
+    assert websocket.attempted_requests[-1]["params"] == {"firmware": "fixture.bin"}
     assert websocket.closed is True
     assert client.connected is False
     assert websocket.recv_timeouts[-1][0] == "system.handshake"
+
+
+@pytest.mark.parametrize("failure", ["send_error", "recv_error"])
+def test_online_flash_loss_retains_client_request_id_for_a_fresh_query(monkeypatch, failure):
+    client, socket = _connect_fake(monkeypatch, {"flash.program": {failure: OSError("link lost")}})
+    client.handshake().capabilities["runtime.jobs"] = Capability(available=True)
+    receipt = client.flash("remote-file:fixture", confirm=True)
+    sent = socket.attempted_requests[1:]
+    assert len(sent) == 1 and sent[0]["method"] == "flash.program"
+    request_id = sent[0]["params"]["request_id"]
+    assert len(request_id) == 32
+    assert receipt == {"state": "completion-unknown", "result": None, "request_id": request_id}
+    assert socket.closed
+
+    retained = {"request_id": request_id, "state": "succeeded"}
+    fresh, reader = _connect_fake(monkeypatch, {"jobs.status": {"result": retained}})
+    with fresh:
+        assert fresh.job_status(request_id=receipt["request_id"]) == retained
+    assert [row["method"] for row in reader.attempted_requests] == ["system.handshake", "jobs.status"]
+    assert reader.attempted_requests[-1]["params"] == {"request_id": request_id}
+
+
+@pytest.mark.parametrize("response", [
+    {"result": {"verified": True}, "id": 3},
+    {"result": {"verified": True}, "jsonrpc": "1.0"},
+    {"result": {"verified": True}, "error": {"code": -32000, "message": "contradictory"}},
+    {"error": {"code": "invalid", "message": "malformed"}},
+])
+@pytest.mark.parametrize("method", ["flash.program", "target.reset"])
+def test_ambiguous_job_reply_preserves_id_and_closes_without_replay(monkeypatch, method, response):
+    client, socket = _connect_fake(monkeypatch)
+    client.handshake().capabilities["runtime.jobs"] = Capability(available=True)
+    raw = json.dumps({"jsonrpc": "2.0", "id": 2, **response})
+    monkeypatch.setattr(socket, "recv", lambda timeout: raw)
+    if method == "flash.program":
+        receipt = client.flash("remote-file:fixture", confirm=True)
+        assert receipt["state"] == "completion-unknown"
+        request_id = receipt["request_id"]
+    else:
+        with pytest.raises(RemoteConnectionError, match="jobs.status") as exc:
+            client.call(method, confirm=True)
+        request_id = exc.value.request_id
+    assert socket.closed and len(socket.attempted_requests) == 2
+    assert socket.attempted_requests[-1]["params"]["request_id"] == request_id
+
+
+@pytest.mark.parametrize("result", [None, {}, {"success": None}, {"verified": "false"}, {"success": 1}])
+def test_invalid_flash_receipt_requires_job_query(monkeypatch, result):
+    client, socket = _connect_fake(monkeypatch, {"flash.program": {"result": result}})
+    client.handshake().capabilities["runtime.jobs"] = Capability(available=True)
+    receipt = client.flash("remote-file:fixture", confirm=True)
+    assert receipt["state"] == "completion-unknown"
+    assert receipt["request_id"] == socket.attempted_requests[-1]["params"]["request_id"]
+    assert socket.closed and len(socket.attempted_requests) == 2
+
+
+@pytest.mark.parametrize("verify,result,expected", [
+    (True, {"success": False}, "failed"),
+    (True, {"success": True, "verified": False}, "failed"),
+    (False, {"success": True, "verified": False}, "succeeded"),
+])
+def test_negative_flash_receipt_does_not_report_success(monkeypatch, verify, result, expected):
+    client, socket = _connect_fake(monkeypatch, {"flash.program": {"result": result}})
+    with client:
+        receipt = client.flash("remote-file:fixture", confirm=True, verify=verify)
+        assert receipt == {"state": expected, "result": result}
+    assert len(socket.attempted_requests) == 2
+
+
+def test_online_flash_agent_unknown_keeps_explicit_request_id_and_job_details(monkeypatch):
+    details = {"state": "unknown", "job_id": "a" * 32, "request_id": "caller-job"}
+    error = {"code": -32003, "message": "Do not replay", "data": details}
+    client, socket = _connect_fake(monkeypatch, {"flash.program": {"error": error}})
+    client.handshake().capabilities["runtime.jobs"] = Capability(available=True)
+    with client:
+        receipt = client.flash("remote-file:fixture", confirm=True, request_id="caller-job")
+        assert receipt == {"state": "completion-unknown", "result": error, "request_id": "caller-job"}
+        assert client.connected
+    assert len(socket.attempted_requests) == 2
+    assert socket.attempted_requests[-1]["params"]["request_id"] == "caller-job"
+
+
+@pytest.mark.parametrize("method", [
+    "flash.erase_chip", "flash.erase_sector", "target.reset",
+    "erase_chip", "erase_sector", "reset", "flash",
+])
+def test_online_jobs_include_request_identity_on_disconnect_without_replay(monkeypatch, method):
+    client, socket = _connect_fake(monkeypatch, {method: {"recv_error": OSError("lost")}})
+    client.handshake().capabilities["runtime.jobs"] = Capability(available=True)
+    with pytest.raises(RemoteConnectionError, match="jobs.status") as exc:
+        client.call(method, confirm=True)
+    request_id = exc.value.request_id
+    assert request_id in str(exc.value) and "do not replay" in str(exc.value).lower()
+    assert len(socket.attempted_requests) == 2
+    assert socket.attempted_requests[-1]["params"] == {"confirm": True, "request_id": request_id}
+    assert socket.closed
+    if method == "flash":
+        assert socket.recv_timeouts[-1] == (method, DEFAULT_FLASH_TIMEOUT_SECONDS)
+
+
+def test_online_job_error_keeps_local_request_id_and_retained_job_id(monkeypatch):
+    error = {"code": -32003, "message": "Query before proceeding",
+             "data": {"state": "unknown", "job_id": "a" * 32, "request_id": "different"}}
+    client, socket = _connect_fake(monkeypatch, {"target.reset": {"error": error}})
+    client.handshake().capabilities["runtime.jobs"] = Capability(available=True)
+    with client, pytest.raises(RemoteProtocolError, match="jobs.status") as exc:
+        client.call("target.reset", confirm=True, request_id="caller-request")
+    assert exc.value.request_id == exc.value.data["request_id"] == "caller-request"
+    assert exc.value.data["job_id"] == "a" * 32
+    assert len(socket.attempted_requests) == 2
+
+
+@pytest.mark.parametrize("value", [None, "", 1, "x" * 129, "invalid\nID"])
+def test_invalid_online_job_request_identity_never_submits(monkeypatch, value):
+    client, socket = _connect_fake(monkeypatch)
+    client.handshake().capabilities["runtime.jobs"] = Capability(available=True)
+    with client, pytest.raises(ValueError, match="request_id"):
+        client.call("target.reset", confirm=True, request_id=value)
+    assert [row["method"] for row in socket.attempted_requests] == ["system.handshake"]
 
 
 def test_flash_program_structured_rpc_error_returns_failed_terminal_wrapper(monkeypatch):
@@ -296,7 +417,6 @@ def test_offline_deploy_lost_response_keeps_request_identity(monkeypatch):
 
 @pytest.mark.parametrize('version', ['1', '2'])
 def test_offline_deploy_checks_negotiated_string_capability_version(monkeypatch, version):
-    from mklink.remote.protocol import Capability
     client, websocket = _connect_fake(monkeypatch, {'offline.deploy': {'result': {'state': 'succeeded'}}})
     client.handshake().capabilities['flash.offline'] = Capability(available=True, version=version)
     if version == '1':

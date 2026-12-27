@@ -206,6 +206,8 @@ class JobRequest:
     security_flm_region: Optional[Tuple[int, int]] = None
     algorithm_erase_range: Optional[Tuple[int, int]] = None
     flash_prepare_reset: bool = False
+    custom_flm_workspaces: Tuple[Optional[Tuple[int, int]], ...] = ()
+    inspected_sector_ranges: Tuple[Tuple[int, int], ...] = ()
 
     @classmethod
     def full_sequence(

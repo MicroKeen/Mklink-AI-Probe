@@ -2890,6 +2890,7 @@ def test_manual_pack_uses_extracted_flm_sector_geometry(services, explicit_algor
     monkeypatch.setattr('mklink.cmsis_dap.custom_flm._parse_flm', lambda path: SimpleNamespace(
         flash_start=0x1000, flash_size=0x1000, page_size=0x100, sector_sizes=((0, 0x200),)))
     regions, fingerprints, paths = _target_flash_configuration(services, 'DEVICE_A', algorithm_ids=['internal'])
+    assert _target_flash_configuration(services, 'DEVICE_A', algorithm_id='internal') == (regions, fingerprints, paths)
     assert regions[0].sector_size == 0x200
     assert fingerprints == (hashlib.sha256(b'internal').hexdigest(),)
     assert paths == (original.custom_path,)

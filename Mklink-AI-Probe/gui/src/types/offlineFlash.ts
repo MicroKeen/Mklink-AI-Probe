@@ -67,7 +67,7 @@ export interface OfflineFirmwareConfig {
   original_name?: string
   id: string
   file_name: string
-  format: 'bin' | 'hex'
+  format: 'bin' | 'hex' | 'elf' | 'axf'
   base_address: string | null
   algorithm_id: string
   algorithm_ids?: string[]

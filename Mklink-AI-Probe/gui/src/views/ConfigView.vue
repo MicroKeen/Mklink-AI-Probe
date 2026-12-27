@@ -10,22 +10,19 @@ import { useMklinkApi } from '../composables/useMklinkApi'
 import { useToast } from '../composables/useToast'
 import { provideConfirmation } from '../composables/useConfirmation'
 import ConfirmationDialog from '../components/ConfirmationDialog.vue'
-import { useSymbolCatalog } from '../composables/useSymbolCatalog'
+import { useDashboardSetup } from '../composables/useDashboardSetup'
 import { tr } from '../composables/useLanguage'
 import {
-  isSameFileSourcePath,
+  DESKTOP_SETTINGS_CHANGED_EVENT,
   isSymbolFilePath,
   loadDesktopSettings,
-  saveDesktopSettings,
   type DesktopSettings,
 } from '../lib/desktopSettings'
-import { pickSymbolFile, type PickedFile } from '../lib/filePicker'
 import { saveBlobFile } from '../lib/downloadTextFile'
 import { onConnectionSymbolsReady, refreshRttAddressForSymbol } from '../lib/rttSymbolAddress'
 import { IS_TAURI } from '../lib/runtimeEndpoint'
-import { rememberSymbolPath } from '../lib/symbolPathHistory'
 import { sharedRuntime } from '../composables/useBackendHealth'
-import type { AxlStatus, FileSourceKind, PortInfo, ProbeFirmwareCheck, ProbeFirmwareUpgrade } from '../types/mklink'
+import type { PortInfo, ProbeFirmwareCheck, ProbeFirmwareUpgrade } from '../types/mklink'
 import ConfigSectionNav, { type ConfigSection } from '../components/config/ConfigSectionNav.vue'
 import FileSourcesPanel from '../components/config/FileSourcesPanel.vue'
 import RuntimePanel from '../components/config/RuntimePanel.vue'
@@ -39,11 +36,9 @@ const {
   getConfig,
   updateConfig,
   refreshStatus,
-  uploadFileSource,
   connectDevice,
   disconnectDevice,
   openExistingProbe,
-  parseAxf,
   findRtt,
   probeFirmwareCheck,
   upgradeProbeFirmware,
@@ -51,7 +46,6 @@ const {
 } = useMklinkApi()
 const toast = useToast()
 const { message: confirmationMessage, confirm: confirmPortNaming, answer: answerConfirmation } = provideConfirmation()
-const symbolCatalog = useSymbolCatalog()
 
 const props = defineProps<{ embedded?: boolean; section?: ConfigSection }>()
 const showSessionsOnEntry = ref(false)
@@ -101,9 +95,10 @@ const disconnecting = ref(false)
 const connectionOwners = ref<string[] | null>(null)
 const occupiedProbe = ref('')
 const openingExisting = ref(false)
-const browsingFiles = ref(false)
-const parsingSymbols = ref(false)
-let symbolParseGeneration = 0
+const { loadingSymbols, loadSymbolFile, activateSymbolPath } = useDashboardSetup()
+const symbolDraft = ref<string>()
+const symbolInput = computed(() => symbolDraft.value ?? settings.value.symbolPath)
+const symbolLabel = computed(() => symbolDraft.value === undefined ? settings.value.symbolDisplayPath : '')
 let disposed = false
 const localSaveState = ref<'idle' | 'saving' | 'saved' | 'unconfirmed'>('idle')
 
@@ -316,52 +311,23 @@ async function renameUsbPorts(action: 'apply' | 'restore') {
   }
 }
 
-interface SelectedFileSource {
-  path: string
-  displayPath: string
-}
-
-async function selectedFilePath(
-  kind: FileSourceKind,
-  selected: PickedFile,
-): Promise<SelectedFileSource | null> {
-  if (!selected) return null
-  if (typeof selected === 'string') return { path: selected, displayPath: selected }
-  const uploaded = await uploadFileSource(kind, selected)
-  return { path: uploaded.path, displayPath: uploaded.source_kind === 'local' ? uploaded.path : uploaded.name || selected.name }
+function syncFileSettings() {
+  const latest = loadDesktopSettings(window.localStorage)
+  if (latest.symbolPath !== settings.value.symbolPath || latest.symbolDisplayPath !== settings.value.symbolDisplayPath) {
+    symbolDraft.value = undefined
+  }
+  settings.value = latest
 }
 
 async function browseSymbolFile() {
-  if (browsingFiles.value || parsingSymbols.value) return
-  browsingFiles.value = true
-  try {
-    const source = await selectedFilePath('symbol', await pickSymbolFile())
-    if (source) {
-      updateFilePath(source.path, source.displayPath)
-      rememberSymbolPath(window.localStorage, source.path, source.displayPath)
-    }
-  } catch (error: any) {
-    toast.error(tr('加载 AXF / ELF 文件失败: ', 'Failed to load AXF / ELF file: ') + error.message)
-  } finally {
-    browsingFiles.value = false
-  }
+  if (await loadSymbolFile()) symbolDraft.value = undefined
 }
 
-function updateFilePath(value: string, displayPath = value) {
-  symbolParseGeneration++
-  parsingSymbols.value = false
-  try {
-    const latest = loadDesktopSettings(window.localStorage)
-    const sourceChanged = !isSameFileSourcePath(latest.symbolPath, value)
-    settings.value = saveDesktopSettings(window.localStorage, {
-      ...latest,
-      symbolPath: value,
-      symbolDisplayPath: displayPath === value ? '' : displayPath,
-      rttAddress: sourceChanged ? '' : latest.rttAddress,
-    })
-  } catch (error: any) {
-    toast.error(tr('保存文件路径失败: ', 'Failed to save file paths: ') + error.message)
-  }
+async function parseSymbols(path = symbolInput.value) {
+  const original = symbolDraft.value
+  const label = path === settings.value.symbolPath ? settings.value.symbolDisplayPath : undefined
+  const current = () => symbolDraft.value === original || symbolDraft.value === undefined
+  if (await activateSymbolPath(path, label, undefined, current)) symbolDraft.value = undefined
 }
 
 async function refreshRttForSymbols(sourcePath: string) {
@@ -377,49 +343,6 @@ async function refreshRttForSymbols(sourcePath: string) {
       + (refreshed.error instanceof Error ? refreshed.error.message : String(refreshed.error)),
     )
   }
-}
-
-async function parseSymbols() {
-  if (!isSymbolFilePath(settings.value.symbolPath)) return
-  const requestedPath = settings.value.symbolPath.trim()
-  rememberSymbolPath(window.localStorage, requestedPath, settings.value.symbolDisplayPath)
-  const generation = ++symbolParseGeneration
-  parsingSymbols.value = true
-  try {
-    const result = await parseAxf(requestedPath, undefined, false, settings.value.symbolDisplayPath) as AxlStatus
-    if (!isActiveSymbolParse(generation, requestedPath)) return
-    if (result.loaded) {
-      if (!isSameFileSourcePath(requestedPath, result.axf_path)) {
-        toast.error(tr(`AXF 解析失败: 后端仍在使用 ${result.axf_path || '未知文件'}`, `AXF parsing failed: backend is still using ${result.axf_path || 'an unknown file'}`))
-        return
-      }
-      if (deviceStatus.value.connected) await refreshRttForSymbols(requestedPath)
-      if (!isActiveSymbolParse(generation, requestedPath)) return
-      try {
-        await symbolCatalog.ensureLoaded(true)
-      } catch (error: any) {
-        if (!isActiveSymbolParse(generation, requestedPath)) return
-        toast.error(tr('符号目录刷新失败: ', 'Failed to refresh symbol catalog: ') + error.message)
-        return
-      }
-      if (!isActiveSymbolParse(generation, requestedPath)) return
-      toast.success(tr(`AXF 解析成功: ${result.variable_count || 0} 个固定可读变量`, `AXF parsed: ${result.variable_count || 0} fixed readable variables`))
-    } else {
-      toast.error(tr('AXF 解析失败', 'AXF parsing failed'))
-    }
-  } catch (error: any) {
-    if (isActiveSymbolParse(generation, requestedPath)) {
-      toast.error(tr('AXF 解析失败: ', 'AXF parsing failed: ') + error.message)
-    }
-  } finally {
-    if (generation === symbolParseGeneration) parsingSymbols.value = false
-  }
-}
-
-function isActiveSymbolParse(generation: number, requestedPath: string): boolean {
-  return !disposed
-    && generation === symbolParseGeneration
-    && isSameFileSourcePath(requestedPath, settings.value.symbolPath)
 }
 
 async function recheckFirmware() {
@@ -545,6 +468,7 @@ watch(() => !deviceStatus.value.connected && deviceStatus.value.connection_recov
 }, { immediate: true, flush: 'sync' })
 
 onMounted(async () => {
+  window.addEventListener(DESKTOP_SETTINGS_CHANGED_EVENT, syncFileSettings)
   // Firmware status is checked from the dedicated upgrade action. Avoid a
   // network manifest lookup during login so the local connection controls are
   // immediately responsive.
@@ -557,7 +481,7 @@ onMounted(async () => {
 
 onUnmounted(() => {
   disposed = true
-  symbolParseGeneration++
+  window.removeEventListener(DESKTOP_SETTINGS_CHANGED_EVENT, syncFileSettings)
 })
 </script>
 
@@ -681,15 +605,15 @@ onUnmounted(() => {
 
       <FileSourcesPanel
         v-else-if="activeSection === 'files'"
-        :symbol-path="settings.symbolPath"
-        :symbol-display-path="settings.symbolDisplayPath"
+        :symbol-path="symbolInput"
+        :symbol-display-path="symbolLabel"
         :connected="deviceStatus.connected"
         :symbol-status="deviceStatus.axf"
-        :browsing="browsingFiles"
-        :parsing="parsingSymbols"
-        @update:symbol-path="updateFilePath($event)"
+        :parsing="loadingSymbols"
+        @update:symbol-path="symbolDraft = $event"
+        @select-symbol="parseSymbols($event)"
         @browse-symbol="browseSymbolFile"
-        @parse="parseSymbols"
+        @parse="parseSymbols()"
       />
 
       <section v-else class="card firmware-panel" data-testid="firmware-upgrade-panel">

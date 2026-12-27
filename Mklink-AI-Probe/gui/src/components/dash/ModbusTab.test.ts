@@ -88,6 +88,28 @@ describe('ModbusTab prerequisites', () => {
     wrapper.unmount()
   })
 
+  it.each([
+    [3, 'Modbus Error: [Input/Output] No response received after 0 retries, continue with next request', 'FC03 读取超时'],
+    [3, 'No valid Modbus RTU response within 256 bytes', 'FC03 未收到有效的 RTU 帧'],
+    [3, 'Modbus request is already executing; result unknown, do not retry', 'FC03 读取尚未确认'],
+    [6, 'No response received after 0 retries', 'FC06 未收到写入确认'],
+  ] as const)('reports FC%d without flash advice for %s', async (fc, detail, expected) => {
+    const fetchMock = vi.fn(async (url: string) => url.endsWith('/transaction')
+      ? new Response(JSON.stringify({ detail }), { status: 502 })
+      : new Response(JSON.stringify({ running: true })))
+    vi.stubGlobal('fetch', fetchMock)
+    const wrapper = mount(ModbusTab)
+    await flushPromises()
+    await wrapper.get('.function-field select').setValue(String(fc))
+    if (fc === 6) await wrapper.get('textarea').setValue('42')
+    await wrapper.get('.send-button').trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain(expected)
+    expect(wrapper.text()).not.toContain('烧录')
+    expect(fetchMock.mock.calls.filter(([url]) => url.endsWith('/transaction'))).toHaveLength(1)
+    wrapper.unmount()
+  })
+
   it('shows serial controls without an MKLink Device prerequisite', async () => {
     const wrapper = mount(ModbusTab)
     await flushPromises()

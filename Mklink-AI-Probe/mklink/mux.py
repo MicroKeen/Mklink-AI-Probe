@@ -43,6 +43,8 @@ PROFILE_ATTACH_COMMAND = 0x18
 PROFILE_ATTACH_CAPABILITY = 1 << 13
 HARDWARE_ID_CAPABILITY = 1 << 14
 SWD_IDENTITY_COMMAND = 0x19
+PROFILE_RESET_COMMAND = 0x1D
+PROFILE_RESET_CAPABILITY = 1 << 18
 PROFILE_MAX_STEPS = 16
 PROFILE_STEP = struct.Struct('<BBHIII')
 PROFILE_DIAGNOSTIC = struct.Struct('<BBBBI')
@@ -137,9 +139,11 @@ class MuxTargetError(RuntimeError):
         self.status = status
         self.op = op
         self.response = response
-        if status == 1 and op in (0x10, 0x11, 0x12, 0x13, 0x15, 0x16, 0x17,
+        if status == 7 and op == PROFILE_RESET_COMMAND:
+            message = '芯片身份不匹配，下载器未执行复位。Target identity mismatch; reset not sent (status 7)'
+        elif status == 1 and op in (0x10, 0x11, 0x12, 0x13, 0x15, 0x16, 0x17, PROFILE_RESET_COMMAND,
                                   0x20, 0x21, 0x22, 0x23, 0x24, 0x25,
-                                  0x31, 0x32, 0x33, 0x34, 0x36):
+                                  0x31, 0x32, 0x33, 0x34, 0x36, 0x37):
             message = upgrade_message('Requested host operation', f'MUX command 0x{op:02X} (status 1: unsupported)')
         elif op == PRIVATE_STARTUP_COMMAND and status == 9:
             message = '开机参数已被其他操作修改，请重新读取。Startup field conflict (status 9)'
@@ -285,12 +289,13 @@ class MuxTransport:
     WATCH_QUEUE_BYTES = 262144
 
     def __init__(self, write, command_lock=None, *, diagnostic_context=None, command_timeout=3.0,
-                 background_heartbeats=False, prepare_watch=None):
+                 background_heartbeats=False, prepare_watch=None, clock_context=None):
         if (isinstance(command_timeout, bool) or not isinstance(command_timeout, (int, float))
                 or not math.isfinite(command_timeout) or command_timeout <= 0):
             raise ValueError('MUX command timeout must be finite and positive')
         self._diagnostic_context = diagnostic_context or {}
         self.command_timeout = command_timeout
+        self._clock_context = clock_context
         self.background_heartbeats = background_heartbeats
         self._heartbeats = {}
         self._closing = False
@@ -298,6 +303,7 @@ class MuxTransport:
         self._prepare_watch = prepare_watch
         self._condition = threading.Condition()
         self._commands = command_lock or threading.RLock()
+        self.target_port = None  # Set from STATUS on target attach, never from a UI preference.
         self._rx = bytearray()
         self._pending = None
         self._request_waiting = False
@@ -359,7 +365,7 @@ class MuxTransport:
     def _send(self, op, payload, heartbeat=False, *, background=False, job_deadline=None, delivery_deadline=None):
         if op == SLEEP_ACCESS_COMMAND and not self.supports_atomic_sleep:
             raise ValueError(upgrade_message('Atomic Cortex-M sleep access', 'MUX HELLO 0x1000'))
-        if self.sleep_access and self.supports_atomic_sleep and op in (0x20, 0x23, 0x32, 0x33, 0x34, 0x36):
+        if self.sleep_access and self.supports_atomic_sleep and op in (0x20, 0x23, 0x32, 0x33, 0x34, 0x36, 0x37):
             raise RuntimeError('Asynchronous sampling is unavailable in atomic sleep access mode; disable sleep access to start a stream')
         if op == 0x12 and len(payload) > 4 + self.transfer_quantum:
             raise ValueError('Memory write exceeds negotiated transfer size')
@@ -368,7 +374,7 @@ class MuxTransport:
             raise ValueError('Fast RTT write requires negotiated 480-byte capability')
         # Only admitted WATCH starts need the worker. Posting the first reads
         # takes time, so recheck the caller's deadline before sending START.
-        if op in (0x32, 0x33, 0x36) and self._prepare_watch is not None:
+        if op in (0x32, 0x33, 0x36, 0x37) and self._prepare_watch is not None:
             self._prepare_watch()
             if delivery_deadline is not None and time.monotonic() >= delivery_deadline:
                 raise TimeoutError('Memory capture deadline expired before command delivery')
@@ -382,7 +388,8 @@ class MuxTransport:
         if op == NATIVE_JOB_COMMAND or (op == SECURE_JOB_COMMAND and payload[:1] in (b'\x01', b'\x03')):
             from mklink._types import FLM_LOAD_TIMEOUT
             timeout = max(timeout, FLM_LOAD_TIMEOUT)
-        elif op in (SLEEP_ACCESS_COMMAND, self.SOFTWARE_RESET_COMMAND) and self.supports_atomic_sleep:
+        elif op == PROFILE_RESET_COMMAND or (
+                op in (SLEEP_ACCESS_COMMAND, self.SOFTWARE_RESET_COMMAND) and self.supports_atomic_sleep):
             timeout = max(timeout, SLEEP_COMMAND_TIMEOUT)
         elif self.sleep_access:
             # A slow legacy WFI poll needs up to 4.8 s of the local 5 s lease.
@@ -658,7 +665,8 @@ class MuxTransport:
                     heartbeat = self._pending[3]
                     self._last_reply = time.monotonic()
                     self._reply = payload
-                    if self._pending[0] == self.SOFTWARE_RESET_COMMAND and payload[:1] in (b'\0', b'\x05'):
+                    if (self._pending[0] in (self.SOFTWARE_RESET_COMMAND, PROFILE_RESET_COMMAND)
+                            and payload[:1] in (b'\0', b'\x05')):
                         # Mark the boundary before subsequent events arrive.
                         # Queued pre-reset samples keep their own generation.
                         self._reset_generation += 1
@@ -762,6 +770,22 @@ class MuxTransport:
                 self._sizes.pop(key, None)
             return frames
 
+    def _read_window(self, limit):
+        """Bound one USB transaction, independently of the overall caller deadline."""
+        ctx = self._clock_context
+        if ctx is None or self.sleep_access or getattr(ctx, 'clock_interface', None) == 'JTAG':
+            return limit, False
+        # Use only an applied capture clock. A requested clock, in particular
+        # the online programmer's DAP clock, need not be the active SWD clock.
+        hz = getattr(ctx, 'applied_clock_hz', 0)
+        known = (getattr(ctx, 'clock_apply_state', None) == 'applied'
+                 and type(hz) is int and hz > 0)
+        # Allow 64 clocks/word and leave room for setup, WAITs and USB.
+        # If unknown, time the first *requested* bytes at the 1 kHz floor.
+        budget = min(1.0, self.command_timeout / 3)
+        words = max(1, math.ceil((hz if known else 1000) * budget / 64))
+        return min(limit, 4 * words), not known
+
     def read_memory(self, address, size, *, deadline=None):
         if self.sleep_access and self.supports_atomic_sleep:
             return self.read_atomic_memory(address, size, deadline=deadline)
@@ -769,17 +793,29 @@ class MuxTransport:
             raise ValueError('Invalid memory range')
         result = bytearray()
         block_read = bool(self.capabilities & self.BLOCK_READ_CAPABILITY)
-        chunk_size = 32 if self.sleep_access else (4096 if block_read else self.transfer_quantum)
+        limit = 32 if self.sleep_access else (4096 if block_read else self.transfer_quantum)
+        chunk_size, measure = self._read_window(limit)
         command = self.BLOCK_READ_COMMAND if block_read else 0x11
-        for offset in range(0, size, chunk_size):
+        while len(result) < size:
+            offset = len(result)
             n = min(chunk_size, size-offset)
+            if chunk_size < limit and n < size-offset and n >= 4:
+                n -= (address + offset + n) % 4
             payload = struct.pack('<IH', address+offset, n)
+            if measure:
+                started = time.monotonic()
             data = (self.request(command, payload) if deadline is None
                     else self.request(command, payload, deadline=deadline))
             if len(data) != n:
                 self.fail('Incomplete memory response')
                 raise self._error
             result.extend(data)
+            if measure and len(result) < size:
+                # Adapt within this read only. Never probe a peripheral twice
+                # or carry timing across clock changes, sessions or targets.
+                elapsed = max(time.monotonic() - started, 0.001)
+                budget = min(1.0, self.command_timeout / 3)
+                chunk_size = min(limit, 4 * max(1, int(n * budget / (4 * elapsed))))
         return bytes(result)
 
     def write_memory(self, address, data):

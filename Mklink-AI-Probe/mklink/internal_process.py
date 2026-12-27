@@ -5,6 +5,13 @@ import sys
 def dispatch_internal_process(arguments):
     """Return an exit code for an internal command, otherwise None."""
     values = list(arguments)
+    if values == ['--internal-update-check']:
+        # Import the real frozen dependencies before committing the update.
+        # No startup, network requests, settings changes or device discovery.
+        import mklink.remote.api  # noqa: F401
+        import mklink.cmsis_dap.backend  # noqa: F401
+        import mklink.modbus._client  # noqa: F401
+        return 0
     if len(values) == 2 and values[0] == '--internal-desktop-overwrite':
         from mklink.unix_desktop_install import prepare_overwrite
         return prepare_overwrite(values[1])

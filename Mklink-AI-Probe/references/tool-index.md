@@ -28,7 +28,7 @@
 | 外设目录/采集（0.2.1 开发） | `peripheral_targets` · `select_peripherals` · `list_peripherals` · `capture_peripherals` | 与 CLI/Web 共用项目选择，采集 ≤30 秒、≤15 区域 |
 | HPM 核心调试 | `hpm_debug` | 配套 HPM_DEBUG v1 固件；能力/实时状态、暂停/继续/单步、RV32 核心寄存器/CSR、硬件执行断点 |
 | Cortex-M 调试 | `gui_call("halt"/"resume"/"step"/"core_registers"/"breakpoints")` | ARM 核心寄存器与 FPB；不用于 HPM |
-| 符号 | `search_symbols` · `gui_call("symbol_status"/"symbol_typeinfo"/"memory_map")` | 连接时 `axf=` 加载 RISC-V ELF 或 ARM AXF；不是只支持 ARM |
+| 符号 | `search_symbols` · `gui_call("symbol_status"/"symbol_typeinfo"/"memory_map")` | 连接时 `axf=` 加载 RISC-V ELF 或 ARM AXF。搜索[完整变量路径](commands-memory.md#在已连接的共享后台查找完整变量路径)时用 `next_cursor` 继续翻页 |
 | RTT（共享） | `rtt_start` · `rtt_read_channel` · `rtt_history` · `rtt_write` · `rtt_write_hex` · `rtt_stop` | 已运行时无参数 start 订阅；未运行传 addr/channels；逐通道保留 cursor/session。不得使用旧 RTTView 原始命令，见 [共享后台](shared-runtime.md) |
 | SuperWatch | `superwatch` | 采样和后台记录用 `action`。已关闭日志可转换为 Excel；当前窗口缓存用波形右键保存 Excel 和回放文件。见[回放与缓存导出](superwatch-replay.md) |
 | SystemView | `systemview` · `systemview_decode` · `systemview_analyze_events` | 采集用 action=start/history/stop 等；目标先集成对应架构的跟踪实现 |

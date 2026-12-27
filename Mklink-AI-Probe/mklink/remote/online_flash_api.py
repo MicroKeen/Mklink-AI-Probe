@@ -586,8 +586,8 @@ def _local_firmware_path(raw_path: str, limit: int) -> Path:
     from mklink.file_content import is_metadata_file
     if is_metadata_file(source):
         raise ValueError("macOS metadata is not a firmware file")
-    if source.suffix.casefold() not in (".bin", ".hex"):
-        raise ValueError("firmware path must use .bin or .hex")
+    if source.suffix.casefold() not in (".bin", ".hex", ".elf", ".axf"):
+        raise ValueError("firmware path must use .bin, .hex, .elf or .axf")
     if not source.is_file():
         raise ValueError("firmware path is not a readable file")
     size = source.stat().st_size
@@ -692,6 +692,8 @@ def _custom_flm_payload(record: object) -> Dict[str, object]:
         "flash_size": int(getattr(record, "flash_size")),
         "page_size": int(getattr(record, "page_size")),
         "sector_sizes": [list(pair) for pair in getattr(record, "sector_sizes")],
+        **({"ram_start": record.ram_start, "ram_size": record.ram_size}
+           if getattr(record, "ram_size", 0) else {}),
     }
 
 
@@ -707,7 +709,7 @@ def _flash_algorithm_payload(record: object) -> Dict[str, object]:
         "source_kind": str(getattr(record, "source_kind")),
         "source_name": str(getattr(record, "source_name")),
     }
-    if getattr(record, "source_kind", "") == "daplink-builtin":
+    if getattr(record, "source_kind", "") in ("daplink-builtin", "custom-flm"):
         payload["sector_sizes"] = [list(pair) for pair in getattr(record, "sector_sizes", ())]
         payload["ram_start"] = record.ram_start
         payload["ram_size"] = record.ram_size
@@ -765,7 +767,7 @@ def _selected_flash_algorithms(services, part_number, algorithm_ids):
 def _algorithm_plan_identity(algorithm):
     return (algorithm.algorithm_id, algorithm.pack_sha256, algorithm.custom_sha256,
             algorithm.builtin_blob_sha256, algorithm.flash_start, algorithm.flash_size,
-            tuple(algorithm.sector_sizes))
+            tuple(algorithm.sector_sizes), algorithm.ram_start, algorithm.ram_size)
 
 
 def _algorithm_selection_key(algorithm_id, algorithm_ids):
@@ -796,6 +798,8 @@ def _target_flash_configuration(
         from mklink.hpm_config import hpm_flash_region
         return (hpm_flash_region(part_number, board),), (), ()
     target = _exact_installed_target(services.catalog, part_number)
+    if algorithm_id and target.source != "daplink-builtin":
+        algorithm_ids = (algorithm_id,)
     if algorithm_ids:
         chosen = _selected_flash_algorithms(services, part_number, algorithm_ids)
         regions, fingerprints, paths = [], [], []
@@ -817,8 +821,6 @@ def _target_flash_configuration(
     base_regions = tuple(services.target_memory_provider(part_number))
     selected_range = None
     if algorithm_id:
-        if target.source != "daplink-builtin":
-            raise FlashError(FlashErrorCode.TARGET_NOT_SUPPORTED, "algorithm selection is unavailable for this target")
         from mklink.cmsis_dap.builtin_flm_bundle import discover_builtin_flm_algorithms
 
         matches = [
@@ -1008,6 +1010,8 @@ def _add_custom_flm_configuration(
     temporary: Path,
     file_name: str,
     part_number: str,
+    ram_start: int = 0,
+    ram_size: int = 0,
 ) -> object:
     with services.configuration_lock:
         if _pack_in_use(services.job_manager):
@@ -1022,6 +1026,7 @@ def _add_custom_flm_configuration(
             target.part_number if target else "__flm_preview__",
             (),
             allow_alternatives=True,
+            **({"ram_start": ram_start, "ram_size": ram_size} if ram_size else {}),
         )
 
 
@@ -1280,6 +1285,7 @@ def _start_job_with_configuration(
         custom_flm_paths = ()
         custom_flm_digests = ()
         custom_flm_regions = ()
+        custom_flm_workspaces = ()
         pack_flm_regions = ()
         custom_flm_ram_start = None
         custom_flm_ram_size = None
@@ -1394,6 +1400,8 @@ def _start_job_with_configuration(
                 )
                 if body.algorithm_ids:
                     catalog = _selected_flash_algorithms(services, target.part_number, body.algorithm_ids)
+                elif body.algorithm_id and target.source != "daplink-builtin":
+                    catalog = _selected_flash_algorithms(services, target.part_number, (body.algorithm_id,))
                 configured_paths = {str(path) for path in configured_flm_paths}
                 preferred_algorithm_ids = (
                     (body.algorithm_id,) if body.algorithm_id else tuple(
@@ -1424,25 +1432,35 @@ def _start_job_with_configuration(
                 if any(algorithm.flash_start < other.flash_start + other.flash_size and other.flash_start < algorithm.flash_start + algorithm.flash_size for other in selected[:index]):
                     raise FlashError(FlashErrorCode.TARGET_NOT_SUPPORTED, "resolved Flash algorithms overlap; select non-overlapping algorithms and inspect again")
             source_records = []
+            workspaces = []
             for algorithm in selected:
                 path = algorithm.custom_path or algorithm.builtin_blob_path
                 digest = algorithm.custom_sha256 or algorithm.builtin_blob_sha256
                 if (body.algorithm_ids or algorithm.pack_path) and algorithm.source_kind != "pyocd-builtin":
                     path, digest = _algorithm_asset(services, algorithm)
                 if path and digest:
+                    workspace = None
+                    if algorithm.source_kind == "custom-flm" and algorithm.ram_size:
+                        workspace = (algorithm.ram_start, algorithm.ram_size)
+                    if target.part_number.casefold() == "cortex_m" and workspace is None:
+                        raise FlashError(FlashErrorCode.TARGET_NOT_SUPPORTED,
+                                         "Generic Cortex-M needs an explicit FLM RAM workspace")
+                    workspaces.append(workspace)
                     source_records.append((
                         str(path),
                         str(digest),
                         (int(algorithm.flash_start), int(algorithm.flash_size)),
                     ))
                 if (
-                    (target.source == "daplink-builtin" or (job_pack is None and algorithm.source_kind == "daplink-builtin"))
+                    (target.source == "daplink-builtin" or job_pack is None)
+                    and algorithm.source_kind == "daplink-builtin"
                     and custom_flm_ram_start is None
                     and algorithm.ram_size > 0
                 ):
                     custom_flm_ram_start = int(algorithm.ram_start)
                     custom_flm_ram_size = int(algorithm.ram_size)
-            if source_records and target.source == "target-profile" and custom_flm_ram_start is None:
+            needs_default_ram = any(workspace is None for workspace in workspaces)
+            if needs_default_ram and target.source == "target-profile" and custom_flm_ram_start is None:
                 from mklink.s32k3 import flash_workspace
                 workspace = flash_workspace(target.part_number)
                 if workspace:
@@ -1451,6 +1469,8 @@ def _start_job_with_configuration(
                 custom_flm_paths = tuple(record[0] for record in source_records)
                 custom_flm_digests = tuple(record[1] for record in source_records)
                 custom_flm_regions = tuple(record[2] for record in source_records)
+                if any(workspaces):
+                    custom_flm_workspaces = tuple(workspaces)
             elif inspection is not None and not catalog and configured_flm_paths:
                 custom_flm_paths = tuple(configured_flm_paths)
                 custom_flm_digests = tuple(fingerprint)
@@ -1462,13 +1482,14 @@ def _start_job_with_configuration(
                     raise FlashError(FlashErrorCode.IMAGE_OUT_OF_RANGE, "算法范围已经变化，请重新选择并确认。")
                 from mklink.cmsis_dap.flash_bounds import validate_algorithm_erase_range
                 validate_algorithm_erase_range(path, digest, start, start + size)
-            if custom_flm_ram_start is None and target.source == "daplink-builtin":
+            if not custom_flm_workspaces and custom_flm_ram_start is None and target.source == "daplink-builtin":
                 from mklink.cmsis_dap.builtin_flm_bundle import discover_builtin_flm_algorithms
 
                 builtin_algorithms = discover_builtin_flm_algorithms(target.part_number)
                 if builtin_algorithms:
                     custom_flm_ram_start = builtin_algorithms[0].ram_start
                     custom_flm_ram_size = builtin_algorithms[0].ram_size
+        inspected_sector_ranges = ()
         if "program" in body.actions and not hpm_target:
             if "erase" not in body.actions:
                 raise FlashError(
@@ -1480,6 +1501,8 @@ def _start_job_with_configuration(
                 regions,
             )
             expected_sectors = tuple(sector.address for sector in coverage.sectors)
+            inspected_sector_ranges = tuple(sorted(
+                (sector.address, sector.address + sector.size) for sector in coverage.sectors))
             if not coverage.sector_operations_available or not expected_sectors:
                 raise FlashError(
                     FlashErrorCode.IMAGE_OUT_OF_RANGE,
@@ -1500,6 +1523,7 @@ def _start_job_with_configuration(
             custom_flm_paths=custom_flm_paths,
             custom_flm_digests=custom_flm_digests,
             custom_flm_regions=custom_flm_regions,
+            custom_flm_workspaces=custom_flm_workspaces,
             pack_flm_regions=pack_flm_regions,
             custom_flm_ram_start=custom_flm_ram_start,
             custom_flm_ram_size=custom_flm_ram_size,
@@ -1509,6 +1533,7 @@ def _start_job_with_configuration(
             reset_voltage_mv=body.reset_voltage_mv,
             base_address=body.base_address,
             sector_addresses=tuple(body.sector_addresses),
+            inspected_sector_ranges=inspected_sector_ranges,
             algorithm_erase_range=algorithm_erase,
             flash_prepare_reset=body.flash_prepare_reset,
             board=board,
@@ -1544,6 +1569,8 @@ def _image_algorithm_plan(services, target, inspection, regions, algorithm_id, a
     if target and not is_hpm_target(target.part_number):
         from mklink.cmsis_dap.algorithm_catalog import discover_flash_algorithms, resolve_firmware_algorithms, FlashAlgorithmError
         try:
+            if algorithm_id and target.source != "daplink-builtin":
+                algorithm_ids = (algorithm_id,)
             candidates = (_selected_flash_algorithms(services, target.part_number, algorithm_ids)
                           if algorithm_ids else discover_flash_algorithms(target.part_number, paths=services.paths))
             preferred = (algorithm_id,) if algorithm_id else tuple(item.algorithm_id for item in candidates if item.source_kind == "custom-flm")
@@ -1589,10 +1616,10 @@ def create_online_flash_router(services: OnlineFlashServices) -> APIRouter:
         from mklink.hpm_config import is_hpm_target
 
         target = await _blocking(_resolved_target, services.catalog, part_number) if part_number.strip() else None
-        if target and is_hpm_target(target.part_number) and source.suffix.casefold() not in (".bin", ".hex"):
+        if target and is_hpm_target(target.part_number) and source.suffix.casefold() not in (".bin", ".hex", ".elf", ".axf"):
             _raise_http(FlashError(
                 FlashErrorCode.FILE_FORMAT_ERROR,
-                "HPM ROM API supports BIN and HEX firmware",
+                "HPM ROM API supports BIN, HEX and ELF firmware",
             ))
         if target:
             regions, fingerprint, _paths = await _blocking(
@@ -1616,6 +1643,8 @@ def create_online_flash_router(services: OnlineFlashServices) -> APIRouter:
             regions,
             base_address=parsed_base,
             require_flash_coverage=False,
+            **({"hpm": is_hpm_target(target.part_number)}
+               if target and source.suffix.casefold() in (".elf", ".axf") else {}),
         )
         from mklink.cmsis_dap.images import ImageInspector
         from mklink.cmsis_dap.models import ImageSegment
@@ -2037,6 +2066,8 @@ def create_online_flash_router(services: OnlineFlashServices) -> APIRouter:
     async def custom_flm_add(
         file: UploadFile = File(...),
         part_number: str = Form(""),
+        ram_start: str = Form(""),
+        ram_size: str = Form(""),
     ) -> object:
         from mklink.hpm_config import is_hpm_target
 
@@ -2061,12 +2092,21 @@ def create_online_flash_router(services: OnlineFlashServices) -> APIRouter:
                 (".flm",),
                 min(services.upload_limit, 8 * 1024 * 1024),
             )
+            try:
+                start, size = _parse_base_address(ram_start), _parse_base_address(ram_size)
+                if (start is not None or size is not None) and (not start or not size or not part_number.strip()):
+                    raise ValueError
+            except ValueError:
+                _raise_http(FlashError(FlashErrorCode.TARGET_NOT_SUPPORTED,
+                    "请选择目标并同时填写算法 RAM 起始地址与字节数 / Select a target and provide both FLM RAM fields"))
             record = await _blocking(
                 _add_custom_flm_configuration,
                 services,
                 temporary,
                 Path(file.filename or "algorithm.flm").name,
                 part_number,
+                start or 0,
+                size or 0,
             )
             return _custom_flm_payload(record)
         finally:
@@ -2110,7 +2150,7 @@ def create_online_flash_router(services: OnlineFlashServices) -> APIRouter:
         temporary = None  # type: Optional[Path]
         try:
             temporary, _digest, _size = await _blocking(
-                _stream_upload, file, services.paths, (".hex", ".bin"), services.upload_limit
+                _stream_upload, file, services.paths, (".hex", ".bin", ".elf", ".axf"), services.upload_limit
             )
             return await inspect_source(
                 temporary,
@@ -2244,6 +2284,9 @@ def default_target_memory_provider(
 ) -> Sequence[MemoryRegion]:
     """Resolve exact builtin or cached-pack flash regions without opening USB."""
     needle = part_number.casefold()
+    if needle == "cortex_m":
+        # Generic CoreSight has no chip-specific geometry. Only use registered FLMs.
+        return ()
     if paths is not None:
         try:
             from mklink.cmsis_dap.pack_catalog import PackCatalog

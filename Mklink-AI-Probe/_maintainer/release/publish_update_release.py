@@ -19,9 +19,9 @@ from pathlib import Path
 from typing import Mapping, Sequence
 
 try:
-    from _maintainer.release.desktop_assets import desktop_layout
+    from _maintainer.release.desktop_assets import DELTA_KEY, check_delta, desktop_layout
 except ModuleNotFoundError:  # Direct script invocation.
-    from desktop_assets import desktop_layout
+    from desktop_assets import DELTA_KEY, check_delta, desktop_layout
 
 try:
     import tomllib
@@ -111,6 +111,14 @@ def validate_release_preflight(
             signature = release_dir / (name + ".sig")
             if not signature.is_file() or not signature.read_text(encoding="ascii").strip():
                 raise RuntimeError("desktop updater signature is missing or empty")
+    deltas = manifest.get("windows_deltas", {})
+    if not isinstance(deltas, dict):
+        raise RuntimeError("Invalid Windows delta map")
+    for key, name in deltas.items():
+        if not DELTA_KEY.fullmatch(key) or name != key + ".exe":
+            raise RuntimeError("Invalid Windows delta target")
+        signature = check_delta(release_dir / name, updater_installer)
+        desktop_names.update((name, signature.name))
     expected_files = {release_dir / name for name in set(names.values()) | desktop_names}
     actual_files = {path for path in release_dir.iterdir() if path.is_file()}
     if actual_files != expected_files:
@@ -166,7 +174,12 @@ def build_latest_document(
     updater_url: str, updater_sha256: str, updater_size: int,
     skill_url: str, skill_sha256: str, skill_size: int, source_commit: str,
     desktop_platforms: Mapping[str, dict] | None = None,
+    windows_deltas: Mapping[str, dict] | None = None,
 ) -> dict[str, object]:
+    for key, item in (windows_deltas or {}).items():
+        if (not DELTA_KEY.fullmatch(key) or not item.get("signature")
+                or not 0 < item.get("size", 0) < updater_size):
+            raise ValueError("Invalid Windows delta metadata")
     if desktop_platforms is not None and set(desktop_platforms) != set(desktop_layout(version)[0]):
         raise ValueError("all native updater platforms are required")
     return {
@@ -181,6 +194,7 @@ def build_latest_document(
                 "size": updater_size,
             },
             **(desktop_platforms or {}),
+            **(windows_deltas or {}),
         },
         "skill": {
             "version": version,
@@ -576,11 +590,14 @@ def publish_update_release(
     skill_url = asset_urls[skill_archive.name]
     source_commit = git_output(repository, "rev-parse", "HEAD")
     desktop_platforms = {}
-    for platform, name in desktop_updates.items():
+    windows_deltas = {}
+    deltas = manifest.get("windows_deltas", {})
+    for platform, name in {**desktop_updates, **deltas}.items():
         asset = release_dir / name
         url = str(asset_urls[name])
         verify_public_asset(url=url, expected_sha256=sha256(asset), expected_size=asset.stat().st_size)
-        desktop_platforms[platform] = {
+        platforms = windows_deltas if platform in deltas else desktop_platforms
+        platforms[platform] = {
             "signature": (release_dir / (name + ".sig")).read_text(encoding="ascii").strip(),
             "url": url, "sha256": sha256(asset), "size": asset.stat().st_size,
         }
@@ -597,13 +614,14 @@ def publish_update_release(
         skill_size=skill_archive.stat().st_size,
         source_commit=source_commit,
         desktop_platforms=desktop_platforms or None,
+        windows_deltas=windows_deltas or None,
     )
     github_document = json.loads(json.dumps(document))
     github_document["platforms"]["windows-x86_64"]["url"] = (
         f"https://github.com/{github_repo}/releases/download/{tag}/{updater_installer.name}"
     )
     github_document["skill"]["url"] = f"https://github.com/{github_repo}/releases/download/{tag}/{skill_archive.name}"
-    for platform, name in desktop_updates.items():
+    for platform, name in {**desktop_updates, **deltas}.items():
         github_document["platforms"][platform]["url"] = f"https://github.com/{github_repo}/releases/download/{tag}/{name}"
     publish_updates_branch(
         document=document, github_repo=github_repo, gitee_repo=gitee_repo,

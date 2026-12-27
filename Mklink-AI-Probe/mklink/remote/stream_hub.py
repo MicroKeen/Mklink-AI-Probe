@@ -91,6 +91,7 @@ class StreamHub:
             raise ValueError("max_batches_per_client must be greater than zero")
         self._max_batches_per_client = max_batches_per_client
         self._subscribers: Set[asyncio.Queue] = set()
+        self._monitors = {}
         self._owner_loop: Optional[asyncio.AbstractEventLoop] = None
         self._generation = 0
         self._pending_by_generation: Dict[int, int] = {}
@@ -119,10 +120,10 @@ class StreamHub:
             with self._lock:
                 self._subscribe_callback = callback
 
-    def subscribe(self) -> asyncio.Queue:
+    def subscribe(self, *, jitter_batches: int = 0) -> asyncio.Queue:
         loop = self._running_loop()
         queue: _SubscriberQueue = _SubscriberQueue(
-            maxsize=self._max_batches_per_client
+            maxsize=max(self._max_batches_per_client, jitter_batches)
         )
         with self._lock:
             callback = self._subscribe_callback
@@ -174,12 +175,24 @@ class StreamHub:
                     return False
                 self._require_owner_loop(loop)
                 self._subscribers.remove(queue)
+                self._monitors.pop(queue, None)
             while not queue.empty():
                 queue.get_nowait()
                 queue.task_done()
             with self._lock:
                 self._release_owner_if_idle()
         return True
+
+    def monitor_delivery(self, queue, snapshot):
+        with self._lock:
+            if queue in self._subscribers:
+                self._monitors[queue] = snapshot
+
+    def delivery_stats(self):
+        # Poll only on a status request, never from the acquisition thread.
+        with self._lock:
+            monitors = tuple(self._monitors.items())
+        return [dict(snapshot(), queued=q.qsize(), capacity=q.maxsize) for q, snapshot in monitors]
 
     def publish(
         self, batch: BytesLike, item_count: int, flags: int = 0,

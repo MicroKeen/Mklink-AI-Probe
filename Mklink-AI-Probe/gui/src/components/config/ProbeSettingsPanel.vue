@@ -27,10 +27,10 @@ import LedBrightnessPanel from './LedBrightnessPanel.vue'
 
 const props = defineProps<{
   probeId: string; generation?: number; stable?: boolean; present: boolean; connected: boolean; busy: boolean
-  remote: boolean; alias?: string; port?: string; settings?: ProbeSettings
+  remote: boolean; fieldControls?: boolean; alias?: string; port?: string; settings?: ProbeSettings
 }>()
 const identity = computed(() => props.present && props.probeId && Number.isInteger(props.generation)
-  ? JSON.stringify([props.probeId, props.generation, props.connected, props.stable, props.remote]) : '')
+  ? JSON.stringify([props.probeId, props.generation, props.connected, props.stable, props.remote, props.fieldControls]) : '')
 const queriedSettings = ref<ProbeSettings | null>(null)
 const probeSettings = computed(() => props.connected ? props.settings : queriedSettings.value)
 const voltage = ref('')
@@ -62,7 +62,8 @@ watch(identity, clearSelection, { flush: 'sync' })
 watch(voltage, () => { fiveVolts.value = false; prompt.value = null })
 onUnmounted(() => { revision++ })
 
-const ready = computed(() => !!identity.value && !props.remote && !props.busy && !pending.value && !startupPending.value && !ledPending.value)
+const canControl = computed(() => !props.remote || (props.fieldControls === true && props.connected))
+const ready = computed(() => !!identity.value && canControl.value && !props.busy && !pending.value && !startupPending.value && !ledPending.value)
 const canWrite = computed(() => ready.value && props.stable === true && probeSettings.value?.power_control === true)
 const canRead = computed(() => ready.value && probeSettings.value?.power_read === true)
 const canEnable = computed(() => canWrite.value && ['1800', '3300', '5000'].includes(voltage.value)
@@ -187,10 +188,11 @@ function measured(value: number | null, unit: string) {
         </details>
       </div>
     </header>
-    <p v-if="!identity">{{ tr('当前没有可用的本地下载器。', 'No local probe is currently available.') }}</p>
+    <p v-if="!identity">{{ remote ? tr('现场下载器尚未就绪。', 'Site probe is not ready.') : tr('当前没有可用的本地下载器。', 'No local probe is currently available.') }}</p>
     <template v-else>
-      <button v-if="!connected && !queriedSettings" type="button" class="btn btn-sm" data-testid="settings-identity" :disabled="!ready" @click="readIdentity">{{ tr('读取下载器信息', 'Read probe information') }}</button>
-      <p v-if="remote">{{ tr('远程窗口仅供查看。请在下载器本机操作。', 'This remote view is read-only. Use the probe host to change settings.') }}</p>
+      <button v-if="!remote && !connected && !queriedSettings" type="button" class="btn btn-sm" data-testid="settings-identity" :disabled="!ready" @click="readIdentity">{{ tr('读取下载器信息', 'Read probe information') }}</button>
+      <p v-if="remote && !canControl">{{ tr('请在现场确认下载器连接。', 'Confirm the probe connection at the site.') }}</p>
+      <p v-if="remote && canControl" class="remote-power">{{ tr('操作会影响现场设备。更改供电前请与现场核对电压和接线。', 'Changes affect the site device. Confirm voltage and wiring with the site before changing power.') }}</p>
       <p v-else-if="busy">{{ tr('下载器正在采集或执行任务。请在空闲时操作。', 'The probe is busy. Wait until it is idle.') }}</p>
       <p v-if="stable !== true">{{ stable === false
         ? tr('下载器缺少唯一 USB 序列号，供电和启动配置仅可读取。', 'This probe lacks a unique USB serial number. Power and startup configuration are read-only.')
@@ -205,7 +207,7 @@ function measured(value: number | null, unit: string) {
           <StartupConfigPanel v-else-if="(probeSettings?.startup === true || probeSettings?.startup_record === true) && generation !== undefined" :key="`${identity}:${probeSettings?.startup}:${probeSettings?.startup_record}`"
             :probe-id="probeId" :generation="generation" :probe-name="probeName" :writable="stable === true"
             :supports-config="probeSettings?.startup === true" :supports-record="probeSettings?.startup_record === true"
-            :available="!remote && !busy && !pending && !ledPending" @busy="startupPending = $event" />
+            :available="canControl && !busy && !pending && !ledPending" @busy="startupPending = $event" />
           <p v-else>{{ availability(probeSettings?.startup) }}</p>
           <StartupConfigPanel v-if="probeSettings?.startup_storage === 'private' && probeSettings.startup_record && generation !== undefined"
             :key="`private-boot:${identity}`" :probe-id="probeId" :generation="generation" :probe-name="probeName"
@@ -247,7 +249,7 @@ function measured(value: number | null, unit: string) {
       </div>
       <LedBrightnessPanel v-if="probeSettings?.led_brightness === true && ['V3', 'V4', 'HPMLink'].includes(probeSettings.product || '')"
         :key="identity + ':' + probeSettings.product" :backlight="probeSettings.product !== 'V3'"
-        :probe-id="probeId" :available="!remote && !busy && !pending && !startupPending" :writable="stable === true"
+        :probe-id="probeId" :available="canControl && !busy && !pending && !startupPending" :writable="stable === true"
         :private-storage="probeSettings.startup_storage === 'private'" :supports-config="probeSettings.startup === true" :request="request" @busy="ledPending = $event" />
       <details v-if="accessories.length">
         <summary>{{ tr('灯光与声音', 'Lights and sound') }}</summary>

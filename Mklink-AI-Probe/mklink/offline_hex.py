@@ -56,6 +56,14 @@ def _write_hex(path, blocks):
         record(0, 1, b'')
 
 
+def stage_elf(source, destination, *, hpm):
+    """Keep the original project and deliver only load data to the probe."""
+    from .cmsis_dap.elf_image import decode_elf
+    _, blocks = decode_elf(source, hpm=hpm, max_decoded_size=(32 if hpm else 64) << 20)
+    _write_hex(destination, [(segment.start, data) for segment, data in blocks])
+    return destination
+
+
 def mapped_image(image, algorithms, source, algorithm_sources, catalog):
     from .offline_mkp import _same_algorithm_token
 

@@ -34,7 +34,7 @@ import uuid
 from typing import Any, Generator
 
 from mklink.remote.loop_delivery import LoopDelivery
-from mklink.mux_watch import PackedWatchSample
+from mklink.mux_watch import MuxWatchSession, PackedWatchBatch, PackedWatchSample
 from mklink.serial._frame import json_fields
 
 from mklink.remote.stream_protocol import (
@@ -1902,6 +1902,7 @@ class SystemViewStreamManager:
 # ---------------------------------------------------------------------------
 
 SUPERWATCH_MIN_INTERVAL = 0.000001
+SUPERWATCH_PERIODIC_MIN_INTERVAL = 0.000005
 
 
 def normalize_superwatch_interval(interval: float) -> float:
@@ -1943,6 +1944,10 @@ class SuperWatchTransactionError(RuntimeError):
             "phase": self.phase,
             "message": str(self.cause),
         }
+
+
+def _hpm_watch_bridge(bridge):
+    return getattr(getattr(bridge, "_ctx", None), "idcode", None) == 0x1000563D
 
 
 class SuperWatchStreamManager:
@@ -2218,19 +2223,21 @@ class SuperWatchStreamManager:
     def _sampling_layout_locked(self):
         return self._layout_for_snapshot_locked(self._array_snapshot)
 
-    def _layout_for_snapshot_locked(self, snapshot, scalar_items=None, disabled=None, runtime=None):
+    def _layout_for_snapshot_locked(self, snapshot, scalar_items=None, disabled=None, runtime=None,
+                                    *, preview_banks=None):
         from mklink.superwatch import (
             SUPERWATCH_DUMP_MERGE_GAP,
             build_read_blocks,
         )
 
         runtime = self._runtime if runtime is None else runtime
+        banks = self._word_banks if preview_banks is None else preview_banks
         if disabled is None:
             disabled = self._sampling_disabled
         if scalar_items is None:
             scalar_items = tuple(self._runtime.items) if self._runtime is not None else ()
             if (snapshot is None and not disabled and
-                    (self._word_banks is None or not any(item.size < 4 for item in scalar_items))):
+                    (banks is None or not any(item.size < 4 for item in scalar_items))):
                 blocks = tuple(self._runtime.blocks) if self._runtime is not None else ()
                 return scalar_items, scalar_items, blocks
         scalar_items = tuple(item for item in scalar_items if item.name not in disabled)
@@ -2239,17 +2246,18 @@ class SuperWatchStreamManager:
             items_by_name.setdefault(item.name, item)
         items = tuple(items_by_name.values())
         ranges = getattr(runtime, "ram_ranges", ())
-        if self._word_banks is not None:
+        if banks is not None:
             # A preview made before connection cannot authorize a live read.
             # Re-evaluate catalog bounds on every snapshot and layout change.
             from mklink.watch_layout import qualified_word_ranges
-            ranges = qualified_word_ranges(ranges, self._word_banks)
+            ranges = qualified_word_ranges(ranges, banks)
         return (
             scalar_items,
             items,
             tuple(build_read_blocks(
                 items, max_gap=SUPERWATCH_DUMP_MERGE_GAP,
                 ram_ranges=ranges,
+                allow_partial_words=bool(banks and ranges),
             )),
         )
 
@@ -2257,12 +2265,30 @@ class SuperWatchStreamManager:
         _, _, blocks = self._layout_for_snapshot_locked(snapshot, scalar_items, disabled, runtime)
         if not blocks:
             return  # An empty selection is a valid idle configuration.
+        from mklink.dump_memory import MAX_SAMPLING_REGIONS
+        if len(blocks) > MAX_SAMPLING_REGIONS and self._word_banks is None:
+            # The first edit can exceed the region budget before the first
+            # START. Validate a fresh projection, never cache its authority.
+            from mklink.watch_layout import sampling_word_banks
+            catalog = getattr(self._runtime if runtime is None else runtime, "symbol_catalog", None)
+            if (catalog is not None and catalog is getattr(self._device, "symbol_catalog", None)
+                    and not catalog.is_stale()):
+                banks = sampling_word_banks(self._device)
+                if banks:
+                    _, _, blocks = self._layout_for_snapshot_locked(
+                        snapshot, scalar_items, disabled, runtime, preview_banks=banks)
         regions = [(block.address, block.size) for block in blocks]
         from mklink.mux_watch import MuxWatchSession
         MuxWatchSession(None, regions, self._interval)
 
     def _validate_scalar_edit_locked(self, items):
         self._validate_sampling_layout_locked(self._array_snapshot, items)
+
+    @property
+    def fastest(self) -> bool:
+        # Retain the requested interval for profiles and resumes. Only the
+        # negotiated MUX command uses the special zero-period encoding.
+        return self._interval < SUPERWATCH_PERIODIC_MIN_INTERVAL
 
     def start(self, device) -> None:
         catalog = getattr(device, "symbol_catalog", None)
@@ -2284,12 +2310,11 @@ class SuperWatchStreamManager:
                 self._running = False
                 self._collecting.clear()
                 raise
-        from mklink.dump_memory import ARM_WRITE_RANGES, HPM_WRITE_RANGES
+        from mklink.dump_memory import HPM_WRITE_RANGES, arm_symbol_write_ranges, live_write_in_ranges
         bridge = getattr(device, "_bridge", None)
-        is_hpm = getattr(getattr(bridge, "_ctx", None), "idcode", None) == 0x1000563D
+        is_hpm = _hpm_watch_bridge(bridge)
         capability = getattr(bridge, "supports_hpm_dump_write" if is_hpm else "supports_dump_write", None)
         self._live_write_supported = bool(capability()) if callable(capability) else False
-        self._live_write_ranges = ARM_WRITE_RANGES
         if is_hpm:
             ram = device._target_writable_ram_ranges()
             self._live_write_ranges = tuple(
@@ -2297,6 +2322,8 @@ class SuperWatchStreamManager:
                 for c, d in ram if max(a, c) < min(b, d)
             )
             self._live_write_supported = self._live_write_supported and bool(self._live_write_ranges)
+        else:
+            self._live_write_ranges = arm_symbol_write_ranges(catalog)
         stop_event = threading.Event()
         generation = object()
         self._stop_event = stop_event
@@ -2333,6 +2360,7 @@ class SuperWatchStreamManager:
                                 runtime = None
                             config_generation = self._config_generation
                             origin_us = self._origin_us
+                            fastest_mode, period = self.fastest, self._interval
                         else:
                             runtime = None
                     if runtime is None:
@@ -2353,16 +2381,20 @@ class SuperWatchStreamManager:
                         from mklink.dump_memory import (
                             DumpMemoryStreamSession,
                         )
-                        from mklink.superwatch import compile_frame_decoder, peripheral_region_indices
+                        from mklink.superwatch import compile_frame_decoder, group_mixed_watch_blocks, peripheral_region_indices
 
                         self._acquisition_mode = "dump-memory"
+                        if fastest_mode and len(dump_blocks) >= 4:
+                            dump_blocks = group_mixed_watch_blocks(
+                                dump_blocks, getattr(runtime, "ram_ranges", ()), bridge)
                         region_pairs = [
                             (block.address, block.size) for block in dump_blocks
                         ]
                         decoder = compile_frame_decoder(items, dump_blocks)
                         scalar_count = len(scalar_items)
                         session = DumpMemoryStreamSession(
-                            bridge, region_pairs, self._interval,
+                            bridge, region_pairs, 0 if fastest_mode else period,
+                            **({"fastest": True} if fastest_mode else {}),
                             write_ranges=self._live_write_ranges,
                             wait_after_sample=True,
                         )
@@ -2373,6 +2405,8 @@ class SuperWatchStreamManager:
                             session.start()
                             self._active_mux_watch = getattr(session, '_mux_watch', None)
                             if self._active_mux_watch is not None:
+                                if isinstance(self._active_mux_watch, MuxWatchSession) and scalar_count:
+                                    self._active_mux_watch.batch_decoder = decoder.batch_decoder()
                                 if last_mux_clock is not None:
                                     self._active_mux_watch.resume_sample_clock(last_mux_clock)
                                 self._acquisition_mode = "cdc-mux"
@@ -2387,8 +2421,10 @@ class SuperWatchStreamManager:
                                 if request is not None:
                                     address, payload, future = request
                                     if future.set_running_or_notify_cancel():
-                                        if self._live_write_supported and any(a <= address and address + len(payload) <= b for a, b in self._live_write_ranges):
+                                        if self._live_write_supported and live_write_in_ranges(address, payload, self._live_write_ranges):
                                             try:
+                                                # A live AXF rebind can change RAM spans without changing the sample layout.
+                                                session.write_ranges = self._live_write_ranges
                                                 session.request_write(address, payload, future)
                                             except Exception as exc:
                                                 if not future.done():
@@ -2406,7 +2442,7 @@ class SuperWatchStreamManager:
                                     stop_event.wait(0.0005)
                                     continue
                                 if origin_us is None:
-                                    origin_us = (frames[0].timestamp_us if isinstance(frames[0], PackedWatchSample)
+                                    origin_us = (frames[0].timestamp_us if isinstance(frames[0], (PackedWatchSample, PackedWatchBatch))
                                                  else int(frames[0]["timestamp_us"]))
                                     with self._read_lock:
                                         self._origin_us = origin_us
@@ -2414,17 +2450,32 @@ class SuperWatchStreamManager:
                                     continue
                                 # Amortize clocks/statistics/locking while keeping
                                 # configuration and stop latency bounded.
-                                for offset in range(0, len(frames), 256):
+                                stride = 2 if any(isinstance(f, PackedWatchBatch) for f in frames) else 256
+                                for offset in range(0, len(frames), stride):
                                     with self._read_lock:
                                         if config_generation != self._config_generation:
-                                            self._dropped_read_cycles += len(frames) - offset
+                                            self._dropped_read_cycles += sum(
+                                                len(f.rows) if isinstance(f, PackedWatchBatch) else 1
+                                                for f in frames[offset:])
                                             break
                                         if not self._collecting.is_set():
                                             break
                                         batch_time = self._clock()
                                         completed = 0
                                         first_sample_time = None
-                                        for frame in frames[offset:offset+256]:
+                                        for frame in frames[offset:offset+stride]:
+                                            if isinstance(frame, PackedWatchBatch):
+                                                first, sample_time_ms = self._publish_mux_batch_locked(
+                                                    frame, origin_us, batch_time, pending_break, scalar_count)
+                                                if self._array_snapshot is not None:
+                                                    self._update_array_snapshot_values_locked(
+                                                        frame.rows[-1][1:], decoder.channel_index,
+                                                        frame.timestamps[-1], count=len(frame.rows))
+                                                pending_break = 0
+                                                if first_sample_time is None:
+                                                    first_sample_time = first
+                                                completed += len(frame.rows)
+                                                continue
                                             # A rejected row must not consume a gap in the plotted trace.
                                             packed = isinstance(frame, PackedWatchSample)
                                             pending_break |= frame.break_before if packed else frame.get('break_before', 0)
@@ -2559,10 +2610,14 @@ class SuperWatchStreamManager:
         from mklink.firmware_compatibility import FirmwareUpgradeRequired
         if not self._live_write_supported:
             return FirmwareUpgradeRequired('SuperWatch 采集中写入 / live writes', 'MUX target commands (0x12)')
-        return RuntimeError('该地址不在采集中可写 RAM 范围内；采集保持运行，请先手动停止采集。 '
-                            'Address is outside live-write RAM ranges; stop acquisition explicitly before writing.')
+        if len(payload) not in (1, 2, 4, 8):
+            return RuntimeError('采集中只支持 1、2、4、8 字节变量 / Unsupported live-write width')
+        return RuntimeError(f'0x{address:08X} ({len(payload)} B) 不在当前器件采集中可写 RAM 范围内，'
+                            '请核对当前 AXF 的可写段、变量地址和宽度。采集保持运行。 '
+                            'Outside live-write RAM ranges. Check writable ELF sections and variable size.')
 
     def write_symbol(self, path: str, *, generation: int, value: object) -> dict:
+        from mklink.dump_memory import arm_symbol_write_ranges, live_write_in_ranges
         from mklink.symbol_catalog import decode_descriptor, encode_descriptor
 
         with self._operation_lock:
@@ -2580,10 +2635,11 @@ class SuperWatchStreamManager:
             if not was_running and self._thread is not None and self._thread.is_alive():
                 raise RuntimeError("SuperWatch stream is stopping")
 
+            valid_symbol = _hpm_watch_bridge(getattr(device, '_bridge', None)) or live_write_in_ranges(
+                descriptor.address, payload, arm_symbol_write_ranges(catalog))
             if was_running:
-                if not self._live_write_supported or not any(
-                    a <= descriptor.address and descriptor.address + len(payload) <= b
-                    for a, b in self._live_write_ranges
+                if not self._live_write_supported or not valid_symbol or not live_write_in_ranges(
+                    descriptor.address, payload, self._live_write_ranges
                 ):
                     raise SuperWatchTransactionError('write', self._live_write_error(descriptor.address, payload))
                 from concurrent.futures import Future, TimeoutError as WriteTimeout
@@ -2618,6 +2674,9 @@ class SuperWatchStreamManager:
                 self._bridge.put({"event": "write", **result})
                 return result
 
+            if not valid_symbol:
+                raise SuperWatchTransactionError('write', RuntimeError(
+                    f'0x{descriptor.address:08X} ({len(payload)} B) 不在 AXF 可写变量范围内 / Outside writable symbol RAM'))
             try:
                 device.write_memory(descriptor.address, payload)
             except Exception as exc:
@@ -2646,6 +2705,8 @@ class SuperWatchStreamManager:
             return self._rebind_live_symbols(target_device, axf_path, elf_backend, prepared)
 
         def load_catalog():
+            if prepared is not None:
+                return target_device.activate_symbol_source(prepared, check_fresh=True)
             if elf_backend is None:
                 return target_device.reparse_axf_atomically(axf_path)
             return target_device.reparse_axf_atomically(
@@ -2703,6 +2764,9 @@ class SuperWatchStreamManager:
                 self._array_snapshot = snapshot
                 generation = self._config_generation
                 self._rebuild_metadata_cache_locked(publish=True, continuation=True)
+                if not _hpm_watch_bridge(getattr(device, '_bridge', None)):
+                    from mklink.dump_memory import arm_symbol_write_ranges
+                    self._live_write_ranges = arm_symbol_write_ranges(catalog)
                 if generation == self._config_generation and previous_layout != self._sampling_layout_locked()[1:]:
                     self._config_generation += 1
                 if self._config_generation != generation:
@@ -3008,6 +3072,7 @@ class SuperWatchStreamManager:
         row,
         channel_index: dict[str, int],
         timestamp_us: int,
+        *, count: int = 1,
     ) -> bool:
         """Update the optional array view from an already decoded numeric row."""
         if self._array_snapshot is None:
@@ -3023,7 +3088,7 @@ class SuperWatchStreamManager:
             return False
         self._array_snapshot = {
             **self._array_snapshot,
-            "sequence": self._array_snapshot["sequence"] + 1,
+            "sequence": self._array_snapshot["sequence"] + count,
             "timestamp_us": timestamp_us,
             "values": values,
         }
@@ -3050,7 +3115,8 @@ class SuperWatchStreamManager:
                     self._layout_boundary_pending = True
                 self._metadata_version += 1
                 self._config_generation += 1
-            payload = encode_superwatch_metadata(self._metadata_version, channels, sample_period_ms=self._interval * 1000,
+            payload = encode_superwatch_metadata(self._metadata_version, channels,
+                sample_period_ms=None if self.fastest else self._interval * 1000,
                 continues_from=self._metadata_version - 1 if changed and continuation else None)
             self._published_metadata_signature = signature
             self._metadata_cache = (
@@ -3117,6 +3183,42 @@ class SuperWatchStreamManager:
             row, channel_count=len(row), sample_time=sample_time,
         )
 
+    def _publish_mux_batch_locked(self, frame, origin_us, now, pending_break, channels):
+        """Append all rows, preserving timestamps, ordered channels and exact last values."""
+        times = array("d", [(tick - origin_us) / 1000.0 for tick in frame.timestamps])
+        rows = frame.rows
+        if channels == 1:
+            values = array("f", [row[1] for row in rows])
+        else:
+            values = array("f", [v for row in rows for v in row[1:channels+1]])
+        if self._pending_sample_count and self._pending_channel_count != channels:
+            self._flush_binary_batch_locked()
+        if now - self._last_metadata_publish_at >= 1.0:
+            self._publish_cached_metadata()
+        width = 8 + 4 * channels
+        limit = min(self._batch_samples, (self._batch_bytes + width - 1) // width)
+        boundary = pending_break | frame.break_before
+        if self._layout_boundary_pending:
+            boundary |= 2
+            self._layout_boundary_pending = False
+        pos = 0
+        while pos < len(rows):
+            if not self._pending_sample_count:
+                self._pending_channel_count = channels
+                self._pending_started_at = now
+            if boundary:
+                self._pending_boundaries.append((self._pending_sample_count, boundary))
+                boundary = 0
+            end = min(len(rows), pos + limit - self._pending_sample_count)
+            self._pending_values.extend(values[pos*channels:end*channels])
+            self._pending_sample_times.extend(times[pos:end])
+            self._pending_sample_count += end - pos
+            self._pending_latest_row = list(map(float, rows[end-1][1:channels+1]))
+            pos = end
+            if self._binary_batch_due_locked(now):
+                self._flush_binary_batch_locked()
+        return times[0], times[-1]
+
     def _publish_sample_values_locked(
         self,
         values,
@@ -3178,7 +3280,7 @@ class SuperWatchStreamManager:
             self._pending_sample_count >= self._batch_samples
             or estimated_bytes >= self._batch_bytes
             or elapsed >= self._batch_max_latency
-            or self._interval >= self._batch_max_latency
+            or (self._interval >= self._batch_max_latency and not self.fastest)
         )
 
     def _flush_binary_batch_if_due(self) -> bool:
@@ -3310,7 +3412,14 @@ class SuperWatchStreamManager:
     def set_interval(self, interval: float) -> float:
         normalized = normalize_superwatch_interval(interval)
         with self._read_lock:
+            # Editing the displayed interval within fastest mode does not
+            # change the device command. Keep the current stream continuous.
+            same_timing = self._interval == normalized or (
+                self.fastest and normalized < SUPERWATCH_PERIODIC_MIN_INTERVAL
+            )
             self._interval = normalized
+            if same_timing:
+                return normalized
             if self._running:
                 self._rebuild_metadata_cache_locked(publish=True)
             self._rate_timestamps.clear()
@@ -3328,12 +3437,14 @@ class SuperWatchStreamManager:
         with self._read_lock:
             _payload, snapshot_json, metadata_version = self._metadata_cache
             write_events = list(self._write_events)
+            interval, fastest = self._interval, self.fastest
         watch = self._active_mux_watch
         interrupted = state == "running" and watch is not None and watch.target_read_interrupted
         return {
             "state": state,
             "target_read_interrupted": interrupted,
-            "interval": self._interval,
+            "fastest": fastest and self._running,
+            "interval": interval,
             "error": self._error,
             "items": json.loads(snapshot_json),
             "metadata_version": metadata_version,
@@ -3355,6 +3466,8 @@ class SuperWatchStreamManager:
             },
             "acquisition_mode": self._acquisition_mode,
             "stream_integrity": dict(self._stream_integrity),
+            "remote_delivery": (self._stream_hub.delivery_stats()
+                                if hasattr(self._stream_hub, "delivery_stats") else []),
             "stream": self._stream_hub.stats().__dict__ if self._stream_hub else None,
         }
 
@@ -4487,7 +4600,8 @@ class ModbusStreamManager:
                 yield _sse_json({"event": "history", "points": history})
             while self.running:
                 try:
-                    data = await asyncio.wait_for(q.get(), timeout=30.0)
+                    # Stay comfortably inside the GUI bridge's 30s read timeout.
+                    data = await asyncio.wait_for(q.get(), timeout=10.0)
                 except asyncio.TimeoutError:
                     yield _sse_format("", event="ping")
                     continue

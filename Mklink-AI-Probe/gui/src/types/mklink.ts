@@ -57,6 +57,7 @@ export interface ConfigStatus {
 }
 
 export interface AxlStatus {
+  source_change?: { sequence: number, generation: number, axf_path: string, rtt_addr: string | null, sha256: string }
   loading?: boolean
   image_target?: { status: 'identified' | 'unknown' | 'conflict'; device: string | null; hardware_model?: string; matches_hardware?: boolean }
   loaded: boolean

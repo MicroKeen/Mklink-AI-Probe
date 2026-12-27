@@ -161,7 +161,8 @@ async function convert() {
   catch (caught) { error.value = String(caught) }
 }
 onMounted(() => {
-  unsubscribe = feed.subscribe(() => request(route('status')))
+  // Recording status stays on the site and is outside the remote GUI bridge.
+  if (!IS_REMOTE) unsubscribe = feed.subscribe(() => request(route('status')))
   watch(status, value => emit('state', value.state), { immediate: true, flush: 'sync' })
 })
 onUnmounted(() => { disposed = true; pickerRequest?.abort(); unsubscribe?.() })

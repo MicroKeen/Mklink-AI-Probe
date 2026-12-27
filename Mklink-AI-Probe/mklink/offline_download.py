@@ -67,6 +67,7 @@ class OfflineFirmware:
     upload_index: Optional[int]
     source_path: Optional[str]
     algorithm_ids: tuple[str, ...] = ()
+    source_format: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -188,7 +189,7 @@ def native_job_path(directory: str, filename: str) -> str:
 def screen_package_name(filename: str) -> str:
     if (not isinstance(filename, str) or not re.fullmatch(r'[A-Za-z0-9_., %&()=\[\]{}-]+\.MKP', filename, re.I)
             or filename.startswith(('.', ' '))):
-        raise OfflineDownloadError('请重命名第一个 BIN 或 HEX 文件，使用下载器屏幕可显示的英文文件名。')
+        raise OfflineDownloadError('请重命名第一个固件 文件，使用下载器屏幕可显示的英文文件名。')
     native_job_path('', filename)
     return filename
 
@@ -494,15 +495,19 @@ def parse_offline_config(
                 and not _SAFE_FILE_NAME.fullmatch(name) and Path(name).name == name and "/" not in name and "\\" not in name
                 and all(ord(c) >= 32 and c not in '<>:"|?*' for c in name)):
             name = f"image-{index + 1}{Path(name).suffix.lower()}"
-        file_name = _file_name(name, "firmware file name", (".bin", ".hex"))
+        file_name = _file_name(name, "firmware file name", (".bin", ".hex", ".elf", ".axf"))
         if isp is not None and len(file_name) > 240:
             raise OfflineDownloadError("ISP BIN file names must be at most 240 ASCII characters")
+        source_format = str(raw.get("format") or Path(file_name).suffix[1:]).casefold()
+        if Path(file_name).suffix.casefold() != f".{source_format}":
+            raise OfflineDownloadError("firmware format does not match its file name")
+        # Scripts, HPM jobs and MKP all use the same validated sparse HEX input.
+        if source_format in ("elf", "axf"):
+            file_name = Path(file_name).with_suffix(".hex").name
         if file_name.casefold() in seen_firmware_names:
             raise OfflineDownloadError("firmware file names must be unique")
         seen_firmware_names.add(file_name.casefold())
-        image_format = str(raw.get("format") or Path(file_name).suffix[1:]).casefold()
-        if image_format not in ("bin", "hex") or Path(file_name).suffix.casefold() != f".{image_format}":
-            raise OfflineDownloadError("firmware format does not match its file name")
+        image_format = Path(file_name).suffix[1:].casefold()
         if isp is not None and image_format != "bin":
             raise OfflineDownloadError("USART ISP requires BIN files with explicit addresses")
         algorithm_id = str(raw.get("algorithm_id") or "").strip()
@@ -542,6 +547,7 @@ def parse_offline_config(
                 id=firmware_id,
                 file_name=file_name,
                 format=image_format,
+                source_format=source_format if source_format != image_format else None,
                 base_address=base_address,
                 algorithm_id=algorithm_id,
                 algorithm_ids=tuple(multi),
@@ -611,14 +617,14 @@ def parse_offline_config(
         raise OfflineDownloadError('Named job directories require a native V4 screen job')
     requested = payload.get('script_name')
     if isinstance(requested, str) and requested.lower().endswith('.hpm'):
-        raise OfflineDownloadError('请选择与第一个 BIN 或 HEX 同名的 .MKP 烧录包。')
+        raise OfflineDownloadError('请选择与第一个固件同名的 .MKP 烧录包。')
     if native_hpm or directory:
         if not directory:
             raise OfflineDownloadError('请为同名 .MKP 任务填写一级 U 盘目录。')
         first = raw_firmwares[0] if raw_firmwares else {}
         original = first.get('original_name') or first.get('file_name', 'MKLINK.bin')
-        if not isinstance(original, str) or Path(original).suffix.lower() not in ('.bin', '.hex'):
-            raise OfflineDownloadError('Expected the original BIN or HEX filename')
+        if not isinstance(original, str) or Path(original).suffix.lower() not in ('.bin', '.hex', '.elf', '.axf'):
+            raise OfflineDownloadError('Expected the original firmware filename')
         job_name = screen_package_name(original.rsplit('.', 1)[0] + '.MKP')
         if native_hpm and requested is not None and requested != job_name:
             raise OfflineDownloadError('HPM 烧录包必须与第一个镜像同名，并使用 .MKP 扩展名。')

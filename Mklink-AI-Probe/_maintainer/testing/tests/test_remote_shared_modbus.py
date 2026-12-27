@@ -20,6 +20,25 @@ def isolated_inventory(monkeypatch):
     monkeypatch.setattr('mklink.probes.inventory', lambda: [])
 
 
+@pytest.mark.parametrize('kind,method,values', [
+    ('coils', 'read_coils', [True, False]),
+    ('discrete', 'read_discrete_inputs', [False, True]),
+    ('holding', 'read_holding_registers', [111, 222]),
+    ('input', 'read_input_registers', [333, 444]),
+])
+def test_remote_modbus_reads_use_selected_function(scan_cli, uart_app, monkeypatch, kind, method, values):
+    seen = []
+
+    def read(self, address, count, slave):
+        seen.append((address, count, slave))
+        return values
+
+    monkeypatch.setattr(uart_app[3], method, read, raising=False)
+    args = dict(port='TEST', kind=kind, slave=7, address=12, count=2)
+    assert dispatch_capability('modbus.read', args) == values
+    assert seen == [(12, 2, 7)]
+
+
 @pytest.mark.parametrize('existing', [False, True])
 @pytest.mark.parametrize('kind,fc,value', [('holding', 3, None), ('register', 6, 17),
     ('registers', 16, [17, 18]), ('coil', 5, True), ('coils', 15, [True, False])])
@@ -65,7 +84,9 @@ def test_agent_scan_uses_shared_probe_once_per_address(scan_cli, existing):
 
 
 @pytest.mark.parametrize('operation,change,field', [
-    ('read', {'port': ' '}, 'port'), ('read', {'kind': 'input'}, 'kind'),
+    ('read', {'port': ' '}, 'port'), ('read', {'kind': 'unknown'}, 'kind'),
+    ('read', {'kind': 'input', 'count': 126}, 'count'),
+    ('read', {'kind': 'coils', 'count': 2001}, 'count'),
     ('read', {'slave': 248}, 'slave'), ('read', {'count': 126}, 'count'),
     ('read', {'address': 65536}, 'address'), ('read', {'timeout': True}, 'timeout'),
     ('read', {'timeout': float('inf')}, 'timeout'),

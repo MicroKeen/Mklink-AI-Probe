@@ -1,7 +1,27 @@
 import { beforeEach, expect, it, vi } from 'vitest'
-import { flushWatchProfile, useWatchProfile } from './useWatchProfile'
+import { flushWatchProfile, switchWatchProfile, useWatchProfile } from './useWatchProfile'
 
 const current = useWatchProfile()
+it('isolates delayed profile reads and automatic saves during a file switch', async () => {
+  let finish!: (value: unknown) => void
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce({ ok: true, json: async () => payload('a.axf') })
+    .mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    .mockResolvedValueOnce({ ok: true, json: async () => payload('b.axf') }))
+  await current.load()
+  const previous = current.load()
+  await switchWatchProfile(async () => {
+    current.scheduleLayout({ panelWidth: 420 })
+    window.dispatchEvent(new CustomEvent('mklink:viewer-preferences', { detail: { interval: .002 } }))
+    await current.load()
+  })
+  finish({ ok: true, json: async () => payload('a.axf') })
+  await previous
+  await flushWatchProfile()
+  expect(current.profile.value?.path).toBe('b.axf')
+  expect(vi.mocked(fetch)).toHaveBeenCalledTimes(3)
+  expect(vi.mocked(fetch).mock.calls.every(args => args.length === 1)).toBe(true)
+})
+
 function payload(path: string, bufferPoints = 50000) {
   return { path, available: true, error: '', missing: [],
     viewer: { revision: path + '-viewer', viewer: { bufferPoints, interval: .001, channels: [] } },

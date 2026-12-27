@@ -773,6 +773,45 @@ describe('StreamDecoder worker controller', () => {
     expect(elapsedMs).toBeLessThan(60_000)
   }, 70_000)
 
+  it.each([1, 2, 4, 8, 16])('keeps channel order across burst delivery and ring wrap for %i channels', channels => {
+    const { decoder, messages } = setup()
+    const rows = Math.min(4096, Math.ceil(65536 / (8 + channels * 4)))
+    const capacity = rows * 2 + 3
+    decoder.handle({ type: 'configure', capacity, channelCount: 1, waveformSummaryOnly: true })
+    const send = (id: number, count: number, bytes: Uint8Array, flags: number) => decoder.handle({
+      type: 'frame', buffer: frame(BigInt(id), count, bytes, StreamType.SUPERWATCH, BigInt(id), flags),
+      connectionGeneration: 1, frameTicket: id,
+    })
+    send(1, 0, new TextEncoder().encode(JSON.stringify({
+      version: 1, channels: Array.from({ length: channels }, (_, i) => ({ name: 'ch' + i })),
+    })), 2)
+    const batches = 140
+    for (let i = 0; i < batches; i++) {
+      const data = new Uint8Array(16 + rows * (8 + channels * 4) + channels * 8)
+      const view = new DataView(data.buffer)
+      view.setBigUint64(0, BigInt(i * rows), true)
+      const times = new Float64Array(data.buffer, 16, rows)
+      const values = new Float32Array(data.buffer, 16 + rows * 8, rows * channels)
+      for (let j = 0; j < rows; j++) times[j] = Math.round((i * rows + j) * 1000 / 275) / 1000
+      for (let j = 0; j < values.length; j++) values[j] = i * values.length + j
+      for (let j = 0; j < channels; j++) {
+        view.setFloat64(data.byteLength - 8 * (channels - j), ((i + 1) * rows - 1) * channels + j, true)
+      }
+      send(i + 2, rows, data, 4 | 8)
+    }
+    expect(messages.filter(m => m.type === 'error')).toEqual([])
+    expect(messages.filter(m => m.type === 'waveform-summary')).toHaveLength(batches)
+    expect(messages.at(-1)).toMatchObject({
+      type: 'telemetry', acceptedFrames: batches + 1, bufferedSamples: capacity, transportDroppedBatches: 0,
+    })
+    decoder.handle({ type: 'history-snapshot', requestId: 1 })
+    const snapshot = messages.at(-1)
+    if (snapshot?.type !== 'history-snapshot') throw new Error('missing snapshot')
+    const samples = new Float32Array(snapshot.values)
+    expect(samples.length).toBe(capacity * channels)
+    expect(samples.every((v, i) => v === (batches * rows - capacity) * channels + i)).toBe(true)
+  })
+
   it('processes accelerated 60-second 10 kHz x8 SuperWatch data with bounded envelopes', () => {
     const targetSamples = 60 * 10_000
     const channelCount = 8

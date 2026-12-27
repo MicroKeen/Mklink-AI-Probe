@@ -1,0 +1,150 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex,nofollow">
+  <meta name="referrer" content="no-referrer">
+  <title>MKLink 远程协助管理后台 · MicroKeen</title>
+  <link rel="stylesheet" href="./admin.css">
+  <script src="./admin.js" defer></script>
+</head>
+<body>
+  <header>
+    <div class="wrap row">
+      <a href="/" class="brand" aria-label="MicroKeen 官网">MicroKeen<span>.</span></a>
+      <span class="product">MKLink 远程协助</span>
+      <button class="plain" id="logout" hidden>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 4H4v16h6M9 12h12m-5-5 5 5-5 5"/></svg>
+        退出登录
+      </button>
+    </div>
+  </header>
+  <main class="wrap">
+    <p id="loading" role="status">正在检查登录状态…</p>
+    <noscript>请开启 JavaScript 后使用管理后台。</noscript>
+    <section id="access" class="card" hidden>
+      <div class="shield">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2 3.5 5.5v5.1q0 7.4 8.5 11.4 8.5-4 8.5-11.4V5.5Z"/><path d="m8 12 2.5 2.5L16 9"/></svg>
+      </div>
+      <h1>远程协助管理后台</h1>
+      <p>登录后可签发注册码、管理账号并查看中继流量。</p>
+      <form id="login" method="post" autocomplete="off">
+        <label for="key">管理员密钥</label>
+        <input id="key" type="password" autofocus required maxlength="256" autocomplete="off" placeholder="请输入管理员密钥">
+        <p class="error" role="alert" id="login-error"></p>
+        <button class="primary">登录</button>
+      </form>
+    </section>
+
+    <section id="console" hidden>
+      <div class="toolbar row">
+        <div>
+          <h1>远程协助管理后台</h1>
+          <p id="updated"></p>
+        </div>
+        <button id="refresh">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 10a8 8 0 1 0-1 6M20 4v6h-6"/></svg>
+          刷新
+        </button>
+        <button id="open-issue" class="primary">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="8" cy="14" r="5"/><path d="M11.5 10.5 20 2m-3 3 4 4m-7-1 3 3"/></svg>
+          签发注册码
+        </button>
+      </div>
+      <p id="message" role="status"></p>
+      <dl class="metrics card">
+        <div><dt>注册用户</dt><dd id="users">—</dd><dd class="sub" id="disabled"></dd></div>
+        <div><dt>进行中会话</dt><dd id="active">—</dd></div>
+        <div><dt>今日中继流量</dt><dd id="today">—</dd></div>
+        <div><dt>本月中继流量</dt><dd id="month">—</dd></div>
+        <div><dt>累计中继流量</dt><dd id="total">—</dd></div>
+      </dl>
+      <div class="card list">
+        <div class="row list-head">
+          <h2>用户管理</h2>
+          <form id="search" role="search" autocomplete="off" class="row">
+            <input id="query" aria-label="按邮箱搜索" type="search" placeholder="搜索用户邮箱" maxlength="254">
+            <button>搜索</button>
+          </form>
+        </div>
+        <table class="accounts">
+          <thead>
+            <tr><th>邮箱 / 注册时间</th><th>状态</th><th>会话数</th><th>今日流量</th><th>本月流量</th><th>累计流量</th><th>操作</th></tr>
+          </thead>
+          <tbody id="rows"></tbody>
+        </table>
+        <p id="empty" hidden>暂无用户</p>
+        <div class="row pager">
+          <span id="count"></span>
+          <button id="prev" disabled>上一页</button>
+          <button id="next" disabled>下一页</button>
+        </div>
+      </div>
+      <p class="note">按北京时间统计。中继双向流量仅计入工程师账号，局域网直连不计流量。当前免费。</p>
+    </section>
+  </main>
+
+  <dialog id="issue" aria-labelledby="issue-title">
+    <div class="row">
+      <h2 id="issue-title">签发注册码</h2>
+      <button class="plain close" aria-label="关闭">×</button>
+    </div>
+    <p>请先核实申请人的邮箱。注册码只适用于指定邮箱，每 60 秒可重新签发一次，重新签发后原码失效。</p>
+    <form id="generate" method="post" autocomplete="off">
+      <label for="email">用户邮箱</label>
+      <input type="email" id="email" required maxlength="254" autocomplete="off" spellcheck="false" placeholder="name@example.com">
+      <button class="primary">生成注册码</button>
+    </form>
+    <div id="result" hidden>
+      <strong id="recipient"></strong>
+      <div class="code row">
+        <output id="code"></output>
+        <button id="copy">复制</button>
+      </div>
+      <p id="expiry"></p>
+      <p>请将注册码私下交给该用户。在 MKLink 上位机的“远程协助 → 注册账号”中填写邮箱、注册码和密码。注册码仅使用一次，10 分钟内有效，输错 5 次失效。</p>
+      <button id="another">签发其他注册码</button>
+    </div>
+    <p id="issue-error" class="error" role="alert"></p>
+  </dialog>
+
+  <dialog id="detail" aria-labelledby="detail-title">
+    <div class="row">
+      <h2 id="detail-title">用户详情</h2>
+      <button class="plain close" aria-label="关闭">×</button>
+    </div>
+    <h3 id="account"></h3>
+    <p id="profile"></p>
+    <div id="stats" hidden>
+      <h3>中继流量</h3>
+      <div class="scroll">
+        <table>
+          <thead><tr><th>周期</th><th>发送</th><th>接收</th><th>归属该账号</th></tr></thead>
+          <tbody id="usage"></tbody>
+        </table>
+      </div>
+      <h3>最近会话</h3>
+      <div class="scroll">
+        <table>
+          <thead><tr><th>开始 / 结束（北京时间）</th><th>身份</th><th>发送</th><th>接收</th><th>归属该账号</th></tr></thead>
+          <tbody id="sessions"></tbody>
+        </table>
+      </div>
+      <p id="no-sessions" hidden>暂无会话记录。</p>
+    </div>
+    <p class="error" id="detail-error" role="alert"></p>
+  </dialog>
+
+  <dialog id="change" aria-labelledby="change-title">
+    <h2 id="change-title"></h2>
+    <strong id="target"></strong>
+    <p id="consequence"></p>
+    <p class="error" id="change-error" role="alert"></p>
+    <div class="row actions">
+      <button class="close" autofocus>取消</button>
+      <button id="confirm" class="primary"></button>
+    </div>
+  </dialog>
+</body>
+</html>

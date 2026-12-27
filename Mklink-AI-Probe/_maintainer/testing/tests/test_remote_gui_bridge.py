@@ -25,10 +25,23 @@ def test_bridge_rejects_host_management_and_path_escape(path, method):
 
 def test_existing_dashboard_requests_and_raw_streams_are_supported():
     assert allowed('/api/device/read-memory','POST')
+    assert allowed('/api/device/rtt-control-block','POST')
+    assert not allowed('/api/device/rtt-control-block','GET')
+    assert not allowed('/api/device/rtt-control-block','GET',socket=True)
+    assert not allowed('/api/device/rtt-control-block/write','POST')
+    assert not allowed('/api/device/rtt-control-block-reset','POST')
     assert allowed('/api/dash/superwatch/workspace','PUT')
     assert allowed('/api/symbols/catalog?offset=0&limit=500','GET')
     assert allowed('/ws/streams/rtt-terminal','GET',socket=True)
-    assert not allowed('/ws/streams/serial','GET',socket=True)
+    assert allowed('/ws/streams/serial','GET',socket=True)
+    assert allowed('/api/dash/modbus/stream', 'GET')
+    assert allowed('/api/dash/serial/file/upload?port=COM4&hex=false', 'POST')
+    assert allowed('/api/dash/serial/ymodem/start?port=COM4&filename=demo.bin', 'POST')
+    assert not allowed('/api/dash/serial/ymodem/start?port=COM4&filename=..%5Cdemo', 'POST')
+    assert not allowed('/api/dash/serial/status', 'POST')
+    assert not allowed('/api/dash/modbus/start', 'GET')
+    for op in ('file', 'ymodem/file', 'recording/start', 'recording/stop', 'exchange'):
+        assert not allowed('/api/dash/serial/' + op, 'POST')
 
 
 def test_runtime_identity_change_rejected_before_opening_upstream():
@@ -49,6 +62,8 @@ def test_authenticated_end_to_end_gui_http_uses_only_bound_runtime(monkeypatch):
         assert options['trust_env'] is False
         assert options['verify'] is False
         assert options['follow_redirects'] is False
+        # Retire idle connections well before the runtime's 5 s timeout.
+        assert 0 < options['limits'].keepalive_expiry <= 2
         pool = original(**options, transport=httpx.MockTransport(handler))
         pools.append(pool)
         return pool
@@ -75,13 +90,20 @@ def test_authenticated_end_to_end_gui_http_uses_only_bound_runtime(monkeypatch):
                     assert seen[0].headers['x-auth-token']=='runtime-secret'
                     assert client.post(prefix+'/api/device/power',json={}).status_code==403
                     assert len(seen)==1
+                    checked = client.post(prefix+'/api/device/rtt-control-block', json={'address':'0x20000000'})
+                    assert checked.status_code == 200
+                    assert seen[-1].url.path == '/api/device/rtt-control-block'
+                    assert seen[-1].method == 'POST' and seen[-1].headers['x-auth-token'] == 'runtime-secret'
+                    assert json.loads(seen[-1].content) == {'address': '0x20000000'}
+                    assert client.get(prefix+'/api/device/rtt-control-block').status_code == 403
+                    assert len(seen) == 2
                     for path in ('/api/health', '/api/resources/status') * 2:
                         assert client.get(prefix + path).status_code == 200
                     assert len(pools) == 1 and not pools[0].is_closed
                     agent.request_stop()
                     assert client.get(prefix+'/api/health').status_code==410
                     assert client.get(prefix+'/api/health').status_code==410
-                    assert len(seen)==5
+                    assert len(seen)==6
                     client.post(prefix+'/close')
                     assert client.get(prefix+'/api/health').status_code==404
             await asyncio.to_thread(exercise)

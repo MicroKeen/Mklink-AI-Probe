@@ -21,6 +21,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   (event: 'update:symbolPath', value: string): void
+  (event: 'select-symbol', value: string): void
   (event: 'browse-symbol'): void
   (event: 'parse'): void
 }>()
@@ -95,6 +96,7 @@ const parserBackend = computed(() => {
           :display-path="symbolDisplayPath"
           :disabled="browsing || parsing"
           @update:path="emit('update:symbolPath', $event)"
+          @select="emit('select-symbol', $event)"
         />
         <button
           class="btn icon-command"
@@ -117,12 +119,13 @@ const parserBackend = computed(() => {
       {{ !symbolPath.trim() ? tr('未配置 AXF / ELF 文件', 'No AXF / ELF file configured') : browserSymbolUpload ? (isSameFileSourcePath(trackedSymbolPath, symbolPath) ? tr(`自动跟踪 · ${displayedSymbolPath}`, `Tracking · ${displayedSymbolPath}`) : tr(`文件快照 · ${displayedSymbolPath}；重新编译后请重新选择，或输入原文件路径以自动跟踪`, `Snapshot · ${displayedSymbolPath}; reselect after rebuilding, or enter the original path for tracking`)) : isSymbolFilePath(symbolPath) ? tr('自动跟踪原文件内容变化', 'Tracking changes to the original file') : tr('仅支持 .axf、.elf 或 .out 文件', 'Only .axf, .elf, or .out files are supported') }}
     </div>
     <p v-if="browserSymbolUpload" class="hint">{{ tr('当前使用上传副本及其 SuperWatch 配置。如需桌面端的变量和分组，请输入桌面端所用 AXF/ELF 的完整路径并解析。', 'This upload has its own SuperWatch settings. To use existing desktop watches and groups, enter and parse the original AXF/ELF path.') }}</p>
+    <p v-if="sourceMatches && symbolStatus.source_change" class="hint">{{ tr('已自动重载符号。调试前请确认板上运行的是对应固件。', 'Symbols reloaded automatically. Check the running firmware before debugging.') }}</p>
     <div v-if="trackedSymbolError && isSameFileSourcePath(trackedSymbolPath, symbolPath)" role="alert">{{ tr('符号文件跟踪失败：', 'Symbol file tracking failed: ') + trackedSymbolError }}</div>
 
     <div v-if="symbolStatus.error" class="alert alert-error">{{ displayError(symbolStatus.error) }}</div>
 
     <footer class="panel-actions">
-      <span class="action-state" data-testid="files-auto-save">{{ tr('路径修改后自动保存', 'Path is saved automatically') }}</span>
+      <span class="action-state" data-testid="files-auto-save">{{ tr('解析成功后自动保存。手动输入路径后按回车或点击解析符号。', 'Saved after loading. For a typed path, press Enter or click Parse Symbols.') }}</span>
       <button
         class="btn btn-primary"
         type="button"

@@ -27,7 +27,7 @@ def check_idle(control, *, now=None, timeout=IDLE_SECONDS):
                 or control.attach_lock.locked() or control.uart_operations or control.job_busy()):
             control.last_activity = now
         return False
-    if now-control.last_activity < timeout or not callable(control.shutdown):
+    if now < max(control.window_start_deadline, control.last_activity + timeout) or not callable(control.shutdown):
         return False
     control.stopping = True
     from mklink.connection_diagnostics import event
@@ -43,7 +43,7 @@ def install_idle_shutdown(app, control):
             # Keep the one-second activity scan, but wake at a nearer idle
             # deadline instead of rounding it up to the next scan. If expired
             # owners still block shutdown, retain the normal scan cadence.
-            remaining = IDLE_SECONDS - (time.monotonic() - control.last_activity)
+            remaining = max(control.window_start_deadline, control.last_activity + IDLE_SECONDS) - time.monotonic()
             await asyncio.sleep(remaining if 0 < remaining < 1 else 1)
             try:
                 if check_idle(control):

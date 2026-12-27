@@ -49,6 +49,22 @@ def acquire_flash_thread(core, state_type, *, allow_resume):
     )
 
 
+def confirm_invalid_state_fault(core, evidence):
+    """Corroborate T=0 before a reset only. This never admits an FLM or resumes a core."""
+    try:
+        evidence["icsr"] = core.read32(0xE000ED04)
+        evidence["hfsr"] = core.read32(0xE000ED2C)
+        evidence["cfsr"] = core.read32(0xE000ED28)
+    except Exception as exc:
+        raise FlashError(FlashErrorCode.CONNECT_FAIL,
+                         "无法复核 HardFault 异常寄存器，未发出复位或擦写命令。", evidence) from exc
+    # CFSR.INVSTATE can accompany a cleared EPSR.T on an incomplete image.
+    # Sticky fault flags alone cannot establish the currently active exception.
+    return (evidence["icsr"] & 0x1ff == 3
+            and evidence["hfsr"] != 0xffffffff and bool(evidence["hfsr"] & (1 << 30))
+            and evidence["cfsr"] != 0xffffffff and bool(evidence["cfsr"] & (1 << 17)))
+
+
 def catch_flash_reset(session, profile, mode, before):
     """Catch one selected reset and prove its exception entry before admitting an FLM."""
     from .profile_reset import reset_command
@@ -93,12 +109,20 @@ def catch_flash_reset(session, profile, mode, before):
         while True:
             status = core.read32(CM.DHCSR)
             saw_reset |= bool(status & CM.S_RESET_ST)
-            if saw_reset and status & CM.S_HALT and core.read32(CM.DFSR) & CM.DFSR_VCATCH:
-                break
+            evidence.update(reset_observed=saw_reset, post_dhcsr=status)
+            if status & CM.S_LOCKUP:
+                raise ValueError("lockup or invalid debug status after reset")
+            if saw_reset and status & CM.S_HALT:
+                evidence["post_dfsr"] = core.read32(CM.DFSR)
+                if evidence["post_dfsr"] == 0xffffffff:
+                    raise ValueError("invalid debug fault status after reset")
+                if evidence["post_dfsr"] & CM.DFSR_VCATCH:
+                    break
             if time.monotonic() >= deadline:
                 raise ValueError("no confirmed halt on the reset vector")
             time.sleep(.005)
         xpsr, control = core.read_core_registers_raw(["xpsr", "control"])
+        evidence.update(post_xpsr=xpsr, post_control=control)
         if not xpsr & (1 << 24) or xpsr & 0x1ff or control not in (0, 4):
             raise ValueError(f"reset catch left IPSR={xpsr & 0x1ff}, CONTROL=0x{control:X}")
     except Exception as exc:

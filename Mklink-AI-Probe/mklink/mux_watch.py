@@ -12,12 +12,48 @@ class PackedWatchSample(NamedTuple):
     break_before: int = 0
 
 
+class PackedWatchBatch(NamedTuple):
+    """One validated WATCH event, with the same extended clock as individual reads."""
+    timestamps: tuple[int, ...]
+    rows: tuple[tuple, ...]
+    break_before: int
+
+    @property
+    def timestamp_us(self):
+        return self.timestamps[0]
+
+
 class MuxWatchCapacityError(ValueError):
     """Configuration cannot fit the bounded multiplex sampler."""
 
 
 REGISTER_BATCH_CAPABILITY = 1 << 17
 REGISTER_BATCH_START = 0x36
+MIXED_BATCH_CAPABILITY = 1 << 19
+MIXED_BATCH_START = 0x37
+
+
+def _mixed_ram_parts(parts, swd_clock_hz):
+    """Keep whole-word bursts when splitting them would cost more SWD transfers."""
+    from mklink.watch_layout import internal_ram_window
+    if len(parts) < 2 or not any(size % 4 or address % 4 for _, address, size in parts):
+        return None
+    # Measured crossover for a contiguous run plus a short tail. 0x37
+    # amortizes framing but pays TAR and drain for every natural transfer.
+    # At three transfers per region keep 0x32 except on the 30 MHz profile.
+    limit = min(15, 3 * len(parts) - (0 if swd_clock_hz == 30_000_000 else 1))
+    transfers = []
+    for index, address, size in parts:
+        if not internal_ram_window(address, address + size):
+            return None
+        while size:
+            if len(transfers) == limit:
+                return None
+            width = 4 if size >= 4 and not address % 4 else 2 if size >= 2 and not address % 2 else 1
+            transfers.append((index, address, width))
+            address += width
+            size -= width
+    return transfers
 
 
 def _register_parts(regions):
@@ -66,6 +102,7 @@ class MuxWatchSession:
             raise MuxWatchCapacityError('Multiplex watch allows 15 regions of at most 128 bytes; select fewer/smaller variables')
         self._original_parts = self.parts
         self._batch_size = sum(n for _, _, n in self.parts)
+        self.batch_decoder = None  # Only the dashboard opts into event-sized batches.
         self._word_batch = 4 <= self._batch_size <= 64 and self._batch_size % 4 == 0
         if not math.isfinite(period) or period < 0:
             raise MuxWatchCapacityError('Multiplex watch period must be finite and nonnegative')
@@ -74,9 +111,10 @@ class MuxWatchSession:
         self.fastest = fastest
         self.timing = None
         self._narrow_batch = False
-        self._register_batch = False
+        self._exact_batch = False
         self.register_regions = ()
         self.swd = False
+        self.swd_clock_hz = None
         self.period = max(1, math.ceil(period*1000000))
         if period == 0:
             # Keep the existing period=0 adapter for finite single reads.
@@ -122,7 +160,7 @@ class MuxWatchSession:
                       and len(self.parts) == 1 and self.parts[0][2] in (1, 2)
                       and self.parts[0][1] % self.parts[0][2] == 0)
         command = self.NARROW_BATCH_START if narrow else 0x32
-        self._register_batch = False
+        self._exact_batch = False
         if self.register_regions:
             halfword = any(self.regions[i][1] == 2 for i in self.register_regions)
             if self.swd and capabilities & REGISTER_BATCH_CAPABILITY and len(self.regions) > 1:
@@ -130,19 +168,26 @@ class MuxWatchSession:
                 if parts is not None:
                     command = REGISTER_BATCH_START
                     self.parts = parts
-                    self._register_batch = True
-            if halfword and not (self._register_batch or (narrow and self.swd)):
+                    self._exact_batch = True
+            if halfword and not (self._exact_batch or (narrow and self.swd)):
                 raise MuxWatchCapacityError(
                     "16-bit peripheral sampling needs exact SWD reads. Select one register on legacy firmware, "
                     "or use up to 15 aligned halfwords/words with mixed-register V3/V4 firmware."
                 )
+        elif self.swd and not narrow and capabilities & MIXED_BATCH_CAPABILITY:
+            parts = _mixed_ram_parts(self.parts, self.swd_clock_hz)
+            if parts is not None:
+                command = MIXED_BATCH_START
+                self.parts = parts
+                self._exact_batch = True
         self.transport.drain(0x41, 255)
         body = struct.pack('<IB', self.period, len(self.parts))
         body += b''.join(struct.pack('<IB', address, size) for _, address, size in self.parts)
         with self.transport._commands:
             answer = self.transport.request(command, body)
             self.transport.watch_running = True
-            contract = {0x32: 'WATCH_TIMING=2', 0x33: 'WATCH_NARROW_BATCH', 0x36: 'WATCH_REGISTER_BATCH'}[command]
+            contract = {0x32: 'WATCH_TIMING=2', 0x33: 'WATCH_NARROW_BATCH',
+                        REGISTER_BATCH_START: 'WATCH_REGISTER_BATCH', MIXED_BATCH_START: 'WATCH_MIXED_BATCH'}[command]
             try:
                 if not isinstance(answer, (bytes, bytearray)) or len(answer) != 8:
                     raise RuntimeError(f'Invalid {contract} START acknowledgement length')
@@ -214,12 +259,19 @@ class MuxWatchSession:
             if status == 9:
                 size = self._batch_size
                 stride = 4+size
-                if (len(event) < 4 or event[0] or not (self._word_batch or self._narrow_batch or self._register_batch)
+                if (len(event) < 4 or event[0] or not (self._word_batch or self._narrow_batch or self._exact_batch)
                         or event[3] != size or not 1 <= event[2] <= min(127, 1020//stride)
                         or len(event) != 4+stride*event[2]):
                     raise RuntimeError('Invalid multiplex watch batch')
                 self._pending = []
                 self._read_failure_since = None
+                if packed and self.batch_decoder is not None:
+                    rows = self.batch_decoder(memoryview(event)[4:], stride)
+                    if rows is not None:
+                        timestamps = tuple(self._timestamp(row[0]) for row in rows)
+                        result.append(PackedWatchBatch(timestamps, rows, self._take_break()))
+                        continue
+                    # Preserve the per-row rejection and boundary rules for NaNs.
                 for offset in range(4, len(event), stride):
                     timestamp = struct.unpack_from('<I', event, offset)[0]
                     if packed:
@@ -309,4 +361,4 @@ class MuxWatchSession:
             self.transport.request(0x31)
             self.transport.watch_running = False
             self._narrow_batch = False
-            self._register_batch = False
+            self._exact_batch = False

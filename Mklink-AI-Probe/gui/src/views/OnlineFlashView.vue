@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { displayError } from '../lib/requestError'
+import { IS_REMOTE } from '../lib/runtimeEndpoint'
 import HpmFlashConfigPanel from "../components/HpmFlashConfigPanel.vue"
 import { useHpmFlashConfig } from "../composables/useHpmFlashConfig"
 import { fileContentStamp } from '../lib/fileContent'
@@ -26,7 +27,7 @@ import {
   type BrowserFirmwareFileHandle,
   type PickedFirmwareSource,
 } from '../lib/filePicker'
-import type { CustomFlmRecord, FlashAlgorithmRecord, ImageInspection, JobAction, JobEvent, JobState, JobStreamEvent, JobSubscription, PackStatus, ProbeRecord, SecurityCapability, TargetMemoryRegion, TargetRecord } from '../types/onlineFlash'
+import type { CustomFlmRecord, FlmWorkspace, FlashAlgorithmRecord, ImageInspection, JobAction, JobEvent, JobState, JobStreamEvent, JobSubscription, PackStatus, ProbeRecord, SecurityCapability, TargetMemoryRegion, TargetRecord } from '../types/onlineFlash'
 
 const STORAGE_KEY = 'mklink.onlineFlash.settings'
 const PROBE_DISCOVERY_ATTEMPTS = 6
@@ -45,6 +46,7 @@ defineOptions({ name: 'OnlineFlashView' })
 type ResetVoltageMv = 1800 | 3300 | 5000
 interface SavedSettings { targetPart?: string; frequency?: number; connectMode?: string; resetMode?: string; resetVoltageMv?: number; firmwarePath?: string; baseAddress?: string; baseAddressTarget?: string }
 function savedSettings(): SavedSettings {
+  if (IS_REMOTE) return {}
   try { return JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}') as SavedSettings } catch { return {} }
 }
 const saved = savedSettings()
@@ -244,6 +246,14 @@ async function endTracking(): Promise<void> {
   } catch (error) { if (current()) recoveryMessage.value = message(error) }
   finally { if (generation === recoveryGeneration) recoveryBusy.value = false }
 }
+function checkAfterRestore() {
+  if (disposed || !IS_REMOTE || !probeId.value) return
+  if (!pendingRequest.value) loadPending()
+  if (!pendingRequest.value) return
+  clearTimeout(recoveryTimer)
+  streamDisconnected.value = true
+  void recoverJob()
+}
 function receiptChanged(event: StorageEvent): void {
   if (event.key !== null && !event.key.startsWith(pendingPrefix())) return
   // A removed receipt does not itself prove a running operation has finished.
@@ -409,6 +419,7 @@ function message(error: unknown): string {
 }
 
 function persist(): void {
+  if (IS_REMOTE) return
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify({
       targetPart: selectedTarget.value?.part_number || desiredPart.value,
@@ -545,6 +556,10 @@ async function selectTarget(target: TargetRecord): Promise<void> {
     return
   }
   if (!target.installed) {
+    if (IS_REMOTE) {
+      packError.value = tr('请先在现场电脑安装该器件的 Pack。', 'Install the device pack on the site computer first.')
+      return
+    }
     if (!confirm(tr(`器件 ${target.part_number} 本机尚无下载算法。可先导入本地 Pack；是否现在联网下载对应 Pack？`, `No local flash algorithm is available for ${target.part_number}. You can import a Pack; download one now?`))) return
     const operation = ++packOperationToken
     packBusy.value = true; packProgress.value = 0; packPhase.value = 'preparing'; packError.value = ''
@@ -682,14 +697,33 @@ function selectAlgorithms(ids: string[]): void {
   scheduleAutoInspection()
 }
 
-async function addCustomFlm(file: File): Promise<void> {
+async function selectGenericTarget(): Promise<void> {
+  if (IS_REMOTE || active.value || packBusy.value || customFlmBusy.value) return
+  try {
+    const target = await findExactTarget('cortex_m')
+    if (!target?.installed) throw new Error(tr('未找到通用 Cortex-M 目标', 'Generic Cortex-M target unavailable'))
+    if (disposed || active.value || packBusy.value || creatingJob.value || recoveryBlocked.value) return
+    targetQuery.value = target.part_number
+    await selectTarget(target)
+  } catch (error) {
+    customFlmError.value = message(error)
+  }
+}
+
+async function addCustomFlm(file: File, workspace?: FlmWorkspace): Promise<void> {
   const partNumber = selectedTarget.value?.installed ? selectedTarget.value.part_number : ''
   if (customFlmBusy.value || active.value) return
   customFlmBusy.value = true
   customFlmError.value = ''
   try {
-    await api.addCustomFlm(file, partNumber)
-    await Promise.all([loadCustomFlms(partNumber), loadFlashAlgorithms(partNumber), loadTargetMemoryMap(partNumber)])
+    const imported = await api.addCustomFlm(file, partNumber, workspace)
+    await Promise.all([loadCustomFlms(partNumber), loadFlashAlgorithms(partNumber)])
+    if (disposed || (selectedTarget.value?.part_number ?? '') !== partNumber) return
+    if (partNumber === 'cortex_m') {
+      selectAlgorithms([imported.algorithm_id])
+      return
+    }
+    await loadTargetMemoryMap(partNumber)
     resetInspection()
     scheduleAutoInspection()
   } catch (error) {
@@ -780,8 +814,8 @@ function setFirmware(file: File | null, handle: BrowserFirmwareFileHandle | null
 function setFirmwarePath(path: string): void {
   capturedReadSource = false
   const suffix = path.split('.').pop()?.toLowerCase()
-  if (suffix !== 'bin' && suffix !== 'hex') {
-    inspectError.value = tr('固件只支持 BIN 或 HEX', 'Only BIN or HEX firmware is supported')
+  if (suffix !== 'bin' && suffix !== 'hex' && suffix !== 'elf' && suffix !== 'axf') {
+    inspectError.value = tr('固件支持 BIN、HEX、ELF 和 AXF', 'Select BIN, HEX, ELF or AXF firmware')
     return
   }
   firmware.value = null
@@ -817,11 +851,19 @@ function cancelBinAddress(): void {
   setBase('')
 }
 
-function acceptFirmwareSources(sources: PickedFirmwareSource[]): void {
+function acceptFirmwareSources(sources: PickedFirmwareSource[], droppedHandle?: Promise<BrowserFirmwareFileHandle | null>): void {
   const source = sources[0]
   if (typeof source === 'string') setFirmwarePath(source)
   else if (isTrackedBrowserFirmwareFile(source)) setFirmware(source.file, source.handle)
-  else if (source instanceof File) setFirmware(source)
+  else if (source instanceof File) {
+    setFirmware(source)
+    const selection = firmwareSelection
+    const selectedFile = firmware.value
+    void droppedHandle?.then(handle => {
+      if (!disposed && selection === firmwareSelection && firmware.value === selectedFile &&
+          handle?.kind === 'file' && handle.name === source.name) firmwareHandle = handle
+    })
+  }
 }
 
 async function browseFirmware(): Promise<void> {
@@ -970,11 +1012,17 @@ async function inspectForProgramming(): Promise<ImageInspection | undefined> {
       return
     }
   } else if (!firmwarePath.value && file && !capturedReadSource) {
-    // A browser upload has no persistent link to the file on disk.
-    const fresh = await repickFirmwareCopy()
-    if (!fresh) return
-    if (fresh.name !== file.name) throw new Error(tr(`请重新选择 ${file.name}`, `Select ${file.name} again`))
-    file = fresh
+    // Drag/drop can return just a File. Reuse it while readable. inspectImage
+    // below always uploads and validates its bytes again before creating a job.
+    try {
+      await file.slice(0, 1).arrayBuffer()
+    } catch {
+      if (disposed || generation !== inspectionGeneration) return
+      const fresh = await repickFirmwareCopy()
+      if (!fresh) return
+      if (fresh.name !== file.name) throw new Error(tr(`请重新选择 ${file.name}`, `Select ${file.name} again`))
+      file = fresh
+    }
   }
   if (disposed || generation !== inspectionGeneration) return
   if (file) firmware.value = file
@@ -1191,6 +1239,7 @@ function toggleSector(address: number): void {
 }
 
 onMounted(() => {
+  if (IS_REMOTE) window.addEventListener('mklink:relay-restored', checkAfterRestore)
   window.addEventListener('storage', receiptChanged)
   startSourcePolling()
   void Promise.all([refreshProbes(true), refreshPackStatus(), searchTargets(targetQuery.value), refreshDesiredTarget(), loadCustomFlms()])
@@ -1214,6 +1263,7 @@ onBeforeUnmount(() => {
   clearTimeout(recoveryTimer)
   disposed = true
   recoveryGeneration += 1
+  window.removeEventListener('mklink:relay-restored', checkAfterRestore)
   window.removeEventListener('storage', receiptChanged)
   stopSourcePolling()
   stopNativeDrops()
@@ -1232,7 +1282,7 @@ onBeforeUnmount(() => {
   <div class="online-flash-grid" :inert="confirmationMessage !== null">
     <aside class="workspace-zone settings-zone" data-zone="settings">
       <ProbeSettingsPanel :bus="clockBus" :clocks="frequencies" :capability-known="!!probeClocks?.[clockBus]" :probes="probes" :selected-id="probeId" :frequency="frequency" :connect-mode="connectMode" :reset-mode="resetMode" :reset-voltage-mv="resetVoltageMv" :busy="probeBusy || active || creatingJob || recoveryBusy" :error="probeError" @refresh="refreshProbes" @update:selected-id="probeId = $event" @update:frequency="frequency = $event" @update:connect-mode="connectMode = $event" @update:reset-mode="resetMode = $event" @update:reset-voltage-mv="resetVoltageMv = $event" />
-      <TargetPackPanel :targets="targets" :query="targetQuery" :selected-part="selectedTarget?.part_number || ''" :selected-installed="!!selectedTarget?.installed" :selected-algorithm-ids="selectedAlgorithmIds" :algorithm-plan="inspection?.algorithm_plan || []" :selected-algorithm-id="selectedAlgorithmId" :algorithm-choices="algorithmChoices" :selection-locked="active || creatingJob || recoveryBlocked" :status="packStatus" :busy="packBusy" :cancel-pending="packCancelPending" :progress="packProgress" :phase="packPhase" :error="packError" :algorithms="customFlms" :flash-algorithms="flashAlgorithms" :algorithm-busy="customFlmBusy" :algorithm-error="customFlmError" :can-manage-algorithms="!active && !hpmAlgorithmNotRequired" :algorithm-not-required="hpmAlgorithmNotRequired" @search="searchTargets" @update:query="updateTargetQuery" @select="selectTarget" @select-algorithms="selectAlgorithms" @select-algorithm="selectAlgorithm" @update-index="updatePackIndex" @import-pack="importPack" @cancel="cancelPack" @add-algorithm="addCustomFlm" @remove-algorithm="removeCustomFlm" />
+      <TargetPackPanel :targets="targets" :query="targetQuery" :selected-part="selectedTarget?.part_number || ''" :selected-installed="!!selectedTarget?.installed" :selected-algorithm-ids="selectedAlgorithmIds" :algorithm-plan="inspection?.algorithm_plan || []" :selected-algorithm-id="selectedAlgorithmId" :algorithm-choices="algorithmChoices" :selection-locked="active || creatingJob || recoveryBlocked" :status="packStatus" :busy="packBusy" :cancel-pending="packCancelPending" :progress="packProgress" :phase="packPhase" :error="packError" :algorithms="customFlms" :flash-algorithms="flashAlgorithms" :algorithm-busy="customFlmBusy" :algorithm-error="customFlmError" :can-manage-algorithms="!active && !hpmAlgorithmNotRequired" :algorithm-not-required="hpmAlgorithmNotRequired" @search="searchTargets" @update:query="updateTargetQuery" @select="selectTarget" @select-algorithms="selectAlgorithms" @select-algorithm="selectAlgorithm" @update-index="updatePackIndex" @import-pack="importPack" @cancel="cancelPack" @generic-target="selectGenericTarget" @add-algorithm="addCustomFlm" @remove-algorithm="removeCustomFlm" />
       <p v-if="needsVendorAlgorithm">{{ tr('读取内存和变量可直接使用。擦写前请导入与所选型号匹配的供应商 Pack 或 FLM。', 'Memory and variables are available. To program flash, import a vendor Pack or FLM for the selected device.') }}</p>
       <HpmFlashConfigPanel v-if="hpmMode" :model-value="hpmWords" :target-part="selectedTarget?.part_number || ''" :reference-board="hpmReferenceBoard" :storage-error="hpmStorageError" :disabled="active || creatingJob || recoveryBusy || memoryReadBusy" @update:model-value="setHpmWords" />
     </aside>

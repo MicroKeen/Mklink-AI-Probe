@@ -13,10 +13,11 @@ let revision = 0
 let selection = 0
 let cancel: (() => void) | undefined
 type ReloadResult = { state?: string; rtt_addr?: string; address_changed?: boolean }
-type ReloadScope = 'symbols' | 'rtt'
+type ReloadScope = 'symbols' | 'rtt' | 'auto'
 let reload: ((context?: SemanticExecutionContext, scope?: ReloadScope) => Promise<ReloadResult>) | undefined
 
 interface SymbolTrackingActions {
+  automatic?(path: string, sha256: string): Promise<'ready' | 'synced' | 'wait'>
   upload(file: File, context?: SemanticExecutionContext): Promise<UploadedFileSource>
   reload(path: string, expectedPath: string, context?: SemanticExecutionContext, scope?: ReloadScope): Promise<ReloadResult>
 }
@@ -55,7 +56,7 @@ function startTracking({ handle, source, lastModified }: SavedSymbolHandle, acti
   let stamp = `${source.sha256}:${lastModified}`
   let observed = stamp
   let readError = ''
-  let pending: { stamp: string } | undefined
+  let pending: { stamp: string, attempted?: boolean } | undefined
   const current = () => !stopped && isSameFileSourcePath(loadDesktopSettings(window.localStorage).symbolPath, path)
   const clear = () => {
     trackedSymbolPath.value = ''
@@ -77,9 +78,9 @@ function startTracking({ handle, source, lastModified }: SavedSymbolHandle, acti
       if (!current()) throw new Error('The selected symbol source changed')
       const result = await actions.reload(uploaded.path, path, context, scope)
       if (result.state !== 'applied') throw new Error('Symbols were not reloaded')
-      if (!current()) throw new Error('The selected symbol source changed')
-      if (scope === 'rtt') return result
       const settings = loadDesktopSettings(window.localStorage)
+      if (stopped || (!current() && !isSameFileSourcePath(settings.symbolPath, uploaded.path))) throw new Error('The selected symbol source changed')
+      if (scope === 'rtt') return result
       path = uploaded.path
       saveDesktopSettings(window.localStorage, { ...settings, symbolPath: path,
         symbolDisplayPath: uploaded.name || latest.name, rttAddress: result.rtt_addr || '' })
@@ -99,7 +100,8 @@ function startTracking({ handle, source, lastModified }: SavedSymbolHandle, acti
     let delay = 1000
     try {
       const next = await handle.getFile()
-      const nextStamp = `${await fileContentStamp(next)}:${next.lastModified}`
+      const hash = await fileContentStamp(next)
+      const nextStamp = `${hash}:${next.lastModified}`
       if (!current()) return
       if (readError && trackedSymbolError.value === readError) trackedSymbolError.value = ''
       readError = ''
@@ -110,6 +112,20 @@ function startTracking({ handle, source, lastModified }: SavedSymbolHandle, acti
       } else if (nextStamp !== stamp && nextStamp !== pending?.stamp) {
         pending = { stamp: nextStamp }
         trackedSymbolPending.value = ++revision
+      }
+      const selected = pending
+      if (selected?.stamp === nextStamp && !busy && !selected.attempted && actions.automatic) {
+        const ready = await actions.automatic(path, hash)
+        if (busy || !current() || selected !== pending) return
+        if (ready === 'synced') {
+          stamp = nextStamp
+          pending = undefined
+          trackedSymbolPending.value = 0
+          trackedSymbolError.value = ''
+        } else if (ready === 'ready' && reload) {
+          selected.attempted = true
+          await reload(undefined, 'auto')
+        }
       }
     } catch (error) {
       readError = error instanceof DOMException && error.name === 'NotAllowedError'

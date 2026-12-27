@@ -1,40 +1,23 @@
 <script setup lang="ts">
-import { displayError, requestError } from '../../lib/requestError'
-import { frontendFetch as fetch } from '../../lib/frontendControl'
-
 import { ref } from 'vue'
-import { API_BASE } from '../../lib/runtimeEndpoint'
+import { displayError } from '../../lib/requestError'
+import { openRemoteDashboard } from './remoteDashboard'
 import { tr } from '../../composables/useLanguage'
 const url = ref('ws://')
 const token = ref('')
 const busy = ref(false)
 const error = ref('')
-const windowId = ref('')
+const opened = ref(false)
 async function connect() {
   if (busy.value) return
   busy.value = true
+  opened.value = false
   error.value = ''
   try {
-    const response = await fetch(`${API_BASE}/_runtime/remote-windows`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ url: url.value.trim(), token: token.value }),
-    })
-    const value = await response.json()
-    if (!response.ok) throw new Error(requestError(value.detail, response.status, 'MKLink'))
-    windowId.value = value.id
-    token.value = ''
-    try { await openWindow() }
-    catch (e) {
-      void fetch(`${API_BASE}/_runtime/remote-windows/${windowId.value}/close`, { method: 'POST' }).catch(() => {})
-      windowId.value = ''
-      throw e
-    }
+    await openRemoteDashboard({ url: url.value.trim(), token: token.value }, undefined, () => { token.value = '' })
+    opened.value = true
   } catch (e: any) { error.value = displayError(e) }
   finally { busy.value = false }
-}
-async function openWindow() {
-  const response = await fetch(`${API_BASE}/_runtime/remote-windows/${windowId.value}/open`, { method: 'POST' })
-  if (!response.ok) throw new Error(tr('打开窗口失败，请重新连接。', 'Could not open the window; reconnect explicitly.'))
 }
 </script>
 <template>
@@ -46,7 +29,7 @@ async function openWindow() {
       <label>{{ tr('访问令牌', 'Access token') }}<input v-model="token" data-testid="remote-connect-token" type="password" autocomplete="off" required :disabled="busy" /></label>
       <button class="btn btn-primary" :disabled="busy">{{ busy ? tr('正在连接…', 'Connecting…') : tr('连接并打开远程仪表盘', 'Connect and open remote dashboard') }}</button>
     </form>
-    <p v-if="windowId" role="status">{{ tr('远程仪表盘已在独立窗口打开。新连接会创建独立会话。', 'Remote dashboard opened in a separate window. Each new connection creates its own session.') }}</p>
+    <p v-if="opened" role="status">{{ tr('远程仪表盘已在独立窗口打开。新连接会创建独立会话。', 'Remote dashboard opened in a separate window. Each new connection creates its own session.') }}</p>
     <p v-if="error" role="alert">{{ error }}</p>
     <p>{{ tr('复用现有仪表盘；支持 RTT、内存、SuperWatch、符号和 RTOS Trace。烧录和主机管理暂未开放；两端需新版服务。', 'Uses the existing dashboard for RTT, memory, SuperWatch, symbols and RTOS Trace. Flashing and host management are unavailable. Both ends require the updated service.') }}</p>
   </section>

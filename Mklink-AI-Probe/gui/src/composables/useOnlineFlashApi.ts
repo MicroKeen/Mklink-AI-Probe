@@ -2,6 +2,7 @@ import { requestError } from '../lib/requestError'
 import { frontendFetch as fetch } from '../lib/frontendControl'
 import type {
   CustomFlmRecord,
+  FlmWorkspace,
   FlashAlgorithmRecord,
   FirmwareSourceStatus,
   ImageInspection,
@@ -314,10 +315,14 @@ export function useOnlineFlashApi() {
     return request(`/algorithms?part_number=${encoded(partNumber)}`)
   }
 
-  function addCustomFlm(file: File, partNumber: string): Promise<CustomFlmRecord> {
+  function addCustomFlm(file: File, partNumber: string, workspace?: FlmWorkspace): Promise<CustomFlmRecord> {
     const body = new FormData()
     body.append('file', file)
     body.append('part_number', partNumber)
+    if (workspace) {
+      body.append('ram_start', workspace.ram_start)
+      body.append('ram_size', workspace.ram_size)
+    }
     return request('/algorithms', { method: 'POST', body })
   }
 

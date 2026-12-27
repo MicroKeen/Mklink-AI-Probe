@@ -215,6 +215,8 @@ class OnlineFlashJobManager:
                 connect_mode=request.connect_mode,
                 reset_mode=request.reset_mode,
             )
+            if request.custom_flm_workspaces:
+                connect_options["custom_flm_workspaces"] = request.custom_flm_workspaces
             if hpm_target:
                 connect_options.update(
                     board=request.board,
@@ -412,6 +414,8 @@ class OnlineFlashJobManager:
                                     connect_mode=job.request.connect_mode,
                                     reset_mode=job.request.reset_mode,
                                 )
+                                if job.request.custom_flm_workspaces:
+                                    connect_options["custom_flm_workspaces"] = job.request.custom_flm_workspaces
                                 if job.request.reset_voltage_mv is not None:
                                     connect_options["reset_voltage_mv"] = (
                                         job.request.reset_voltage_mv
@@ -456,6 +460,9 @@ class OnlineFlashJobManager:
                                     with self._condition:
                                         self._emit_locked(job, "log", message=f"FLM sector erase 0x{start:08X}..0x{end-1:08X}")
                                     backend.erase_algorithm_range(start, end, job.request.custom_flm_digests[0])
+                                elif job.request.inspected_sector_ranges:
+                                    backend.erase_sectors(job.request.sector_addresses,
+                                                          expected_ranges=job.request.inspected_sector_ranges)
                                 elif job.request.sector_addresses:
                                     backend.erase_sectors(job.request.sector_addresses)
                                 else:

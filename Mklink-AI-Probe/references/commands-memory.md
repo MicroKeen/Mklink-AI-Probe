@@ -303,6 +303,9 @@ MCP 使用 `gui_call` 的 `vofa_start/stop/pause/resume/status/history` 能力�
 
 ### AXF/DWARF 调试增强
 
+与 GUI 联调时先[核对当前符号](shared-runtime.md#核对当前符号)。配置、RTT 和 SuperWatch
+共用一次成功的加载结果。切换后丢弃旧变量地址、目录代次和搜索游标，再读新目录。
+
 #### `python -m mklink typeinfo --source <firmware.axf> [--var 名称 | --struct 名称 | --enum 名称 | --list-structs | --list-enums]`
 默认使用随 MKLink 内置的 `pyelftools` 解析 DWARF 类型信息，不依赖用户工具链。
 
@@ -311,6 +314,29 @@ python -m mklink typeinfo --source path/to/firmware.axf --var g_appState
 python -m mklink typeinfo --source path/to/firmware.axf --struct AppConfig
 python -m mklink typeinfo --source path/to/firmware.axf --enum AppMode
 ```
+
+#### 在已连接的共享后台查找完整变量路径
+
+SuperWatch 和符号表可清空搜索框逐层展开，也可搜索数组下标、成员路径、变量名或类型。
+未筛选的 `symbol_catalog` 是启动预览，`deferred_roots` 标识还有未预加载的分支。
+查找具体变量请使用 MCP 的 `search_symbols`。空格表示同时匹配，逗号表示任意匹配。
+
+```python
+query = "axes[1].current"
+page = search_symbols(query=query, limit=100)
+while True:
+    for row in page["results"]:
+        print(row["name"], row["address"], row["type"])
+    if not page["has_more"]:
+        break
+    page = search_symbols(query=query, limit=100, cursor=page["next_cursor"])
+```
+
+每页默认 50 项，最多 500 项。遇到空页仍看 `has_more`。游标只供原查询继续一次，
+换工程、重解析或游标过期后从首页重新查找。已知完整字段名可直接查找，
+通常无需遍历整个数组。搜索只访问已解析的符号信息，不读取硬件，也不增加可同时采样的地址数。
+独立现场代理的 `symbols.search` 同样接受 `cursor`，分页过程中 `total_is_exact=false` 时
+`total` 为已知下限。
 
 #### `python -m mklink symbols --source <firmware.axf> [--filter <正则>]`
 从 ELF/AXF 列出 RAM 全局变量。`--filter` 为正则，用于缩小符号列表。只有用户明确传 `--elf-backend external` 时才调用本机 `readelf`。
@@ -322,8 +348,8 @@ python -m mklink symbols --source path/to/firmware.axf --filter "counter|sensor"
 
 #### `python -m mklink reload-symbols --probe <设备ID或别名> --source <AXF/ELF>`
 
-同一路径重新编译后，`watch --source` 会拒绝使用已过期的符号。确认板上运行的是与新
-AXF/ELF 对应的固件后，在已连接的后台执行以下命令。相对路径按当前命令行目录解析。
+同路径重编译后等待共享后台空闲并自动重载。检查符号代次及指纹，确认板上程序匹配后再采样。
+若仍待重载，核对采集占用后可手动执行以下命令。相对路径按当前命令行目录解析。
 
 ```powershell
 python -m mklink reload-symbols --probe <设备ID或别名> --source ./build/Debug/app.elf

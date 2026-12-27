@@ -9,6 +9,7 @@ def rtt(target, monkeypatch):
     router, http, control, calls, managers = target
     manager = managers['rtt']
     manager.session = 'capture-one'
+    manager.status = lambda: {}
     readers = []
     class Reader:
         def __init__(self, info):
@@ -24,12 +25,15 @@ def rtt(target, monkeypatch):
     @control.app.get('/api/dash/rtt/status')
     async def status():
         return {'running': manager.running, 'session': manager.session, 'encoding': 'utf-8',
-                'line_parser': {'dropped_lines': 1, 'dropped_chars': 70000}}
+                'line_parser': {'dropped_lines': 1, 'dropped_chars': 70000}, **manager.status()}
 
     @control.app.post('/api/dash/rtt/write')
     async def write(body: dict):
         calls.append(body['data_hex'])
-        return {'sent_bytes': len(bytes.fromhex(body['data_hex']))}
+        data = bytes.fromhex(body['data_hex'])
+        if hasattr(manager, 'write'):
+            return {'sent_bytes': manager.write(data, channel=body.get('channel'))}
+        return {'sent_bytes': len(data)}
 
     def dispatch(action, params=None, name='first'):
         return router.dispatch('rtt.'+action, params or {}, context(router, name))
@@ -189,3 +193,162 @@ def test_channel_read_rejects_capture_replacement_without_returning_mixed_page(r
 def test_rtt_handshake_advertises_channel_operation(rtt):
     router, *_ = rtt
     assert 'rtt.read_channel' in router.capabilities()['stream.rtt'].detail
+
+
+@pytest.mark.parametrize('borrowed', [True, False])
+def test_start_waits_for_discovery_before_single_channel_write(rtt, monkeypatch, borrowed):
+    _, _, calls, manager, _, dispatch = rtt
+    manager.running = borrowed
+    starting = {'progress_state': 'starting', 'transport': 'legacy', 'primary_channel': 0, 'down_buffers': []}
+    ready = {'progress_state': 'streaming', 'transport': 'cdc-mux', 'primary_channel': 0,
+             'down_buffers': [{'channel': 1, 'active': True}]}
+    replies = iter([starting, starting, ready, ready])
+    manager.status = lambda: next(replies)
+    waits = []
+    monkeypatch.setattr('mklink.remote.shared_rtt.sleep', waits.append)
+    result = dispatch('start')
+    assert result['reused'] is borrowed and result['progress_state'] == 'streaming'
+    assert len(waits) == 2
+    assert dispatch('write', {'data_hex': 'fe01', 'channel': 1}) == {'sent_bytes': 2}
+    assert dispatch('stop')['capture_stopped'] is not borrowed
+    assert manager.running is borrowed
+    assert calls == (['fe01'] if borrowed else ['start', 'fe01', 'stop'])
+
+
+def test_borrowed_worker_publishes_session_before_channel_one_is_writable(rtt):
+    from unittest.mock import Mock
+    from mklink.remote.dashboards import RttStreamManager
+    from test_rtt_restore import Target
+    _, _, calls, manager, _, dispatch = rtt
+
+    class DuplexTarget(Target):
+        def rtt_start(self, *args, **kwargs):
+            return {**super().rtt_start(*args, **kwargs), 'down_buffers': [{'channel': 1, 'active': True}]}
+
+    target = DuplexTarget()
+    target.rtt_write = Mock(return_value=True)
+    worker = RttStreamManager()
+    states = []
+
+    def status():
+        snapshot = worker.get_status()
+        states.append(snapshot['progress_state'])
+        target.gate.set()  # Do not complete discovery until the first remote status request.
+        return snapshot
+
+    manager.running = True
+    manager.status = status
+    manager.write = worker.write
+    try:
+        worker.start(target, channels=[0, 1])
+        assert dispatch('start')['progress_state'] == 'streaming'
+        assert states[0] == 'starting'
+        assert dispatch('write', {'channel': 1, 'data_hex': '80ff'}) == {'sent_bytes': 2}
+        target.rtt_write.assert_called_once_with(bytes.fromhex('80ff'), channel=1)
+        assert not dispatch('stop')['capture_stopped']
+        assert worker.running and calls == ['80ff']
+    finally:
+        target.gate.set()
+        worker.stop()
+
+
+def test_discovery_timeout_keeps_subscription_but_never_queues_write(rtt, monkeypatch):
+    _, _, calls, manager, readers, dispatch = rtt
+    ticks = iter([0.0, 0.0, 3.0])
+    monkeypatch.setattr('mklink.remote.shared_rtt.monotonic', lambda: next(ticks))
+    monkeypatch.setattr('mklink.remote.shared_rtt.sleep', lambda _: None)
+    manager.status = lambda: {'progress_state': 'starting'}
+    assert dispatch('start')['progress_state'] == 'starting'
+    with pytest.raises(AgentOperationError, match='No write sent') as failure:
+        dispatch('write', {'data': 'pending'})
+    assert failure.value.data == {'status': 409, 'reason': 'rtt-starting'}
+    assert dispatch('read')['capture']['progress_state'] == 'starting'
+    manager.status = lambda: {'progress_state': 'streaming'}
+    assert dispatch('read')['capture']['progress_state'] == 'streaming'
+    assert dispatch('write', {'data': 'Z'}) == {'sent_bytes': 1}
+    assert dispatch('stop')['capture_stopped'] and readers[0].closed
+    assert calls == ['start', '5a', 'stop']
+
+
+def test_discovery_never_adopts_or_stops_a_replacement(rtt, monkeypatch):
+    _, control, calls, manager, readers, dispatch = rtt
+    replies = iter([{'progress_state': 'starting'}, {'progress_state': 'streaming', 'session': 'replacement'}])
+    manager.status = lambda: next(replies)
+    monkeypatch.setattr('mklink.remote.shared_rtt.sleep', lambda _: None)
+    with pytest.raises(AgentOperationError, match='capture changed'):
+        dispatch('start')
+    assert readers[0].closed and not control.sessions
+    assert manager.running and calls == ['start']
+
+
+@pytest.mark.parametrize('detail,reason,expected', [
+    ('RTT UpBuffer channel 0 is unsafe: buffer is outside known target writable RAM',
+     'rtt-buffer-outside-ram', 'UpBuffer channel 0 is outside known writable RAM'),
+    ('RTT DownBuffer channel 1 is unsafe: inactive', 'rtt-channel-unavailable', 'DownBuffer channel 1'),
+    ('RTT UpBuffer channel 1 does not exist in the target', 'rtt-channel-unavailable', 'UpBuffer channel 1'),
+    ('RTT UpBuffer channel 2 is unsafe: secret', 'rtt-buffer-unsafe', 'UpBuffer channel 2'),
+    ('RTT control block has an invalid signature at secret', 'rtt-control-block', 'control block'),
+    ('No trusted target RAM map is available. secret', 'rtt-ram-map', 'ELF'),
+    ('secret', 'rtt-capture-failed', 'site log'),
+])
+def test_start_failure_is_actionable_sanitized_and_detaches(rtt, monkeypatch, detail, reason, expected):
+    _, control, calls, manager, readers, dispatch = rtt
+    replies = iter([{'progress_state': 'starting'}, {'progress_state': 'error', 'error': detail}])
+    manager.status = lambda: next(replies)
+    monkeypatch.setattr('mklink.remote.shared_rtt.sleep', lambda _: None)
+    with pytest.raises(AgentOperationError, match=expected) as failure:
+        dispatch('start')
+    assert failure.value.data['reason'] == reason and 'secret' not in str(failure.value.as_error())
+    assert readers[0].closed and not control.sessions
+    assert calls == ['start']
+
+
+def test_start_preflight_rejection_discloses_only_fixed_diagnostic(rtt, monkeypatch):
+    from mklink.runtime import RuntimeErrorResponse
+    _, _, calls, _, readers, dispatch = rtt
+
+    def rejected(*args):
+        raise RuntimeErrorResponse('secret', status_code=422, detail='RTT scan window must stay inside known target writable RAM secret')
+
+    monkeypatch.setattr('mklink.remote.shared_rtt.SharedRtt.start_capture', rejected)
+    with pytest.raises(AgentOperationError, match='ELF') as failure:
+        dispatch('start')
+    assert failure.value.data == {'status': 422, 'reason': 'rtt-ram-map'}
+    assert 'secret' not in str(failure.value.as_error()) and readers[0].closed and not calls
+
+
+@pytest.mark.parametrize('status, reason', [
+    ({'progress_state': 'error', 'error': 'secret'}, 'rtt-capture-failed'),
+    ({'running': False}, 'rtt-stopped'),
+    ({'transport': 'legacy', 'primary_channel': 0}, 'rtt-legacy-channel'),
+    ({'down_buffers': [{'channel': 1, 'active': False}]}, 'rtt-down-unavailable'),
+    ({'down_buffers': [{'channel': 0, 'active': True}]}, 'rtt-down-unavailable'),
+])
+def test_write_checks_current_status_without_sending(rtt, status, reason):
+    _, _, calls, manager, _, dispatch = rtt
+    dispatch('start')
+    manager.status = lambda: status
+    assert 'secret' not in str(dispatch('read'))
+    with pytest.raises(AgentOperationError, match='No write sent') as failure:
+        dispatch('write', {'data': 'secret', 'channel': 1})
+    assert failure.value.data['reason'] == reason and 'secret' not in str(failure.value.as_error())
+    assert calls == ['start']
+
+
+@pytest.mark.parametrize('status', [None, 409, 500])
+def test_submitted_write_never_replayed_or_leaked(rtt, monkeypatch, status):
+    from mklink.runtime import RuntimeErrorResponse
+    router, _, calls, _, _, dispatch = rtt
+    dispatch('start')
+    client = router._target._captures[('first', 'rtt')].client
+    original = client.call
+    def call(name, arguments=None):
+        if name == 'rtt_write':
+            calls.append('write')
+            raise RuntimeErrorResponse('secret', status_code=status)
+        return original(name, arguments)
+    monkeypatch.setattr(client, 'call', call)
+    with pytest.raises(AgentOperationError, match='Do not retry') as failure:
+        dispatch('write', {'data': 'secret'})
+    assert failure.value.data == {'status': status, 'reason': 'rtt-write-unconfirmed'}
+    assert 'secret' not in str(failure.value.as_error()) and calls == ['start', 'write']

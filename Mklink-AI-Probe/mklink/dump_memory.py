@@ -44,14 +44,32 @@ import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 
-# Protocol envelope; the manager additionally intersects HPM ranges with the
-# target's writable ELF/profile RAM. Never infer an exact chip from JTAG ID.
+# Raw-session defaults. Typed SuperWatch writes use the active symbol catalog.
 ARM_WRITE_RANGES = ((0x20000000, 0x40000000),)
 HPM_WRITE_RANGES = (
     (0x00000000, 0x00040000), (0x00200000, 0x00240000),
     (0x01200000, 0x012C0000), (0x012FC000, 0x01300000),
     (0xF0200000, 0xF0208000),
 )
+
+
+def arm_symbol_write_ranges(catalog):
+    """Use the active AXF/ELF's writable runtime spans. Raw writes retain their own defaults."""
+    from mklink.symbol_catalog import SymbolCatalog
+
+    if not isinstance(catalog, SymbolCatalog):
+        return ARM_WRITE_RANGES
+    # Absolute peripheral objects can appear in a writable linker section.
+    # Exclude Cortex-M peripheral and system space even for such symbols.
+    return tuple((a, b) for a, b in catalog._ram_ranges
+                 if 0 <= a < b <= 0x40000000 or 0x60000000 <= a < b <= 0xE0000000)
+
+
+def live_write_in_ranges(address, data, ranges):
+    return len(data) in (1, 2, 4, 8) and any(
+        start <= address and address + len(data) <= end for start, end in ranges
+    )
+
 
 # ---------------------------------------------------------------------------
 # Protocol constants
@@ -952,12 +970,14 @@ class DumpMemoryStreamSession:
         if watch.transport is None:
             raise DumpMemoryUnsupported('SuperWatch requires MUX sampling firmware')
         from mklink.mux_watch import MuxWatchSession
-        if self.register_regions:
+        if isinstance(watch, MuxWatchSession):
             from mklink.capture_clock import active_clock_interface
+            watch.swd = active_clock_interface(self.bridge) == 'SWD'
+            watch.swd_clock_hz = getattr(getattr(self.bridge, '_ctx', None), 'swd_clock_hz', None)
+        if self.register_regions:
             if not isinstance(watch, MuxWatchSession):
                 raise ValueError("Peripheral sampling supports at most 15 MUX regions")
             watch.register_regions = self.register_regions
-            watch.swd = active_clock_interface(self.bridge) == 'SWD'
         elif self.word_read_ranges and isinstance(watch, MuxWatchSession):
             watch.word_read_ranges = self.word_read_ranges
         self._mux_watch = watch
@@ -979,9 +999,7 @@ class DumpMemoryStreamSession:
             raise RuntimeError('Sampling stream is not started')
         if self._legacy is not None:
             raise RuntimeError('Live variable writes require MUX; DMPM compatibility capture is read-only')
-        if len(data) not in (1, 2, 4, 8) or not any(
-            start <= address and address + len(data) <= end for start, end in self.write_ranges
-        ):
+        if not live_write_in_ranges(address, data, self.write_ranges):
             raise ValueError('Live writes require supported target RAM scalars of 1/2/4/8 bytes')
         self._mux_watch.write(address, data, future)
 

@@ -116,6 +116,9 @@ Function MklinkCleanDistributionMetadata
   FindNext $1 $2
   Goto metadata_next
   metadata_scan_done:
+  !ifdef MKLINK_TRANSACTIONAL_INSTALL
+    Goto metadata_ready
+  !endif
   FindClose $1
   ${If} $MklinkMetadataPass == 0
     StrCpy $MklinkMetadataPass 1

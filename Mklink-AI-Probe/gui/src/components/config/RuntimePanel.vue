@@ -15,6 +15,7 @@ defineProps<{ openSessions?: boolean }>()
 interface Client { id: string; name: string; kind: string; streams: string[]; expires_in: number | null }
 interface Probe { probe_id: string; alias: string; port: string; identity_stable?: boolean; local_usb?: boolean }
 interface Runtime {
+  remote_controls?: boolean
   sleep_access_supported?: boolean; sleep_access_enabled?: boolean; sleep_access_atomic?: boolean
   device_generation?: number
   probe_settings?: ProbeSettings
@@ -83,6 +84,7 @@ async function readStatus() {
     const response = await fetch(`${API_BASE}/api/runtime/control/status`)
     if (!response.ok) throw new Error(tr('读取后台状态失败', 'Could not read runtime status'))
     const value = await response.json()
+    if (IS_REMOTE && value.remote_controls !== true) throw new Error(tr('请更新现场端后重新协助。', 'Update the site app and pair again.'))
     if (!disposed) {
       if (state.value?.probe_id !== value.probe_id || !aliasEdited.value) {
         probeAlias.value = value.probe?.alias || ''
@@ -115,7 +117,7 @@ async function bindSelection() {
 
 async function toggleSleepAccess() {
   const current = state.value
-  if (!current?.connected || !current.sleep_access_supported || current.device_generation === undefined || acting.value) return
+  if (!statusFresh.value || !current?.connected || !current.sleep_access_supported || current.device_generation === undefined || acting.value) return
   const enabled = !current.sleep_access_enabled
   acting.value = true
   error.value = ''
@@ -157,6 +159,7 @@ async function saveProbeAlias() {
 }
 
 async function act(action: string, parameters: Record<string, string> = {}) {
+  if (IS_REMOTE && (!statusFresh.value || action !== 'stop-acquisition')) return
   const prompts: Record<string, string> = {
     'detach-client': tr('结束此 AI/CLI/SDK 会话？采集和设备连接将保留。', 'End this AI/CLI/SDK session? Acquisition and device connection will remain.'),
     'stop-acquisition': tr('停止选定采集？有其他订阅者时会拒绝。', 'Stop this capture? Other subscribers will prevent it.'),
@@ -205,12 +208,13 @@ onUnmounted(() => { disposed = true; if (timer) clearInterval(timer) })
     :present="!!(statusFresh && !stopped && state?.status === 'present' && state.probe && state.probe.local_usb !== false)"
     :connected="!!(state?.connected && !state.target_binding_lost)" :stable="state?.probe?.identity_stable"
     :busy="!!(acting || state?.busy || state?.streams?.some(stream => stream.running))"
+    :field-controls="IS_REMOTE && state?.remote_controls === true && statusFresh"
     :alias="state?.probe?.alias" :port="state?.probe?.port" :remote="IS_REMOTE" :settings="state?.probe_settings" />
   <section class="card runtime-panel" data-testid="runtime-panel">
 
     <p v-if="error" role="alert" class="runtime-error">{{ error }}</p>
     <p v-if="stopped" role="status">{{ tr('后台已退出。重新打开设备窗口可再次启动。', 'Backend exited. Open a device window to start it again.') }}</p>
-    <details data-testid="runtime-environment">
+    <details :open="IS_REMOTE" data-testid="runtime-environment">
       <summary>{{ tr('运行环境', 'Runtime environment') }}</summary>
       <div class="group-body">
         <button class="btn btn-sm" @click="refresh">{{ tr('刷新状态', 'Refresh status') }}</button>
@@ -218,11 +222,12 @@ onUnmounted(() => { disposed = true; if (timer) clearInterval(timer) })
           <dl class="runtime-details">
             <dt>{{ tr('下载器', 'Probe') }}</dt><dd>{{ state.probe?.alias || state.probe_id }} <span v-if="state.probe">· {{ state.probe.port }}</span></dd>
             <dt>{{ tr('连接状态', 'Connection') }}</dt><dd data-testid="runtime-presence">{{ presenceLabel(state.status) }} · {{ state.connected ? tr('已连接', 'Connected') : tr('已释放', 'Released') }}</dd>
-            <dt>{{ tr('工程', 'Project') }}</dt><dd>{{ state.project_root }}</dd>
-            <dt>{{ tr('当前操作', 'Current operation') }}</dt><dd data-testid="runtime-operation">{{ state.operation ? `${state.operation.client} · ${state.operation.path}` : tr('空闲', 'Idle') }}</dd>
+            <template v-if="!IS_REMOTE"><dt>{{ tr('工程', 'Project') }}</dt><dd>{{ state.project_root }}</dd></template>
+            <dt v-if="IS_REMOTE">{{ tr('后台状态', 'Backend') }}</dt><dd v-if="IS_REMOTE">{{ state.busy ? tr('忙碌', 'Busy') : tr('空闲', 'Idle') }}</dd>
+            <dt v-else>{{ tr('当前操作', 'Current operation') }}</dt><dd v-if="!IS_REMOTE" data-testid="runtime-operation">{{ state.operation ? `${state.operation.client} · ${state.operation.path}` : tr('空闲', 'Idle') }}</dd>
           </dl>
           <p v-if="(state.status === 'missing' || state.status === 'port_changed')" class="runtime-error">{{ tr('原设备未就绪。请结束旧会话、停止采集并释放连接，然后按原设备身份重新连接。不会自动选择其他下载器。', 'Bound probe is not ready. End old sessions, stop capture, release the connection, then reconnect the same identity.') }}</p>
-          <div v-if="state.probe?.identity_stable" class="runtime-alias">
+          <div v-if="!IS_REMOTE && state.probe?.identity_stable" class="runtime-alias">
             <label for="probe-alias">{{ tr('本机别名', 'Local alias') }}</label>
             <input id="probe-alias" v-model="probeAlias" class="form-input" data-testid="probe-alias" maxlength="64" :disabled="aliasSaving" @input="aliasEdited = true; aliasSaved = false" />
             <button class="btn btn-sm" data-testid="save-probe-alias" :disabled="aliasSaving || !aliasEdited" @click="saveProbeAlias">{{ tr('保存别名', 'Save alias') }}</button>
@@ -236,10 +241,10 @@ onUnmounted(() => { disposed = true; if (timer) clearInterval(timer) })
                 : tr('用于周期唤醒的 Cortex-M 内存访问，可能短暂停核。开启前请停止实时采集。', 'For memory access on periodically waking Cortex-M targets. The core may halt briefly. Stop live captures before enabling.') }}</p>
             </div>
             <button class="btn btn-sm" data-testid="sleep-access" :aria-pressed="!!state.sleep_access_enabled"
-              :disabled="acting || state.busy || state.device_generation === undefined" @click="toggleSleepAccess">{{ state.sleep_access_enabled
+              :disabled="!statusFresh || acting || state.busy || state.device_generation === undefined" @click="toggleSleepAccess">{{ state.sleep_access_enabled
                 ? tr('关闭睡眠访问', 'Turn off sleep access') : tr('开启睡眠访问', 'Enable sleep access') }}</button>
           </div>
-          <div class="runtime-actions">
+          <div v-if="!IS_REMOTE" class="runtime-actions">
             <button v-if="state.status === 'present'" class="btn" :disabled="acting" @click="checkVolume">{{ tr('核对下载器磁盘', 'Check probe volume') }}</button><span>{{ volume }}</span>
             <button v-if="state.probe_id !== 'lobby'" class="btn" :disabled="acting" data-testid="runtime-release" @click="act('release-device')">{{ tr('释放下载器', 'Release probe') }}</button>
             <button class="btn" :disabled="acting || state.busy" @click="act('stop-backend')">{{ tr('退出后台', 'Exit backend') }}</button>
@@ -254,14 +259,14 @@ onUnmounted(() => { disposed = true; if (timer) clearInterval(timer) })
         <p v-if="!state.clients.length">{{ tr('暂无客户端', 'No clients') }}</p>
         <div v-for="client in state.clients" :key="client.id" class="runtime-row" data-testid="runtime-client">
           <div><strong>{{ client.name }}</strong> <span class="runtime-muted">{{ client.kind }} · {{ client.id.slice(0, 8) }}</span><p>{{ client.streams.join(', ') || tr('无采集订阅', 'No capture subscriptions') }}</p></div>
-          <button v-if="client.kind !== 'gui'" class="btn btn-sm" :disabled="acting || state.busy" @click="act('detach-client', { client_id: client.id })">{{ tr('结束会话', 'End session') }}</button>
-          <span v-else class="runtime-muted">{{ tr('关闭对应的桌面窗口或浏览器标签页即可结束此会话。', 'Close the corresponding desktop window or browser tab to end this session.') }}</span>
+          <button v-if="!IS_REMOTE && client.kind !== 'gui'" class="btn btn-sm" :disabled="acting || state.busy" @click="act('detach-client', { client_id: client.id })">{{ tr('结束会话', 'End session') }}</button>
+          <span v-else-if="!IS_REMOTE" class="runtime-muted">{{ tr('关闭对应的桌面窗口或浏览器标签页即可结束此会话。', 'Close the corresponding desktop window or browser tab to end this session.') }}</span>
         </div>
         <h3>{{ tr('运行中的采集', 'Active captures') }}</h3>
         <p v-if="!state.streams.some(s => s.running)">{{ tr('暂无采集', 'No active capture') }}</p>
         <div v-for="stream in state.streams.filter(s => s.running)" :key="stream.name" class="runtime-row">
           <span>{{ stream.name }} · {{ stream.subscribers }} {{ tr('个 AI/CLI/SDK 订阅', 'AI/CLI/SDK subscribers') }}</span>
-          <button v-if="['rtt', 'superwatch', 'systemview', 'vofa', 'serial', 'modbus'].includes(stream.name)" class="btn btn-sm" :disabled="acting || (state.busy && !['serial', 'modbus'].includes(stream.name)) || stream.subscribers > 0" @click="act('stop-acquisition', { stream: stream.name })">{{ tr('停止采集', 'Stop capture') }}</button>
+          <button v-if="['rtt', 'superwatch', 'systemview', 'vofa', 'serial', 'modbus'].includes(stream.name)" class="btn btn-sm" :disabled="!statusFresh || acting || (state.busy && !['serial', 'modbus'].includes(stream.name)) || stream.subscribers > 0" @click="act('stop-acquisition', { stream: stream.name })">{{ tr('停止采集', 'Stop capture') }}</button>
         </div>
       </div>
     </details>
@@ -272,7 +277,8 @@ onUnmounted(() => { disposed = true; if (timer) clearInterval(timer) })
     <details data-testid="runtime-diagnostics">
       <summary>{{ tr('诊断与任务记录', 'Diagnostics and jobs') }}</summary>
       <div class="group-body">
-        <DiagnosticsExport />
+        <DiagnosticsExport v-if="!IS_REMOTE" />
+        <p v-if="IS_REMOTE && !state?.jobs?.length" class="runtime-muted">{{ tr('暂无现场任务记录', 'No site jobs') }}</p>
         <template v-if="state?.jobs?.length">
           <h3>{{ tr('最近独占任务', 'Recent exclusive jobs') }}</h3>
           <div v-for="job in state.jobs.slice(0, 8)" :key="job.job_id" class="runtime-row" data-testid="runtime-job">

@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { useMklinkApi } from './useMklinkApi'
 import { sharedRuntime } from './useBackendHealth'
+import { loadDesktopSettings, saveDesktopSettings } from '../lib/desktopSettings'
 
 describe('RTT API contracts', () => {
   const fetchMock = vi.fn()
@@ -13,6 +14,51 @@ describe('RTT API contracts', () => {
       json: async () => ({}),
     })
     vi.stubGlobal('fetch', fetchMock)
+  })
+
+  it('adopts live symbols once, retaining the last good selection across pending, failed and disconnected statuses', async () => {
+    const data = new Map<string, string>()
+    const storage = { getItem: (key: string) => data.get(key) ?? null, setItem: vi.fn((key: string, value: string) => data.set(key, value)) }
+    vi.stubGlobal('localStorage', storage)
+    const api = useMklinkApi()
+    const status = async (axf: object, connected = true) => {
+      fetchMock.mockResolvedValueOnce({ ok: true, json: async () => ({ connected, axf }) })
+      await api.refreshStatus()
+    }
+    try {
+      saveDesktopSettings(storage, { ...loadDesktopSettings(storage), symbolPath: 'D:/old.elf', rttAddress: '0x20000414' })
+      const live = { loaded: true, axf_path: 'D:/uploads/123.elf', display_name: 'new.elf' }
+      await status(live)
+      expect(loadDesktopSettings(storage)).toMatchObject({ symbolPath: live.axf_path, symbolDisplayPath: 'new.elf', rttAddress: '' })
+      await status(live)
+      await status({ loaded: false, loading: true, axf_path: 'D:/other.elf' })
+      await status({ loaded: false, error: 'broken' })
+      await status({ loaded: false }, false)
+      expect(storage.setItem).toHaveBeenCalledTimes(2)
+      expect(loadDesktopSettings(storage).symbolPath).toBe(live.axf_path)
+    } finally { vi.unstubAllGlobals() }
+  })
+
+  it('refreshes the RTT address once per stable rebuild even if the RTT tab is closed', async () => {
+    const data = new Map<string, string>()
+    const storage = { getItem: (key: string) => data.get(key) ?? null, setItem: (k: string, v: string) => data.set(k, v) }
+    vi.stubGlobal('localStorage', storage)
+    const api = useMklinkApi()
+    const axf_path = 'D:/app/again.axf'
+    const refresh = async (sequence: number, rtt_addr: string | null) => {
+      const axf = { loaded: true, axf_path, source_change: { sequence, axf_path, rtt_addr } }
+      fetchMock.mockResolvedValueOnce({ ok: true, json: async () => ({ connected: true, axf }) })
+      await api.refreshStatus()
+    }
+    try {
+      await refresh(10, '0x20002000')
+      expect(loadDesktopSettings(storage).rttAddress).toBe('0x20002000')
+      saveDesktopSettings(storage, { ...loadDesktopSettings(storage), rttAddress: '0x20000ABC' })
+      await refresh(10, '0x20002000')
+      expect(loadDesktopSettings(storage).rttAddress).toBe('0x20000ABC')
+      await refresh(11, null)
+      expect(loadDesktopSettings(storage).rttAddress).toBe('')
+    } finally { vi.unstubAllGlobals() }
   })
 
   it('uses separate probe and UART inventories', async () => {
@@ -164,7 +210,7 @@ describe('RTT API contracts', () => {
       method: 'POST',
       body: JSON.stringify({ axf: 'C:\\firmware\\app.axf' }),
     }))
-    expect(fetchMock).toHaveBeenNthCalledWith(4, '/api/device/parse-axf', expect.objectContaining({
+    expect(fetchMock).toHaveBeenNthCalledWith(3, '/api/device/parse-axf', expect.objectContaining({
       method: 'POST',
       body: JSON.stringify({ axf: 'C:\\firmware\\app.axf', elf_backend: 'external' }),
     }))
@@ -315,6 +361,15 @@ describe('RTT API contracts', () => {
       method: 'POST',
     }))
     expect(fetchMock).toHaveBeenNthCalledWith(2, '/api/device/status', expect.any(Object))
+  })
+
+  it('rejects a superseded parse receipt when another window switched the live source', async () => {
+    fetchMock.mockImplementation(async (url: string) => ({
+      ok: true,
+      json: async () => url === '/api/device/parse-axf' ? { loaded: true, axf_path: 'D:/a.elf' }
+        : url === '/api/device/status' ? { connected: true, axf: { loaded: true, axf_path: 'D:/b.elf' } } : {},
+    }))
+    await expect(useMklinkApi().parseAxf('D:/a.elf')).rejects.toThrow('D:/b.elf')
   })
 
   it('surfaces structured backend symbol-source errors', async () => {

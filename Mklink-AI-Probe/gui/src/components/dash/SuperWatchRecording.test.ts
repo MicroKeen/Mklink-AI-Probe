@@ -174,6 +174,7 @@ it.each([{ native: false, remote: true }, { native: true, remote: true }])('keep
   const wrapper = mount(SuperWatchRecording)
   try {
     await flushPromises()
+    expect(fetch).not.toHaveBeenCalledWith(expect.stringContaining('/recording/status'), undefined)
     await wrapper.get('[data-testid=sw-record-toggle]').trigger('click'); await flushPromises()
     expect(environment.pickDirectory).not.toHaveBeenCalled()
     expect(HTMLDialogElement.prototype.showModal).toHaveBeenCalledOnce()

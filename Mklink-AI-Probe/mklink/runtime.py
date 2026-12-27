@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
+from contextvars import ContextVar
 from http.client import HTTPConnection, HTTPException
 import json
 import os
@@ -15,7 +16,7 @@ import threading
 import time
 
 PROTOCOL = 53  # Guarded probe/OTP/offline workflows and complete clock capabilities.
-VERSION = "0.5.7"
+VERSION = "0.6.0"
 STARTUP_TIMEOUT_SECONDS = 60
 
 # One loopback connection per thread, never shared with the lease heartbeat.
@@ -23,6 +24,17 @@ STARTUP_TIMEOUT_SECONDS = 60
 # retried: even a lost response may represent a completed target write.
 _local_http = threading.local()
 _HTTP_IDLE_SECONDS = 2
+_bound_runtime = ContextVar("mklink_bound_runtime", default=None)
+
+
+@contextmanager
+def bind_existing_runtime(info):
+    """Scope nested SDK, capture and UART attachments to a single live backend."""
+    token = _bound_runtime.set(info)
+    try:
+        yield
+    finally:
+        _bound_runtime.reset(token)
 
 
 class RuntimeErrorResponse(RuntimeError):
@@ -315,6 +327,11 @@ def ensure_runtime(*, project_root: str = ".", port: int = 8765, probe=None, dev
                 else:
                     kwargs["start_new_session"] = True
                 environment = dict(os.environ)
+                # A new GUI needs time to bind its proxy or load the WebView.
+                # Bind the one-off handoff to this child, never to a device.
+                environment.pop("MKLINK_PENDING_WINDOW", None)
+                if new_window and probe_id == 'lobby':
+                    environment["MKLINK_PENDING_WINDOW"] = runtime_id
                 if getattr(sys, "frozen", False):
                     environment["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
                     # The detached runtime must not hold the launching onefile
@@ -522,6 +539,15 @@ class RuntimeClient:
             self._close_memory_channel()
             self._memory_transport = False
             self._check_sleep_budget = False
+            bound = _bound_runtime.get()
+            if bound is not None:
+                if (not bound.get("probe_id") or probe not in (None, bound["probe_id"]) or port
+                        or (self.info is not None and any(self.info.get(key) != bound.get(key)
+                            for key in ("instance_id", "probe_id", "token", "port")))):
+                    raise RuntimeErrorResponse("Bound runtime changed")
+                # The runtime checks the probe again on attach. No discovery,
+                # automatic backend launch or /api/runtime/select is allowed.
+                self.info, existing_only, probe = dict(bound), True, None
             existing = self.info is not None
             if self.info is None:
                 if existing_only:
@@ -575,6 +601,7 @@ class RuntimeClient:
                 if needs_hardware_identity and service.get('hardware_target_version') != 1:
                     raise RuntimeErrorResponse('Shared backend requires a restart for hardware target identification')
             result = request(self.info, "POST", "/_runtime/attach", {
+                **({"require_generation": bound.get("device_generation", 0)} if bound is not None else {}),
                 "project_root": project_root, "port": port, "axf": axf,
                 "mcu": profile.name if profile is not None else mcu,
                 "elf_backend": elf_backend, "session_id": self.session_id,
@@ -826,6 +853,7 @@ def serve_runtime(*, project_root=".", port=8765, probe_id="lobby", runtime_id=N
 
 
 def _serve_runtime(*, project_root, port, probe_id, runtime_id):
+    pending_window = os.environ.pop("MKLINK_PENDING_WINDOW", None)
     from mklink.startup_timing import mark
     mark("runtime_enter")
     from mklink.probes import bind_runtime
@@ -870,6 +898,8 @@ def _serve_runtime(*, project_root, port, probe_id, runtime_id):
                                              auth_token=info["token"], private_correlation=info["instance_id"])
                 control.shutdown = lambda: setattr(server, "should_exit", True)
                 control.binding = binding
+                if probe_id == 'lobby' and pending_window == runtime_id:
+                    control.window_start_deadline = time.monotonic() + STARTUP_TIMEOUT_SECONDS
                 commit()
             server.run(sockets=[listener])
         finally:

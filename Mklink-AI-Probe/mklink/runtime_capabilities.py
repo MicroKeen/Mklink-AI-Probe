@@ -121,7 +121,8 @@ def multiplex_captures(state, active):
 
 def capture_reset_supported(state, active):
     """Only negotiated framed reset may share a running target acquisition."""
-    from mklink.mux import MuxTransport
+    from mklink import rp2350
+    from mklink.mux import MuxTransport, PROFILE_RESET_CAPABILITY
     mux = getattr(getattr(state.get('device'), '_bridge', None), '_mux', None)
     device = state.get('device')
     if isinstance(getattr(device, '_hardware_target', None), dict):
@@ -129,13 +130,18 @@ def capture_reset_supported(state, active):
         return bool(device.connected)
     return (multiplex_captures(state, active)
             and isinstance(mux, MuxTransport) and mux.ready
-            and mux.supports_software_reset)
+            and (bool(mux.capabilities & PROFILE_RESET_CAPABILITY)
+                 if rp2350.candidate(device) else mux.supports_software_reset))
 
 
 def capture_reset_hint(state, active):
+    from mklink import rp2350
     from mklink.firmware_compatibility import upgrade_message
-    from mklink.mux import MuxTransport
+    from mklink.mux import MuxTransport, PROFILE_RESET_CAPABILITY
     mux = getattr(getattr(state.get('device'), '_bridge', None), '_mux', None)
+    if (rp2350.candidate(state.get('device')) and isinstance(mux, MuxTransport)
+            and mux.ready and not mux.capabilities & PROFILE_RESET_CAPABILITY):
+        return upgrade_message('RP2350 system reset', 'MUX HELLO 0x40000') + ' Acquisition was left running.'
     if (multiplex_captures(state, active) and isinstance(mux, MuxTransport)
             and mux.ready and not mux.supports_software_reset):
         return upgrade_message('In-stream software reset', 'MUX HELLO 0x20') + ' Acquisition was left running.'

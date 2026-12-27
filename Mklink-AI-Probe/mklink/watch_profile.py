@@ -273,7 +273,7 @@ class WatchProfile:
         with self.lock:
             return self.save('viewer', {**self.data['viewer'], 'interval': interval})
 
-    def activate(self, axf, manager):
+    def activate(self, axf, manager, *, inherit_snapshot=False):
         """Called after explicit symbol load/connection, outside sample callbacks."""
         if not isinstance(axf, str) or not axf or not Path(axf).is_file():
             with self.lock:
@@ -282,11 +282,16 @@ class WatchProfile:
         with self.lock:
             path = Path(axf).resolve()
             first_profile = self.path is None
+            # A tracked browser file gets a new content-addressed snapshot on
+            # each build. Carry its selections only into a new, absent profile.
+            previous = self.data if inherit_snapshot and not self.error else None
             self.path = path.with_name(path.name + '.superwatch.json')
             self.data, self.raw, self.error, self.missing = defaults(), None, '', []
             try:
                 self.raw = self._read()
                 if self.raw is None:
+                    if previous is not None:
+                        self.data = previous
                     if first_profile:
                         # Registers can be chosen before the first AXF is opened.
                         current = [i for i in manager.list_watches() if i.get('source') == 'peripheral']
