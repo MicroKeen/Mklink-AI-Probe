@@ -78,11 +78,36 @@ jobs:
           rustc -Vv
           go version
           python --version
+      # Intel can resolve cryptography to an sdist. Its Homebrew dylibs and
+      # CPython's private OpenSSL have the same names in a frozen application.
+      - name: Link source-built cryptography statically on Intel macOS
+        if: matrix.target == 'x86_64-apple-darwin'
+        shell: bash
+        run: |
+          set -euo pipefail
+          prefix="$(brew --prefix openssl@3)"
+          test -f "$prefix/lib/libssl.a"
+          test -f "$prefix/lib/libcrypto.a"
+          echo "OPENSSL_DIR=$prefix" >> "$GITHUB_ENV"
+          echo "OPENSSL_STATIC=1" >> "$GITHUB_ENV"
+          echo "PIP_NO_CACHE_DIR=1" >> "$GITHUB_ENV"
       - name: Install Python and locked GUI dependencies
         run: |
           ./scripts/build_workspace.ps1 -Action run -Executable python -ArgumentList @('-m', 'pip', 'install', '.[gui,mcp]', 'pyinstaller==6.18.0', 'pytest==8.4.2')
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           ./scripts/build_workspace.ps1 -Action run -WorkingDirectory ./gui -Executable npm -ArgumentList @('ci')
+      - name: Reject conflicting OpenSSL dependencies before freezing on Intel macOS
+        if: matrix.target == 'x86_64-apple-darwin'
+        shell: bash
+        run: |
+          set -euo pipefail
+          binding="$(python -B -c 'import ssl, cryptography.hazmat.bindings._rust as rust; print(rust.__file__)')"
+          deps="$(otool -L "$binding")"
+          echo "$deps"
+          if grep -Eq '/lib(crypto|ssl)(\.[0-9]+)*\.dylib' <<< "$deps"; then
+            echo '::error::cryptography still requires a separate OpenSSL dylib'
+            exit 1
+          fi
       - name: Test legacy backend cleanup
         run: ./scripts/build_workspace.ps1 -Action run -Executable python -ArgumentList @('-m', 'pytest', '-q', '_maintainer/testing/tests/test_unix_desktop_install.py', '_maintainer/testing/tests/test_firmware_upgrade.py::test_install_lock_blocks_confirmed_firmware_before_device_io')
       - name: Test desktop startup and update choices
