@@ -4,12 +4,12 @@
 
 ## 当前断点
 
-- 更新时间：`2026-12-27`
+- 更新时间：`2026-12-28`
 - 分支：`codex/elf-reset-host`
 - HEAD：`0.6.0 本机桌面、完整 Skill 均为 9b2e7ee6，现场包 14f9a9a3。`
 - 远端 HEAD：`[草稿 PR #115](https://github.com/MicroKeen/Mklink-AI-Probe/pull/115) 远程协助分支。未推送。`
 - 工作树：独立工作树。保留原改动、stash、正式包和 gui/dist。
-- 当前任务：[本机覆盖与发布前清单](../verification/v060-preflight.md)含双语说明、增量和回滚。待实板，未发布。[RTU 超时](../verification/v060-rtu-timeout.md)V4 回环通过。[S32K3](../verification/v060-s32k3-recovery.md)T=0 待实板，初次中断原因未定。[重编译](../verification/v060-axf-rebuild.md)后 AI 读写前核对固件并重连。[AXF 同步](../verification/v060-rtt-symbol-sync.md)、[搜索](../verification/v060-symbol-search.md)、[复位与复烧](../verification/v060-elf-reset.md)、[私有 FLM](../verification/v060-flm-symbol-ram.md)、[混合采样](../verification/v060-mixed-watch.md)已验证。RP2350 在独立分支。
+- 当前任务：[慢启动修复](../verification/v060-window-start.md)b69d370f 未打包。[本机覆盖与发布前清单](../verification/v060-preflight.md)含双语说明、增量和回滚。待实板，未发布。[RTU 超时](../verification/v060-rtu-timeout.md)V4 回环通过。[S32K3](../verification/v060-s32k3-recovery.md)T=0 待实板，初次中断原因未定。[重编译](../verification/v060-axf-rebuild.md)后 AI 读写前核对固件并重连。[AXF 同步](../verification/v060-rtt-symbol-sync.md)、[搜索](../verification/v060-symbol-search.md)、[复位与复烧](../verification/v060-elf-reset.md)、[私有 FLM](../verification/v060-flm-symbol-ram.md)、[混合采样](../verification/v060-mixed-watch.md)已验证。RP2350 在独立分支。
 - 状态：`[远程协助](../../references/relay.md)支持心跳、授权内短时重连和按编号查任务。远程配置含调试时钟、端口重检、后台设置。直连与中继端口检测及供电读取已模拟，跨网恢复等待双端实测。V3.8.4 与 H743 的[烧录断网恢复、45 分钟直连及调试实测](../verification/v060-control.md)通过。另一次 44 秒断线原因未定。333460cb 修复并发读取 409、远程布局和 Modbus 读取，3488ced0 明确 Skill 不自动安装。串口和 Modbus 双链路 GUI 模拟通过。跨网实测串口开关、FC03 无应答后 150 秒无断线。调整通知等待后，工程端跨网停止，两端无误报。现场停止仅模拟。669fd3c7 同机中继模拟恢复通过。腾讯云中继 1f5bb8f5 曾验证 50 对共享 180 Mbit/s，每对双向合计 5 MiB/s，本地模拟 50 对并核对流量。db0b0616 在两机 V3/H743 测试中高速档出现现场队列丢弃和波形积压。6255f622 的[批处理与中继实测](../verification/v060-superwatch-batch.md)覆盖同机双端 V3 和 STM32F10x，随机波形公网压力测试有短时或持续积压。38bd6795 起小于 5 µs 自动提速，5 µs 起定时。30 MHz [本地实板 11 轮验证](../verification/v060-superwatch-local.md)含 1、2、4、8、16 路、分散地址、运行中切换与第二订阅停收，单变量 5 分钟约 27.32 万组/秒，后台与本地共 123,071,186 组逐轮相等。38bd6795 的 H743 跨网单变量测试出现现场发送队列溢出。[自适应回执与批量传输](../verification/v060-superwatch-adaptive.md)已通过模拟和 b9422857 本机覆盖验证，8 轮共 44,723,583 组无丢失。追加修复 WebSocket 满载断言、在途字节预算和 12 秒降速追赶，单端目标提高到 4.75 MiB/s。2ec6a853 双端历史实测，V3 + H743 经腾讯云 30 MHz 跨网实测 9 轮共 292,900,466 组逐轮收齐，单变量 273,127 与 273,148 组/秒，16 路一次停采后排空。SuperWatch 状态 514 次首次成功，另有 2 次独立会话查询异常，已恢复 10 MHz。公网 50 对满载仍待验证。[官网后台](../../services/relay/README.md)保持 51b1413b。未收费，未正式发布。`
 
 ## 里程碑
