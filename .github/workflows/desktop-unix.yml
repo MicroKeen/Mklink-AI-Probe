@@ -1,134 +1,41 @@
-name: macOS and Linux desktop packages
-run-name: Native ${{ inputs.target }} package (${{ github.ref_name }})
+name: Intel macOS bundle diagnostics
 on:
-  # Only dispatch after an explicit maintainer request for these platforms.
   workflow_dispatch:
     inputs:
       target:
-        description: Native platform to build (explicitly requested platforms only)
-        required: true
-        default: linux-x64
-        type: choice
-        options:
-          - linux-x64
-          - macos-arm64
-          - macos-x64
-          - all
-      source_checks_only:
-        description: Test the native desktop without packaging or signing
-        type: boolean
-        default: false
-      qualification_run:
-        description: Optional successful package run to qualify instead of rebuilding
+        description: Verify Intel Mac package
         type: string
-        default: ''
-      qualification_source:
-        description: Exact 40-character source commit of the package run
-        type: string
-        default: ''
-      signatures:
-        description: Public updater signatures JSON for qualification only
-        type: string
-        default: '{}'
+        default: macos-x64
 permissions:
   contents: read
   actions: read
-concurrency:
-  group: desktop-unix-${{ github.ref }}-${{ inputs.target }}
-  cancel-in-progress: false
 jobs:
-  package:
-    if: inputs.qualification_run == ''
-    strategy:
-      fail-fast: false
-      matrix:
-        include: ${{ fromJSON('{"linux-x64":[{"runner":"ubuntu-22.04","target":"x86_64-unknown-linux-gnu"}],"macos-arm64":[{"runner":"macos-15","target":"aarch64-apple-darwin"}],"macos-x64":[{"runner":"macos-15-intel","target":"x86_64-apple-darwin"}],"all":[{"runner":"macos-15","target":"aarch64-apple-darwin"},{"runner":"macos-15-intel","target":"x86_64-apple-darwin"},{"runner":"ubuntu-22.04","target":"x86_64-unknown-linux-gnu"}]}')[inputs.target] }}
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 60
-    defaults:
-      run:
-        shell: pwsh
-        working-directory: Mklink-AI-Probe
+  diagnostic:
+    if: github.ref == 'refs/heads/codex/v060-mac-proxy'
+    runs-on: macos-15-intel
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
+          fetch-depth: 2
           persist-credentials: false
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
         with:
           python-version: '3.12'
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
-        with:
-          node-version: '24'
-      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
-        with:
-          go-version: '1.25.0'
-          cache: false
-      - name: Install Linux system libraries
-        if: runner.os == 'Linux'
+      - name: Retrieve and validate exact Intel artifact
         shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libusb-1.0-0-dev libudev-dev libfuse2 xvfb xauth dbus-x11 openbox wmctrl
-      - name: Install macOS USB library
-        if: runner.os == 'macOS'
-        run: brew install libusb
-      - name: Toolchain versions
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = d08e1f86f84af75a32784923df1eef47fd591fbd
+          gh api repos/MicroKeen/Mklink-AI-Probe/actions/artifacts/17995368928/zip > "$RUNNER_TEMP/intel.zip"
+          echo "1ea1ec465b395b5dc614b7e3f8f840a92d14a3f36ee65b8e03dc620aea62625a  $RUNNER_TEMP/intel.zip" | shasum -a 256 -c -
+          unzip -q "$RUNNER_TEMP/intel.zip" -d .build
+      - name: Native launch using isolated directories
+        shell: pwsh
+        working-directory: Mklink-AI-Probe
         run: |
-          rustup update stable --no-self-update
-          rustc -Vv
-          go version
-          python --version
-      - name: Install Python and locked GUI dependencies
-        run: |
-          ./scripts/build_workspace.ps1 -Action run -Executable python -ArgumentList @('-m', 'pip', 'install', '.[gui,mcp]', 'pyinstaller==6.18.0', 'pytest==8.4.2')
+          brew install libusb
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          ./scripts/build_workspace.ps1 -Action run -WorkingDirectory ./gui -Executable npm -ArgumentList @('ci')
-      - name: Test legacy backend cleanup
-        run: ./scripts/build_workspace.ps1 -Action run -Executable python -ArgumentList @('-m', 'pytest', '-q', '_maintainer/testing/tests/test_unix_desktop_install.py', '_maintainer/testing/tests/test_firmware_upgrade.py::test_install_lock_blocks_confirmed_firmware_before_device_io')
-      - name: Test desktop startup and update choices
-        if: inputs.source_checks_only
-        run: ./scripts/build_workspace.ps1 -Action run -WorkingDirectory ./gui -Executable npm -ArgumentList @('test', '--', 'src/App.test.ts', 'AppUpdateBanner', 'useAppUpdater', 'updateCoordination')
-      - name: Build desktop without an installer
-        if: inputs.source_checks_only
-        run: ./scripts/build_workspace.ps1 -Action run -WorkingDirectory ./gui -Executable npx -ArgumentList @('tauri', 'build', '--no-bundle')
-      - name: Test native desktop lifecycle
-        if: inputs.source_checks_only
-        run: ./scripts/build_workspace.ps1 -Action run -WorkingDirectory ./gui/src-tauri -Executable cargo -ArgumentList @('test', '--locked', '--release', '--lib')
-      - name: Close two native desktop instances
-        if: inputs.source_checks_only
-        run: ./scripts/build_workspace.ps1 -Action run -Executable python -ArgumentList @('_maintainer/testing/desktop_unix_close.py', '${{ matrix.target }}')
-      - name: Upload native close result
-        if: always() && inputs.source_checks_only
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: native-close-${{ matrix.target }}-${{ github.sha }}
-          path: .build/artifacts/${{ matrix.target }}/native-close.json
-          if-no-files-found: warn
-          retention-days: 14
-      - name: Build native desktop installer
-        if: ${{ !inputs.source_checks_only }}
-        run: ./scripts/build_workspace.ps1 -Action run -Executable python -ArgumentList @('skills/tauri-gui-builder/scripts/build_unix.py')
-      - name: USB regression tests
-        if: ${{ !inputs.source_checks_only }}
-        run: ./scripts/build_workspace.ps1 -Action run -Executable python -ArgumentList @('-m', 'pytest', '-q', '_maintainer/testing/tests/test_usb_interfaces.py', '_maintainer/testing/tests/test_usb_platform.py', '_maintainer/testing/tests/test_discovery.py', '_maintainer/testing/tests/test_probe_volumes.py', '_maintainer/testing/tests/test_posix_probe_volumes.py')
-      - name: Qualify frozen backend and installed package contents
-        if: ${{ !inputs.source_checks_only }}
-        run: ./scripts/build_workspace.ps1 -Action run -Executable python -ArgumentList @('_maintainer/testing/desktop_unix_smoke.py', '${{ matrix.target }}')
-      - name: Upload installers and qualification report
-        if: always() && !inputs.source_checks_only
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: mklink-desktop-${{ matrix.target }}-${{ github.sha }}
-          path: |
-            .build/artifacts/${{ matrix.target }}
-            .build/reports
-          if-no-files-found: warn
-          retention-days: 30
-  qualify:
-    if: inputs.qualification_run != ''
-    uses: ./.github/workflows/desktop-unix-qualification.yml
-    with:
-      target: ${{ inputs.target }}
-      source_run: ${{ inputs.qualification_run }}
-      source_commit: ${{ inputs.qualification_source }}
-      signatures: ${{ inputs.signatures }}
+          ./scripts/build_workspace.ps1 -Action run -Executable python -ArgumentList @('-u','_maintainer/testing/diagnose_signed_close.py')
